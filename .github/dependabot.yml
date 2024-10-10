@@ -1,0 +1,20 @@
+version: 2
+
+updates:
+
+  - package-ecosystem: "github-actions"
+    labels:
+      - ci
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "terraform"
+    directory: "terraform/"
+    labels:
+      - infra
+    schedule:
+      interval: "weekly"
+    assignees:
+      - "@LedgerHQ/team-infra-sre"
+      - "@LedgerHQ/team-infra-pe"

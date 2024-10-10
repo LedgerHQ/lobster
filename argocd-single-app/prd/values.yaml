@@ -1,0 +1,146 @@
+containerPort: &port 8080
+whitelistSourceRanges: &whitelist 0.0.0.0/0
+host: &host my-app.aws.prd.ldg-tech.com
+hostCloudflare: &hostCloudflare myapp.ledger.com
+secretStoreName: &secretStoreName aws-ledgerprd
+
+controller:
+  enabled: true
+  type: deployment
+  replicas: 1
+
+# Activate pdb to ensures high availability by setting minimum available replicas (current minAvailable=1)
+# during planned disruptions or maintenance, safeguarding applications from accidental deletions and controlling updates.
+# more information: https://kubernetes.io/docs/tasks/run-application/configure-pdb/
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+image:
+  repository: ghcr.io/ledgerhq/my-app
+  tag: "1.0.0"
+
+# Secret to pull image from docker registry ghcr.io/ledgerhq
+defaultImagePullSecret:
+  enabled: true
+  secretStoreName: *secretStoreName
+
+# Enable datadog annotation on manifest
+# the application should be declared on datadog server side to retrieve data from datadog agent
+# i.e https://github.com/LedgerHQ/infra-helm-values/blob/master/production/datadog/shared-application-2086-prod.yaml#L23
+# and https://github.com/LedgerHQ/infra-helm-values/blob/master/production/datadog/shared-application-2086-prod.yaml#L25
+datadog:
+  enabled: true
+  env: prd
+  # Track cost per BU
+  # More info: https://ledgerhq.atlassian.net/wiki/spaces/INFRASD/pages/4347887862/Naming+Convention+for+Organizations+Cost+Allocation
+  # Possible values: data, ecommerce, engineering-tools, enterprise, extension, hardware, internal-systems, infrastructure, live, nft, transaction-services, security, trust-services, wallet-services
+  organization: "transaction-services"
+
+# Pull secrets of application from external secret provider
+externalSecret:
+  aws-secrets:
+    enabled: true
+    secretStoreRef:
+      name: *secretStoreName
+      kind: ClusterSecretStore
+    target:
+      creationPolicy: Owner
+    dataFrom:
+      - extract:
+          # Secret name of the application on external secret provider
+          key: my-app
+
+env:
+  MY_APP_ENV_VAR_1: "env1"
+  MY_APP_ENV_VAR_2: "env2"
+
+envFrom:
+  - secretRef:
+      name: "my-app-aws-secrets"
+
+service:
+  main:
+    enabled: true
+    type: ClusterIP
+    ports:
+      http:
+        enabled: true
+        port: *port
+        targetPort: *port
+
+horizontalPodAutoscaler:
+  create: false
+  minReplicas: 2
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 85
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 85
+
+probes:
+  liveness:
+    enabled: true
+    custom: true
+    spec:
+      httpGet:
+        path: /_health
+        port: *port
+      initialDelaySeconds: 20
+      periodSeconds: 10
+      timeoutSeconds: 3
+      successThreshold: 1
+      failureThreshold: 3
+  readiness:
+    enabled: true
+    custom: true
+    spec:
+      httpGet:
+        path: /_ready
+        port: *port
+      initialDelaySeconds: 30
+      periodSeconds: 10
+      timeoutSeconds: 3
+      successThreshold: 1
+      failureThreshold: 3
+  startup:
+    enabled: false
+
+ingress:
+  main:
+    enabled: true
+    ingressClassName: "nginx"
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+      nginx.ingress.kubernetes.io/whitelist-source-range: *whitelist
+    hosts:
+      - host: *host
+        paths:
+          - path: /
+            pathType: Prefix
+    tls:
+      - secretName: my-app-tls
+        hosts:
+          - *host
+  cloudflare:
+    enabled: true
+    ingressClassName: "nginx"
+    annotations:
+      nginx.ingress.kubernetes.io/whitelist-source-range: *whitelist
+    hosts:
+      - host: *hostCloudflare
+        paths:
+          - path: /
+            pathType: Prefix
+    tls:
+      - hosts:
+        - *hostCloudflare

@@ -1,0 +1,26 @@
+name: push / main
+
+on:
+  push:
+    branches:
+      - main
+
+env:
+  GITHUB_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+
+jobs:
+
+  update-pull-requests:
+    name: update pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Update pull requests
+        uses: docker://chinthakagodawita/autoupdate-action:v1
+        env:
+          GITHUB_TOKEN: "${{ secrets.CI_BOT_TOKEN }}"
+          DRY_RUN: "false"
+          RETRY_COUNT: "5"
+          RETRY_SLEEP: "300" # in milliseconds
+          MERGE_CONFLICT_ACTION: "ignore"
+          PR_READY_STATE: "ready_for_review"

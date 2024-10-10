@@ -1,0 +1,226 @@
+name: push
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  GITHUB_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+
+  CLOUD_SYNC_DB_NAME: test
+  CLOUD_SYNC_DB_USERNAME: test
+  CLOUD_SYNC_DB_PASSWORD: test
+
+jobs:
+
+  skip:
+    name: skip check
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      skip: ${{ steps.skip.outputs.should_skip }}
+    steps:
+      - id: skip
+        uses: fkirc/skip-duplicate-actions@v5
+        with:
+          cancel_others: true
+          skip_after_successful_duplicate: true
+          do_not_skip: '["workflow_dispatch", "schedule"]'
+          paths: '["modules/**", "tests/**", ".github/**", "**/*.sbt", "**/*.scala"]'
+
+  # lint:
+  #   name: lint
+  #   runs-on: ubuntu-latest
+  #   timeout-minutes: 30
+  #   needs: skip
+  #   if: needs.skip.outputs.skip != 'true'
+  #   steps:
+  #     - name: Checkout
+  #       uses: actions/checkout@v3
+
+  #     - name: Check formatting
+  #       uses: ./.github/actions/sbt
+  #       with:
+  #         command: scalafmtCheckAll
+
+  compile:
+    name: compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [ lint, skip ]
+    if: needs.skip.outputs.skip != 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Compile
+        uses: ./.github/actions/sbt
+        with:
+          command: compile; Test/compile
+
+  unit-tests:
+    name: unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [ lint, compile, skip ]
+    if: needs.skip.outputs.skip != 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Run unit tests
+        uses: ./.github/actions/sbt
+        with:
+          command: common/test; api/test; service/test
+
+  integration-tests:
+    name: integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [ lint, compile, unit-tests, skip ]
+    if: needs.skip.outputs.skip != 'true'
+    services:
+      postgres:
+        image: postgres:15
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_DB: ${{ env.CLOUD_SYNC_DB_NAME }}
+          POSTGRES_USER: ${{ env.CLOUD_SYNC_DB_USERNAME }}
+          POSTGRES_PASSWORD: ${{ env.CLOUD_SYNC_DB_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Run integration tests
+        uses: ./.github/actions/sbt
+        with:
+          command: integration / test
+
+  smoke-tests:
+    name: smoke tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [ lint, compile, unit-tests, skip ]
+    if: needs.skip.outputs.skip != 'true'
+    services:
+      postgres:
+        image: postgres:15
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_DB: ${{ env.CLOUD_SYNC_DB_NAME }}
+          POSTGRES_USER: ${{ env.CLOUD_SYNC_DB_USERNAME }}
+          POSTGRES_PASSWORD: ${{ env.CLOUD_SYNC_DB_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Start service
+        uses: ./.github/actions/sbt
+        with:
+          command: service/run
+          background: true
+
+      - name: Collect test files
+        uses: tj-actions/glob@v17
+        id: suites
+        with:
+          files: tests/smoke/*.http
+          separator: "\n"
+
+      - name: Wait for service to be ready
+        uses: iFaxity/wait-on-action@v1.1.0
+        with:
+          resource: http-get://localhost:8080/_ready
+          delay: 5000
+          interval: 500
+          timeout: 600000
+
+      - name: Run smoke tests
+        uses: madhead/intellij-http-client-action@latest
+        with:
+          docker_mode: true
+          env_file: http-client.env.json
+          env: docker-host
+          files: ${{ steps.suites.outputs.paths }}
+
+  benchmarks-dry-run:
+    name: benchmarks (dry run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [ lint, compile, unit-tests, integration-tests, skip ]
+    if: needs.skip.outputs.skip != 'true'
+    services:
+      postgres:
+        image: postgres:15
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_DB: ${{ env.CLOUD_SYNC_DB_NAME }}
+          POSTGRES_USER: ${{ env.CLOUD_SYNC_DB_USERNAME }}
+          POSTGRES_PASSWORD: ${{ env.CLOUD_SYNC_DB_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Start service
+        uses: ./.github/actions/sbt
+        with:
+          command: service/run
+          background: true
+
+      - name: Wait for service to be ready
+        uses: iFaxity/wait-on-action@v1.1.0
+        with:
+          resource: http-get://localhost:8080/_ready
+          delay: 5000
+          interval: 500
+          timeout: 600000
+
+      - name: Run benchmarks (dry run)
+        uses: ./.github/actions/sbt
+        with:
+          command: benchmark / Gatling / test
+        env:
+          USERS: 1
+          MIN_USERS: 1
+          MAX_USERS: 1
+          RAMPUP: 1s
+          DURATION: 1s
+
+  nonregression-dry-run:
+    name: non regression tests (dry run)
+    runs-on: ubuntu-latest
+    needs: [ lint, compile, unit-tests, integration-tests, skip ]
+    if: needs.skip.outputs.skip != 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Run non regression tests (dry run)
+        uses: ./.github/actions/sbt
+        with:
+          command: nonregression / test

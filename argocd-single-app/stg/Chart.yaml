@@ -1,0 +1,13 @@
+apiVersion: v2
+name: my-app
+description: This is a helm chart for my-app
+type: application
+version: 0.0.0
+appVersion: 0.0.0
+maintainers:
+  - name: SRE
+    email: team-sre@ledger.fr
+dependencies:
+  - name: commonlib
+    repository: "oci://ghcr.io/ledgerhq/charts"
+    version: 5.0.0

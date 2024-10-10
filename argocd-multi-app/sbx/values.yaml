@@ -1,0 +1,176 @@
+containerPortApp1: &portApp1 8000
+containerPortApp2: &portApp2 9000
+whitelistSourceRanges: &whitelist 0.0.0.0/0
+host: &host myapp.aws.sbx.ldg-tech.com
+secretStoreName: &secretStoreName aws-ledgersbx
+
+controller:
+  enabled: true
+  type: deployment
+  replicas: 1
+
+# Activate pdb to ensures high availability by setting minimum available replicas (current minAvailable=1)
+# during planned disruptions or maintenance, safeguarding applications from accidental deletions and controlling updates.
+# more information: https://kubernetes.io/docs/tasks/run-application/configure-pdb/
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+image:
+  repository: ghcr.io/ledgerhq/myapp/service
+
+# Secret to pull image from docker registry ghcr.io/ledgerhq
+defaultImagePullSecret:
+  enabled: true
+  secretStoreName: *secretStoreName
+
+datadog:
+  enabled: true
+  env: sbx
+  # Track cost per BU
+  # More info: https://ledgerhq.atlassian.net/wiki/spaces/INFRASD/pages/4347887862/Naming+Convention+for+Organizations+Cost+Allocation
+  # Possible values: data, ecommerce, engineering-tools, enterprise, extension, hardware, internal-systems, infrastructure, live, nft, transaction-services, security, trust-services, wallet-services
+  organization: "transaction-services"
+
+# Pull secrets of application from external secret provider
+externalSecret:
+  aws-secrets:
+    enabled: true
+    secretStoreRef:
+      name: *secretStoreName
+      kind: ClusterSecretStore
+    target:
+      creationPolicy: Owner
+    dataFrom:
+      - extract:
+          # Secret name of the application on external secret provider
+          key: myapp
+
+env:
+  MY_COMMON_ENV_VAR_1: "example"
+  MY_COMMON_ENV_VAR_2: "example"
+
+envFrom:
+  - secretRef:
+      name: "myapp-aws-secrets"
+
+horizontalPodAutoscaler:
+  create: true
+  minReplicas: 1
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 85
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 85
+
+app1:
+  enabled: true
+  service:
+    main:
+      enabled: true
+      type: ClusterIP
+      ports:
+        http:
+          enabled: true
+          port: *portApp1
+          targetPort: *portApp1
+  probes:
+    liveness:
+      enabled: true
+      custom: true
+      spec:
+        httpGet:
+          path: /_health
+          port: *portApp1
+        initialDelaySeconds: 20
+        periodSeconds: 10
+        timeoutSeconds: 3
+        successThreshold: 1
+        failureThreshold: 3
+    readiness:
+      enabled: true
+      custom: true
+      spec:
+        httpGet:
+          path: /_ready
+          port: *portApp1
+        initialDelaySeconds: 30
+        periodSeconds: 10
+        timeoutSeconds: 3
+        successThreshold: 1
+        failureThreshold: 3
+    startup:
+      enabled: false
+  # Additionally, add custom env for app1 with the common env line 41
+  env:
+    MY_APP_CUSTOM_ENV_1: "8000"
+    MY_APP_CUSTOM_ENV_2: "generic-provider-test"
+  # Add ingress for app1
+  ingress:
+    main:
+      enabled: true
+      ingressClassName: "nginx"
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt-prod
+        nginx.ingress.kubernetes.io/whitelist-source-range: *whitelist
+      hosts:
+        - host: *host
+          paths:
+            - path: /
+              pathType: Prefix
+      tls:
+        - secretName: myapp1-tls
+          hosts:
+            - *host
+
+app2:
+  enabled: true
+  service:
+    main:
+      enabled: true
+      type: ClusterIP
+      ports:
+        http:
+          enabled: true
+          port: *portApp2
+          targetPort: *portApp2
+  probes:
+    liveness:
+      enabled: true
+      custom: true
+      spec:
+        httpGet:
+          path: /_health
+          port: *portApp2
+        initialDelaySeconds: 20
+        periodSeconds: 10
+        timeoutSeconds: 3
+        successThreshold: 1
+        failureThreshold: 3
+    readiness:
+      enabled: true
+      custom: true
+      spec:
+        httpGet:
+          path: /_ready
+          port: *portApp2
+        initialDelaySeconds: 30
+        periodSeconds: 10
+        timeoutSeconds: 3
+        successThreshold: 1
+        failureThreshold: 3
+    startup:
+      enabled: false
+  # Additionally, add custom env for app2 with the common env line 41
+  env: 
+    CUSTOM_ENV_APP2_SERVER_PORT: "9000"
+    CUSTOM_ENV_APP2_SERVER_HOST: "0.0.0.0"

@@ -1,0 +1,6 @@
+dependencies:
+- name: commonlib
+  repository: oci://ghcr.io/ledgerhq/charts
+  version: 5.0.0
+digest: sha256:aff62f0a038c3be7a790555aa1a8f8a604133c5ae5a3b10e0d44a319d267acb8
+generated: "2024-03-07T14:34:00.350507+01:00"

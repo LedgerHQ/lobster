@@ -1,0 +1,12 @@
+{{- define "app2.hardcodedValues" -}}
+---
+global:
+  nameOverride: app2
+{{- end }}
+
+{{ if .Values.app2.enabled }}
+{{- $ctx := deepCopy . -}}
+{{- $_ := get .Values "app2" | mergeOverwrite $ctx.Values -}}
+{{- $_ = include "app2.hardcodedValues" . | fromYaml | merge $ctx.Values -}}
+{{- include "ledger.commonlib.loader.all" $ctx }}
+{{ end }}

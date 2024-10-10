@@ -1,0 +1,51 @@
+name: Build
+on: [pull_request]
+
+jobs:
+  check-helm-file-existence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check file existence
+        id: check_file
+        uses: andstor/file-existence-action@v3
+        with:
+          files: "**/Chart.yaml"
+    outputs:
+        file_exist: ${{ steps.check_file.outputs.file_exist }}
+  build-helm-dry-run:
+    runs-on: ubuntu-latest
+    needs:
+        - check-helm-file-existence
+    if: ${{ needs.check-helm-file-existence.outputs.file_exist }} == "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Get repository name
+        id: get_repo_name
+        run: |
+          result=$(echo "$GITHUB_REPOSITORY" | awk -F'/' '{print $2}')
+          echo "repo_name=$result" >> $GITHUB_OUTPUT
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.12.1
+      - name: Login to registry 
+        env: 
+          registry_username: ledgerhq
+          registry_password: ${{ secrets.CI_BOT_TOKEN }}
+          registry: ghcr.io
+          repository: ledgerhq/charts
+        run: |
+          echo ${registry_password} | helm registry login ${registry}/${repository} -u ${registry_username} --password-stdin
+      - name: Build and dry-run helm 
+        env:
+          application_name: ${{ steps.get_repo_name.outputs.repo_name }}
+        run: |
+          for f in $(find . -name Chart.yaml -exec dirname {} \;); do
+              helm dependency build "$f" && \
+              helm template --dry-run "$application_name" "$f" --namespace dummy --debug
+          done
