@@ -1,0 +1,50 @@
+package lobster.http4s
+
+import cats.effect.IO
+import io.circe.syntax.*
+import lobster.*
+import org.http4s.*
+import org.http4s.circe.*
+import org.http4s.client.Client
+import lobster.JsonRPCResponse.given
+import cats.syntax.all.*
+import lobster.http4s.Http4sRemote.RequestMiddleware
+import org.http4s.Credentials.Token
+import org.http4s.headers.Authorization
+
+given EntityDecoder[IO, JsonRPCResponse] = jsonOf[IO, JsonRPCResponse]
+
+case class Http4sError(originalResponse: Response[IO]) extends HttpResponse
+
+
+class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) extends Remote {
+
+  override def apply(req: HttpRequest): IO[HttpResponse] = {
+    val http4sRequest = Request[IO](method = Method.POST, uri = uri)
+      .withEntity(req.body.asJson)
+
+    client.run(middleware(http4sRequest)).use { response =>
+      if response.status == Status.Ok then response.as[JsonRPCResponse].map(HttpResponse.ok)
+      else Http4sError(response).pure[IO]
+    }
+  }
+}
+
+object Http4sRemote {
+  type RequestMiddleware = Request[IO] => Request[IO]
+  val builder: Builder = Builder()
+  case class Builder(requestMiddleware: RequestMiddleware = identity) {
+
+    def authToken(token: String)(request: Request[IO]): Request[IO] =
+      request.putHeaders(Authorization(Token(AuthScheme.Basic, token)))
+
+    def onRequest(middleware: RequestMiddleware): Builder =
+      copy(requestMiddleware= middleware andThen requestMiddleware)
+
+    def withAuthToken(token: String): Builder = onRequest(authToken(token))
+
+    def apply(client: Client[IO], uri: Uri): Http4sRemote =
+      new Http4sRemote(client, uri, requestMiddleware)
+  }
+  
+}

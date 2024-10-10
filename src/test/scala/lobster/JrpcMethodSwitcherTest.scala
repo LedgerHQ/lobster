@@ -1,0 +1,26 @@
+package lobster
+
+import io.circe.Json
+import lobster.Fixtures.*
+import munit.CatsEffectSuite
+
+class JrpcMethodSwitcherTest extends CatsEffectSuite {
+  test("Switch the method to the correct remote") {
+    def mkRemote(i: Int) = RemoteMock(i, healthy = false)
+    val methodSwitcher = JrpcMethodSwitcher(
+      Map(
+        "method1" -> mkRemote(1),
+        "method2" -> mkRemote(2)
+      ),
+      mkRemote(42)
+    )
+
+    def mkRequest(method: String) =
+      HttpRequest(uri = "uri", body = JsonRPCRequest(id = "id", jsonrpc = "jsonrpc", method = method, params = Json.Null))
+    for {
+      _      <- assertIO(methodSwitcher(mkRequest("method1")), R(1))
+      _      <- assertIO(methodSwitcher(mkRequest("method2")), R(2))
+      _      <- assertIO(methodSwitcher(mkRequest("method3")), R(42))
+    } yield ()
+  }
+}
