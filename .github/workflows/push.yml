@@ -147,7 +147,7 @@ jobs:
           separator: "\n"
 
       - name: Wait for service to be ready
-        uses: iFaxity/wait-on-action@v1.1.0
+        uses: iFaxity/wait-on-action@v1.2.1
         with:
           resource: http-get://localhost:8080/_ready
           delay: 5000
@@ -193,7 +193,7 @@ jobs:
           background: true
 
       - name: Wait for service to be ready
-        uses: iFaxity/wait-on-action@v1.1.0
+        uses: iFaxity/wait-on-action@v1.2.1
         with:
           resource: http-get://localhost:8080/_ready
           delay: 5000
