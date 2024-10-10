@@ -2,12 +2,11 @@ package lobster
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.Resource
-
 import scala.concurrent.duration.FiniteDuration
 
-class RefChecker(remote: Remote, healthCheckCache: Ref[IO,Boolean]) extends Remote:
-    override def apply(req: HttpRequest): IO[HttpResponse] = remote(req)
-    override def healthCheck: IO[Boolean] = healthCheckCache.get
+class RefChecker(remote: Remote, healthCheckCache: Ref[IO, Boolean]) extends Remote:
+  override def apply(req: HttpRequest): IO[HttpResponse] = remote(req)
+  override def healthCheck: IO[Boolean]                  = healthCheckCache.get
 
 object RefChecker:
   /**
@@ -21,7 +20,7 @@ object RefChecker:
    */
   def periodicHealthCheck(remote: Remote, period: FiniteDuration): Resource[IO, Remote] =
     for
-      initStatus <- remote.healthCheck.toResource
+      initStatus       <- remote.healthCheck.toResource
       healthCheckCache <- IO.ref(initStatus).toResource
-      handle <- remote.healthCheck.delayBy(period).flatMap(healthCheckCache.set).foreverM.background
+      handle           <- remote.healthCheck.delayBy(period).flatMap(healthCheckCache.set).foreverM.background
     yield new RefChecker(remote, healthCheckCache)

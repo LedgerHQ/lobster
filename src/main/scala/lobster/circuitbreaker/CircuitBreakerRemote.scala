@@ -1,16 +1,15 @@
 package lobster.circuitbreaker
 
 import cats.effect.IO
+import cats.syntax.all.*
 import io.chrisdavenport.circuit.CircuitBreaker
 import io.chrisdavenport.circuit.CircuitBreaker.default
 import lobster.HttpRequest
 import lobster.HttpResponse
 import lobster.Remote
-
+import lobster.circuitbreaker.CircuitBreakerRemote.OpenTheCircuit
 import scala.concurrent.duration.*
 import scala.concurrent.duration.FiniteDuration
-import cats.syntax.all.*
-import lobster.circuitbreaker.CircuitBreakerRemote.OpenTheCircuit
 
 /**
  * A remote that wraps the `apply` IO around a circuit breaker. It implements `healthCheck` based on the circuit breaker state.
@@ -19,10 +18,13 @@ import lobster.circuitbreaker.CircuitBreakerRemote.OpenTheCircuit
  */
 class CircuitBreakerRemote(guarded: Remote, cb: CircuitBreaker[IO]) extends Remote {
 
-  override def apply(req: HttpRequest): IO[HttpResponse] = cb.protect(guarded(req)).attempt.flatMap:
-    case Left(OpenTheCircuit(capturedResponse)) => capturedResponse.pure
-    case Left(e) => IO.raiseError(e)
-    case Right(r) => r.pure
+  override def apply(req: HttpRequest): IO[HttpResponse] = cb
+    .protect(guarded(req))
+    .attempt
+    .flatMap:
+      case Left(OpenTheCircuit(capturedResponse)) => capturedResponse.pure
+      case Left(e)                                => IO.raiseError(e)
+      case Right(r)                               => r.pure
 
   override def healthCheck: IO[Boolean] = cb.state.map:
     case _: CircuitBreaker.Closed        => true
@@ -33,15 +35,15 @@ class CircuitBreakerRemote(guarded: Remote, cb: CircuitBreaker[IO]) extends Remo
 
 object CircuitBreakerRemote {
   case class Config(
-                     maxFailures: Int,
-                     resetTimeout: FiniteDuration,
-                     onOpen: IO[Unit],
-                     onClosed: IO[Unit],
-                     onHalfOpen: IO[Unit],
-                     onRejected: IO[Unit],
-                     backoff: FiniteDuration => FiniteDuration = identity,
-                     maxResetTimeout: FiniteDuration = 10.seconds
-                   )
+      maxFailures: Int,
+      resetTimeout: FiniteDuration,
+      onOpen: IO[Unit],
+      onClosed: IO[Unit],
+      onHalfOpen: IO[Unit],
+      onRejected: IO[Unit],
+      backoff: FiniteDuration => FiniteDuration = identity,
+      maxResetTimeout: FiniteDuration = 10.seconds
+  )
 
   object Config:
     def default: Config =
@@ -55,9 +57,9 @@ object CircuitBreakerRemote {
       )
 
   def build(
-             guarded: Remote,
-             config: Config
-           ): IO[CircuitBreakerRemote] =
+      guarded: Remote,
+      config: Config
+  ): IO[CircuitBreakerRemote] =
     val cb = default(maxFailures = config.maxFailures, resetTimeout = config.resetTimeout)
       .withBackOff(config.backoff)
       .withMaxResetTimout(config.maxResetTimeout)
@@ -68,7 +70,6 @@ object CircuitBreakerRemote {
       .build
 
     cb.map(CircuitBreakerRemote(guarded, _))
-
 
   case class OpenTheCircuit(capture: HttpResponse) extends RuntimeException("Open the circuit!")
 
@@ -86,7 +87,7 @@ object CircuitBreakerRemote {
     val conditionalRemote = new Remote {
       override def apply(req: HttpRequest): IO[HttpResponse] = guarded(req).flatMap:
         case r if openWhen(r) => IO.raiseError(OpenTheCircuit(r))
-        case r => IO.pure(r)
+        case r                => IO.pure(r)
       override def healthCheck: IO[Boolean] = guarded.healthCheck
     }
     build(conditionalRemote, config)

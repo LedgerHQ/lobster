@@ -19,11 +19,11 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
 
   def sut(server: HttpRoutes[IO]): ResourceIO[HttpResponse] = {
     for {
-      server   <- Http4SRemoteTest.serve(server, 8888)
-      client   <- EmberClientBuilder.default[IO].build
-      btc       = Http4sRemote.builder(client, uri"http://localhost:8888")
-      rpc       = JsonRPCRequest("id", "1.0", "getblockcount", Json.Null)
-      request   = HttpRequest("http://osef/node/btc", rpc)
+      server <- Http4SRemoteTest.serve(server, 8888)
+      client <- EmberClientBuilder.default[IO].build
+      btc     = Http4sRemote.builder(client, uri"http://localhost:8888")
+      rpc     = JsonRPCRequest("id", "1.0", "getblockcount", Json.Null)
+      request = HttpRequest("http://osef/node/btc", rpc)
       response <- btc(request).toResource
     } yield {
       response
@@ -32,23 +32,29 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
 
   test("when remote returns 200") {
     sut(Http4SRemoteTest.okJrpc).use:
-      case JrpcResponse(200, body) => IO {
-        assert(body.result.get.as[Int].isRight, body)
-        assertEquals(body.id, "id")}
+      case JrpcResponse(200, body) =>
+        IO {
+          assert(body.result.get.as[Int].isRight, body)
+          assertEquals(body.id, "id")
+        }
       case _ => fail("expected a 200 response")
   }
 
   test("when remote returns 404") {
     sut(Http4SRemoteTest.notFoundRoute).use:
-      case Http4sError(response) => IO {
-        assertEquals(response.status, Status.NotFound)}
+      case Http4sError(response) =>
+        IO {
+          assertEquals(response.status, Status.NotFound)
+        }
       case _ => fail("expected a 404 response")
   }
 
   test("when remote returns 500") {
     sut(Http4SRemoteTest.internalServerErrorRoute).use:
-      case Http4sError(response) => IO {
-        assertEquals(response.status, Status.InternalServerError)}
+      case Http4sError(response) =>
+        IO {
+          assertEquals(response.status, Status.InternalServerError)
+        }
       case _ => fail("expected a 500 response")
   }
 }

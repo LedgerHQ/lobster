@@ -1,21 +1,20 @@
 package lobster.http4s
 
 import cats.effect.IO
+import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
+import lobster.JsonRPCResponse.given
+import lobster.http4s.Http4sRemote.RequestMiddleware
 import org.http4s.*
+import org.http4s.Credentials.Token
 import org.http4s.circe.*
 import org.http4s.client.Client
-import lobster.JsonRPCResponse.given
-import cats.syntax.all.*
-import lobster.http4s.Http4sRemote.RequestMiddleware
-import org.http4s.Credentials.Token
 import org.http4s.headers.Authorization
 
 given EntityDecoder[IO, JsonRPCResponse] = jsonOf[IO, JsonRPCResponse]
 
 case class Http4sError(originalResponse: Response[IO]) extends HttpResponse
-
 
 class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) extends Remote {
 
@@ -39,12 +38,12 @@ object Http4sRemote {
       request.putHeaders(Authorization(Token(AuthScheme.Basic, token)))
 
     def onRequest(middleware: RequestMiddleware): Builder =
-      copy(requestMiddleware= middleware andThen requestMiddleware)
+      copy(requestMiddleware = middleware andThen requestMiddleware)
 
     def withAuthToken(token: String): Builder = onRequest(authToken(token))
 
     def apply(client: Client[IO], uri: Uri): Http4sRemote =
       new Http4sRemote(client, uri, requestMiddleware)
   }
-  
+
 }

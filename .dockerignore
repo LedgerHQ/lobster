@@ -1,0 +1,14 @@
+# comment
+*/target
+containers/script-builder/Dockerfile
+*/Dockerfile
+.bloop
+*.log
+*.zip
+*.jar
+*.class
+metals.sbt
+*/metals.sbt
+.gitignore
+project/project
+project/target

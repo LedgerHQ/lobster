@@ -1,9 +1,9 @@
 package lobster
-import io.circe.*
 import cats.effect.IO
+import io.circe.*
 
 type Method = String
-final case class JsonRPCRequest(id:String, jsonrpc: String, method: Method, params: Json) derives Codec
+final case class JsonRPCRequest(id: String, jsonrpc: String, method: Method, params: Json) derives Codec
 final case class JsonRPCResponse(id: String, result: Option[Json], error: Option[Json]) derives Codec
 
 final case class HttpRequest(

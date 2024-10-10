@@ -2,21 +2,21 @@ package lobster.http4s
 
 import cats.data.EitherT
 import cats.effect.IO
-import org.http4s.EntityDecoder
-import org.http4s.Request
-import org.http4s.Response
-import org.http4s.Status
-import org.http4s.circe.jsonOf
 import io.circe.syntax.*
 import lobster.*
 import org.http4s.DecodeFailure
+import org.http4s.EntityDecoder
 import org.http4s.EntityEncoder
-import org.http4s.circe.jsonEncoderOf
+import org.http4s.Request
+import org.http4s.Response
+import org.http4s.Status
 import org.http4s.circe.*
+import org.http4s.circe.jsonEncoderOf
+import org.http4s.circe.jsonOf
 
 object Frontend {
 
-  given EntityDecoder[IO, JsonRPCRequest] = jsonOf[IO, JsonRPCRequest]
+  given EntityDecoder[IO, JsonRPCRequest]  = jsonOf[IO, JsonRPCRequest]
   given EntityEncoder[IO, JsonRPCResponse] = jsonEncoderOf[IO, JsonRPCResponse]
 
   def adapt(proxy: Remote)(req: Request[IO]): IO[Response[IO]] = {
@@ -24,25 +24,30 @@ object Frontend {
       .semiflatMap(proxy.apply)
       .map(Frontend.adaptResponse)
       .leftSemiflatMap(e => IO(Response[IO](Status.InternalServerError).withEntity(e.toString)))
-      .value.map:
+      .value
+      .map:
         case Right(response) => response
-        case Left(response) => response
+        case Left(response)  => response
   }
-  
+
   def adaptRequest(req: Request[IO]): IO[Either[DecodeFailure, HttpRequest]] = {
-    req.attemptAs[JsonRPCRequest].map: jrpc =>
-      HttpRequest(req.uri.toString, jrpc)
-    .value
+    req
+      .attemptAs[JsonRPCRequest]
+      .map: jrpc =>
+        HttpRequest(req.uri.toString, jrpc)
+      .value
   }
 
   def adaptResponse(response: HttpResponse): Response[IO] = {
     response match {
       case JrpcResponse(statusCode, body) =>
-        Status.fromInt(statusCode).map: status =>
-          Response[IO](status = status).withEntity(body.asJson)
-        .getOrElse(internalServerError("Invalid status code"))
+        Status
+          .fromInt(statusCode)
+          .map: status =>
+            Response[IO](status = status).withEntity(body.asJson)
+          .getOrElse(internalServerError("Invalid status code"))
       case Http4sError(response) => response
-      case _ => internalServerError(s"Unhandled response $response")
+      case _                     => internalServerError(s"Unhandled response $response")
     }
   }
 
@@ -50,4 +55,3 @@ object Frontend {
     Response[IO](Status.InternalServerError).withEntity(message)
   }
 }
-

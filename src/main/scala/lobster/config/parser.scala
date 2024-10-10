@@ -18,5 +18,6 @@ def apply(input: String): Either[ParsingFailure, Sexpr] =
   def expr[$: P]: P[Sexpr] = P(list | text | atom)
 
   parse(input, expr(_)) match
-    case Parsed.Success(value, _)        => Right(value)
-    case Parsed.Failure(_, index, extra) => Left(ParsingFailure(s"Failed to parse input at index $index: ${extra.traced.trace}"))
+    case Parsed.Success(value, _) => Right(value)
+    case Parsed.Failure(_, index, extra) =>
+      Left(ParsingFailure(s"Failed to parse input at index $index: ${extra.traced.trace}"))
