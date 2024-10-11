@@ -1,4 +1,3 @@
-//> using jar "./lobster-uber.jar"
 //> using dep "org.http4s::http4s-ember-server::0.23.28"
 //> using dep "org.http4s::http4s-ember-client::0.23.28"
 import cats.effect.*
@@ -17,6 +16,7 @@ import org.http4s.ember.client.*
 import org.http4s.ember.server.*
 import org.http4s.syntax.all.*
 import com.comcast.ip4s.host
+
 
 def serve(routes: HttpRoutes[IO], port: Int): ResourceIO[Server] = {
   EmberServerBuilder

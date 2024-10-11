@@ -1,7 +1,5 @@
 package lobster
 
-import cats.effect.IO
-import io.circe.Json
 import lobster.Fixtures.*
 
 class FallbackTest extends munit.CatsEffectSuite {

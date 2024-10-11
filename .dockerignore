@@ -1,6 +1,6 @@
 # comment
 */target
-containers/script-builder/Dockerfile
+Dockerfile
 */Dockerfile
 .bloop
 *.log

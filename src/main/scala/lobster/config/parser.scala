@@ -20,4 +20,4 @@ def apply(input: String): Either[ParsingFailure, Sexpr] =
   parse(input, expr(_)) match
     case Parsed.Success(value, _) => Right(value)
     case Parsed.Failure(_, index, extra) =>
-      Left(ParsingFailure(s"Failed to parse input at index $index: ${extra.traced.trace}"))
+      Left(ParsingFailure(s"Failed to parse input at index $index: ${extra.trace}"))

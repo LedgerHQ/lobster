@@ -91,6 +91,6 @@ object CircuitBreakerRemote {
       override def healthCheck: IO[Boolean] = guarded.healthCheck
     }
     build(conditionalRemote, config)
-
+  
   def build(guarded: Remote): IO[CircuitBreakerRemote] = build(guarded, Config.default)
 }

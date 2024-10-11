@@ -24,6 +24,8 @@ projectDependencies ++= List(
   "org.http4s"                   %% "http4s-server"       % http4sVersion,
   "org.http4s"                   %% "http4s-dsl"          % http4sVersion,
   "io.chrisdavenport"            %% "circuit"             % circuitVersion,
+  "org.http4s"                   %% "http4s-ember-client" % http4sVersion,
+  "org.http4s"                   %% "http4s-ember-server" % http4sVersion,
   "io.circe"          %% "circe-generic"       % circeVersion,
   "io.circe"          %% "circe-literal"       % circeVersion,
   "io.circe"          %% "circe-parser"       % circeVersion % Test,
@@ -31,8 +33,6 @@ projectDependencies ++= List(
   "com.lihaoyi"                  %% "fastparse"           % "3.1.1",
   "com.softwaremill.magnolia1_3" %% "magnolia"            % "1.3.7",
   "org.scalameta"                %% "munit"               % munitVersion  % Test,
-  "org.http4s"                   %% "http4s-ember-client" % http4sVersion % Test,
-  "org.http4s"                   %% "http4s-ember-server" % http4sVersion % Test,
   "org.typelevel"                %% "munit-cats-effect"   % "2.0.0"       % Test,
 )
 
