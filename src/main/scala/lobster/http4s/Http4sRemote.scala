@@ -23,7 +23,8 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
     val requestWithUri = Request[IO](method = Method.POST, uri = uri)
     // it can work without host header fixed in some situation, but HTTP/1.1 requires it
     val hostHeader = uri.host.map(host => Host(host.value, uri.port))
-    val http4sRequest = hostHeader.fold(requestWithUri)(requestWithUri.putHeaders(_))
+    val http4sRequest = hostHeader
+      .fold(requestWithUri)(requestWithUri.putHeaders(_))
       .withEntity(req.body.asJson)
     client.run(middleware(http4sRequest)).use { response =>
       if response.status == Status.Ok then response.as[JsonRPCResponse].map(HttpResponse.ok)
