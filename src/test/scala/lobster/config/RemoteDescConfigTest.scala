@@ -24,7 +24,4 @@ class RemoteDescConfigTest extends munit.FunSuite {
       ))
       case Left(err) => fail(err.toString)
   }
-  
-  
-
 }
