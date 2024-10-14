@@ -1,0 +1,25 @@
+# This Dockerfile will run the script provided as argument
+# For instance:
+# docker run -v $(pwd)/bin/demo.sc:/app/demo.sc <image-name> /app/demo.sc
+# ^ the script is compiled when the container is run. That implies
+# - it will download dependencies on the fly every time the container is run
+# - the script is compiled on the fly every time the container is run
+# - the slow start of the container has to be paid for every run
+
+# See `Dockerfile-script-builder` for a way to compile the script once and run it instantly
+
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-alpine-22_36_1.10.2_3.5.1 As lobster-builder
+
+WORKDIR /app
+
+COPY project project/
+COPY build.sbt ./
+COPY src src/
+
+RUN sbt clean compile test assembly
+
+FROM docker.io/virtuslab/scala-cli:1.5.1
+
+COPY --from=lobster-builder /app/target/lobster-uber.jar /app/lobster-uber.jar
+
+ENTRYPOINT ["scala-cli", "run", "--extra-jar", "/app/lobster-uber.jar"]
