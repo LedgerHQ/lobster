@@ -1,8 +1,10 @@
-# This docker file is used to build an image of lobster script
-# The script is packaged with all dependencies and runs in a JVM
+# This docker file is used to build an image of a lobster script
+# The script is packaged with all dependencies and runs in a JVM 
 
 # docker build --build-arg SCRIPT_PATH="./bin/demo.sc" .
-# the script can run with `docker run <image_id>`
+# ^ This command will build an image that can run the script provided in the SCRIPT_PATH argument
+#   The script and its dependencies are compiled and packaged in the image
+#   That means we get an instant start of the script
 
 FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-alpine-22_36_1.10.2_3.5.1 As lobster-builder
 
