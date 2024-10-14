@@ -1,4 +1,4 @@
-//> using jar "./target/lobster-uber.jar"
+//> using jar "../target/lobster-uber.jar"
 //> using dep "org.http4s::http4s-ember-server::0.23.28"
 //> using dep "org.http4s::http4s-ember-client::0.23.28"
 import cats.effect.*
@@ -17,6 +17,7 @@ import org.http4s.ember.server.*
 import org.http4s.server.*
 import org.http4s.syntax.all.*
 import scala.concurrent.duration.*
+import lobster.http4s.ServerSetup.run
 
 // sanity check
 val expectedEnv = Set("REGULAR_NODE_URI", "REGULAR_NODE_TOKEN", "MEV_NODE_URI")
@@ -67,33 +68,5 @@ def assembleRemotes(client: Client[IO]): Remote = {
   switchOnMevForSendTx(fallbackedMevProtectedNode, regularNode)
 }
 
-// Boilerplate that creates a server that proxies requests to the remotes
-
-def serve(routes: HttpRoutes[IO], port: Int): ResourceIO[Server] = {
-  EmberServerBuilder
-    .default[IO]
-    .withHost(host"0.0.0.0")
-    .withPort(Port.fromInt(port).get)
-    .withHttpApp(Router("/" -> routes).orNotFound)
-    .build
-}
-
-def httpApp(proxy: Remote): HttpRoutes[IO] = {
-  val proxified = Frontend.adapt(proxy)
-  HttpRoutes.of[IO] { case req @ POST -> Root =>
-    proxified(req)
-  }
-}
-
-def createEmberClient: Resource[IO, Client[IO]] = EmberClientBuilder.default[IO].build
-
-def run: IO[Unit] = {
-  val proxyServer = for {
-    client <- createEmberClient
-    proxy   = assembleRemotes(client)
-    server <- serve(httpApp(proxy), 8083)
-  } yield server
-  proxyServer.useForever
-}
-
-run.unsafeRunSync()
+def createEmberClient: ResourceIO[Client[IO]] = EmberClientBuilder.default[IO].build
+run(createEmberClient.map(assembleRemotes))
