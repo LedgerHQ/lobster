@@ -1,0 +1,2 @@
+(Fallback (Endpoint "https://foo1.com" "")
+          (Endpoint "https://foo2.com" ""))

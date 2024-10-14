@@ -74,7 +74,8 @@ object SexprDecoder extends AutoDerivation[SexprDecoder]:
   def split[T](ctx: SealedTrait[SexprDecoder, T]): SexprDecoder[T] = expr =>
     @tailrec
     def loop(subtypes: List[Subtype[SexprDecoder, T, ?]]): Either[DecodingFailure, T] = subtypes match
-      case Nil => Left(DecodingFailure.Simple("No matching subtype"))
+      case Nil =>
+        Left(DecodingFailure.Simple(s"Expr ${expr.show} doesn't match any subtype ${ctx.subtypes.mkString(", ")}"))
       case subtype :: tail =>
         subtype.typeclass.decode(expr).map(subtype.cast) match
           case Left(value)  => loop(tail)
