@@ -4,9 +4,9 @@ import lobster.circuitbreaker.CircuitBreakerRemote
 import lobster.http4s.runProxy
 import scala.concurrent.duration.*
 
-@main 
+@main
 def runExample: Unit =
-  val token =  Some("ekxBLWNOTkNQdnhRR3p5eTJEQmo6eDMuQVlzb0pVLk4hd2FMTkpqcmY=")
+  val token = Some("ekxBLWNOTkNQdnhRR3p5eTJEQmo6eDMuQVlzb0pVLk4hd2FMTkpqcmY=")
   val desc =
     RemoteDesc.Switch(
       remotes = List(
@@ -26,4 +26,3 @@ def runExample: Unit =
     )
 
   runProxy(desc)
-
