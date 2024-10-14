@@ -19,7 +19,7 @@ runs:
     - name: Get changed files
       id: changed-files
       if: inputs.force == 'false'
-      uses: tj-actions/changed-files@v39
+      uses: tj-actions/changed-files@v44
       with:
         files: '**/*.scala'
 
