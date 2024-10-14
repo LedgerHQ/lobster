@@ -34,15 +34,16 @@ class CircuitBreakerRemote(guarded: Remote, cb: CircuitBreaker[IO]) extends Remo
 }
 
 object CircuitBreakerRemote {
+  
   case class Config(
       maxFailures: Int,
       resetTimeout: FiniteDuration,
+      maxResetTimeout: FiniteDuration = 10.seconds,
+      backoff: FiniteDuration => FiniteDuration = identity,
       onOpen: IO[Unit],
       onClosed: IO[Unit],
       onHalfOpen: IO[Unit],
-      onRejected: IO[Unit],
-      backoff: FiniteDuration => FiniteDuration = identity,
-      maxResetTimeout: FiniteDuration = 10.seconds
+      onRejected: IO[Unit]
   )
 
   object Config:
@@ -88,9 +89,9 @@ object CircuitBreakerRemote {
       override def apply(req: HttpRequest): IO[HttpResponse] = guarded(req).flatMap:
         case r if openWhen(r) => IO.raiseError(OpenTheCircuit(r))
         case r                => IO.pure(r)
-      override def healthCheck: IO[Boolean] = guarded.healthCheck
+      override def healthCheck: IO[Boolean]                  = guarded.healthCheck
     }
     build(conditionalRemote, config)
-  
+
   def build(guarded: Remote): IO[CircuitBreakerRemote] = build(guarded, Config.default)
 }

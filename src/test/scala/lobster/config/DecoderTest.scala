@@ -25,7 +25,7 @@ class DecoderTest extends munit.FunSuite {
     case Baz(a: Int, b: String)
     case Qux(c: Boolean)
 
-  decoderTest(
+  decoderTest[Bar](
     "(baz 123 \"qux\")",
     Bar.Baz(123, "qux")
   )

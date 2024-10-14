@@ -26,6 +26,9 @@ import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.*
 import org.http4s.syntax.all.*
 
+import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.FiniteDuration
+
 def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
   new RemoteInterpreter {
     override def run(desc: RemoteDesc, env: Env): Resource[IO, (Remote, Env)] =
@@ -47,14 +50,16 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
       desc match
         case RemoteDesc.Endpoint(uri, authToken) =>
           val builder = authToken match
-            case Some(auth) => Http4sRemote.builder.withAuthToken(auth)
-            case None       => Http4sRemote.builder
+            case ""       => Http4sRemote.builder
+            case auth => Http4sRemote.builder.withAuthToken(auth)
           val remote  = builder(client, Uri.unsafeFromString(uri))
           Resource.pure((remote, env + (desc -> remote)))
 
-        case RemoteDesc.CircuitBreaker(guardedDesc: RemoteDesc, config: CircuitBreakerRemote.Config) =>
+        case RemoteDesc.CircuitBreaker(guardedDesc: RemoteDesc, maxFailures: Int,
+        resetTimeout: FiniteDuration,
+        maxResetTimeout: FiniteDuration) =>
           fetch(guardedDesc, env).flatMap: (r, env) =>
-            CircuitBreakerRemote.build(r, config).toResource.map(cb => (cb, env + (desc -> cb)))
+            CircuitBreakerRemote.build(r, CircuitBreakerRemote.Config.default.copy(resetTimeout = resetTimeout, maxFailures = maxFailures, maxResetTimeout = maxResetTimeout)).toResource.map(cb => (cb, env + (desc -> cb)))
 
         case RemoteDesc.LoadBalancer(remotesDesc) =>
           fetchAll(remotesDesc.map(_._1), env).flatMap { (remotes, env) =>

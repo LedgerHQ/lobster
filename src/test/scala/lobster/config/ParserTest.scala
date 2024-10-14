@@ -11,6 +11,7 @@ class ParserTest extends munit.FunSuite {
   parserTest("atom-with-kebab-case", Sexpr.SAtom("atom-with-kebab-case"))
   parserTest("123456", Sexpr.SAtom("123456"))
   parserTest("\"text with space\"", Sexpr.SText("text with space"))
+  parserTest("\"\"", Sexpr.SText(""))
   parserTest("\"http://localhost:4545\"", Sexpr.SText("http://localhost:4545"))
   parserTest("()", Sexpr.SList(Seq.empty))
   parserTest("(a)", Sexpr.SList(Seq(Sexpr.SAtom("a"))))

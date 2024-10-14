@@ -11,7 +11,7 @@ def apply(input: String): Either[ParsingFailure, Sexpr] =
 
   def atom[$: P]: P[Sexpr.SAtom] = P(CharsWhile(c => c.isLetterOrDigit || c == '-').!).map(Sexpr.SAtom(_))
 
-  def text[$: P]: P[Sexpr.SText] = P("\"" ~/ CharsWhile(_ != '"').! ~ "\"").map(Sexpr.SText(_))
+  def text[$: P]: P[Sexpr.SText] = P("\"" ~/ CharsWhile(_ != '"', min = 0).! ~ "\"").map(Sexpr.SText(_))
 
   def list[$: P]: P[Sexpr.SList] = P("(" ~/ expr.rep ~ ")").map(Sexpr.SList(_))
 
