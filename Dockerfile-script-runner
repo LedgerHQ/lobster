@@ -21,6 +21,7 @@ RUN sbt clean compile test assembly
 FROM docker.io/virtuslab/scala-cli:1.5.1
 
 COPY --from=lobster-builder /app/target/lobster-uber.jar /app/lobster-uber.jar
+COPY bin/entrypoint.sh /app/entrypoint.sh
 
 
-ENTRYPOINT ["source", "/config/dynamic/script.env", "&&", "scala-cli", "run", "--extra-jar", "/app/lobster-uber.jar"]
+ENTRYPOINT ["/app/entrypoint.sh"]
