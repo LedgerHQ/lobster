@@ -20,7 +20,6 @@ object ServerSetup {
     val program = new IOApp.Simple:
       override def run: IO[Unit] =
         (for
-          client <- EmberClientBuilder.default[IO].build
           remote <- remoteR
           server <- serve(httpApp(remote), 8082)
         yield server).useForever
@@ -47,8 +46,9 @@ object ServerSetup {
 
   def httpApp(proxy: Remote): HttpRoutes[IO] = {
     val proxified = Frontend.adapt(proxy)
-    HttpRoutes.of[IO] { case req @ POST -> Root =>
-      proxified(req)
+    HttpRoutes.of[IO] {
+      case req @ POST -> Root    => proxified(req)
+      case GET -> Root / "ready" => Ok("OK")
     }
   }
 }

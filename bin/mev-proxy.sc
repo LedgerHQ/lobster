@@ -1,6 +1,4 @@
 //> using jar "../target/lobster-uber.jar"
-//> using dep "org.http4s::http4s-ember-server::0.23.28"
-//> using dep "org.http4s::http4s-ember-client::0.23.28"
 import cats.effect.*
 import cats.effect.unsafe.implicits.global // script mode
 import cats.syntax.all.*
@@ -20,12 +18,11 @@ import scala.concurrent.duration.*
 import lobster.http4s.ServerSetup.run
 
 // sanity check
-val expectedEnv = Set("REGULAR_NODE_URI", "REGULAR_NODE_TOKEN", "MEV_NODE_URI")
+val expectedEnv = Set("REGULAR_NODE_URI", "MEV_NODE_URI")
 val envIsSet    = expectedEnv.forall(sys.env.contains) // true
 if !envIsSet then throw new Exception(s"Please set env with those vars: $expectedEnv")
 
 val regularNodeUri      = Uri.unsafeFromString(sys.env("REGULAR_NODE_URI"))
-val regalarNodeToken    = sys.env("REGULAR_NODE_TOKEN")
 val mevProtectedNodeUri = Uri.unsafeFromString(sys.env("MEV_NODE_URI"))
 
 def is500(response: HttpResponse): Boolean = response match {
@@ -34,7 +31,7 @@ def is500(response: HttpResponse): Boolean = response match {
 }
 
 def bareRegularNode(client: Client[IO]): Remote = {
-  Http4sRemote.builder.withAuthToken(regalarNodeToken)(client, regularNodeUri)
+  Http4sRemote.builder(client, regularNodeUri)
 }
 
 // create the mev protected remote
