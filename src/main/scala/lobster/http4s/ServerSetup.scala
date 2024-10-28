@@ -47,7 +47,7 @@ object ServerSetup {
   def httpApp(proxy: Remote): HttpRoutes[IO] = {
     val proxified = Frontend.adapt(proxy)
     HttpRoutes.of[IO] {
-      case req @ POST -> Root => proxified(req)
+      case req @ POST -> Root    => proxified(req)
       case GET -> Root / "ready" => Ok("OK")
     }
   }
