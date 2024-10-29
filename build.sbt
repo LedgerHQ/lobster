@@ -1,4 +1,3 @@
-
 ThisBuild / version := "0.1.0-SNAPSHOT"
 
 ThisBuild / scalaVersion := "3.3.3"
@@ -12,11 +11,12 @@ lazy val scalacFromEnv =
   )
 ThisBuild / scalacOptions ++= scalacFromEnv
 
-
 val http4sVersion  = "0.23.28"
 val circeVersion   = "0.14.8"
 val munitVersion   = "1.0.2"
 val circuitVersion = "0.5.1"
+val fs2Version     = "3.11.0"
+val log4catsVersion = "2.7.0"
 
 projectDependencies ++= List(
   "org.http4s"                   %% "http4s-core"         % http4sVersion,
@@ -26,18 +26,22 @@ projectDependencies ++= List(
   "io.chrisdavenport"            %% "circuit"             % circuitVersion,
   "org.http4s"                   %% "http4s-ember-client" % http4sVersion,
   "org.http4s"                   %% "http4s-ember-server" % http4sVersion,
-  "io.circe"          %% "circe-generic"       % circeVersion,
-  "io.circe"          %% "circe-literal"       % circeVersion,
-  "io.circe"          %% "circe-parser"       % circeVersion % Test,
-  "org.http4s"        %% "http4s-circe" % http4sVersion,
+  "io.circe"                     %% "circe-generic"       % circeVersion,
+  "io.circe"                     %% "circe-literal"       % circeVersion,
+  "io.circe"                     %% "circe-parser"        % circeVersion % Test,
+  "org.http4s"                   %% "http4s-circe"        % http4sVersion,
   "com.lihaoyi"                  %% "fastparse"           % "3.1.1",
   "com.softwaremill.magnolia1_3" %% "magnolia"            % "1.3.7",
-  "org.scalameta"                %% "munit"               % munitVersion  % Test,
-  "org.typelevel"                %% "munit-cats-effect"   % "2.0.0"       % Test,
+  "org.scalameta"                %% "munit"               % munitVersion % Test,
+  "org.typelevel"                %% "munit-cats-effect"   % "2.0.0"      % Test,
+  "org.typelevel"                %% "log4cats-core"       % log4catsVersion,
+  "org.typelevel"                %% "log4cats-slf4j"      % log4catsVersion,
+  "co.fs2"                       %% "fs2-core"            % fs2Version,
+  "co.fs2"                       %% "fs2-io"              % fs2Version
 )
 
 lazy val root = (project in file("."))
   .settings(
-    name                   := "lobster",
-    assembly / assemblyOutputPath := file("target/lobster-uber.jar"),
+    name                          := "lobster",
+    assembly / assemblyOutputPath := file("target/lobster-uber.jar")
   )
