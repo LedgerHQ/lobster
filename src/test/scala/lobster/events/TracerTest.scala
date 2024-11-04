@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import fs2.Stream
 import io.circe.Json
 import lobster.*
-import lobster.syntax.*
+import lobster.scripting.*
 import munit.CatsEffectSuite
 
 class TracerTest extends CatsEffectSuite {
