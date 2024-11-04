@@ -44,5 +44,13 @@ projectDependencies ++= List(
 lazy val root = (project in file("."))
   .settings(
     name                          := "lobster",
-    assembly / assemblyOutputPath := file("target/lobster-uber.jar")
+    assembly / assemblyOutputPath := file("target/lobster-uber.jar"),
+    // The module-info.class file is present in slf4j libraries.
+    assembly / assemblyMergeStrategy := {
+      case PathList("module-info.class")         => MergeStrategy.discard
+      case x if x.endsWith("/module-info.class") => MergeStrategy.discard
+      case x                                     =>
+        val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
+        oldStrategy(x)
+    }
   )
