@@ -1,30 +1,22 @@
 package lobster.syntax
 
-import cats.effect.ExitCode
-import cats.effect.ExitCode
-import cats.effect.IO
-import cats.effect.Resource
-import cats.effect.ResourceIO
+import cats.effect.*
 import lobster.*
 import lobster.circuitbreaker.CircuitBreakerRemote
-import lobster.events.Event
-import lobster.events.EventBus
-import lobster.events.Tracer
-import lobster.http4s.ServerSetup
+import lobster.events.*
 import lobster.http4s.ServerSetup
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.typelevel.log4cats.extras.LogLevel
-import lobster.events.*
 import lobster.logger.*
 
 extension(guarded: Remote)
   def protect(config: CircuitBreakerRemote.Config): IO[Remote] = CircuitBreakerRemote.build(guarded, config)
   def trace(using publish: Event => IO[Unit] = EventBus.noopPublish): Remote = new Tracer(guarded)
-  
+
 val createEmberClient: ResourceIO[Client[IO]] = EmberClientBuilder.default[IO].build
-  
-def quickRun(topology: (Client[IO], Event => IO[Unit]) ?=> IO[Remote]): Resource[IO, ExitCode] =
+
+def defaultEnv(topology: (Client[IO], Event => IO[Unit]) ?=> IO[Remote]): Resource[IO, ExitCode] =
   for
     client <- createEmberClient
     bus <- EventBus.apply.toResource
@@ -34,3 +26,13 @@ def quickRun(topology: (Client[IO], Event => IO[Unit]) ?=> IO[Remote]): Resource
     server = ServerSetup.serve(ServerSetup.httpApp(remote), 8082).useForever
     _ <- IO.both(server, logger).toResource
   yield ExitCode.Success
+
+
+/**
+ * To be used in scripts, just provide the topology and it will run the program
+ * @param topology is a function that we can inject a client and a publisher and return a Remote
+ */
+def quickRun(topology: (Client[IO], Event => IO[Unit]) ?=> IO[Remote]): Unit =
+  val program = new IOApp.Simple:
+    override def run: IO[Unit] = defaultEnv(topology).useForever
+  program.main(Array.empty)

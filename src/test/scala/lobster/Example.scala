@@ -46,5 +46,4 @@ def mevProxy(using client: Client[IO],  publish: Event => IO[Unit]): IO[Remote] 
     }
 }
 
-object Example extends ResourceApp:
-  override def run(args: List[String]) = quickRun(mevProxy)
+@main def main(): Unit = quickRun(mevProxy)
