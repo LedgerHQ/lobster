@@ -26,7 +26,7 @@ def mevProxy: Topology = {
       // when the MEV node is down, we fall back to the regular node
       val fallbackMevProtectedNode = Fallback(primary = mevProtected, secondary = regularNode)
       // for eth_sendRawTransaction we use the MEV node, otherwise the regular node
-      JrpcMethodSwitcher(Map("eth_sendRawTransaction" -> fallbackMevProtectedNode), regularNode)
+      Switch(Map("eth_sendRawTransaction" -> fallbackMevProtectedNode), regularNode)
         // the root remote trace all requests/responses
         .trace
     }
