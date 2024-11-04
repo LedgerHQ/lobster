@@ -9,15 +9,18 @@ trait Event
 
 def create: Resource[IO, (Event => IO[Unit], Stream[IO, Event])] = {
   for {
-    topic <- Topic[IO, Event].toResource
+    topic      <- Topic[IO, Event].toResource
     subscriber <- topic.subscribeAwaitUnbounded
-    publisher  = (event: Event) => EitherT(topic.publish1(event)).leftMap(_ => new Exception("Failed to publish event, channel closed")).rethrowT
+    publisher = (event: Event) =>
+      EitherT(topic.publish1(event)).leftMap(_ => new Exception("Failed to publish event, channel closed")).rethrowT
   } yield (publisher, subscriber)
 }
 
 class EventBus(topic: Topic[IO, Event]) {
-   def publish(event: Event): IO[Unit] = EitherT(topic.publish1(event)).leftMap(_ => new Exception("Failed to publish event, channel closed")).rethrowT  
-   def subscribe: Resource[IO, Stream[IO, Event]] = topic.subscribeAwaitUnbounded
+  def publish(event: Event): IO[Unit] =
+    EitherT(topic.publish1(event)).leftMap(_ => new Exception("Failed to publish event, channel closed")).rethrowT
+  def subscribe: Resource[IO, Stream[IO, Event]] = topic.subscribeAwaitUnbounded
 }
 object EventBus:
-  def apply: IO[EventBus] = Topic[IO, Event].map(new EventBus(_))
+  def apply: IO[EventBus]                 = Topic[IO, Event].map(new EventBus(_))
+  def noopPublish(event: Event): IO[Unit] = IO.unit

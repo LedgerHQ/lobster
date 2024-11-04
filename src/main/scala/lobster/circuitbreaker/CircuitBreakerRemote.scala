@@ -35,29 +35,40 @@ class CircuitBreakerRemote(guarded: Remote, cb: CircuitBreaker[IO]) extends Remo
 
 object CircuitBreakerRemote {
 
+  /**
+   * Build a circuit breaker remote that will open the circuit either when the underlying guarded remote fails or when the condition of `config.openWhen` is met.
+   * Guarded remote always keeps it's original behavior: it fails and error is propagated when it originally fails,
+   * and in nominal case it won't fail even if the `openWith` predicate is met.
+   *
+   * @param guarded the remote to protect. If the `apply` fails, the circuit breaker will open.
+   * @param config  the circuit breaker configuration
+   * @return
+   */
+  def build(guarded: Remote, config: Config): IO[CircuitBreakerRemote] =
+    val remote = config.openWhen.fold(guarded)(raiseWhen(guarded, _))
+    build_(remote, config)
+
+  /**
+   *
+   * @param openWhen a predicate to open the circuit breaker. The predicate is checked on the response of the guarded remote.
+   */
   case class Config(
       maxFailures: Int,
-      resetTimeout: FiniteDuration,
+      resetTimeout: FiniteDuration = 1.minute,
       maxResetTimeout: FiniteDuration = 10.seconds,
       backoff: FiniteDuration => FiniteDuration = identity,
-      onOpen: IO[Unit],
-      onClosed: IO[Unit],
-      onHalfOpen: IO[Unit],
-      onRejected: IO[Unit]
-  )
+      onOpen: IO[Unit] = IO.unit,
+      onClosed: IO[Unit] = IO.unit,
+      onHalfOpen: IO[Unit] = IO.unit,
+      onRejected: IO[Unit] = IO.unit,
+      // a predicate to open the circuit breaker. The predicate is checked on the response of the guarded remote.
+      openWhen: Option[HttpResponse => Boolean] = None
+  ) {
+    def withOpenWhen(openWhen: HttpResponse => Boolean): Config =
+      this.copy(openWhen = Some(openWhen))
+  }
 
-  object Config:
-    def default: Config =
-      Config(
-        maxFailures = 5,
-        resetTimeout = 10.seconds,
-        onOpen = IO.unit,
-        onClosed = IO.unit,
-        onHalfOpen = IO.unit,
-        onRejected = IO.unit
-      )
-
-  def build(
+  private def build_(
       guarded: Remote,
       config: Config
   ): IO[CircuitBreakerRemote] =
@@ -74,24 +85,11 @@ object CircuitBreakerRemote {
 
   case class OpenTheCircuit(capture: HttpResponse) extends RuntimeException("Open the circuit!")
 
-  /**
-   * Build a circuit breaker remote that will open the circuit either when the underlying guarded remote fails or when the condition is met.
-   * Guarded remote always keeps it's original behavior: it fails and error is propagated when it originally fails,
-   * and in nominal case it won't fail even if the `openWith` predicate is met.
-   *
-   * @param guarded the remote to protect. If the `apply` fails, the circuit breaker will open.
-   * @param config the circuit breaker configuration
-   * @param openWhen a predicate to open the circuit breaker. The predicate is checked on the response of the guarded remote.
-   * @return
-   */
-  def build(guarded: Remote, openWhen: HttpResponse => Boolean, config: Config): IO[CircuitBreakerRemote] =
-    val conditionalRemote = new Remote {
+  private def raiseWhen(guarded: Remote, predicate: HttpResponse => Boolean): Remote =
+    new Remote {
       override def apply(req: HttpRequest): IO[HttpResponse] = guarded(req).flatMap:
-        case r if openWhen(r) => IO.raiseError(OpenTheCircuit(r))
-        case r                => IO.pure(r)
-      override def healthCheck: IO[Boolean] = guarded.healthCheck
+        case r if predicate(r) => IO.raiseError(OpenTheCircuit(r))
+        case r                 => IO.pure(r)
+      override def healthCheck: IO[Boolean]                  = guarded.healthCheck
     }
-    build(conditionalRemote, config)
-
-  def build(guarded: Remote): IO[CircuitBreakerRemote] = build(guarded, Config.default)
 }

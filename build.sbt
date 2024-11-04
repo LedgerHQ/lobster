@@ -11,11 +11,11 @@ lazy val scalacFromEnv =
   )
 ThisBuild / scalacOptions ++= scalacFromEnv
 
-val http4sVersion  = "0.23.28"
-val circeVersion   = "0.14.8"
-val munitVersion   = "1.0.2"
-val circuitVersion = "0.5.1"
-val fs2Version     = "3.11.0"
+val http4sVersion   = "0.23.28"
+val circeVersion    = "0.14.8"
+val munitVersion    = "1.0.2"
+val circuitVersion  = "0.5.1"
+val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
 
 projectDependencies ++= List(
@@ -37,7 +37,8 @@ projectDependencies ++= List(
   "org.typelevel"                %% "log4cats-core"       % log4catsVersion,
   "org.typelevel"                %% "log4cats-slf4j"      % log4catsVersion,
   "co.fs2"                       %% "fs2-core"            % fs2Version,
-  "co.fs2"                       %% "fs2-io"              % fs2Version
+  "co.fs2"                       %% "fs2-io"              % fs2Version,
+  "org.slf4j"                     % "slf4j-simple"        % "2.0.16"
 )
 
 lazy val root = (project in file("."))
