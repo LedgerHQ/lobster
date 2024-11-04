@@ -7,11 +7,6 @@ import lobster.logger.*
 import lobster.scripting.*
 import scala.concurrent.duration.*
 
-def is500(response: HttpResponse): Boolean = response match {
-  case JrpcResponse(status, _) => status >= 500 && status < 600
-  case _                       => false
-}
-
 // create a remote that:
 // - uses the MEV node for eth_sendRawTransaction, except when it's down, then it falls back to the regular node
 // - uses the regular node for all other methods
@@ -22,7 +17,7 @@ def mevProxy: Topology = {
     onClosed = lobsterLogger.warn("󱃙 MEV protection is active ✅"),
     onOpen = lobsterLogger.warn("󰺟 MEV protection is disabled ❌"),
     // the circuit breaker will fail on "normal" IO failures (like timeout) and on 500 responses
-    openWhen = Some(is500)
+    openWhen = Some(isInternalServerError)
   )
   http("http://localhost:8546")
     .protect(mevCbConfig)
