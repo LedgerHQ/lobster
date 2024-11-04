@@ -17,6 +17,10 @@ final case class JrpcResponse(
     body: JsonRPCResponse
 ) extends HttpResponse
 
+def isInternalServerError(response: HttpResponse): Boolean = response match
+  case JrpcResponse(status, _) => status >= 500 && status < 600
+  case _                       => false
+
 enum Error extends HttpResponse:
   case NoRemoteAvailable
 

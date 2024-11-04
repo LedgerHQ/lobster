@@ -2,18 +2,19 @@ package lobster
 
 import io.circe.Json
 import lobster.Fixtures.*
+import lobster.events.EventBus
 import munit.CatsEffectSuite
 
-class JrpcMethodSwitcherTest extends CatsEffectSuite {
+class SwitchTest extends CatsEffectSuite {
   test("Switch the method to the correct remote") {
     def mkRemote(i: Int) = RemoteMock(i, healthy = false)
-    val methodSwitcher = JrpcMethodSwitcher(
+    val methodSwitcher = Switch(
       Map(
         "method1" -> mkRemote(1),
         "method2" -> mkRemote(2)
       ),
       mkRemote(42)
-    )
+    )(using EventBus.noopPublish)
 
     def mkRequest(method: String) =
       HttpRequest(

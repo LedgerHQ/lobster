@@ -7,7 +7,7 @@ import lobster.HttpResponse
 
 class CircuitBreakerRemoteTest extends munit.CatsEffectSuite {
 
-  val retry3 = CircuitBreakerRemote.Config.default.copy(maxFailures = 3, onOpen = IO.println("󰺟"))
+  val retry3 = CircuitBreakerRemote.Config(maxFailures = 3, onOpen = IO.println("󰺟"))
 
   test("circuit breaker handle healthy check") {
     val sickRemote = new RemoteMock(1, healthy = true):
@@ -31,7 +31,7 @@ class CircuitBreakerRemoteTest extends munit.CatsEffectSuite {
     val healthyRemote = RemoteMock(1, healthy = true)
 
     for {
-      cb <- CircuitBreakerRemote.build(healthyRemote, _ == R(1), retry3)
+      cb <- CircuitBreakerRemote.build(healthyRemote, retry3.withOpenWhen(_ == R(1)))
       _  <- assertIO(cb(someRequest), R(1))
       _  <- assertIO(cb.healthCheck, true)
       _  <- assertIO(cb(someRequest), R(1))

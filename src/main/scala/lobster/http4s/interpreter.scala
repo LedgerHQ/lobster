@@ -11,6 +11,7 @@ import lobster.Remote
 import lobster.RemoteDesc
 import lobster.RemoteInterpreter
 import lobster.circuitbreaker.CircuitBreakerRemote
+import lobster.events.EventBus
 import org.http4s.*
 import org.http4s.client.Client
 import scala.concurrent.duration.FiniteDuration
@@ -50,8 +51,8 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
             CircuitBreakerRemote
               .build(
                 r,
-                CircuitBreakerRemote.Config.default
-                  .copy(resetTimeout = resetTimeout, maxFailures = maxFailures, maxResetTimeout = maxResetTimeout)
+                CircuitBreakerRemote
+                  .Config(resetTimeout = resetTimeout, maxFailures = maxFailures, maxResetTimeout = maxResetTimeout)
               )
               .toResource
               .map(cb => (cb, env + (desc -> cb)))
@@ -71,7 +72,8 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
         case RemoteDesc.Switch(remotesDesc, default) =>
           fetchAll(remotesDesc.map(_._2), env).flatMap: (remotes, env) =>
             fetch(default, env).map: (default, env) =>
-              val router   = remotesDesc.map(_._1).zip(remotes).toMap
-              val switcher = JrpcMethodSwitcher(router, default)
+              val router = remotesDesc.map(_._1).zip(remotes).toMap
+              // TODO pull this up
+              val switcher = Switch(router, default)(using EventBus.noopPublish)
               (switcher, env + (desc -> switcher))
   }
