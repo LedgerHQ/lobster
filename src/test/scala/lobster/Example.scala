@@ -28,7 +28,7 @@ def mevProxy: Topology = {
   http("http://localhost:8546")
     .protect(mevCbConfig)
     .map { mevProtected =>
-      val regularNode                = http("http://localhost:8545")
+      val regularNode = http("http://localhost:8545")
       // when the MEV node is down, we fall back to the regular node
       val fallbackMevProtectedNode = Fallback(primary = mevProtected, secondary = regularNode)
       // for eth_sendRawTransaction we use the MEV node, otherwise the regular node

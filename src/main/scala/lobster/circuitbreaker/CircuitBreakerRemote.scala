@@ -90,6 +90,6 @@ object CircuitBreakerRemote {
       override def apply(req: HttpRequest): IO[HttpResponse] = guarded(req).flatMap:
         case r if predicate(r) => IO.raiseError(OpenTheCircuit(r))
         case r                 => IO.pure(r)
-      override def healthCheck: IO[Boolean]                  = guarded.healthCheck
+      override def healthCheck: IO[Boolean] = guarded.healthCheck
     }
 }

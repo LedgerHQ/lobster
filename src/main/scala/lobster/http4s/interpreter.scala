@@ -50,7 +50,8 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
             CircuitBreakerRemote
               .build(
                 r,
-                CircuitBreakerRemote.Config(resetTimeout = resetTimeout, maxFailures = maxFailures, maxResetTimeout = maxResetTimeout)
+                CircuitBreakerRemote
+                  .Config(resetTimeout = resetTimeout, maxFailures = maxFailures, maxResetTimeout = maxResetTimeout)
               )
               .toResource
               .map(cb => (cb, env + (desc -> cb)))
