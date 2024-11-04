@@ -1,4 +1,5 @@
 package lobster.events
+import lobster.*
 import cats.effect.IO
 import cats.syntax.all.*
 import fs2.Stream

@@ -2,11 +2,11 @@ package lobster.logger
 
 import cats.effect.IO
 import fs2.Stream
-import lobster.events.Event
 import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.extras.LogLevel
 import org.typelevel.log4cats.extras.LogMessage
 import org.typelevel.log4cats.slf4j.Slf4jFactory
+import lobster.*
 
 given LoggerFactory[IO] = Slf4jFactory.create[IO]
 val lobsterLogger       = LoggerFactory[IO].getLoggerFromName("lobster.logger")

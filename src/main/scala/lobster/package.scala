@@ -1,4 +1,5 @@
 package lobster
+import cats.data.WriterT
 import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.*
@@ -27,6 +28,10 @@ enum Error extends HttpResponse:
 object HttpResponse:
   def ok(body: JsonRPCResponse): HttpResponse = JrpcResponse(200, body)
 
+trait Event
+
+type ResponseR = WriterT[IO, List[Event], HttpResponse]
 trait Remote:
   def apply(req: HttpRequest): IO[HttpResponse]
+  def apply2(req: HttpRequest): ResponseR = WriterT.liftF(apply(req))
   def healthCheck: IO[Boolean] = IO.pure(true)

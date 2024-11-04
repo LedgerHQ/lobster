@@ -1,11 +1,11 @@
 package lobster.events
 
+import lobster.*
 import cats.data.EitherT
 import cats.effect.IO
 import cats.effect.Resource
 import fs2.Stream
 import fs2.concurrent.Topic
-trait Event
 
 def create: Resource[IO, (Event => IO[Unit], Stream[IO, Event])] = {
   for {
