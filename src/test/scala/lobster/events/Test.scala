@@ -16,7 +16,7 @@ class Test extends munit.CatsEffectSuite {
   }
 
   test("can subscribe multiple times") {
-    case class Log(val s: String) extends Event
+    case class Log(s: String) extends Event
     (for
       b           <- EventBus.apply.toResource
       subscriber1 <- b.subscribe
