@@ -11,4 +11,5 @@ class Switch(switch: Map[Method, Remote], default: Remote, publish: Event => IO[
 
 object Switch:
   case class MethodSwitch(method: Method) extends Event
-  def apply(switch: Map[Method, Remote], default: Remote)(using publish: Event => IO[Unit]): Remote = new Switch(switch, default, publish)
+  def apply(switch: Map[Method, Remote], default: Remote)(using publish: Event => IO[Unit]): Remote =
+    new Switch(switch, default, publish)
