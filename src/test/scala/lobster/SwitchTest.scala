@@ -4,6 +4,7 @@ import io.circe.Json
 import lobster.Fixtures.*
 import lobster.events.EventBus
 import munit.CatsEffectSuite
+import cats.syntax.all.*
 
 class SwitchTest extends CatsEffectSuite {
   test("Switch the method to the correct remote") {
@@ -19,7 +20,7 @@ class SwitchTest extends CatsEffectSuite {
     def mkRequest(method: String) =
       HttpRequest(
         uri = "uri",
-        body = JsonRPCRequest(id = 1, jsonrpc = "jsonrpc", method = method, params = Json.Null)
+        body = JsonRPCRequest(id = 1, jsonrpc = "jsonrpc".some, method = method, params = Json.Null)
       )
     for {
       _ <- assertIO(methodSwitcher(mkRequest("method1")), R(1))

@@ -8,6 +8,7 @@ import lobster.*
 import lobster.scripting.*
 import munit.CatsEffectSuite
 
+
 class TracerTest extends CatsEffectSuite {
 
   test("trace requests and responses") {
@@ -17,7 +18,7 @@ class TracerTest extends CatsEffectSuite {
     (for {
       bus <- EventBus.apply.toResource
       traced    = inner.trace(using bus.publish)
-      request   = HttpRequest("http://localhost", JsonRPCRequest(1, "2.0", "method", Json.Null))
+      request   = HttpRequest("http://localhost", JsonRPCRequest(1, "2.0".some, "method", Json.Null))
       publisher = Stream.eval(traced(request))
       subscriber <- bus.subscribe
       events     <- subscriber.concurrently(publisher).take(2).compile.toList.toResource

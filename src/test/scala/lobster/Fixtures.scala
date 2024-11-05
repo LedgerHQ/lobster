@@ -1,5 +1,6 @@
 package lobster
 
+import cats.syntax.all.*
 import cats.effect.IO
 import io.circe.Json
 
@@ -10,7 +11,7 @@ object Fixtures {
     override def healthCheck: IO[Boolean]                  = IO.pure(healthy)
   val someRequest = HttpRequest(
     uri = "uri",
-    body = JsonRPCRequest(id = 1, jsonrpc = "jsonrpc", method = "method", params = Json.Null)
+    body = JsonRPCRequest(id = 1, jsonrpc = "jsonrpc".some, method = "method", params = Json.Null)
   )
 
 }
