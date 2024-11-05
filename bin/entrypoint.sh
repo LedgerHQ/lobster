@@ -8,4 +8,4 @@ source /config/dynamic/script.env
 set +o allexport
 
 echo "Running script: $1"
-scala-cli run -v --extra-jar /app/lobster-uber.jar "$1"
+/app/scala-cli run -v --extra-jar /app/lobster-uber.jar "$1"
