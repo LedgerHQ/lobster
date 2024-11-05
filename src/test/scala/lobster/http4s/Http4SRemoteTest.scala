@@ -73,7 +73,6 @@ object Http4SRemoteTest {
     IO.pure(Response[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":42}"""))
   }
 
-
   def notFoundRoute: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
     IO.pure(Response[IO](status = Status.NotFound))
   }
