@@ -7,6 +7,10 @@ import lobster.logger.*
 import lobster.scripting.*
 import scala.concurrent.duration.*
 
+val expectedEnv = Set("REGULAR_NODE_URI", "MEV_NODE_URI")
+val envIsSet    = expectedEnv.forall(sys.env.contains) // true
+if !envIsSet then throw new Exception(s"Please set env with those vars: $expectedEnv")
+
 // create a remote that:
 // - uses the MEV node for eth_sendRawTransaction, except when it's down, then it falls back to the regular node
 // - uses the regular node for all other methods
@@ -19,10 +23,10 @@ def mevProxy: Topology = {
     // the circuit breaker will fail on "normal" IO failures (like timeout) and on 500 responses
     openWhen = Some(isInternalServerError)
   )
-  http("http://localhost:8546")
+  http(sys.env("MEV_NODE_URI"))
     .protect(mevCbConfig)
     .map { mevProtected =>
-      val regularNode                = http("http://localhost:8545")
+      val regularNode                = http(sys.env("REGULAR_NODE_URI"))
       // when the MEV node is down, we fall back to the regular node
       val fallbackMevProtectedNode = Fallback(primary = mevProtected, secondary = regularNode)
       // for eth_sendRawTransaction we use the MEV node, otherwise the regular node
