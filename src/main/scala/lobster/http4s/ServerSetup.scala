@@ -2,12 +2,8 @@ package lobster.http4s
 
 import cats.effect
 import cats.effect.*
-import cats.effect.IO
-import cats.effect.ResourceIO
-import com.comcast.ip4s.Port
-import com.comcast.ip4s.host
+import com.comcast.ip4s.*
 import lobster.*
-import lobster.Remote
 import org.http4s.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.client.*
@@ -45,7 +41,7 @@ object ServerSetup {
   }
 
   def httpApp(proxy: Remote): HttpRoutes[IO] = {
-    val proxified = Frontend.adapt(proxy)
+    val proxified = Frontend.adapt(using proxy)
     HttpRoutes.of[IO] {
       case req @ POST -> Root    => proxified(req)
       case GET -> Root / "ready" => Ok("OK")
