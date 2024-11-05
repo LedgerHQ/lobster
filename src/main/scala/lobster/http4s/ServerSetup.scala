@@ -2,11 +2,11 @@ package lobster.http4s
 
 import cats.MonadThrow
 import cats.data.Kleisli
-import cats.syntax.all.*
 import cats.effect
 import cats.effect.*
 import cats.effect.IO
 import cats.effect.ResourceIO
+import cats.syntax.all.*
 import com.comcast.ip4s.Port
 import com.comcast.ip4s.host
 import lobster.*
@@ -21,8 +21,6 @@ import org.http4s.server.middleware.ErrorHandling
 import org.http4s.syntax.all.*
 import org.typelevel.log4cats.extras.LogLevel
 import org.typelevel.log4cats.extras.LogMessage
-import org.typelevel.log4cats.extras.LogMessage
-
 import scala.util.chaining.*
 
 object ServerSetup {
