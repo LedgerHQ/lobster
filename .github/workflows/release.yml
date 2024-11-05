@@ -89,6 +89,12 @@ jobs:
         run: |-
                echo "build_date=$(date --rfc-3339=seconds --utc)" >> $GITHUB_OUTPUT
                echo "version=${{ needs.create-release-note.outputs.version }}" >> $GITHUB_OUTPUT
+      - name: Log in to Ledger registry
+        uses: redhat-actions/podman-login@v1
+        with:
+          registry: ghcr.io/ledgerhq
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build container image
         id: build_image
         uses: redhat-actions/buildah-build@v2.12
