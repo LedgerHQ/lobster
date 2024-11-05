@@ -4,7 +4,7 @@ import cats.syntax.all.*
 import io.circe.*
 
 type Method = String
-final case class JsonRPCRequest(id: Int, jsonrpc: String, method: Method, params: Json) derives Codec
+final case class JsonRPCRequest(id: Int, jsonrpc: Option[String], method: Method, params: Json) derives Codec
 final case class JsonRPCResponse(id: Int, result: Option[Json], error: Option[Json]) derives Codec
 
 final case class HttpRequest(
