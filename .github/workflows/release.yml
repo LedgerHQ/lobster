@@ -27,52 +27,52 @@ jobs:
       force: true
     secrets: inherit
 
-    create-release-note:
-      name: Create release note
-      runs-on: ubuntu-latest
-      needs: [ check-formatting, test]
-      outputs:
-        version: ${{ steps.version.outputs.version }}
-      steps:
-        - uses: actions/checkout@v4
-          with:
-            fetch-depth: 0
+  create-release-note:
+    name: Create release note
+    runs-on: ubuntu-latest
+    needs: [ check-formatting, test]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-        - name: Extract tag name
-          id: version
-          run: |
-            tag=${{ github.ref_name }}
-            echo "version=${tag#v}" >> $GITHUB_OUTPUT
+      - name: Extract tag name
+        id: version
+        run: |
+          tag=${{ github.ref_name }}
+          echo "version=${tag#v}" >> $GITHUB_OUTPUT
 
-        - name: Get latest release tag
-          uses: cardinalby/git-get-release-action@v1
-          id: get-latest-release-tag
-          env:
-            GITHUB_TOKEN: ${{ github.token }}
-          with:
-            latest: true
+      - name: Get latest release tag
+        uses: cardinalby/git-get-release-action@v1
+        id: get-latest-release-tag
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          latest: true
 
-        - name: Check tag is a release
-          id: check-tag
-          run: |
-            lastRelease=`git tag -l --sort=version:refname | grep -v - | tail -2 | head -1`
-            if [[ ${{ github.event.ref }} =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "tag=${lastRelease}" >> $GITHUB_OUTPUT
-            else
-              echo "tag=${{ steps.get-latest-release-tag.outputs.tag_name }}" >> $GITHUB_OUTPUT
-            fi
+      - name: Check tag is a release
+        id: check-tag
+        run: |
+          lastRelease=`git tag -l --sort=version:refname | grep -v - | tail -2 | head -1`
+          if [[ ${{ github.event.ref }} =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag=${lastRelease}" >> $GITHUB_OUTPUT
+          else
+            echo "tag=${{ steps.get-latest-release-tag.outputs.tag_name }}" >> $GITHUB_OUTPUT
+          fi
 
-        - name: Generate CHANGELOG between ${{ steps.check-tag.outputs.tag }} and v${{ steps.version.outputs.version }}
-          run: .github/generate-changes.sh --output body.md --tag ${{ steps.check-tag.outputs.tag }}
+      - name: Generate CHANGELOG between ${{ steps.check-tag.outputs.tag }} and v${{ steps.version.outputs.version }}
+        run: .github/generate-changes.sh --output body.md --tag ${{ steps.check-tag.outputs.tag }}
 
-        - uses: actions/create-release@v1
-          id: create_release
-          with:
-            release_name: v${{ steps.version.outputs.version }}
-            tag_name: ${{ github.ref }}
-            body_path: "body.md"
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/create-release@v1
+        id: create_release
+        with:
+          release_name: v${{ steps.version.outputs.version }}
+          tag_name: ${{ github.ref }}
+          body_path: "body.md"
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
 
   build-image:
     name: Build container image
