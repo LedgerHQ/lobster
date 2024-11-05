@@ -10,7 +10,7 @@ object Fixtures {
     override def healthCheck: IO[Boolean]                  = IO.pure(healthy)
   val someRequest = HttpRequest(
     uri = "uri",
-    body = JsonRPCRequest(id = "id", jsonrpc = "jsonrpc", method = "method", params = Json.Null)
+    body = JsonRPCRequest(id = 1, jsonrpc = "jsonrpc", method = "method", params = Json.Null)
   )
 
 }

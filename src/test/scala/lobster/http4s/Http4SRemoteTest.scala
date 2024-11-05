@@ -22,7 +22,7 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
       server <- Http4SRemoteTest.serve(server, 8888)
       client <- EmberClientBuilder.default[IO].build
       btc     = Http4sRemote.builder(client, uri"http://localhost:8888")
-      rpc     = JsonRPCRequest("id", "1.0", "getblockcount", Json.Null)
+      rpc     = JsonRPCRequest(1, "1.0", "getblockcount", Json.Null)
       request = HttpRequest("http://osef/node/btc", rpc)
       response <- btc(request).toResource
     } yield {
@@ -35,7 +35,7 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
       case JrpcResponse(200, body) =>
         IO {
           assert(body.result.get.as[Int].isRight, body)
-          assertEquals(body.id, "id")
+          assertEquals(body.id, 1)
         }
       case _ => fail("expected a 200 response")
   }
@@ -70,8 +70,9 @@ object Http4SRemoteTest {
   }
 
   def okJrpc: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
-    IO.pure(Response[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":"id","result":42}"""))
+    IO.pure(Response[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":42}"""))
   }
+
 
   def notFoundRoute: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
     IO.pure(Response[IO](status = Status.NotFound))
