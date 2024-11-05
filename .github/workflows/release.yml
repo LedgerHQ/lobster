@@ -94,7 +94,7 @@ jobs:
         uses: redhat-actions/buildah-build@v2.12
         with:
           context: .
-          containerfiles: Dockerfile
+          containerfiles: Dockerfile-script-runner
           layers: true
           tags: |-
             ghcr.io/ledgerhq/lobster:rolling
