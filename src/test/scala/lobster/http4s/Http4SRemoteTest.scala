@@ -2,6 +2,7 @@ package lobster.http4s
 
 import cats.effect.IO
 import cats.effect.ResourceIO
+import cats.syntax.all.*
 import com.comcast.ip4s.Port
 import com.comcast.ip4s.host
 import io.circe.Json
@@ -14,13 +15,12 @@ import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.implicits.uri
 import org.http4s.server.Router
 import org.http4s.server.Server
-import cats.syntax.all.*
 
 class Http4SRemoteTest extends munit.CatsEffectSuite {
 
   def sut(server: HttpRoutes[IO]): ResourceIO[HttpResponse] = {
     for {
-      _ <- Http4SRemoteTest.serve(server, 8888)
+      _      <- Http4SRemoteTest.serve(server, 8888)
       client <- EmberClientBuilder.default[IO].build
       btc     = Http4sRemote.builder(client, uri"http://localhost:8888")
       rpc     = JsonRPCRequest(1, "1.0".some, "getblockcount", Json.Null)

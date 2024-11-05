@@ -8,7 +8,6 @@ import lobster.*
 import lobster.scripting.*
 import munit.CatsEffectSuite
 
-
 class TracerTest extends CatsEffectSuite {
 
   test("trace requests and responses") {

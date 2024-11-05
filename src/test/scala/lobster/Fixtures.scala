@@ -1,7 +1,7 @@
 package lobster
 
-import cats.syntax.all.*
 import cats.effect.IO
+import cats.syntax.all.*
 import io.circe.Json
 
 object Fixtures {

@@ -1,10 +1,10 @@
 package lobster
 
+import cats.syntax.all.*
 import io.circe.Json
 import lobster.Fixtures.*
 import lobster.events.EventBus
 import munit.CatsEffectSuite
-import cats.syntax.all.*
 
 class SwitchTest extends CatsEffectSuite {
   test("Switch the method to the correct remote") {
