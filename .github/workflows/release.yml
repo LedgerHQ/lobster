@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "*"
+  workflow_dispatch:
 
 env:
   GITHUB_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
@@ -84,15 +85,16 @@ jobs:
       - name: Setup workflow Variables
         id: vars
         shell: bash
+        # todo remettre le bon echo
         run: |-
-          echo "build_date=$(date --rfc-3339=seconds --utc)" >> $GITHUB_OUTPUT
-          echo "version=${{ needs.create-release-note.outputs.version }}" >> $GITHUB_OUTPUT
+               echo "build_date=$(date --rfc-3339=seconds --utc)" >> $GITHUB_OUTPUT
+               echo "version=${{ needs.create-release-note.outputs.version }}" >> $GITHUB_OUTPUT
       - name: Build container image
         id: build_image
         uses: redhat-actions/buildah-build@v2.12
         with:
           context: .
-          containerfiles: Dockerfile
+          containerfiles: Dockerfile-script-runner
           layers: true
           tags: |-
             ghcr.io/ledgerhq/lobster:rolling
