@@ -3,7 +3,7 @@ package lobster
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.parser.decode
-class JsonRPCRequestTest extends munit.FunSuite {
+class JrpcRequestTest extends munit.FunSuite {
   test("can be deserialized from json") {
     val json = """{
                  |  "jsonrpc" : "2.0",
@@ -12,7 +12,7 @@ class JsonRPCRequestTest extends munit.FunSuite {
                  |  "params" : [
                  |  ]
                  |}""".stripMargin
-    val expected = JsonRPCRequest(1, "2.0".some, "getblockchaininfo", Json.fromValues(Nil))
-    assertEquals(decode[JsonRPCRequest](json), Right(expected))
+    val expected = JrpcRequest(1, "2.0".some, "getblockchaininfo", Json.fromValues(Nil))
+    assertEquals(decode[JrpcRequest](json), Right(expected))
   }
 }

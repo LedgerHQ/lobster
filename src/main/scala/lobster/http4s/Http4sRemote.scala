@@ -4,7 +4,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
-import lobster.JsonRPCResponse.given
+import lobster.JrpcResponse.given
 import lobster.Response as LobsterResponse
 import lobster.http4s.Http4sRemote.RequestMiddleware
 import org.http4s.*
@@ -15,7 +15,7 @@ import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import org.http4s.headers.Host
 
-given EntityDecoder[IO, JsonRPCResponse] = jsonOf[IO, JsonRPCResponse]
+given EntityDecoder[IO, JrpcResponse] = jsonOf[IO, JrpcResponse]
 
 case class Http4sError(originalResponse: Http4sResponse[IO]) extends LobsterResponse
 
@@ -29,7 +29,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
       .fold(requestWithUri)(requestWithUri.putHeaders(_))
       .withEntity(req.body.asJson)
     client.run(middleware(http4sRequest)).use { response =>
-      if response.status == Status.Ok then response.as[JsonRPCResponse].map(LobsterResponse.ok)
+      if response.status == Status.Ok then response.as[JrpcResponse].map(LobsterResponse.ok)
       else Http4sError(response).pure[IO]
     }
   }
