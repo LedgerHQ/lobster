@@ -11,10 +11,10 @@ import org.http4s.*
 import org.http4s.Credentials.Token
 import org.http4s.Response as Http4sResponse
 import org.http4s.circe.*
+import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import org.http4s.headers.Host
-import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 
 given EntityDecoder[IO, JrpcResponse] = jsonOf[IO, JrpcResponse]
 

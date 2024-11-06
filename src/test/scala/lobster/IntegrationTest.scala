@@ -18,20 +18,20 @@ class IntegrationTest extends munit.CatsEffectSuite {
     val topology: Topology = http(s"http://localhost:$remotePort").trace.pure
 
     val remoteResponse = """[{"jsonrpc":"2.0","id":1,"result":42}]"""
-    val remoteRoutes   = HttpRoutes.of[IO] { case _ =>
+    val remoteRoutes = HttpRoutes.of[IO] { case _ =>
       IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity(remoteResponse))
     }
 
     (for {
-      _            <- Fixtures.serve(remoteRoutes, remotePort)
-      proxyPort     = 8082
+      _ <- Fixtures.serve(remoteRoutes, remotePort)
+      proxyPort = 8082
       proxyOutcome <- defaultEnv(topology, proxyPort).useForever.background
       client       <- createEmberClient
-      response     <- client.run(
-                        Http4sRequest[IO](uri = Uri.unsafeFromString(s"http://localhost:$proxyPort"), method = Method.POST)
-                          .withEntity("""[{"id":1,"jsonrpc":"2.0","method":"method","params":null}]""")
-                      )
-      body         <- body(response).toResource
+      response <- client.run(
+        Http4sRequest[IO](uri = Uri.unsafeFromString(s"http://localhost:$proxyPort"), method = Method.POST)
+          .withEntity("""[{"id":1,"jsonrpc":"2.0","method":"method","params":null}]""")
+      )
+      body <- body(response).toResource
     } yield {
       assertEquals(body, """[{"id":1,"result":42,"error":null,"jsonrpc":"2.0"}]""")
       assertEquals(response.status, Status.Ok)

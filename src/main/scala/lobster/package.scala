@@ -5,9 +5,9 @@ import io.circe.*
 
 type Method = String
 final case class JrpcRequest(id: Int, method: Method, params: Json, jsonrpc: "2.0" = "2.0") derives Codec
-final case class JrpcResponse(id: Int, result: Option[Json], error: Option[Json],  jsonrpc: "2.0" = "2.0") derives Codec
-type BatchedJrpcRequest = List[JrpcRequest]
-type BatchedJrpcResponse  = List[JrpcResponse]
+final case class JrpcResponse(id: Int, result: Option[Json], error: Option[Json], jsonrpc: "2.0" = "2.0") derives Codec
+type BatchedJrpcRequest  = List[JrpcRequest]
+type BatchedJrpcResponse = List[JrpcResponse]
 
 final case class HttpRequest(
     uri: String,
