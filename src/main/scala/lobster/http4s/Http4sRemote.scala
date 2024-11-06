@@ -4,9 +4,11 @@ import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
+import lobster.Response as LobsterResponse
 import lobster.JsonRPCResponse.given
 import lobster.http4s.Http4sRemote.RequestMiddleware
 import org.http4s.*
+import org.http4s.Response as Http4sResponse
 import org.http4s.Credentials.Token
 import org.http4s.circe.*
 import org.http4s.client.Client
@@ -15,11 +17,11 @@ import org.http4s.headers.Host
 
 given EntityDecoder[IO, JsonRPCResponse] = jsonOf[IO, JsonRPCResponse]
 
-case class Http4sError(originalResponse: HttpResponse[IO]) extends Response
+case class Http4sError(originalResponse: Http4sResponse[IO]) extends LobsterResponse
 
 class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) extends Remote {
 
-  override def apply(req: HttpRequest): IO[Response] = {
+  override def apply(req: HttpRequest): IO[LobsterResponse] = {
     val requestWithUri = Request[IO](method = Method.POST, uri = uri)
     // it can work without host header fixed in some situation, but HTTP/1.1 requires it
     val hostHeader = uri.host.map(host => Host(host.value, uri.port))
@@ -27,7 +29,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
       .fold(requestWithUri)(requestWithUri.putHeaders(_))
       .withEntity(req.body.asJson)
     client.run(middleware(http4sRequest)).use { response =>
-      if response.status == Status.Ok then response.as[JsonRPCResponse].map(Response.ok)
+      if response.status == Status.Ok then response.as[JsonRPCResponse].map(LobsterResponse.ok)
       else Http4sError(response).pure[IO]
     }
   }

@@ -22,8 +22,8 @@ class TracerTest extends CatsEffectSuite {
       subscriber <- bus.subscribe
       events     <- subscriber.concurrently(publisher).take(2).compile.toList.toResource
     } yield {
-      val uuid = events.head.asInstanceOf[Tracer.Request].id
-      assertEquals(events, List(Tracer.Request(uuid, request), Tracer.Response(uuid, response)))
+      val uuid = events.head.asInstanceOf[Tracer.IdentifiedRequest].id
+      assertEquals(events, List(Tracer.IdentifiedRequest(uuid, request), Tracer.IdentifiedResponse(uuid, response)))
     }).use_
   }
 }
