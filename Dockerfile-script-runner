@@ -21,7 +21,6 @@ RUN sbt clean compile test assembly
 FROM ghcr.io/ledgerhq/scala-cli:v1.5.1
 
 COPY --from=lobster-builder /app/target/lobster-uber.jar /app/lobster-uber.jar
-COPY bin/entrypoint.sh /app/entrypoint.sh
+COPY bin/entrypoint.sh /home/ledger/entrypoint.sh
 
-
-ENTRYPOINT ["/app/entrypoint.sh"]
+ENTRYPOINT ["/home/ledger/entrypoint.sh"]

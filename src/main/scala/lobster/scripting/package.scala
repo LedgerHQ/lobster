@@ -51,7 +51,7 @@ def defaultEnv(topology: Topology, envFile: Option[String] = None, port: Int = 8
  */
 def quickRun(topology: Topology, envFile: String = ""): Unit =
   val program = new IOApp.Simple:
-    override def run: IO[Unit] = defaultEnv(topology, Option.unless(envFile != "")(envFile)).useForever
+    override def run: IO[Unit] = defaultEnv(topology, Option.when(envFile != "")(envFile)).useForever
   program.main(Array.empty)
 
 /**
