@@ -7,8 +7,9 @@ import com.comcast.ip4s.Port
 import com.comcast.ip4s.host
 import io.circe.Json
 import lobster.*
+import lobster.Response as LobsterResponse
 import org.http4s.HttpRoutes
-import org.http4s.Response
+import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
@@ -18,20 +19,19 @@ import org.http4s.server.Server
 
 class Http4SRemoteTest extends munit.CatsEffectSuite {
 
-  def sut(server: HttpRoutes[IO]): ResourceIO[HttpResponse] = {
+  def sut(server: HttpRoutes[IO]): ResourceIO[LobsterResponse] = {
     for {
-      _      <- Http4SRemoteTest.serve(server, 8888)
-      client <- EmberClientBuilder.default[IO].build
-      btc     = Http4sRemote.builder(client, uri"http://localhost:8888")
-      rpc     = JsonRPCRequest(1, "1.0".some, "getblockcount", Json.Null)
-      request = HttpRequest("http://osef/node/btc", rpc)
-      response <- btc(request).toResource
+      _            <- Http4SRemoteTest.serve(server, 8888)
+      remoteClient <- EmberClientBuilder.default[IO].build
+      remote  = Http4sRemote.builder(remoteClient, uri"http://localhost:8888")
+      request = HttpRequest("http://osef/node/btc", JsonRPCRequest(1, "1.0".some, "getblockcount", Json.Null))
+      response <- remote(request).toResource
     } yield response
   }
 
   test("when remote returns 200") {
     sut(Http4SRemoteTest.okJrpc).use:
-      case JrpcResponse(200, body) =>
+      case HttpResponse(200, body) =>
         IO {
           assert(body.result.get.as[Int].isRight, body)
           assertEquals(body.id, 1)
@@ -69,14 +69,14 @@ object Http4SRemoteTest {
   }
 
   def okJrpc: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
-    IO.pure(Response[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":42}"""))
+    IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":42}"""))
   }
 
   def notFoundRoute: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
-    IO.pure(Response[IO](status = Status.NotFound))
+    IO.pure(Http4sResponse[IO](status = Status.NotFound))
   }
 
   def internalServerErrorRoute: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
-    IO.pure(Response[IO](status = Status.InternalServerError))
+    IO.pure(Http4sResponse[IO](status = Status.InternalServerError))
   }
 }

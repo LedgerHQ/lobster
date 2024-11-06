@@ -5,12 +5,14 @@ import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
+import lobster.HttpRequest as LobsterRequest
+import lobster.Response as LobsterResponse
 import lobster.logger.lobsterLogger
 import org.http4s.DecodeFailure
 import org.http4s.EntityDecoder
 import org.http4s.EntityEncoder
-import org.http4s.Request
-import org.http4s.Response
+import org.http4s.Request as Http4sRequest
+import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.circe.*
 import org.http4s.circe.jsonEncoderOf
@@ -23,42 +25,39 @@ object Frontend {
   given EntityDecoder[IO, JsonRPCRequest]  = jsonOf[IO, JsonRPCRequest]
   given EntityEncoder[IO, JsonRPCResponse] = jsonEncoderOf[IO, JsonRPCResponse]
 
-  def adapt(using proxy: Remote)(req: Request[IO]): IO[Response[IO]] = {
+  def adapt(using proxy: Remote)(req: Http4sRequest[IO]): IO[Http4sResponse[IO]] =
     EitherT(Frontend.adaptRequest(req))
       .semiflatMap(proxy.apply)
       .map(Frontend.adaptResponse)
       .leftSemiflatTap((e: DecodeFailure) =>
         LogMessage.log(LogMessage(LogLevel.Error, e.some, "Adapater error"), lobsterLogger)
       )
-      .leftSemiflatMap(e => IO(Response[IO](Status.BadRequest).withEntity(e.toString)))
+      .leftSemiflatMap(e => IO(Http4sResponse[IO](Status.BadRequest).withEntity(e.toString)))
       .value
       .map:
         case Right(response) => response
         case Left(response)  => response
-  }
 
-  def adaptRequest(req: Request[IO]): IO[Either[DecodeFailure, HttpRequest]] = {
+  def adaptRequest(req: Http4sRequest[IO]): IO[Either[DecodeFailure, LobsterRequest]] =
     req
       .attemptAs[JsonRPCRequest]
       .map: jrpc =>
-        HttpRequest(req.uri.toString, jrpc)
+        LobsterRequest(req.uri.toString, jrpc)
       .value
-  }
 
-  def adaptResponse(response: HttpResponse): Response[IO] = {
+  def adaptResponse(response: LobsterResponse): Http4sResponse[IO] = {
     response match {
-      case JrpcResponse(statusCode, body) =>
+      case HttpResponse(statusCode, body) =>
         Status
           .fromInt(statusCode)
           .map: status =>
-            Response[IO](status = status).withEntity(body.asJson)
+            Http4sResponse[IO](status = status).withEntity(body.asJson)
           .getOrElse(internalServerError("Invalid status code"))
       case Http4sError(response) => response
       case _                     => internalServerError(s"Unhandled response $response")
     }
   }
 
-  private def internalServerError(message: String): Response[IO] = {
-    Response[IO](Status.InternalServerError).withEntity(message)
-  }
+  private def internalServerError(message: String): Http4sResponse[IO] =
+    Http4sResponse[IO](Status.InternalServerError).withEntity(message)
 }
