@@ -2,12 +2,10 @@ package lobster.http4s
 
 import cats.effect.IO
 import io.circe.Json
-import lobster.Fixtures
 import lobster.HttpRequest
 import lobster.JsonRPCRequest
 import munit.CatsEffectSuite
 import org.http4s.Request as Http4sRequest
-import org.http4s.Response as Http4sResponse
 import org.http4s.implicits.uri
 
 class FrontendTest extends CatsEffectSuite {
