@@ -11,13 +11,13 @@ import munit.CatsEffectSuite
 class TracerTest extends CatsEffectSuite {
 
   test("trace requests and responses") {
-    val response = Response.ok(JrpcResponse(1, None, None))
+    val response = Response.ok(JrpcResponse(1, None, None).pure)
     val inner = new Remote:
       override def apply(req: HttpRequest) = response.pure[IO]
     (for {
       bus <- EventBus.apply.toResource
       traced    = inner.trace(using bus.publish)
-      request   = HttpRequest("http://localhost", JrpcRequest(1, "2.0".some, "method", Json.Null).pure)
+      request   = HttpRequest("http://localhost", JrpcRequest(1, "method", Json.Null).pure)
       publisher = Stream.eval(traced(request))
       subscriber <- bus.subscribe
       events     <- subscriber.concurrently(publisher).take(2).compile.toList.toResource

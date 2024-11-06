@@ -21,10 +21,10 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
 
   def sut(server: HttpRoutes[IO]): ResourceIO[LobsterResponse] = {
     for {
-      _            <- Http4SRemoteTest.serve(server, 8888)
+      _            <- Fixtures.serve(server, 8888)
       remoteClient <- EmberClientBuilder.default[IO].build
       remote  = Http4sRemote.builder(remoteClient, uri"http://localhost:8888")
-      request = HttpRequest("http://osef/node/btc", JrpcRequest(1, "1.0".some, "getblockcount", Json.Null).pure)
+      request = HttpRequest("http://osef/node/btc", JrpcRequest(1, "getblockcount", Json.Null).pure)
       response <- remote(request).toResource
     } yield response
   }
@@ -33,8 +33,8 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
     sut(Http4SRemoteTest.okJrpc).use:
       case HttpResponse(200, body) =>
         IO {
-          assert(body.result.get.as[Int].isRight, body)
-          assertEquals(body.id, 1)
+          assert(body.forall(_.result.get.as[Int].isRight), body)
+          assertEquals(body.head.id, 1)
         }
       case _ => fail("expected a 200 response")
   }
@@ -59,14 +59,6 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
 }
 
 object Http4SRemoteTest {
-  def serve(routes: HttpRoutes[IO], port: Int): ResourceIO[Server] = {
-    EmberServerBuilder
-      .default[IO]
-      .withHost(host"0.0.0.0")
-      .withPort(Port.fromInt(port).get)
-      .withHttpApp(Router("/" -> routes).orNotFound)
-      .build
-  }
 
   def okJrpc: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
     IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":42}"""))

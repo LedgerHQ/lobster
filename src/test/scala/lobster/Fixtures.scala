@@ -1,8 +1,16 @@
 package lobster
 
 import cats.effect.IO
+import cats.effect.ResourceIO
 import cats.syntax.all.*
+import com.comcast.ip4s.Literals.host
+import com.comcast.ip4s.Port
+import com.comcast.ip4s.host
 import io.circe.Json
+import org.http4s.HttpRoutes
+import org.http4s.ember.server.EmberServerBuilder
+import org.http4s.server.Router
+import org.http4s.server.Server
 
 object Fixtures {
   case class R(i: Int) extends Response
@@ -11,7 +19,16 @@ object Fixtures {
     override def healthCheck: IO[Boolean]              = IO.pure(healthy)
   val someRequest = HttpRequest(
     uri = "uri",
-    body = JrpcRequest(id = 1, jsonrpc = "jsonrpc".some, method = "method", params = Json.Null).pure
+    body = JrpcRequest(id = 1, jsonrpc = "2.0", method = "method", params = Json.Null).pure
   )
+
+  def serve(routes: HttpRoutes[IO], port: Int): ResourceIO[Server] = {
+    EmberServerBuilder
+      .default[IO]
+      .withHost(host"0.0.0.0")
+      .withPort(Port.fromInt(port).get)
+      .withHttpApp(Router("/" -> routes).orNotFound)
+      .build
+  }
 
 }
