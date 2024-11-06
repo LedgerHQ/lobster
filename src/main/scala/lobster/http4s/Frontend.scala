@@ -8,7 +8,6 @@ import lobster.*
 import lobster.HttpRequest as LobsterRequest
 import lobster.Response as LobsterResponse
 import lobster.logger.lobsterLogger
-import lobster.given 
 import org.http4s.DecodeFailure
 import org.http4s.EntityDecoder
 import org.http4s.EntityEncoder
@@ -16,11 +15,11 @@ import org.http4s.Request as Http4sRequest
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.circe.*
+import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 import org.http4s.circe.jsonEncoderOf
 import org.http4s.circe.jsonOf
 import org.typelevel.log4cats.extras.LogLevel
 import org.typelevel.log4cats.extras.LogMessage
-import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 object Frontend {
 
   given EntityDecoder[IO, JrpcRequest]  = jsonOf[IO, JrpcRequest]

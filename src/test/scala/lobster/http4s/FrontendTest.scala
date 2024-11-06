@@ -1,13 +1,13 @@
 package lobster.http4s
 
 import cats.effect.IO
+import cats.syntax.all.*
 import io.circe.Json
 import lobster.HttpRequest
+import lobster.JrpcRequest
 import munit.CatsEffectSuite
 import org.http4s.Request as Http4sRequest
 import org.http4s.implicits.uri
-import cats.syntax.all.*
-import lobster.JrpcRequest
 
 class FrontendTest extends CatsEffectSuite {
   test("can adapt batched jrpc request") {
