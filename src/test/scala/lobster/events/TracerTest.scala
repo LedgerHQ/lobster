@@ -11,7 +11,7 @@ import munit.CatsEffectSuite
 class TracerTest extends CatsEffectSuite {
 
   test("trace requests and responses") {
-    val response = HttpResponse.ok(JsonRPCResponse(1, None, None))
+    val response = Response.ok(JsonRPCResponse(1, None, None))
     val inner = new Remote:
       override def apply(req: HttpRequest) = response.pure[IO]
     (for {

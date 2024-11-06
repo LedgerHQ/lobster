@@ -6,7 +6,7 @@ import lobster.Fallback.UsingFallback
 import lobster.events.Event
 import lobster.events.EventBus
 class Fallback(primary: Remote, secondary: Remote, publish: Event => IO[Unit]) extends Remote:
-  override def apply(req: HttpRequest): IO[HttpResponse] =
+  override def apply(req: HttpRequest): IO[Response] =
     select.flatMap(_.fold(Error.NoRemoteAvailable.pure[IO])(_.apply(req)))
 
   override def healthCheck: IO[Boolean] = select.map(_.isDefined)

@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import io.chrisdavenport.circuit.CircuitBreaker
 import io.chrisdavenport.circuit.CircuitBreaker.default
 import lobster.HttpRequest
-import lobster.HttpResponse
+import lobster.Response
 import lobster.Remote
 import lobster.circuitbreaker.CircuitBreakerRemote.OpenTheCircuit
 import scala.concurrent.duration.*
@@ -18,7 +18,7 @@ import scala.concurrent.duration.FiniteDuration
  */
 class CircuitBreakerRemote(guarded: Remote, cb: CircuitBreaker[IO]) extends Remote {
 
-  override def apply(req: HttpRequest): IO[HttpResponse] = cb
+  override def apply(req: HttpRequest): IO[Response] = cb
     .protect(guarded(req))
     .attempt
     .flatMap:
@@ -62,9 +62,9 @@ object CircuitBreakerRemote {
       onHalfOpen: IO[Unit] = IO.unit,
       onRejected: IO[Unit] = IO.unit,
       // a predicate to open the circuit breaker. The predicate is checked on the response of the guarded remote.
-      openWhen: Option[HttpResponse => Boolean] = None
+      openWhen: Option[Response => Boolean] = None
   ) {
-    def withOpenWhen(openWhen: HttpResponse => Boolean): Config =
+    def withOpenWhen(openWhen: Response => Boolean): Config =
       this.copy(openWhen = Some(openWhen))
   }
 
@@ -83,11 +83,11 @@ object CircuitBreakerRemote {
 
     cb.map(CircuitBreakerRemote(guarded, _))
 
-  case class OpenTheCircuit(capture: HttpResponse) extends RuntimeException("Open the circuit!")
+  case class OpenTheCircuit(capture: Response) extends RuntimeException("Open the circuit!")
 
-  private def raiseWhen(guarded: Remote, predicate: HttpResponse => Boolean): Remote =
+  private def raiseWhen(guarded: Remote, predicate: Response => Boolean): Remote =
     new Remote {
-      override def apply(req: HttpRequest): IO[HttpResponse] = guarded(req).flatMap:
+      override def apply(req: HttpRequest): IO[Response] = guarded(req).flatMap:
         case r if predicate(r) => IO.raiseError(OpenTheCircuit(r))
         case r                 => IO.pure(r)
       override def healthCheck: IO[Boolean] = guarded.healthCheck

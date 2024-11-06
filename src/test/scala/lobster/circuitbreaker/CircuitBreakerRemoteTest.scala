@@ -3,7 +3,7 @@ package lobster.circuitbreaker
 import cats.effect.IO
 import lobster.Fixtures.*
 import lobster.HttpRequest
-import lobster.HttpResponse
+import lobster.Response
 
 class CircuitBreakerRemoteTest extends munit.CatsEffectSuite {
 
@@ -11,7 +11,7 @@ class CircuitBreakerRemoteTest extends munit.CatsEffectSuite {
 
   test("circuit breaker handle healthy check") {
     val sickRemote = new RemoteMock(1, healthy = true):
-      override def apply(req: HttpRequest): IO[HttpResponse] = IO.raiseError(new RuntimeException("failing!"))
+      override def apply(req: HttpRequest): IO[Response] = IO.raiseError(new RuntimeException("failing!"))
 
     for {
       cb <- CircuitBreakerRemote.build(sickRemote, retry3)

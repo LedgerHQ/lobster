@@ -4,7 +4,7 @@ import lobster.Switch.MethodSwitch
 import lobster.events.*
 
 class Switch(switch: Map[Method, Remote], default: Remote, publish: Event => IO[Unit]) extends Remote:
-  override def apply(req: HttpRequest): IO[HttpResponse] =
+  override def apply(req: HttpRequest): IO[Response] =
     val method = req.body.method
     IO.whenA(switch.contains(method))(publish(MethodSwitch(method))) *>
       switch.getOrElse(method, default)(req)

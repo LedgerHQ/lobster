@@ -6,7 +6,7 @@ import cats.syntax.all.*
 import scala.annotation.tailrec
 
 class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends Remote:
-  override def apply(req: HttpRequest): IO[HttpResponse] =
+  override def apply(req: HttpRequest): IO[Response] =
     select.flatMap(_.fold(Error.NoRemoteAvailable.pure[IO])(_.apply(req)))
 
   override def healthCheck: IO[Boolean] = healthyRemotes.map(_.nonEmpty)

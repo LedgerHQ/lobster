@@ -18,7 +18,7 @@ import org.http4s.server.Server
 
 class Http4SRemoteTest extends munit.CatsEffectSuite {
 
-  def sut(server: HttpRoutes[IO]): ResourceIO[HttpResponse] = {
+  def sut(server: HttpRoutes[IO]): ResourceIO[Response] = {
     for {
       _      <- Http4SRemoteTest.serve(server, 8888)
       client <- EmberClientBuilder.default[IO].build
@@ -31,7 +31,7 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
 
   test("when remote returns 200") {
     sut(Http4SRemoteTest.okJrpc).use:
-      case JrpcResponse(200, body) =>
+      case Response(200, body) =>
         IO {
           assert(body.result.get.as[Int].isRight, body)
           assertEquals(body.id, 1)

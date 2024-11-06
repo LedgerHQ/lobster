@@ -23,7 +23,7 @@ object Frontend {
   given EntityDecoder[IO, JsonRPCRequest]  = jsonOf[IO, JsonRPCRequest]
   given EntityEncoder[IO, JsonRPCResponse] = jsonEncoderOf[IO, JsonRPCResponse]
 
-  def adapt(using proxy: Remote)(req: Request[IO]): IO[Response[IO]] = {
+  def adapt(using proxy: Remote)(req: Request[IO]): IO[Response[IO]] = 
     EitherT(Frontend.adaptRequest(req))
       .semiflatMap(proxy.apply)
       .map(Frontend.adaptResponse)
@@ -35,19 +35,17 @@ object Frontend {
       .map:
         case Right(response) => response
         case Left(response)  => response
-  }
 
-  def adaptRequest(req: Request[IO]): IO[Either[DecodeFailure, HttpRequest]] = {
+  private def adaptRequest(req: Request[IO]): IO[Either[DecodeFailure, HttpRequest]] = 
     req
       .attemptAs[JsonRPCRequest]
       .map: jrpc =>
         HttpRequest(req.uri.toString, jrpc)
       .value
-  }
 
-  def adaptResponse(response: HttpResponse): Response[IO] = {
+  private def adaptResponse(response: Response): Response[IO] = {
     response match {
-      case JrpcResponse(statusCode, body) =>
+      case Response(statusCode, body) =>
         Status
           .fromInt(statusCode)
           .map: status =>
@@ -58,7 +56,6 @@ object Frontend {
     }
   }
 
-  private def internalServerError(message: String): Response[IO] = {
+  private def internalServerError(message: String): Response[IO] = 
     Response[IO](Status.InternalServerError).withEntity(message)
-  }
 }

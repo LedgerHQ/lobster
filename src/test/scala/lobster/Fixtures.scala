@@ -5,9 +5,9 @@ import cats.syntax.all.*
 import io.circe.Json
 
 object Fixtures {
-  case class R(i: Int) extends HttpResponse
+  case class R(i: Int) extends Response
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
-    override def apply(req: HttpRequest): IO[HttpResponse] = IO.pure(R(i))
+    override def apply(req: HttpRequest): IO[Response] = IO.pure(R(i))
     override def healthCheck: IO[Boolean]                  = IO.pure(healthy)
   val someRequest = HttpRequest(
     uri = "uri",

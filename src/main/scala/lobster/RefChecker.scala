@@ -5,7 +5,7 @@ import cats.effect.Resource
 import scala.concurrent.duration.FiniteDuration
 
 class RefChecker(remote: Remote, healthCheckCache: Ref[IO, Boolean]) extends Remote:
-  override def apply(req: HttpRequest): IO[HttpResponse] = remote(req)
+  override def apply(req: HttpRequest): IO[Response] = remote(req)
   override def healthCheck: IO[Boolean]                  = healthCheckCache.get
 
 object RefChecker:
