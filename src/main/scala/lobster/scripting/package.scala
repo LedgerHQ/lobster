@@ -11,6 +11,9 @@ import org.http4s.Uri
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.typelevel.log4cats.extras.LogLevel
+import cats.syntax.all.*
+
+import scala.io.Source
 
 extension (guarded: Remote)
   def protect(config: CircuitBreakerRemote.Config): IO[Remote] = CircuitBreakerRemote.build(guarded, config)
@@ -21,13 +24,16 @@ def http(uri: Uri)(using client: Client[IO]): Remote    = Http4sRemote.builder(c
 
 val createEmberClient: ResourceIO[Client[IO]] = EmberClientBuilder.default[IO].build
 
-type Topology = (Client[IO], Event => IO[Unit]) ?=> IO[Remote]
-def defaultEnv(topology: Topology, port: Int = 8082): Resource[IO, ExitCode] =
+type Env = Map[String, String]
+type Publisher = Event => IO[Unit]
+type Topology = (Env, Client[IO], Publisher) ?=> IO[Remote]
+def defaultEnv(topology: Topology, envFile: Option[String] = None, port: Int = 8082): Resource[IO, ExitCode] =
   for
     client     <- createEmberClient
     bus        <- EventBus.apply.toResource
     subscriber <- bus.subscribe
-    remote     <- topology(using client, bus.publish).toResource
+    env <- envFile.fold(Resource.pure(sys.env))(loadEnv)
+    remote     <- topology(using env, client, bus.publish).toResource
     logger = eventLogger(subscriber, _ => LogLevel.Info).compile.drain.toResource.useForever
     server = ServerSetup.serve(ServerSetup.httpApp(remote), port).useForever
     _ <- IO.both(server, logger).toResource
@@ -43,7 +49,17 @@ def defaultEnv(topology: Topology, port: Int = 8082): Resource[IO, ExitCode] =
  *
  * @param topology is a function that we can inject a client and a publisher and return a Remote
  */
-def quickRun(topology: Topology): Unit =
+def quickRun(topology: Topology, envFile: String = ""): Unit =
   val program = new IOApp.Simple:
-    override def run: IO[Unit] = defaultEnv(topology).useForever
+    override def run: IO[Unit] = defaultEnv(topology, Option.unless(envFile != "")(envFile)).useForever
   program.main(Array.empty)
+
+/**
+ * @param envFile
+ * @return the sys.env merged with the content of the file
+ */
+def loadEnv(envFile: String): ResourceIO[Map[String, String]] =
+  Resource.fromAutoCloseable(IO(Source.fromFile(envFile)))
+    .map(_.getLines().toList)
+    .map(_.map(_.split("=")).map { case Array(k, v) => k -> v }.toMap)
+    .map(_ ++ sys.env)

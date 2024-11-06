@@ -3,9 +3,6 @@
 set -o nounset
 set -o errexit
 
-set -o allexport
-source /config/dynamic/script.env
-set +o allexport
-
-echo "Running script: $1"
-/app/scala-cli run -v --extra-jar /app/lobster-uber.jar "$1"
+# $1 would be the scala script file "script.sc"
+# $2 would be the env file (like .env) that contains the environment variables
+/app/scala-cli run -v --extra-jar /app/lobster-uber.jar "$1" "$2"

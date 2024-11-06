@@ -23,7 +23,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
     (for {
       _ <- Fixtures.serve(remoteRoutes, remotePort)
       proxyPort = 8082
-      proxyOutcome <- defaultEnv(topology, proxyPort).useForever.background
+      proxyOutcome <- defaultEnv(topology, port = proxyPort).useForever.background
       client       <- createEmberClient
       response <- client.run(
         Http4sRequest[IO](uri = Uri.unsafeFromString(s"http://localhost:$proxyPort"), method = Method.POST)

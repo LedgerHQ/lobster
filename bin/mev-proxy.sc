@@ -23,10 +23,11 @@ def mevProxy: Topology = {
     // the circuit breaker will fail on "normal" IO failures (like timeout) and on 500 responses
     openWhen = Some(isInternalServerError)
   )
-  http(sys.env("MEV_NODE_URI"))
+  val env = summon[Env]
+  http(env("MEV_NODE_URI"))
     .protect(mevCbConfig)
     .map { mevProtected =>
-      val regularNode                = http(sys.env("REGULAR_NODE_URI"))
+      val regularNode                = http(env("REGULAR_NODE_URI"))
       // when the MEV node is down, we fall back to the regular node
       val fallbackMevProtectedNode = Fallback(primary = mevProtected, secondary = regularNode)
       // for eth_sendRawTransaction we use the MEV node, otherwise the regular node
@@ -36,4 +37,4 @@ def mevProxy: Topology = {
     }
 }
 
-quickRun(mevProxy)
+quickRun(mevProxy, args(1))
