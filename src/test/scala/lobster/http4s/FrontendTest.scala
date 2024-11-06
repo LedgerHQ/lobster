@@ -12,7 +12,7 @@ import org.http4s.implicits.uri
 
 class FrontendTest extends CatsEffectSuite {
   test("can adapt single jrpc request") {
-    val actual   = Frontend.adaptRequest(
+    val actual = Frontend.adaptRequest(
       Http4sRequest[IO](uri = uri"/foo").withEntity("""{"id":1,"jsonrpc":"2.0","method":"method","params":null}""")
     )
     val expected = JsonRPCRequest(

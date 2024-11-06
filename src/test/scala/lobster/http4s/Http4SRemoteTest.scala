@@ -21,9 +21,9 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
 
   def sut(server: HttpRoutes[IO]): ResourceIO[LobsterResponse] = {
     for {
-      _      <- Http4SRemoteTest.serve(server, 8888)
+      _            <- Http4SRemoteTest.serve(server, 8888)
       remoteClient <- EmberClientBuilder.default[IO].build
-      remote     = Http4sRemote.builder(remoteClient, uri"http://localhost:8888")
+      remote  = Http4sRemote.builder(remoteClient, uri"http://localhost:8888")
       request = HttpRequest("http://osef/node/btc", JsonRPCRequest(1, "1.0".some, "getblockcount", Json.Null))
       response <- remote(request).toResource
     } yield response

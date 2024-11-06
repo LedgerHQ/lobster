@@ -5,8 +5,8 @@ import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
-import lobster.Response as LobsterResponse
 import lobster.HttpRequest as LobsterRequest
+import lobster.Response as LobsterResponse
 import lobster.logger.lobsterLogger
 import org.http4s.DecodeFailure
 import org.http4s.EntityDecoder
