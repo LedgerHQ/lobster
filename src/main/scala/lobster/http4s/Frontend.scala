@@ -8,6 +8,7 @@ import lobster.*
 import lobster.HttpRequest as LobsterRequest
 import lobster.Response as LobsterResponse
 import lobster.logger.lobsterLogger
+import lobster.given 
 import org.http4s.DecodeFailure
 import org.http4s.EntityDecoder
 import org.http4s.EntityEncoder
@@ -19,11 +20,11 @@ import org.http4s.circe.jsonEncoderOf
 import org.http4s.circe.jsonOf
 import org.typelevel.log4cats.extras.LogLevel
 import org.typelevel.log4cats.extras.LogMessage
-
+import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 object Frontend {
 
-  given EntityDecoder[IO, JsonRPCRequest]  = jsonOf[IO, JsonRPCRequest]
-  given EntityEncoder[IO, JsonRPCResponse] = jsonEncoderOf[IO, JsonRPCResponse]
+  given EntityDecoder[IO, JrpcRequest]  = jsonOf[IO, JrpcRequest]
+  given EntityEncoder[IO, JrpcResponse] = jsonEncoderOf[IO, JrpcResponse]
 
   def adapt(using proxy: Remote)(req: Http4sRequest[IO]): IO[Http4sResponse[IO]] =
     EitherT(Frontend.adaptRequest(req))
@@ -40,9 +41,8 @@ object Frontend {
 
   def adaptRequest(req: Http4sRequest[IO]): IO[Either[DecodeFailure, LobsterRequest]] =
     req
-      .attemptAs[JsonRPCRequest]
-      .map: jrpc =>
-        LobsterRequest(req.uri.toString, jrpc)
+      .attemptAs[BatchedJrpcRequest]
+      .map(LobsterRequest(req.uri.toString, _))
       .value
 
   def adaptResponse(response: LobsterResponse): Http4sResponse[IO] = {

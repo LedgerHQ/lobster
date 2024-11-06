@@ -20,12 +20,16 @@ class SwitchTest extends CatsEffectSuite {
     def mkRequest(method: String) =
       HttpRequest(
         uri = "uri",
-        body = JsonRPCRequest(id = 1, jsonrpc = "jsonrpc".some, method = method, params = Json.Null)
+        body = JrpcRequest(id = 1, jsonrpc = "jsonrpc".some, method = method, params = Json.Null).pure
       )
     for {
       _ <- assertIO(methodSwitcher(mkRequest("method1")), R(1))
       _ <- assertIO(methodSwitcher(mkRequest("method2")), R(2))
       _ <- assertIO(methodSwitcher(mkRequest("method3")), R(42))
     } yield ()
+  }
+
+  test("batch of heterogeneous methods") {
+    fail("todo")
   }
 }
