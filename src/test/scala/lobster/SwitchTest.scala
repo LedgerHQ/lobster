@@ -49,7 +49,7 @@ object SwitchTest {
   val remote42         = mkRemote(42)
 
   def mkJrpcRequest(method: String) = JrpcRequest(id = 1, jsonrpc = "jsonrpc".some, method = method, params = Json.Null)
-  def mkRequest(method: String)     = {
+  def mkRequest(method: String) = {
     HttpRequest(
       uri = "uri",
       body = mkJrpcRequest(method).pure
