@@ -5,8 +5,8 @@ import cats.syntax.all.*
 import io.chrisdavenport.circuit.CircuitBreaker
 import io.chrisdavenport.circuit.CircuitBreaker.default
 import lobster.HttpRequest
-import lobster.Response
 import lobster.Remote
+import lobster.Response
 import lobster.circuitbreaker.CircuitBreakerRemote.OpenTheCircuit
 import scala.concurrent.duration.*
 import scala.concurrent.duration.FiniteDuration

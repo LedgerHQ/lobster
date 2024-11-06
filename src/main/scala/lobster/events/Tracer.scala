@@ -6,8 +6,8 @@ import java.util.UUID
 import lobster.*
 
 object Tracer:
-  case class Request(id: UUID, req: HttpRequest)   extends Event
-  case class Response(id: UUID, res: Response) extends Event
+  case class Request(id: UUID, req: HttpRequest) extends Event
+  case class Response(id: UUID, res: Response)   extends Event
 
 /**
  * A remote that will emit an event before and after each request

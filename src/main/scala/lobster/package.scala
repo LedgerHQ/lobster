@@ -14,10 +14,7 @@ final case class HttpRequest(
     body: JsonRPCRequest
 )
 trait Response
-final case class HttpResponse(
-    statusCode: Int,
-    body: JsonRPCResponse
-) extends Response
+final case class HttpResponse(statusCode: Int, body: JsonRPCResponse) extends Response
 
 def isInternalServerError(response: Response): Boolean = response match
   case HttpResponse(status, _) => status >= 500 && status < 600
