@@ -14,12 +14,7 @@ class FrontendTest extends CatsEffectSuite {
     val actual = Frontend.adaptRequest(
       Http4sRequest[IO](uri = uri"/foo").withEntity("""[{"id":1,"jsonrpc":"2.0","method":"method","params":null}]""")
     )
-    val expected = JrpcRequest(
-      id = 1,
-      jsonrpc = "2.0".some,
-      method = "method",
-      params = Json.Null
-    )
+    val expected = JrpcRequest(id = 1, method = "method", params = Json.Null)
     assertIO(actual, Right(HttpRequest(uri = "/foo", body = expected.pure)))
   }
 

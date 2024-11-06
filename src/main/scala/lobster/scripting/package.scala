@@ -22,14 +22,14 @@ def http(uri: Uri)(using client: Client[IO]): Remote    = Http4sRemote.builder(c
 val createEmberClient: ResourceIO[Client[IO]] = EmberClientBuilder.default[IO].build
 
 type Topology = (Client[IO], Event => IO[Unit]) ?=> IO[Remote]
-def defaultEnv(topology: Topology): Resource[IO, ExitCode] =
+def defaultEnv(topology: Topology, port: Int = 8082): Resource[IO, ExitCode] =
   for
     client     <- createEmberClient
     bus        <- EventBus.apply.toResource
     subscriber <- bus.subscribe
     remote     <- topology(using client, bus.publish).toResource
     logger = eventLogger(subscriber, _ => LogLevel.Info).compile.drain.toResource.useForever
-    server = ServerSetup.serve(ServerSetup.httpApp(remote), 8082).useForever
+    server = ServerSetup.serve(ServerSetup.httpApp(remote), port).useForever
     _ <- IO.both(server, logger).toResource
   yield ExitCode.Success
 

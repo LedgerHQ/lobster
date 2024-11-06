@@ -1,6 +1,5 @@
 package lobster
 
-import cats.syntax.all.*
 import io.circe.Json
 import io.circe.parser.decode
 class JrpcRequestTest extends munit.FunSuite {
@@ -12,7 +11,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "params" : [
                  |  ]
                  |}""".stripMargin
-    val expected = JrpcRequest(1, "2.0".some, "getblockchaininfo", Json.fromValues(Nil))
+    val expected = JrpcRequest(1, "getblockchaininfo", Json.fromValues(Nil))
     assertEquals(decode[JrpcRequest](json), Right(expected))
   }
 }

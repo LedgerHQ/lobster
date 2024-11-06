@@ -11,6 +11,7 @@ import org.http4s.*
 import org.http4s.Credentials.Token
 import org.http4s.Response as Http4sResponse
 import org.http4s.circe.*
+import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import org.http4s.headers.Host
@@ -29,7 +30,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
       .fold(requestWithUri)(requestWithUri.putHeaders(_))
       .withEntity(req.body.asJson)
     client.run(middleware(http4sRequest)).use { response =>
-      if response.status == Status.Ok then response.as[JrpcResponse].map(LobsterResponse.ok)
+      if response.status == Status.Ok then response.as[BatchedJrpcResponse].map(LobsterResponse.ok)
       else Http4sError(response).pure[IO]
     }
   }

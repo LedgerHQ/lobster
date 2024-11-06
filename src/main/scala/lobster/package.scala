@@ -4,17 +4,17 @@ import cats.syntax.all.*
 import io.circe.*
 
 type Method = String
-final case class JrpcRequest(id: Int, jsonrpc: Option[String], method: Method, params: Json) derives Codec
-final case class JrpcResponse(id: Int, result: Option[Json], error: Option[Json]) derives Codec
-type BatchedJrpcRequest = List[JrpcRequest]
-final case class BatchedJrpcResponse(responses: List[JrpcResponse]) derives Codec
+final case class JrpcRequest(id: Int, method: Method, params: Json, jsonrpc: "2.0" = "2.0") derives Codec
+final case class JrpcResponse(id: Int, result: Option[Json], error: Option[Json], jsonrpc: "2.0" = "2.0") derives Codec
+type BatchedJrpcRequest  = List[JrpcRequest]
+type BatchedJrpcResponse = List[JrpcResponse]
 
 final case class HttpRequest(
     uri: String,
     body: BatchedJrpcRequest
 )
 trait Response
-final case class HttpResponse(statusCode: Int, body: JrpcResponse) extends Response
+final case class HttpResponse(statusCode: Int, body: BatchedJrpcResponse) extends Response
 
 def isInternalServerError(response: Response): Boolean = response match
   case HttpResponse(status, _) => status >= 500 && status < 600
@@ -24,7 +24,7 @@ enum Error extends Response:
   case NoRemoteAvailable
 
 object Response:
-  def ok(body: JrpcResponse): Response = HttpResponse(200, body)
+  def ok(body: BatchedJrpcResponse): Response = HttpResponse(200, body)
 
 trait Remote:
   def apply(req: HttpRequest): IO[Response]
