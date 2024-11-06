@@ -1,7 +1,6 @@
 package lobster
 import cats.effect.IO
 import cats.syntax.all.*
-import lobster.http4s.Http4SRemoteTest
 import lobster.scripting.*
 import org.http4s.HttpRoutes
 import org.http4s.Method
@@ -9,7 +8,6 @@ import org.http4s.Request as Http4sRequest
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.Uri
-import org.http4s.implicits.uri
 
 class IntegrationTest extends munit.CatsEffectSuite {
 
