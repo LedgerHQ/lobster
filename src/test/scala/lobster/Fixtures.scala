@@ -3,7 +3,6 @@ package lobster
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.syntax.all.*
-import com.comcast.ip4s.Literals.host
 import com.comcast.ip4s.Port
 import com.comcast.ip4s.host
 import io.circe.Json

@@ -3,8 +3,6 @@ package lobster.http4s
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.syntax.all.*
-import com.comcast.ip4s.Port
-import com.comcast.ip4s.host
 import io.circe.Json
 import lobster.*
 import lobster.Response as LobsterResponse
@@ -12,9 +10,7 @@ import org.http4s.HttpRoutes
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.ember.client.EmberClientBuilder
-import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.implicits.uri
-import org.http4s.server.Router
 import org.http4s.server.Server
 
 class Http4SRemoteTest extends munit.CatsEffectSuite {

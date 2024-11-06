@@ -1,6 +1,5 @@
 package lobster
 
-import cats.syntax.all.*
 import io.circe.Json
 import io.circe.parser.decode
 class JrpcRequestTest extends munit.FunSuite {
