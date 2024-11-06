@@ -13,7 +13,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.implicits.uri
 import org.http4s.server.Server
 
-class Http4SRemoteTest extends munit.CatsEffectSuite {
+class Http4sRemoteTest extends munit.CatsEffectSuite {
 
   def sut(server: HttpRoutes[IO]): ResourceIO[LobsterResponse] = {
     for {
@@ -26,7 +26,7 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
   }
 
   test("when remote returns 200") {
-    sut(Http4SRemoteTest.okJrpc).use:
+    sut(Http4sRemoteTest.okJrpc).use:
       case HttpResponse(200, body) =>
         IO {
           assert(body.forall(_.result.get.as[Int].isRight), body)
@@ -36,7 +36,7 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
   }
 
   test("when remote returns 404") {
-    sut(Http4SRemoteTest.notFoundRoute).use:
+    sut(Http4sRemoteTest.notFoundRoute).use:
       case Http4sError(response) =>
         IO {
           assertEquals(response.status, Status.NotFound)
@@ -45,7 +45,7 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
   }
 
   test("when remote returns 500") {
-    sut(Http4SRemoteTest.internalServerErrorRoute).use:
+    sut(Http4sRemoteTest.internalServerErrorRoute).use:
       case Http4sError(response) =>
         IO {
           assertEquals(response.status, Status.InternalServerError)
@@ -54,10 +54,10 @@ class Http4SRemoteTest extends munit.CatsEffectSuite {
   }
 }
 
-object Http4SRemoteTest {
+object Http4sRemoteTest {
 
   def okJrpc: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
-    IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":42}"""))
+    IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity("""[{"jsonrpc":"2.0","id":1,"result":42}]"""))
   }
 
   def notFoundRoute: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
