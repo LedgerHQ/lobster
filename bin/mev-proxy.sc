@@ -20,6 +20,7 @@ def mevProxy: Topology = {
     openWhen = Some(isInternalServerError)
   )
 
+  val env = summon[Env]
   http(env("MEV_NODE_URI"))
     .protect(mevCbConfig)
     .map { mevProtected =>
