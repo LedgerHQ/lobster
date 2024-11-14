@@ -25,7 +25,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
   // this behavior can change, so that the methodSwitcher will dispatch on several remotes and reaggregate the results
   // at the time of writing this, this is unnecessary complexity
   test("batch of heterogeneous methods are not dispatched") {
-    val methodSwitcher =  Switch.method(
+    val methodSwitcher = Switch.method(
       Map("method1" -> remote1, "method2" -> remote2),
       remote42
     )(using EventBus.noopPublish)
