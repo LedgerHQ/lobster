@@ -18,7 +18,8 @@ object Fixtures {
     override def healthCheck: IO[Boolean]              = IO.pure(healthy)
   val someRequest = HttpRequest(
     uri = "uri",
-    body = JrpcRequest(id = 1, jsonrpc = "2.0", method = "method", params = Json.Null).pure
+    body = JrpcRequest(id = 1, jsonrpc = "2.0", method = "method", params = Json.Null).pure,
+    queryParams = Map.empty
   )
 
   def serve(routes: HttpRoutes[IO], port: Int): ResourceIO[Server] = {

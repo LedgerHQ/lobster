@@ -11,7 +11,8 @@ type BatchedJrpcResponse = List[JrpcResponse]
 
 final case class HttpRequest(
     uri: String,
-    body: BatchedJrpcRequest
+    body: BatchedJrpcRequest,
+    queryParams: Map[String, String]
 )
 trait Response
 final case class HttpResponse(statusCode: Int, body: BatchedJrpcResponse) extends Response

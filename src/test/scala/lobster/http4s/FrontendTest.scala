@@ -12,10 +12,11 @@ import org.http4s.implicits.uri
 class FrontendTest extends CatsEffectSuite {
   test("can adapt batched jrpc request") {
     val actual = Frontend.adaptRequest(
-      Http4sRequest[IO](uri = uri"/foo").withEntity("""[{"id":1,"jsonrpc":"2.0","method":"method","params":null}]""")
+      Http4sRequest[IO](uri = uri"/foo?bar=baz&qux=quux#fragment")
+        .withEntity("""[{"id":1,"jsonrpc":"2.0","method":"method","params":null}]""")
     )
     val expected = JrpcRequest(id = 1, method = "method", params = Json.Null)
-    assertIO(actual, Right(HttpRequest(uri = "/foo", body = expected.pure)))
+    assertIO(actual, Right(HttpRequest(uri = "/foo", body = expected.pure, Map("bar" -> "baz", "qux" -> "quux"))))
   }
 
   // TODO make this test actually accept a non-batched request, but the adapted response must match the request:

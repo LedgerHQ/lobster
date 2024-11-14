@@ -11,6 +11,7 @@ import lobster.logger.lobsterLogger
 import org.http4s.DecodeFailure
 import org.http4s.EntityDecoder
 import org.http4s.EntityEncoder
+import org.http4s.Query
 import org.http4s.Request as Http4sRequest
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
@@ -38,11 +39,13 @@ object Frontend {
         case Right(response) => response
         case Left(response)  => response
 
-  def adaptRequest(req: Http4sRequest[IO]): IO[Either[DecodeFailure, LobsterRequest]] =
+  def adaptRequest(req: Http4sRequest[IO]): IO[Either[DecodeFailure, LobsterRequest]] = {
+    val justUri = req.uri.copy(query = Query.empty, fragment = None).toString
     req
       .attemptAs[BatchedJrpcRequest]
-      .map(LobsterRequest(req.uri.toString, _))
+      .map(LobsterRequest(justUri, _, req.params))
       .value
+  }
 
   def adaptResponse(response: LobsterResponse): Http4sResponse[IO] = {
     response match {

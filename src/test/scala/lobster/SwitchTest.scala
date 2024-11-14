@@ -34,7 +34,7 @@ class SwitchTest extends CatsEffectSuite {
       remote42
     )(using EventBus.noopPublish)
     assertIO(
-      methodSwitcher(HttpRequest(uri = "/", List(mkJrpcRequest("method1"), mkJrpcRequest("method2")))),
+      methodSwitcher(HttpRequest(uri = "/", List(mkJrpcRequest("method1"), mkJrpcRequest("method2")), Map.empty)),
       R(42),
       "The switcher doesn't know how to dispatch on several remotes"
     )
@@ -52,7 +52,8 @@ object SwitchTest {
   def mkRequest(method: String) = {
     HttpRequest(
       uri = "uri",
-      body = mkJrpcRequest(method).pure
+      body = mkJrpcRequest(method).pure,
+      queryParams = Map.empty
     )
   }
 }
