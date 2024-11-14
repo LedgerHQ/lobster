@@ -3,18 +3,14 @@ package lobster
 import cats.syntax.all.*
 import io.circe.Json
 import lobster.Fixtures.*
-import lobster.SwitchTest.mkJrpcRequest
-import lobster.SwitchTest.mkRequest
-import lobster.SwitchTest.remote1
-import lobster.SwitchTest.remote2
-import lobster.SwitchTest.remote42
+import lobster.SwitchOnJrpcMethodTest.*
 import lobster.events.EventBus
 import munit.CatsEffectSuite
 
-class SwitchTest extends CatsEffectSuite {
+class SwitchOnJrpcMethodTest extends CatsEffectSuite {
   test("Switch the method to the correct remote") {
 
-    val methodSwitcher = Switch(
+    val methodSwitcher = Switch.method(
       Map("method1" -> remote1, "method2" -> remote2),
       remote42
     )(using EventBus.noopPublish)
@@ -29,7 +25,7 @@ class SwitchTest extends CatsEffectSuite {
   // this behavior can change, so that the methodSwitcher will dispatch on several remotes and reaggregate the results
   // at the time of writing this, this is unnecessary complexity
   test("batch of heterogeneous methods are not dispatched") {
-    val methodSwitcher = Switch(
+    val methodSwitcher =  Switch.method(
       Map("method1" -> remote1, "method2" -> remote2),
       remote42
     )(using EventBus.noopPublish)
@@ -42,7 +38,7 @@ class SwitchTest extends CatsEffectSuite {
   }
 }
 
-object SwitchTest {
+object SwitchOnJrpcMethodTest {
   def mkRemote(i: Int) = RemoteMock(i, healthy = false)
   val remote1          = mkRemote(1)
   val remote2          = mkRemote(2)

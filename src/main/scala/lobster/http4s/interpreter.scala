@@ -74,6 +74,6 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
             fetch(default, env).map: (default, env) =>
               val router = remotesDesc.map(_._1).zip(remotes).toMap
               // TODO pull this up
-              val switcher = Switch(router, default)(using EventBus.noopPublish)
+              val switcher = Switch.method(router, default)(using EventBus.noopPublish)
               (switcher, env + (desc -> switcher))
   }
