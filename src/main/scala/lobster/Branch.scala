@@ -37,10 +37,12 @@ object Branch {
 
     def method(method: Method): Predicate =
       req =>
-        val methods = req.body.map(_.method).distinct
+        val methods            = req.body.map(_.method).distinct
+        val homogeneousMethods = methods.forall(_ == method)
         methods match
-          case Nil => Writer(List(MethodSwitch(Nil)), false)
-          case _   => Writer(MethodSwitch(methods).pure, methods.forall(_ == method))
+          case Nil                     => Writer(List(MethodSwitch(Nil)), false)
+          case _ if homogeneousMethods => Writer(MethodSwitch(methods).pure, true)
+          case _                       => Writer.value(false)
   }
 
   extension (p1: Predicate)
