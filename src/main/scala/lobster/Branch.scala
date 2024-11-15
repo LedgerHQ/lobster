@@ -1,0 +1,54 @@
+package lobster
+
+import cats.data.Writer
+import cats.effect.IO
+import cats.kernel.Semigroup
+import cats.syntax.all.*
+import lobster.Branch.*
+import lobster.events.*
+import scala.annotation.targetName
+
+class Branch(pred: Predicate, yes: Remote, no: Remote)(using publish: Event => IO[Unit]) extends Remote:
+  override def apply(req: HttpRequest): IO[Response] =
+    val writer: Writer[List[Event], Boolean] = pred(req)
+    val publishEvents =
+      val events: List[Event] = writer.written
+      events.traverse(publish).void
+    val remote      = if writer.value then yes else no
+    val applyRemote = remote(req)
+    publishEvents *> applyRemote
+
+object Branch {
+
+  type Predicate = HttpRequest => Writer[List[Event], Boolean]
+
+  object Predicate {
+    def orCombine(p1: Predicate, p2: Predicate): Predicate =
+      req =>
+        val w1 = p1(req)
+        if w1.value then w1 else w1.flatMap(_ => p2(req))
+
+    def andCombine(p1: Predicate, p2: Predicate): Predicate =
+      req =>
+        val w1 = p1(req)
+        if w1.value then w1.flatMap(_ => p2(req)) else w1
+
+    def queryParam(param: (String, String)): Predicate = req => Writer.value(req.queryParams.exists(_ == param))
+
+    def method(method: Method): Predicate =
+      req =>
+        val methods = req.body.map(_.method).distinct
+        methods match
+          case Nil => Writer(List(MethodSwitch(Nil)), false)
+          case _   => Writer(MethodSwitch(methods).pure, methods.forall(_ == method))
+  }
+
+  extension (p1: Predicate)
+    @targetName("orPredicateOperator")
+    def ||(p2: Predicate): Predicate = Predicate.orCombine(p1, p2)
+    @targetName("andPredicateOperator")
+    def &&(p2: Predicate): Predicate = Predicate.andCombine(p1, p2)
+
+  case class MethodSwitch(methods: List[Method]) extends Event
+
+}

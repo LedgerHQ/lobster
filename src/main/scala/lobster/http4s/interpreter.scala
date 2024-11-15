@@ -65,7 +65,10 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
         case RemoteDesc.FallBack(head, fallback) =>
           fetch(head, env).flatMap { (head, env) =>
             fetch(fallback, env).map { (fallback, env) =>
-              (Fallback(head, fallback), env + (desc -> Fallback(head, fallback)))
+              (
+                Fallback(head, fallback)(using EventBus.noopPublish),
+                env + (desc -> Fallback(head, fallback)(using EventBus.noopPublish))
+              )
             }
           }
 

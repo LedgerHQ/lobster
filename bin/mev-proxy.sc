@@ -1,10 +1,12 @@
 //> using jar "../target/lobster-uber.jar"
 import lobster.*
+import lobster.Branch.*
 import lobster.circuitbreaker.*
 import lobster.circuitbreaker.CircuitBreakerRemote.*
 import lobster.events.*
 import lobster.logger.*
 import lobster.scripting.*
+
 import scala.concurrent.duration.*
 
 val expectedEnv = Set("REGULAR_NODE_URI", "MEV_NODE_URI")
@@ -12,8 +14,10 @@ val envIsSet    = expectedEnv.forall(sys.env.contains) // true
 if !envIsSet then throw new Exception(s"Please set env with those vars: $expectedEnv")
 
 // create a remote that:
-// - uses the MEV node for eth_sendRawTransaction, except when it's down, then it falls back to the regular node
-// - uses the regular node for all other methods
+//   when the jrpc method is eth_sendRawTransaction and there is a query param `mevProtected=true`,
+//     then the MEV protected node is used,
+//       except when it's down, then it falls back to the regular node.
+//   otherwise, the regular node is used
 def mevProxy: Topology = {
   val mevCbConfig = CircuitBreakerRemote.Config(
     maxFailures = 3, // it's called only on "send" so we are aggressive
@@ -27,13 +31,12 @@ def mevProxy: Topology = {
     .protect(mevCbConfig)
     .map { mevProtected =>
       val regularNode                = http(sys.env("REGULAR_NODE_URI"))
-      // when the MEV node is down, we fall back to the regular node
+      // whenever the MEV node is down, we fall back to the regular node
       val fallbackMevProtectedNode = Fallback(primary = mevProtected, secondary = regularNode)
-      // for eth_sendRawTransaction we use the MEV node, otherwise the regular node
-      val methodSwitch = Switch.method(Map("eth_sendRawTransaction" -> fallbackMevProtectedNode), regularNode)
-        // the root remote trace all requests/responses
-        .trace
-      Switch.queryParam(("mevProtected", "true"), whenMatch = methodSwitch, otherwise = regularNode)
+      // when 
+      Branch(
+        Predicate.method("eth_sendRawTransaction") && Predicate.queryParam("mevProtected"->"true"),
+        fallbackMevProtectedNode, regularNode)
     }
 }
 

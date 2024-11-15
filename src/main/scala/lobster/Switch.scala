@@ -17,6 +17,7 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], Remote])(using pu
       case Some(remote) => remote(req)
     publishEvents *> applyRemote
 
+// TODO generaliser avec une Map
 object Switch:
   def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote): Remote =
     def predicate(req: HttpRequest): Remote = if req.queryParams.exists(_ == param) then whenMatch else otherwise
