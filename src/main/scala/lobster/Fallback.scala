@@ -4,7 +4,6 @@ import cats.effect.IO
 import cats.syntax.all.*
 import lobster.Fallback.UsingFallback
 import lobster.events.Event
-import lobster.events.EventBus
 class Fallback(primary: Remote, secondary: Remote, publish: Event => IO[Unit]) extends Remote:
   override def apply(req: HttpRequest): IO[Response] =
     select.flatMap(_.fold(Error.NoRemoteAvailable.pure[IO])(_.apply(req)))
@@ -21,5 +20,5 @@ class Fallback(primary: Remote, secondary: Remote, publish: Event => IO[Unit]) e
 
 object Fallback:
   case object UsingFallback extends Event
-  def apply(primary: Remote, secondary: Remote)(using publish: Event => IO[Unit] = EventBus.noopPublish): Remote =
+  def apply(primary: Remote, secondary: Remote)(using publish: Event => IO[Unit]): Remote =
     new Fallback(primary, secondary, publish)

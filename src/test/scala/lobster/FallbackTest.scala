@@ -1,8 +1,12 @@
 package lobster
 
+import cats.effect.IO
 import lobster.Fixtures.*
+import lobster.events.Event
+import lobster.events.EventBus
 
 class FallbackTest extends munit.CatsEffectSuite {
+  given (Event => IO[Unit]) = EventBus.noopPublish
   test("when primary is healthy") {
     val actual =
       Fallback(primary = RemoteMock(1, healthy = true), secondary = RemoteMock(2, healthy = true)).apply(someRequest)
