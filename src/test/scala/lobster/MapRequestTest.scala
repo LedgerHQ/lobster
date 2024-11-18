@@ -1,7 +1,7 @@
 package lobster
 
-import lobster.Fixtures.someRequest
 import cats.effect.IO
+import lobster.Fixtures.someRequest
 import lobster.scripting.*
 
 class MapRequestTest extends munit.CatsEffectSuite {
@@ -12,12 +12,12 @@ class MapRequestTest extends munit.CatsEffectSuite {
         assertEquals(req.uri, "http://modified")
         expected
       }
-  val expected = Response.ok(List.empty)
+  val expected                               = Response.ok(List.empty)
   def mapping(req: HttpRequest): HttpRequest = req.copy(uri = "http://modified")
 
   test("the input request can be transformed") {
     val mappedRemote = MapRequest(remote, _.copy(uri = "http://modified"))
-    assertIO(mappedRemote(someRequest),expected)
+    assertIO(mappedRemote(someRequest), expected)
   }
 
   test("alternative syntax can be used to chain") {
