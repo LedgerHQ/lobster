@@ -4,14 +4,17 @@ import lobster.Branch.*
 import lobster.circuitbreaker.*
 import lobster.circuitbreaker.CircuitBreakerRemote.*
 import lobster.events.*
+import lobster.ledger.*
 import lobster.logger.*
 import lobster.scripting.*
-
 import scala.concurrent.duration.*
 
-val expectedEnv = Set("REGULAR_NODE_URI", "MEV_NODE_URI")
-val envIsSet    = expectedEnv.forall(sys.env.contains) // true
-if !envIsSet then throw new Exception(s"Please set env with those vars: $expectedEnv")
+val expectedEnv       = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "MEV_NODE_URI")
+lazy val envMissing   = expectedEnv.diff(sys.env.keySet)
+lazy val errorMessage = s"""Missing env vars:
+                           | - expected: $expectedEnv
+                           | - missing $envMissing""".stripMargin
+if envMissing.nonEmpty then throw new Exception(errorMessage)
 
 // create a remote that:
 //   when the jrpc method is eth_sendRawTransaction and there is a query param `mevProtected=true`,
@@ -29,15 +32,19 @@ def mevProxy: Topology = {
   )
   http(sys.env("MEV_NODE_URI"))
     .protect(mevCbConfig)
-    .map { mevProtected =>
-      val regularNode                = http(sys.env("REGULAR_NODE_URI"))
+    .map: mevNode =>
+      val regularNode              = http(s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}").trace
       // whenever the MEV node is down, we fall back to the regular node
-      val fallbackMevProtectedNode = Fallback(primary = mevProtected, secondary = regularNode)
-      // when 
+      val fallbackMevProtectedNode = Fallback(primary = mevNode, secondary = regularNode)
+        // in case it's the custom jrpc method, we need to rewrite it to the standard one
+        .contramap(rewriteMevProtectedSend)
       Branch(
-        Predicate.method("eth_sendRawTransaction") && Predicate.queryParam("mevProtected"->"true"),
+        // either use the custom jrpc method
+        Predicate.method("ledger_sendMevProtectedTransaction") ||
+          // or use the standard method with a query param
+          (Predicate.method("eth_sendRawTransaction") && Predicate.queryParam("mevProtected"->"true")),
         fallbackMevProtectedNode, regularNode)
-    }
+
 }
 
 quickRun(mevProxy)

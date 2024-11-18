@@ -30,3 +30,10 @@ object Response:
 trait Remote:
   def apply(req: HttpRequest): IO[Response]
   def healthCheck: IO[Boolean] = IO.pure(true)
+  
+class MapRequest(downstream: Remote, f: HttpRequest => HttpRequest) extends Remote:
+  override def apply(req: HttpRequest): IO[Response] = downstream(f(req))
+
+class MapResponse(upstream: Remote, f: Response => Response) extends Remote:
+  override def apply(req: HttpRequest): IO[Response] = upstream(req).map(f)
+

@@ -12,9 +12,11 @@ import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.typelevel.log4cats.extras.LogLevel
 
-extension (guarded: Remote)
-  def protect(config: CircuitBreakerRemote.Config): IO[Remote] = CircuitBreakerRemote.build(guarded, config)
-  def trace(using publish: Event => IO[Unit] = EventBus.noopPublish): Remote = new Tracer(guarded)
+extension (remote: Remote)
+  def protect(config: CircuitBreakerRemote.Config): IO[Remote] = CircuitBreakerRemote.build(remote, config)
+  def trace(using publish: Event => IO[Unit] = EventBus.noopPublish): Remote = new Tracer(remote)
+  def contramap(f: HttpRequest => HttpRequest): Remote = MapRequest(remote, f)
+  def map(f: Response => Response): Remote = MapResponse(remote, f)
 
 def http(uri: String)(using client: Client[IO]): Remote = http(Uri.unsafeFromString(uri))
 def http(uri: Uri)(using client: Client[IO]): Remote    = Http4sRemote.builder(client, uri)
