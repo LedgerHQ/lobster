@@ -22,6 +22,7 @@ object Branch {
   type Predicate = HttpRequest => Writer[List[Event], Boolean]
 
   object Predicate {
+
     def orCombine(p1: Predicate, p2: Predicate): Predicate =
       req =>
         val w1 = p1(req)
@@ -32,7 +33,18 @@ object Branch {
         val w1 = p1(req)
         if w1.value then w1.flatMap(_ => p2(req)) else w1
 
-    def queryParam(param: (String, String)): Predicate = req => Writer.value(req.queryParams.exists(_ == param))
+    def any(predicates: Predicate*) =
+      predicates.foldLeft[Predicate](_ => Writer.value(false))(orCombine)
+
+    def all(predicates: Predicate*) =
+      predicates.foldLeft[Predicate](_ => Writer.value(true))(andCombine)
+
+    def queryParam(param: (String, String)): Predicate =
+      val (key, value) = param
+      queryParam(key, _ == value)
+
+    def queryParam(key: String, predicate: String => Boolean): Predicate =
+      req => Writer.value(req.queryParams.get(key).exists(predicate))
 
     def method(method: Method): Predicate =
       req =>
