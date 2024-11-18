@@ -14,9 +14,8 @@ class Branch(pred: Predicate, yes: Remote, no: Remote)(using publish: Event => I
     val publishEvents =
       val events: List[Event] = writer.written
       events.traverse(publish).void
-    val remote      = if writer.value then yes else no
-    val applyRemote = remote(req)
-    publishEvents *> applyRemote
+    val remote = if writer.value then yes else no
+    publishEvents *> remote(req)
 
 object Branch {
 
