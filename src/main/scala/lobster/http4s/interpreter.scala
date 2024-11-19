@@ -1,9 +1,11 @@
 package lobster.http4s
 
+import cats.data.StateT
 import cats.effect
 import cats.effect.*
 import cats.effect.IO
 import cats.effect.Resource
+import cats.syntax.all.*
 import lobster.*
 import lobster.Fallback
 import lobster.LoadBalancer
@@ -18,20 +20,17 @@ import scala.concurrent.duration.FiniteDuration
 
 def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
   new RemoteInterpreter {
-    override def run(desc: RemoteDesc, env: Env): Resource[IO, (Remote, Env)] =
-      def fetch(desc: RemoteDesc, env: Env): Resource[IO, (Remote, Env)] =
-        env.get(desc).map(remote => Resource.pure((remote, env))).getOrElse {
-          run(desc, env).map((remote, env) => (remote, env + (desc -> remote)))
-        }
+    override def run(desc: RemoteDesc): Eff[Remote] =
+      def fetch(desc: RemoteDesc): Eff[Remote] =
+        for
+          env <- StateT.get[ResourceIO, Env]
+          remote <- env.get(desc) match
+            case Some(remote) => StateT.pure[ResourceIO, Env, Remote](remote)
+            case None         => run(desc)
+        yield remote
 
-      def fetchAll(remotes: List[RemoteDesc], env: Env): Resource[IO, (List[Remote], Env)] =
-        remotes.foldLeft(Resource.pure((List.empty[Remote], env))) { case (acc, desc) =>
-          acc.flatMap { (remotes, env) =>
-            fetch(desc, env).map { (remote, env) =>
-              (remotes :+ remote, env)
-            }
-          }
-        }
+      def store(desc: RemoteDesc, remote: Remote): Eff[Unit] =
+        StateT.modify[ResourceIO, Env](env => env + (desc -> remote))
 
       desc match
         case RemoteDesc.Endpoint(uri, authToken) =>
@@ -39,7 +38,7 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
             case ""   => Http4sRemote.builder
             case auth => Http4sRemote.builder.withAuthToken(auth)
           val remote = builder(client, Uri.unsafeFromString(uri))
-          Resource.pure((remote, env + (desc -> remote)))
+          store(desc, remote).as(remote)
 
         case RemoteDesc.CircuitBreaker(
               guardedDesc: RemoteDesc,
@@ -47,36 +46,47 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
               resetTimeout: FiniteDuration,
               maxResetTimeout: FiniteDuration
             ) =>
-          fetch(guardedDesc, env).flatMap: (r, env) =>
-            CircuitBreakerRemote
-              .build(
-                r,
-                CircuitBreakerRemote
-                  .Config(resetTimeout = resetTimeout, maxFailures = maxFailures, maxResetTimeout = maxResetTimeout)
-              )
-              .toResource
-              .map(cb => (cb, env + (desc -> cb)))
+          for
+
+            guarded <- fetch(guardedDesc)
+
+            config = CircuitBreakerRemote.Config(
+              resetTimeout = resetTimeout,
+              maxFailures = maxFailures,
+              maxResetTimeout = maxResetTimeout
+            )
+
+            remote <- Eff.fromIO(CircuitBreakerRemote.build(guarded, config))
+            _      <- store(desc, remote)
+          yield remote
 
         case RemoteDesc.LoadBalancer(remotesDesc) =>
-          fetchAll(remotesDesc.map(_._1), env).flatMap { (remotes, env) =>
-            LoadBalancer(remotes.zip(remotesDesc.map(_._2)).toMap).map(lb => (lb, env + (desc -> lb))).toResource
-          }
+          for
+            weighted <- remotesDesc.traverse((desc, wieght) => fetch(desc).tupleRight(wieght))
 
-        case RemoteDesc.FallBack(head, fallback) =>
-          fetch(head, env).flatMap { (head, env) =>
-            fetch(fallback, env).map { (fallback, env) =>
-              (
-                Fallback(head, fallback)(using EventBus.noopPublish),
-                env + (desc -> Fallback(head, fallback)(using EventBus.noopPublish))
-              )
-            }
-          }
+            remote <- Eff.fromIO(LoadBalancer(weighted.toMap))
+
+            _ <- store(desc, remote)
+          yield remote
+
+        case RemoteDesc.FallBack(headDesc, fallbackDesc) =>
+          for
+            headRemote     <- fetch(headDesc)
+            fallbackRemote <- fetch(fallbackDesc)
+
+            remote = Fallback(headRemote, fallbackRemote)(using EventBus.noopPublish)
+
+            _ <- store(desc, remote)
+          yield remote
 
         case RemoteDesc.Switch(remotesDesc, default) =>
-          fetchAll(remotesDesc.map(_._2), env).flatMap: (remotes, env) =>
-            fetch(default, env).map: (default, env) =>
-              val router = remotesDesc.map(_._1).zip(remotes).toMap
-              // TODO pull this up
-              val switcher = Switch.method(router, default)(using EventBus.noopPublish)
-              (switcher, env + (desc -> switcher))
+          for
+            remotes <- remotesDesc.toList.traverse((name, desc) => fetch(desc).tupleLeft(name))
+            default <- fetch(default)
+
+            switcher = Switch.method(remotes.toMap, default)(using EventBus.noopPublish)
+
+            _ <- store(desc, switcher)
+          yield switcher
+
   }
