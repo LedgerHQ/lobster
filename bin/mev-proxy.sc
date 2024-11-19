@@ -30,10 +30,10 @@ def mevProxy: Topology = {
     // the circuit breaker will fail on "normal" IO failures (like timeout) and on 500 responses
     openWhen = Some(isInternalServerError)
   )
-  http(sys.env("MEV_NODE_URI"))
+  http(sys.env("MEV_NODE_URI")).trace
     .protect(mevCbConfig)
     .map: mevNode =>
-      val regularNode              = http(s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}").trace
+      val regularNode              = http(s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}")
       // whenever the MEV node is down, we fall back to the regular node
       val fallbackMevProtectedNode = Fallback(primary = mevNode, secondary = regularNode)
         // in case it's the custom jrpc method, we need to rewrite it to the standard one
@@ -42,7 +42,7 @@ def mevProxy: Topology = {
         // either use the custom jrpc method
         Predicate.method("ledger_sendMevProtectedTransaction") ||
           // or use the standard method with a query param
-          (Predicate.method("eth_sendRawTransaction") && Predicate.queryParam("mevProtected"->"true")),
+          (Predicate.queryParam("mevProtected"->"true") && Predicate.method("eth_sendRawTransaction")),
         fallbackMevProtectedNode, regularNode)
 
 }
