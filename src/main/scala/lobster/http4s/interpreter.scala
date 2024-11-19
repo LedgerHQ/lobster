@@ -25,7 +25,7 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
         for
           env <- StateT.get[ResourceIO, Env]
           remote <- env.get(desc) match
-            case Some(remote) => StateT.pure[ResourceIO, Env, Remote](remote)
+            case Some(remote) => remote.pure[Eff]
             case None         => run(desc)
         yield remote
 
