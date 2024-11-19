@@ -7,19 +7,18 @@ import io.circe.Json
 import lobster.Branch.*
 import lobster.Fixtures.*
 import lobster.events.Event
-import lobster.events.Event
 import lobster.events.EventBus
 import munit.CatsEffectSuite
 
 class BranchTest extends CatsEffectSuite {
 
-  val matchMethod          = "method"
-  val matchRequest         = JrpcRequest(id = 1, method = matchMethod, params = Json.Null)
-  val matchParam           = "param" -> "value"
-  val reqBoth              = HttpRequest(uri = "uri", body = matchRequest.pure, queryParams = Map(matchParam))
+  val matchMethod     = "method"
+  val matchRequest    = JrpcRequest(id = 1, method = matchMethod, params = Json.Null)
+  val matchParam      = "param" -> "value"
+  val reqBoth         = HttpRequest(uri = "uri", body = matchRequest.pure, queryParams = Map(matchParam))
   val reqNotMatchingM = reqBoth.copy(body = matchRequest.copy(method = "not matching method").pure)
-  val pM                   = Branch.Predicate.method(matchMethod)
-  val pQ                   = Branch.Predicate.queryParam(matchParam)
+  val pM              = Branch.Predicate.method(matchMethod)
+  val pQ              = Branch.Predicate.queryParam(matchParam)
 
   def mkRemote(p: Predicate, publisher: Event => IO[Unit] = EventBus.noopPublish) =
     Branch(p, RemoteMock(1, healthy = true), RemoteMock(2, healthy = true))(using publisher)
@@ -34,10 +33,8 @@ class BranchTest extends CatsEffectSuite {
       _                      <- assertIO(remoteAnd(multiMethodHomogeneous), R(1))
 
       // heterogeneous multi method case
-      notMatchingRequest = matchRequest.copy(method = "not matching method")
-      multiMethodHeterogeneous = reqBoth.copy(body =
-        List(matchRequest, notMatchingRequest)
-      )
+      notMatchingRequest       = matchRequest.copy(method = "not matching method")
+      multiMethodHeterogeneous = reqBoth.copy(body = List(matchRequest, notMatchingRequest))
       _ <- assertIO(remoteAnd(multiMethodHeterogeneous), R(2))
 
       // empty body case
@@ -45,13 +42,13 @@ class BranchTest extends CatsEffectSuite {
       _ <- assertIO(remoteAnd(emptyBody), R(2))
 
       // events published in case of predicate matching
-      events = Ref.unsafe[IO, List[Event]](List.empty)
+      events          = Ref.unsafe[IO, List[Event]](List.empty)
       remoteCapturing = mkRemote(pM && pQ, captureEvents(events))
       _ <- assertIO(remoteCapturing(reqBoth), R(1))
       _ <- assertIO(events.get, List(MethodSwitch(List("method"))))
 
       // events not published in case of predicate not matching
-      events = Ref.unsafe[IO, List[Event]](List.empty)
+      events          = Ref.unsafe[IO, List[Event]](List.empty)
       remoteCapturing = mkRemote(pM && pQ, captureEvents(events))
       _ <- assertIO(remoteCapturing(reqNotMatchingM), R(2))
       _ <- assertIO(events.get, List.empty)
@@ -82,13 +79,13 @@ class BranchTest extends CatsEffectSuite {
       _ <- assertIO(`remote||`(absolutelyNotMatching), R(2))
 
       // events published in case of predicate matching
-      events = Ref.unsafe[IO, List[Event]](List.empty)
+      events          = Ref.unsafe[IO, List[Event]](List.empty)
       remoteCapturing = mkRemote(pM || pQ, captureEvents(events))
       _ <- assertIO(remoteCapturing(reqBoth), R(1))
       _ <- assertIO(events.get, List(MethodSwitch(List("method"))))
 
       // events not published in case of predicate not matching
-      events = Ref.unsafe[IO, List[Event]](List.empty)
+      events          = Ref.unsafe[IO, List[Event]](List.empty)
       remoteCapturing = mkRemote(pM || pQ, captureEvents(events))
       _ <- assertIO(remoteCapturing(reqNotMatchingM), R(1))
       _ <- assertIO(events.get, List.empty)

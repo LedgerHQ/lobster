@@ -2,17 +2,10 @@ package lobster
 
 import cats.effect.IO
 import cats.effect.Resource
-import lobster.config.DecodingFailure
-import lobster.config.Sexpr
-import lobster.config.SexprDecoder
 import scala.concurrent.duration.*
 import scala.concurrent.duration.FiniteDuration
 
-given SexprDecoder[FiniteDuration] = new SexprDecoder[FiniteDuration]:
-  override def decode(sexpr: Sexpr): Either[DecodingFailure, FiniteDuration] =
-    summon[SexprDecoder[Int]].decode(sexpr).map(_.seconds)
-
-enum RemoteDesc derives SexprDecoder:
+enum RemoteDesc:
   case Endpoint(uri: String, authToken: String)
   case CircuitBreaker(
       guarded: RemoteDesc,
