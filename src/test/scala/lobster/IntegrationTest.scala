@@ -8,6 +8,7 @@ import org.http4s.Request as Http4sRequest
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.Uri
+import scala.concurrent.duration.*
 
 class IntegrationTest extends munit.CatsEffectSuite {
 
@@ -24,6 +25,8 @@ class IntegrationTest extends munit.CatsEffectSuite {
       _ <- Fixtures.serve(remoteRoutes, remotePort)
       proxyPort = 8082
       proxyOutcome <- defaultEnv(topology, proxyPort).useForever.background
+      // .useForever.background may not be ready yet, so we wait a bit
+      _ <- IO.sleep(1.second).toResource
       client       <- createEmberClient
       response <- client.run(
         Http4sRequest[IO](uri = Uri.unsafeFromString(s"http://localhost:$proxyPort"), method = Method.POST)
