@@ -26,8 +26,8 @@ class IntegrationTest extends munit.CatsEffectSuite {
       proxyPort = 8082
       proxyOutcome <- defaultEnv(topology, proxyPort).useForever.background
       // .useForever.background may not be ready yet, so we wait a bit
-      _ <- IO.sleep(1.second).toResource
-      client       <- createEmberClient
+      _      <- IO.sleep(1.second).toResource
+      client <- createEmberClient
       response <- client.run(
         Http4sRequest[IO](uri = Uri.unsafeFromString(s"http://localhost:$proxyPort"), method = Method.POST)
           .withEntity("""[{"id":1,"jsonrpc":"2.0","method":"method","params":null}]""")
