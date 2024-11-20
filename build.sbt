@@ -36,18 +36,19 @@ projectDependencies ++= List(
   "org.typelevel"     %% "log4cats-slf4j"      % log4catsVersion,
   "co.fs2"            %% "fs2-core"            % fs2Version,
   "co.fs2"            %% "fs2-io"              % fs2Version,
-  "org.slf4j"          % "slf4j-simple"        % "2.0.16"
+  "org.slf4j"          % "slf4j-simple"        % "2.0.16",
+  "com.rlemaitre"     %% "pillars-core"        % "0.3.13"
 )
 
 lazy val root = (project in file("."))
   .settings(
-    name                          := "lobster",
-    assembly / assemblyOutputPath := file("target/lobster-uber.jar"),
+    name                             := "lobster",
+    assembly / assemblyOutputPath    := file("target/lobster-uber.jar"),
     // The module-info.class file is present in slf4j libraries.
     assembly / assemblyMergeStrategy := {
       case PathList("module-info.class")         => MergeStrategy.discard
       case x if x.endsWith("/module-info.class") => MergeStrategy.discard
-      case x =>
+      case x                                     =>
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
     }

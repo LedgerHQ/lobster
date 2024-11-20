@@ -6,7 +6,7 @@ import lobster.circuitbreaker.CircuitBreakerRemote
 import lobster.events.*
 import lobster.http4s.Http4sRemote
 import lobster.http4s.ServerSetup
-import lobster.logger.*
+import lobster.log4cats.*
 import org.http4s.Uri
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
@@ -14,7 +14,7 @@ import org.typelevel.log4cats.extras.LogLevel
 
 extension (remote: Remote)
   def protect(config: CircuitBreakerRemote.Config): IO[Remote] = CircuitBreakerRemote.build(remote, config)
-  def trace(using publish: Event => IO[Unit] = EventBus.noopPublish): Remote = new Tracer(remote)
+  def trace(using publish: Event => IO[Unit]): Remote = new Tracer(remote)
   def contramap(f: HttpRequest => HttpRequest): Remote                       = MapRequest(remote, f)
   def map(f: Response => Response): Remote                                   = MapResponse(remote, f)
 
