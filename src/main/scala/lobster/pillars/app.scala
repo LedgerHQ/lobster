@@ -53,17 +53,22 @@ class PillarsApp(topology: Topology) extends pillars.EntryPoint {
       override def description: String = "Lobster is a jrpc proxy"
     }
 
-    override def infos: AppInfo         = buildInfo.toAppInfo
+    override def infos: AppInfo = buildInfo.toAppInfo
     override def run: Run[IO, IO[Unit]] =
       (for
-        _           <- logger.info(s"📚 Welcome to ${config.name}!").toResource
-        client      <- createEmberClient
-        bus         <- EventBus.apply.toResource
-        remote      <- topology(using client, bus.publish).toResource
+        _      <- logger.info(s"📚 Welcome to ${config.name}!").toResource
+        client <- createEmberClient
+        bus    <- EventBus.apply.toResource
+        remote <- topology(using client, bus.publish).toResource
         events <- bus.subscribe
-        logger       = lobster.scribe.eventLogger(events, _ => Level.Info)(using pillars.logger).compile.drain.toResource.useForever
-        srv          = server.start(jrpcController(using remote))
-        _           <- IO.both(srv, logger).toResource
+        logger = lobster.scribe
+          .eventLogger(events, _ => Level.Info)(using pillars.logger)
+          .compile
+          .drain
+          .toResource
+          .useForever
+        srv = server.start(jrpcController(using remote))
+        _ <- IO.both(srv, logger).toResource
       yield ()).useForever
   }
 }

@@ -14,9 +14,9 @@ import org.typelevel.log4cats.extras.LogLevel
 
 extension (remote: Remote)
   def protect(config: CircuitBreakerRemote.Config): IO[Remote] = CircuitBreakerRemote.build(remote, config)
-  def trace(using publish: Event => IO[Unit]): Remote = new Tracer(remote)
-  def contramap(f: HttpRequest => HttpRequest): Remote                       = MapRequest(remote, f)
-  def map(f: Response => Response): Remote                                   = MapResponse(remote, f)
+  def trace(using publish: Event => IO[Unit]): Remote          = new Tracer(remote)
+  def contramap(f: HttpRequest => HttpRequest): Remote         = MapRequest(remote, f)
+  def map(f: Response => Response): Remote                     = MapResponse(remote, f)
 
 def http(uri: String)(using client: Client[IO]): Remote = http(Uri.unsafeFromString(uri))
 def http(uri: Uri)(using client: Client[IO]): Remote    = Http4sRemote.builder(client, uri)
