@@ -37,7 +37,7 @@ extension (desc: RemoteDesc)
   def mapResponse(f: Response => Response): RemoteDesc =
     RemoteDesc.MapResponse(desc, f)
 
-def run(desc: RemoteDesc): Unit =
+def run(desc: RemoteDesc, port: Int): Unit =
   val app = new ResourceApp.Simple:
     def run: Resource[IO, Unit] = for
       client     <- EmberClientBuilder.default[IO].build
@@ -45,7 +45,7 @@ def run(desc: RemoteDesc): Unit =
       subscriber <- bus.subscribe
       remote     <- http4sInterpreter(client, bus.publish).runA(desc)
       logger = eventLogger(subscriber, _ => LogLevel.Info).compile.drain.toResource.useForever
-      server = ServerSetup.serve(ServerSetup.httpApp(remote), 8878).useForever
+      server = ServerSetup.serve(ServerSetup.httpApp(remote), port).useForever
       _ <- IO.both(server, logger).toResource
     yield ()
 
