@@ -2,10 +2,9 @@ package lobster.pillars
 import cats.effect.*
 import fs2.io.file.Path
 import lobster.events.*
+import lobster.scripting.*
 import lobster.tapir.*
 import pillars.*
-import lobster.scripting.*
-import cats.syntax.all.*
 import scribe.*
 
 def infos: AppInfo = BuildInfo.toAppInfo

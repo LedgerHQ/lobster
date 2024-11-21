@@ -1,13 +1,12 @@
 package lobster.tapir
 
 import cats.effect.IO
-import cats.effect.IO
+import lobster.*
 import sttp.capabilities.fs2.Fs2Streams
-import sttp.tapir.server.ServerEndpoint
 import sttp.model.*
 import sttp.tapir.*
-import lobster.*
 import sttp.tapir.json.circe.jsonBody
+import sttp.tapir.server.ServerEndpoint
 
 given Schema[lobster.BatchedJrpcRequest]  = Schema.any
 given Schema[lobster.BatchedJrpcResponse] = Schema.any
@@ -20,7 +19,8 @@ val jrpc = endpoint
   .out(statusCode)
   .out(jsonBody[lobster.BatchedJrpcResponse])
 
-  def jrpcEP(rootRemote: Remote): ServerEndpoint[Fs2Streams[IO], IO]= jrpc.serverLogic: (uri, queryParams, jsonRpcRequest) =>
+def jrpcEP(rootRemote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogic:
+  (uri, queryParams, jsonRpcRequest) =>
     rootRemote(lobster.HttpRequest(uri.toString, jsonRpcRequest, queryParams.toMap)).map:
       case lobster.HttpResponse(statusCode, body) => Right((StatusCode(statusCode), body))
       case lobster.http4s.Http4sError(response)   => Left((StatusCode(500), response))
