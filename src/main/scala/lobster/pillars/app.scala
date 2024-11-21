@@ -1,7 +1,6 @@
 package lobster.pillars
 import cats.effect.*
 import fs2.io.file.Path
-import lobster.events.Event
 import lobster.events.EventBus
 import lobster.scripting.*
 import pillars.AppInfo
@@ -18,6 +17,7 @@ import sttp.model.StatusCode
 import sttp.tapir.*
 import sttp.tapir.json.circe.jsonBody
 
+// TODO use buildinfo in sbt
 def buildInfo: BuildInfo = new BuildInfo {
   override def name: String        = "lobster"
   override def version: String     = "0.1.0"
@@ -32,13 +32,15 @@ def runPillars(topology: Topology, path: Path): IO[Unit] =
   val jrpc = endpoint
     .name("jrpc endpoint")
     .post
+    .in(extractFromRequest(_.uri))
+    .in(queryParams)
     .in(jsonBody[lobster.BatchedJrpcRequest])
     .out(statusCode)
     .out(jsonBody[lobster.BatchedJrpcResponse])
 
   def jrpcController(using rootRemote: lobster.Remote): Controller[IO] =
-    val jrpcEP: HttpEndpoint[IO] = jrpc.serverLogic: jsonRpcRequest =>
-      rootRemote(lobster.HttpRequest(null, jsonRpcRequest, null)).map:
+    val jrpcEP: HttpEndpoint[IO] = jrpc.serverLogic: (uri, queryParams, jsonRpcRequest) =>
+      rootRemote(lobster.HttpRequest(uri.toString, jsonRpcRequest, queryParams.toMap)).map:
         case lobster.HttpResponse(statusCode, body) => Right((StatusCode(statusCode), body))
         case lobster.http4s.Http4sError(response)   => Left((StatusCode(500), response))
         case lobster.Error.NoRemoteAvailable        => Left((StatusCode(503), "no remotes are available"))
