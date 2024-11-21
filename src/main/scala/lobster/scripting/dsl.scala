@@ -15,14 +15,14 @@ import org.typelevel.log4cats.extras.LogLevel
 export scala.concurrent.duration.FiniteDuration
 export scala.concurrent.duration.FiniteDuration.*
 
-def endpoint(uri: String, authToken: String): RemoteDesc =
+def endpoint(uri: String, authToken: String = ""): RemoteDesc =
   RemoteDesc.Endpoint(uri, authToken)
 
-def balance(remotes: List[(RemoteDesc, Int)]): RemoteDesc =
-  RemoteDesc.LoadBalancer(remotes)
+def balance(remotes: (RemoteDesc, Int)*): RemoteDesc =
+  RemoteDesc.LoadBalancer(remotes.toList)
 
-def switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc): RemoteDesc =
-  RemoteDesc.Switch(remotes, default)
+def switch(default: RemoteDesc)(remotes: (String, RemoteDesc)*): RemoteDesc =
+  RemoteDesc.Switch(remotes.toList, default)
 
 extension (desc: RemoteDesc)
   def circuit(maxFailures: Int, resetTimeout: FiniteDuration, maxResetTimeout: FiniteDuration): RemoteDesc =
