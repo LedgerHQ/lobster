@@ -3,16 +3,9 @@ import cats.effect.*
 import fs2.io.file.Path
 import lobster.events.EventBus
 import lobster.scripting.*
-import pillars.AppInfo
-import pillars.BuildInfo
-import pillars.Controller
+import pillars.*
 import pillars.Controller.HttpEndpoint
-import pillars.Pillars
-import pillars.Run
-import pillars.logger
-import pillars.server
 import scribe.*
-import scribe.mdc.MDC
 import sttp.model.StatusCode
 import sttp.tapir.*
 import sttp.tapir.json.circe.jsonBody
