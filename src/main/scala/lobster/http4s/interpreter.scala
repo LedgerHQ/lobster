@@ -7,18 +7,13 @@ import cats.effect.IO
 import cats.effect.Resource
 import cats.syntax.all.*
 import lobster.*
-import lobster.Fallback
-import lobster.LoadBalancer
-import lobster.Remote
-import lobster.RemoteDesc
-import lobster.RemoteInterpreter
 import lobster.circuitbreaker.CircuitBreakerRemote
-import lobster.events.EventBus
+import lobster.events.Event
 import org.http4s.*
 import org.http4s.client.Client
 import scala.concurrent.duration.FiniteDuration
 
-def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
+def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpreter =
   new RemoteInterpreter {
     override def run(desc: RemoteDesc): Eff[Remote] =
       def fetch(desc: RemoteDesc): Eff[Remote] =
@@ -74,7 +69,7 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
             headRemote     <- fetch(headDesc)
             fallbackRemote <- fetch(fallbackDesc)
 
-            remote = Fallback(headRemote, fallbackRemote)(using EventBus.noopPublish)
+            remote = Fallback(headRemote, fallbackRemote)(using bus)
 
             _ <- store(desc, remote)
           yield remote
@@ -84,7 +79,7 @@ def http4sInterpreter(client: Client[IO]): RemoteInterpreter =
             remotes <- remotesDesc.toList.traverse((name, desc) => fetch(desc).tupleLeft(name))
             default <- fetch(default)
 
-            switcher = Switch.method(remotes.toMap, default)(using EventBus.noopPublish)
+            switcher = Switch.method(remotes.toMap, default)(using bus)
 
             _ <- store(desc, switcher)
           yield switcher

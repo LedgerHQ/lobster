@@ -26,7 +26,7 @@ object ServerSetup {
       override def run: IO[Unit] =
         (for
           client <- EmberClientBuilder.default[IO].build
-          remote <- http4sInterpreter(client).runA(desc)
+          remote <- http4sInterpreter(client, ???).runA(desc)
           server <- ServerSetup.serve(ServerSetup.httpApp(remote), 8082)
         yield server).useForever
     program.main(Array.empty)
