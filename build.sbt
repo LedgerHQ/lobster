@@ -41,8 +41,10 @@ projectDependencies ++= List(
 )
 
 lazy val root = (project in file("."))
+  .enablePlugins(BuildInfoPlugin)
   .settings(
     name                             := "lobster",
+    description                      := "Lobster is a jrpc proxy",
     assembly / assemblyOutputPath    := file("target/lobster-uber.jar"),
     // The module-info.class file is present in slf4j libraries.
     assembly / assemblyMergeStrategy := {
@@ -57,5 +59,8 @@ lazy val root = (project in file("."))
       case x                                     =>
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
-    }
+    },
+    buildInfoKeys := Seq[BuildInfoKey](name, description, version),
+    buildInfoOptions                            := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
+    buildInfoPackage := "lobster.pillars"
   )

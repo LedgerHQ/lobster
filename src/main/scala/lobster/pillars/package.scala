@@ -1,45 +1,16 @@
 package lobster.pillars
 import cats.effect.*
 import fs2.io.file.Path
-import lobster.events.EventBus
-import lobster.scripting.*
+import lobster.events.*
+import lobster.tapir.*
 import pillars.*
-import pillars.Controller.HttpEndpoint
+import lobster.scripting.*
+import cats.syntax.all.*
 import scribe.*
-import sttp.model.StatusCode
-import sttp.tapir.*
-import sttp.tapir.json.circe.jsonBody
 
-// TODO use buildinfo in sbt
-def buildInfo: BuildInfo = new BuildInfo {
-  override def name: String        = "lobster"
-  override def version: String     = "0.1.0"
-  override def description: String = "Lobster is a jrpc proxy"
-}
-def infos: AppInfo = buildInfo.toAppInfo
+def infos: AppInfo = BuildInfo.toAppInfo
 
 def runPillars(topology: Topology, path: Path): IO[Unit] =
-  // why bother ?
-  given Schema[lobster.BatchedJrpcRequest]  = Schema.any
-  given Schema[lobster.BatchedJrpcResponse] = Schema.any
-  val jrpc = endpoint
-    .name("jrpc endpoint")
-    .post
-    .in(extractFromRequest(_.uri))
-    .in(queryParams)
-    .in(jsonBody[lobster.BatchedJrpcRequest])
-    .out(statusCode)
-    .out(jsonBody[lobster.BatchedJrpcResponse])
-
-  def jrpcController(using rootRemote: lobster.Remote): Controller[IO] =
-    val jrpcEP: HttpEndpoint[IO] = jrpc.serverLogic: (uri, queryParams, jsonRpcRequest) =>
-      rootRemote(lobster.HttpRequest(uri.toString, jsonRpcRequest, queryParams.toMap)).map:
-        case lobster.HttpResponse(statusCode, body) => Right((StatusCode(statusCode), body))
-        case lobster.http4s.Http4sError(response)   => Left((StatusCode(500), response))
-        case lobster.Error.NoRemoteAvailable        => Left((StatusCode(503), "no remotes are available"))
-    List(jrpcEP)
-  end jrpcController
-
   def run: Run[IO, IO[Unit]] =
     (for
       client <- createEmberClient
@@ -52,7 +23,7 @@ def runPillars(topology: Topology, path: Path): IO[Unit] =
         .drain
         .toResource
         .useForever
-      srv = server.start(jrpcController(using remote))
+      srv = pillars.server.start(List(jrpcEP(remote)))
       _ <- IO.both(srv, logger).toResource
     yield ()).useForever
 
