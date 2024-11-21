@@ -5,6 +5,7 @@ ThisBuild / scalaVersion := "3.3.3"
 //turn warnings into errors
 lazy val scalacFromEnv =
   Option(System.getenv("GITHUB_ACTIONS")).map(_ => "-Werror").toSeq ++ Seq(
+    "-feature",
     "-Wunused:all",
     "-deprecation",
     "-Xmax-inlines:128"
