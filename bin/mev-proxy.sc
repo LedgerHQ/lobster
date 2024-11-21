@@ -47,4 +47,4 @@ def mevProxy: Topology = {
 
 }
 
-quickRun(mevProxy)
+quickPillarsApp(mevProxy)
