@@ -35,9 +35,9 @@ def defaultEnv(topology: Topology, port: Int = 8082): Resource[IO, ExitCode] =
     bus        <- EventBus.apply.toResource
     subscriber <- bus.subscribe
     remote     <- topology(using client, bus.publish).toResource
-    logger = eventLogger(subscriber, _ => LogLevel.Info).compile.drain.toResource.useForever
-    server = ServerSetup.serve(ServerSetup.httpApp(remote), port).useForever
-    _ <- IO.both(server, logger).toResource
+    logger      = eventLogger(subscriber, _ => LogLevel.Info).compile.drain.toResource.useForever
+    server      = ServerSetup.serve(ServerSetup.httpApp(remote), port).useForever
+    _          <- IO.both(server, logger).toResource
   yield ExitCode.Success
 
 /**
@@ -55,15 +55,15 @@ def quickRun(topology: Topology): Unit =
     override def run: IO[Unit] = defaultEnv(topology).useForever
   program.main(Array.empty)
 
-def resourcePath(pathStr: String): Path =
-  val uri = ClassLoader.getSystemClassLoader.getResource(pathStr).toURI
-  val path = if (uri.getScheme == "jar") {
-    val fileSystem = FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava)
-    fileSystem.getPath(pathStr)
-  } else {
-    Paths.get(uri)
-  }
+/** Create a Path inside a jar */
+private def resourcePath(pathStr: String): Path =
+  val uri  = ClassLoader.getSystemClassLoader.getResource(pathStr).toURI
+  val path =
+    uri.getScheme match
+      case "jar" => FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava).getPath(pathStr)
+      case _     => Paths.get(uri)
   Path.fromNioPath(path)
+
 def quickPillarsApp(topology: Topology): Unit =
   val app = new IOApp.Simple:
     override def run: IO[Unit] = runPillars(topology, resourcePath("pillars/quickrun.yaml"))
