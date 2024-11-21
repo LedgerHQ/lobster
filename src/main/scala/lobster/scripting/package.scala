@@ -2,6 +2,8 @@ package lobster.scripting
 
 import cats.effect.*
 import fs2.io.file.Path
+import java.nio.file.FileSystems
+import java.nio.file.Paths
 import lobster.*
 import lobster.circuitbreaker.CircuitBreakerRemote
 import lobster.events.*
@@ -13,10 +15,7 @@ import org.http4s.Uri
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.typelevel.log4cats.extras.LogLevel
-
 import scala.jdk.CollectionConverters.*
-import java.nio.file.FileSystems
-import java.nio.file.Paths
 
 extension (remote: Remote)
   def protect(config: CircuitBreakerRemote.Config): IO[Remote] = CircuitBreakerRemote.build(remote, config)
@@ -57,14 +56,14 @@ def quickRun(topology: Topology): Unit =
   program.main(Array.empty)
 
 def resourcePath(pathStr: String): Path =
-    val uri = ClassLoader.getSystemClassLoader.getResource(pathStr).toURI
-    val path = if (uri.getScheme == "jar") {
-      val fileSystem = FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava)
-      fileSystem.getPath(pathStr)
-    } else {
-      Paths.get(uri)
-    }
-    Path.fromNioPath(path)
+  val uri = ClassLoader.getSystemClassLoader.getResource(pathStr).toURI
+  val path = if (uri.getScheme == "jar") {
+    val fileSystem = FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava)
+    fileSystem.getPath(pathStr)
+  } else {
+    Paths.get(uri)
+  }
+  Path.fromNioPath(path)
 def quickPillarsApp(topology: Topology): Unit =
   val app = new IOApp.Simple:
     override def run: IO[Unit] = runPillars(topology, resourcePath("pillars/quickrun.yaml"))

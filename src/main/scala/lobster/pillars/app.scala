@@ -23,11 +23,11 @@ def buildInfo: BuildInfo = new BuildInfo {
   override def version: String     = "0.1.0"
   override def description: String = "Lobster is a jrpc proxy"
 }
-def infos: AppInfo         = buildInfo.toAppInfo
+def infos: AppInfo = buildInfo.toAppInfo
 
 def runPillars(topology: Topology, path: Path): IO[Unit] =
   // why bother ?
-  given Schema[lobster.BatchedJrpcRequest] = Schema.any
+  given Schema[lobster.BatchedJrpcRequest]  = Schema.any
   given Schema[lobster.BatchedJrpcResponse] = Schema.any
   val jrpc = endpoint
     .name("jrpc endpoint")
@@ -51,15 +51,14 @@ def runPillars(topology: Topology, path: Path): IO[Unit] =
       bus    <- EventBus.apply.toResource
       remote <- topology(using client, bus.publish).toResource
       events <- bus.subscribe
-      logger  = lobster.scribe
-                  .eventLogger(events, _ => Level.Info)(using pillars.logger)
-                  .compile
-                  .drain
-                  .toResource
-                  .useForever
-      srv     = server.start(jrpcController(using remote))
-      _      <- IO.both(srv, logger).toResource
+      logger = lobster.scribe
+        .eventLogger(events, _ => Level.Info)(using pillars.logger)
+        .compile
+        .drain
+        .toResource
+        .useForever
+      srv = server.start(jrpcController(using remote))
+      _ <- IO.both(srv, logger).toResource
     yield ()).useForever
 
   Pillars.apply(infos, path).use(run(using _))
-
