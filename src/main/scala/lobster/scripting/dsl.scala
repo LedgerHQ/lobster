@@ -1,9 +1,11 @@
-package lobster.scripting
+package lobster.scripting.dsl
 
 import cats.effect.IO
 import cats.effect.ResourceApp
 import cats.effect.kernel.Resource
+import lobster.HttpRequest
 import lobster.RemoteDesc
+import lobster.Response
 import lobster.events.EventBus
 import lobster.http4s.ServerSetup
 import lobster.http4s.http4sInterpreter
@@ -16,22 +18,24 @@ export scala.concurrent.duration.FiniteDuration.*
 def endpoint(uri: String, authToken: String): RemoteDesc =
   RemoteDesc.Endpoint(uri, authToken)
 
-def circuit(
-    guarded: RemoteDesc,
-    maxFailures: Int,
-    resetTimeout: FiniteDuration,
-    maxResetTimeout: FiniteDuration
-): RemoteDesc =
-  RemoteDesc.CircuitBreaker(guarded, maxFailures, resetTimeout, maxResetTimeout)
-
 def balance(remotes: List[(RemoteDesc, Int)]): RemoteDesc =
   RemoteDesc.LoadBalancer(remotes)
 
-def fallback(primary: RemoteDesc, fallback: RemoteDesc): RemoteDesc =
-  RemoteDesc.FallBack(primary, fallback)
-
 def switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc): RemoteDesc =
   RemoteDesc.Switch(remotes, default)
+
+extension (desc: RemoteDesc)
+  def circuit(maxFailures: Int, resetTimeout: FiniteDuration, maxResetTimeout: FiniteDuration): RemoteDesc =
+    RemoteDesc.CircuitBreaker(desc, maxFailures, resetTimeout, maxResetTimeout)
+
+  def fallback(fallback: RemoteDesc): RemoteDesc =
+    RemoteDesc.FallBack(desc, fallback)
+
+  def mapRequest(f: HttpRequest => HttpRequest): RemoteDesc =
+    RemoteDesc.MapRequest(desc, f)
+
+  def mapResponse(f: Response => Response): RemoteDesc =
+    RemoteDesc.MapResponse(desc, f)
 
 def run(desc: RemoteDesc): Unit =
   val app = new ResourceApp.Simple:

@@ -84,4 +84,17 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
             _ <- store(desc, switcher)
           yield switcher
 
+        case RemoteDesc.MapRequest(remoteDesc, f) =>
+          for
+            remote <- fetch(remoteDesc)
+            result = MapRequest(remote, f)
+            _ <- store(desc, result)
+          yield remote
+
+        case RemoteDesc.MapResponse(remoteDesc, f) =>
+          for
+            remote <- fetch(remoteDesc)
+            result = MapResponse(remote, f)
+            _ <- store(desc, result)
+          yield remote
   }
