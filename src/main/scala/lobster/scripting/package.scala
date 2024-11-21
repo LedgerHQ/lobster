@@ -35,9 +35,9 @@ def defaultEnv(topology: Topology, port: Int = 8082): Resource[IO, ExitCode] =
     bus        <- EventBus.apply.toResource
     subscriber <- bus.subscribe
     remote     <- topology(using client, bus.publish).toResource
-    logger      = eventLogger(subscriber, _ => LogLevel.Info).compile.drain.toResource.useForever
-    server      = ServerSetup.serve(ServerSetup.httpApp(remote), port).useForever
-    _          <- IO.both(server, logger).toResource
+    logger = eventLogger(subscriber, _ => LogLevel.Info).compile.drain.toResource.useForever
+    server = ServerSetup.serve(ServerSetup.httpApp(remote), port).useForever
+    _ <- IO.both(server, logger).toResource
   yield ExitCode.Success
 
 /**
@@ -57,7 +57,7 @@ def quickRun(topology: Topology): Unit =
 
 /** Create a Path inside a jar */
 private def resourcePath(pathStr: String): Path =
-  val uri  = ClassLoader.getSystemClassLoader.getResource(pathStr).toURI
+  val uri = ClassLoader.getSystemClassLoader.getResource(pathStr).toURI
   val path =
     uri.getScheme match
       case "jar" => FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava).getPath(pathStr)
