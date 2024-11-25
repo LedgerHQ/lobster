@@ -1,7 +1,9 @@
 package lobster
 
+import cats.data.StateT
 import cats.effect.IO
 import cats.effect.Resource
+import cats.effect.ResourceIO
 import scala.concurrent.duration.*
 import scala.concurrent.duration.FiniteDuration
 
@@ -17,7 +19,14 @@ enum RemoteDesc:
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
   case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
 
+type Env    = Map[RemoteDesc, Remote]
+type Eff[A] = StateT[ResourceIO, Env, A]
+
+object Eff {
+  def fromIO[A](a: IO[A]): Eff[A] = StateT.liftF[ResourceIO, Env, A](a.toResource)
+}
+
 trait RemoteInterpreter:
-  type Env = Map[RemoteDesc, Remote]
-  def run(desc: RemoteDesc, env: Env): Resource[IO, (Remote, Env)]
-  def run(desc: RemoteDesc): Resource[IO, Remote] = run(desc, Map.empty).map(_._1)
+
+  def run(desc: RemoteDesc): Eff[Remote]
+  def runA(desc: RemoteDesc): Resource[IO, Remote] = run(desc).runA(Map.empty)
