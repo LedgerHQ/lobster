@@ -8,8 +8,8 @@ import lobster.RemoteDesc
 import lobster.Response
 import lobster.events.EventBus
 import lobster.http4s.ServerSetup
+import lobster.log4cats.*
 import lobster.http4s.http4sInterpreter
-import lobster.logger.eventLogger
 import org.http4s.ember.client.EmberClientBuilder
 import org.typelevel.log4cats.extras.LogLevel
 export scala.concurrent.duration.FiniteDuration
@@ -44,7 +44,7 @@ def run(desc: RemoteDesc, port: Int): Unit =
       bus        <- EventBus.apply.toResource
       subscriber <- bus.subscribe
       remote     <- http4sInterpreter(client, bus.publish).runA(desc)
-      logger = eventLogger(subscriber, _ => LogLevel.Info).compile.drain.toResource.useForever
+      logger = eventLogger(subscriber, defaultLevel).compile.drain.toResource.useForever
       server = ServerSetup.serve(ServerSetup.httpApp(remote), port).useForever
       _ <- IO.both(server, logger).toResource
     yield ()
