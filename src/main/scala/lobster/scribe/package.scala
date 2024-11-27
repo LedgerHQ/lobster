@@ -9,6 +9,8 @@ import scribe.message.LoggableMessage
 
 def toLoggableMessage(e: Event): LoggableMessage = LoggableMessage.string2LoggableMessage(e.toString)
 
+def defaultLevel(e: Event) = Level.Info
+
 def eventLogger(events: Stream[IO, Event], level: Event => Level)(using
     logger: Scribe[IO],
     mdc: MDC

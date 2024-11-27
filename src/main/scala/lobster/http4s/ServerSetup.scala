@@ -4,6 +4,7 @@ import cats.effect
 import cats.effect.*
 import com.comcast.ip4s.*
 import lobster.*
+import lobster.events.EventBus
 import org.http4s.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.client.*
@@ -26,7 +27,7 @@ object ServerSetup {
       override def run: IO[Unit] =
         (for
           client <- EmberClientBuilder.default[IO].build
-          remote <- http4sInterpreter(client).runA(desc)
+          remote <- http4sInterpreter(client, EventBus.noopPublish).runA(desc)
           server <- ServerSetup.serve(ServerSetup.httpApp(remote), 8082)
         yield server).useForever
     program.main(Array.empty)

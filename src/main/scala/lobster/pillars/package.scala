@@ -2,6 +2,7 @@ package lobster.pillars
 import cats.effect.*
 import fs2.io.file.Path
 import lobster.events.*
+import lobster.scribe.defaultLevel
 import lobster.scripting.*
 import lobster.tapir.*
 import pillars.*
@@ -17,7 +18,7 @@ def runPillars(topology: Topology, path: Path): IO[Unit] =
       remote <- topology(using client, bus.publish).toResource
       events <- bus.subscribe
       logger = lobster.scribe
-        .eventLogger(events, _ => Level.Info)(using pillars.logger)
+        .eventLogger(events, defaultLevel)(using pillars.logger)
         .compile
         .drain
         .toResource
