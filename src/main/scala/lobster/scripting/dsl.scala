@@ -11,7 +11,6 @@ import lobster.http4s.ServerSetup
 import lobster.http4s.http4sInterpreter
 import lobster.log4cats.*
 import org.http4s.ember.client.EmberClientBuilder
-import org.typelevel.log4cats.extras.LogLevel
 export scala.concurrent.duration.FiniteDuration
 export scala.concurrent.duration.FiniteDuration.*
 
