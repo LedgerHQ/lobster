@@ -1,4 +1,4 @@
-package lobster.logger
+package lobster.log4cats
 
 import cats.effect.IO
 import fs2.Stream

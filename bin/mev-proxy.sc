@@ -5,7 +5,7 @@ import lobster.circuitbreaker.*
 import lobster.circuitbreaker.CircuitBreakerRemote.*
 import lobster.events.*
 import lobster.ledger.*
-import lobster.logger.*
+import lobster.log4cats.*
 import lobster.scripting.*
 import scala.concurrent.duration.*
 
@@ -47,4 +47,4 @@ def mevProxy: Topology = {
 
 }
 
-quickRun(mevProxy)
+quickPillarsApp(mevProxy)

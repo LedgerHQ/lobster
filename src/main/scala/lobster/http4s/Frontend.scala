@@ -7,7 +7,7 @@ import io.circe.syntax.*
 import lobster.*
 import lobster.HttpRequest as LobsterRequest
 import lobster.Response as LobsterResponse
-import lobster.logger.lobsterLogger
+import lobster.log4cats.lobsterLogger
 import org.http4s.DecodeFailure
 import org.http4s.EntityDecoder
 import org.http4s.EntityEncoder
