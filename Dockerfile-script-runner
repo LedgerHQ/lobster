@@ -20,8 +20,11 @@ RUN sbt clean compile test assembly
 
 FROM ghcr.io/ledgerhq/scala-cli:v1.5.1
 
+USER root
+RUN chown ledger:ledger /app && chmod u+w /app
+USER ledger
+
 COPY --from=lobster-builder /app/target/lobster-uber.jar /app/lobster-uber.jar
 COPY bin/entrypoint.sh /app/entrypoint.sh
-
 
 ENTRYPOINT ["/app/entrypoint.sh"]

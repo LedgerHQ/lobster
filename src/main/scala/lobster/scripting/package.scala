@@ -60,6 +60,7 @@ private def resourcePath(pathStr: String): Path =
   val uri = ClassLoader.getSystemClassLoader.getResource(pathStr).toURI
   val path =
     uri.getScheme match
+      // TODO grosse IO ici
       case "jar" => FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava).getPath(pathStr)
       case _     => Paths.get(uri)
   Path.fromNioPath(path)
