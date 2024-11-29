@@ -18,7 +18,7 @@ val munitVersion    = "1.0.2"
 val circuitVersion  = "0.5.1"
 val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
-val pillarsVersion  = "0.3.20"
+val pillarsVersion  = "0.3.17"
 
 projectDependencies ++= List(
   "org.http4s"        %% "http4s-core"         % http4sVersion,
@@ -54,15 +54,15 @@ lazy val root = (project in file("."))
         MergeStrategy.singleOrError
       case PathList("META-INF", "resources", "webjars", "swagger-ui", _*)               =>
         MergeStrategy.singleOrError
-      case PathList("module-info.class")         => MergeStrategy.discard
-      case x if x.endsWith("/module-info.class") => MergeStrategy.discard
-      case x if x.endsWith("/io.netty.versions.properties") => MergeStrategy.discard
-      case PathList("io.netty.versions.properties")         => MergeStrategy.discard
-      case x                                     =>
+      case PathList("module-info.class")                                                => MergeStrategy.discard
+      case x if x.endsWith("/module-info.class")                                        => MergeStrategy.discard
+      case x if x.endsWith("/io.netty.versions.properties")                             => MergeStrategy.discard
+      case PathList("io.netty.versions.properties")                                     => MergeStrategy.discard
+      case x                                                                            =>
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
     },
-    buildInfoKeys := Seq[BuildInfoKey](name, description, version),
-    buildInfoOptions                            := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
-    buildInfoPackage := "lobster.pillars"
+    buildInfoKeys                    := Seq[BuildInfoKey](name, description, version),
+    buildInfoOptions                 := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
+    buildInfoPackage                 := "lobster.pillars"
   )
