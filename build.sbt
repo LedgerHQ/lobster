@@ -13,11 +13,12 @@ lazy val scalacFromEnv =
 ThisBuild / scalacOptions ++= scalacFromEnv
 
 val http4sVersion   = "0.23.28"
-val circeVersion    = "0.14.8"
+val circeVersion    = "0.14.10"
 val munitVersion    = "1.0.2"
 val circuitVersion  = "0.5.1"
 val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
+val pillarsVersion  = "0.3.17"
 
 projectDependencies ++= List(
   "org.http4s"        %% "http4s-core"         % http4sVersion,
@@ -38,7 +39,7 @@ projectDependencies ++= List(
   "co.fs2"            %% "fs2-core"            % fs2Version,
   "co.fs2"            %% "fs2-io"              % fs2Version,
   "org.slf4j"          % "slf4j-simple"        % "2.0.16",
-  "com.rlemaitre"     %% "pillars-core"        % "0.3.13"
+  "com.rlemaitre"     %% "pillars-core"        % pillarsVersion
 )
 
 lazy val root = (project in file("."))
@@ -53,15 +54,15 @@ lazy val root = (project in file("."))
         MergeStrategy.singleOrError
       case PathList("META-INF", "resources", "webjars", "swagger-ui", _*)               =>
         MergeStrategy.singleOrError
-      case PathList("module-info.class")         => MergeStrategy.discard
-      case x if x.endsWith("/module-info.class") => MergeStrategy.discard
-      case x if x.endsWith("/io.netty.versions.properties") => MergeStrategy.discard
-      case PathList("io.netty.versions.properties")         => MergeStrategy.discard
-      case x                                     =>
+      case PathList("module-info.class")                                                => MergeStrategy.discard
+      case x if x.endsWith("/module-info.class")                                        => MergeStrategy.discard
+      case x if x.endsWith("/io.netty.versions.properties")                             => MergeStrategy.discard
+      case PathList("io.netty.versions.properties")                                     => MergeStrategy.discard
+      case x                                                                            =>
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
     },
-    buildInfoKeys := Seq[BuildInfoKey](name, description, version),
-    buildInfoOptions                            := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
-    buildInfoPackage := "lobster.pillars"
+    buildInfoKeys                    := Seq[BuildInfoKey](name, description, version),
+    buildInfoOptions                 := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
+    buildInfoPackage                 := "lobster.pillars"
   )
