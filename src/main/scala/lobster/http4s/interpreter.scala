@@ -9,8 +9,10 @@ import cats.syntax.all.*
 import lobster.*
 import lobster.circuitbreaker.CircuitBreakerRemote
 import lobster.events.Event
+import lobster.events.Tracer
 import org.http4s.*
 import org.http4s.client.Client
+
 import scala.concurrent.duration.FiniteDuration
 
 def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpreter =
@@ -39,7 +41,8 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
               guardedDesc: RemoteDesc,
               maxFailures: Int,
               resetTimeout: FiniteDuration,
-              maxResetTimeout: FiniteDuration
+              maxResetTimeout: FiniteDuration,
+              openWhen
             ) =>
           for
 
@@ -48,7 +51,8 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
             config = CircuitBreakerRemote.Config(
               resetTimeout = resetTimeout,
               maxFailures = maxFailures,
-              maxResetTimeout = maxResetTimeout
+              maxResetTimeout = maxResetTimeout,
+              openWhen = openWhen
             )
 
             remote <- Eff.fromIO(CircuitBreakerRemote.build(guarded, config))
@@ -76,7 +80,7 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
 
         case RemoteDesc.Switch(remotesDesc, default) =>
           for
-            remotes <- remotesDesc.toList.traverse((name, desc) => fetch(desc).tupleLeft(name))
+            remotes <- remotesDesc.traverse((name, desc) => fetch(desc).tupleLeft(name))
             default <- fetch(default)
 
             switcher = Switch.method(remotes.toMap, default)(using bus)
@@ -89,12 +93,19 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
             remote <- fetch(remoteDesc)
             result = MapRequest(remote, f)
             _ <- store(desc, result)
-          yield remote
+          yield result
 
         case RemoteDesc.MapResponse(remoteDesc, f) =>
           for
             remote <- fetch(remoteDesc)
             result = MapResponse(remote, f)
             _ <- store(desc, result)
-          yield remote
+          yield result
+
+        case RemoteDesc.Tracer(remoteDesc) =>
+          for
+            remote <- fetch(remoteDesc)
+            result = Tracer(remote)(using bus)
+            _ <- store(desc, result)
+          yield result
   }
