@@ -15,7 +15,7 @@ private def resourcePath(pathStr: String): Path =
     uri.getScheme match
       // TODO grosse IO ici
       case "jar" => FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava).getPath(pathStr)
-      case _ => Paths.get(uri)
+      case _     => Paths.get(uri)
   Path.fromNioPath(path)
 
 def quickPillarsApp(desc: RemoteDesc): Unit =

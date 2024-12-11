@@ -20,14 +20,14 @@ def runPillars[T](proxy: RemoteDesc, path: Path) = {
       bus    <- EventBus.apply.toResource
       remote <- http4sInterpreter(client, bus.publish).runA(proxy)
       events <- bus.subscribe
-      logger  = lobster.scribe
-                  .eventLogger(events, defaultLevel)(using pillars.logger)
-                  .compile
-                  .drain
-                  .toResource
-                  .useForever
-      srv     = pillars.server.start(List(jrpcEP(remote)))
-      _      <- IO.both(srv, logger).toResource
+      logger = lobster.scribe
+        .eventLogger(events, defaultLevel)(using pillars.logger)
+        .compile
+        .drain
+        .toResource
+        .useForever
+      srv = pillars.server.start(List(jrpcEP(remote)))
+      _ <- IO.both(srv, logger).toResource
     yield ()).useForever
 
   Pillars.apply(infos, path).use(run(using _))

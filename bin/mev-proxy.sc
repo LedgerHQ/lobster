@@ -1,6 +1,7 @@
 //> using jar "../target/lobster-uber.jar"
 import lobster.ledger.rewriteMevProtectedSend
 import lobster.scripting.dsl.*
+import lobster.pillars.dsl.*
 
 import scala.concurrent.duration.*
 
@@ -22,6 +23,5 @@ val mevNode     = endpoint(mevNodeUri)
 val mevProxy = switch(default = regularNode)(
   "ledger_sendMevProtectedTransaction" -> mevNode,
 )
-  
 
-run(mevProxy, 8082)
+quickPillarsApp(mevProxy)
