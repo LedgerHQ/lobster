@@ -5,7 +5,6 @@ import lobster.RemoteDesc
 import lobster.events.*
 import lobster.http4s.http4sInterpreter
 import lobster.scribe.defaultLevel
-import lobster.scripting.*
 import lobster.tapir.*
 import org.http4s.ember.client.EmberClientBuilder
 import pillars.*
