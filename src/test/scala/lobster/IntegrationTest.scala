@@ -30,7 +30,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
       proxyPort = 8082
       proxyOutcome <- defaultEnv(topology, proxyPort).useForever.background
       // .useForever.background may not be ready yet, so we wait a bit
-      _      <- IO.sleep(1.second).toResource
+      _ <- IO.sleep(1.second).toResource
 
       // call the proxy
       client <- createEmberClient

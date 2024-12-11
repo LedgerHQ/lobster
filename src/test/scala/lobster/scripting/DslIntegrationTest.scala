@@ -24,7 +24,8 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   val fakeNodePort = 7777
   val fakeNodeUrl  = s"http://localhost:$fakeNodePort"
 
-  val interpreterIO: IO[RemoteInterpreter] = EmberClientBuilder.default[IO].build.use(cli => http4sInterpreter(cli, EventBus.noopPublish).pure[IO])
+  val interpreterIO: IO[RemoteInterpreter] =
+    EmberClientBuilder.default[IO].build.use(cli => http4sInterpreter(cli, EventBus.noopPublish).pure[IO])
 
   val validRequest = someRequest
   val funkyRequest =
@@ -42,16 +43,16 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
 
       // create the proxy
       interpreter <- interpreterIO.toResource
-      proxy        = endpoint(fakeNodeUrl)
-      remote      <- interpreter.runA(proxy)
+      proxy = endpoint(fakeNodeUrl)
+      remote <- interpreter.runA(proxy)
 
       // call the proxy
 
       validResponse <- remote(validRequest).toResource
-      _              = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
+      _ = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
 
       invalidResponse <- remote(funkyRequest).toResource
-      _                = assertEquals(invalidResponse.asInstanceOf[Http4sError].originalResponse.status, Status.ServiceUnavailable)
+      _ = assertEquals(invalidResponse.asInstanceOf[Http4sError].originalResponse.status, Status.ServiceUnavailable)
 
     } yield ()).use_
   }
@@ -68,8 +69,8 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
 
       // create the proxy
       interpreter <- interpreterIO.toResource
-      proxy        = endpoint(fakeNodeUrl).mapRequest(rewriteTheFunk)
-      remote      <- interpreter.runA(proxy)
+      proxy = endpoint(fakeNodeUrl).mapRequest(rewriteTheFunk)
+      remote <- interpreter.runA(proxy)
 
       // call the proxy
       response <- remote(funkyRequest).toResource
@@ -85,9 +86,10 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       IO.println(s"➡ $jrpcRequests") *>
         (jrpcRequests match
           case jrpcRequest :: Nil =>
-            if jrpcRequest.method == "method" then IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity(remoteResponse.asJson))
+            if jrpcRequest.method == "method" then
+              IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity(remoteResponse.asJson))
             else IO.pure(Http4sResponse[IO](status = Status.ServiceUnavailable))
-          case _                  => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
+          case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
         )
 
     HttpRoutes.of[IO]:

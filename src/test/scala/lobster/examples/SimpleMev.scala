@@ -2,7 +2,6 @@ package lobster.examples
 
 import lobster.ledger.rewriteMevProtectedSend
 import lobster.scripting.dsl.*
-
 import scala.concurrent.duration.*
 
 @main def main(): Unit =
@@ -10,11 +9,11 @@ import scala.concurrent.duration.*
   val mevNodeUri     = "http://localhost:28545"
 
   val regularNode = endpoint(regularNodeUri).trace
-  val mevNode     = endpoint(mevNodeUri).trace
+  val mevNode = endpoint(mevNodeUri).trace
     .mapRequest(rewriteMevProtectedSend)
     .trace
 
   val mevProxy = switch(default = regularNode)(
-    "ledger_sendMevProtectedTransaction" -> mevNode,
+    "ledger_sendMevProtectedTransaction" -> mevNode
   ).trace
   run(mevProxy, 8082)

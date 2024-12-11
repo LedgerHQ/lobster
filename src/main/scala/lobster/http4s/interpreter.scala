@@ -12,7 +12,6 @@ import lobster.events.Event
 import lobster.events.Tracer
 import org.http4s.*
 import org.http4s.client.Client
-
 import scala.concurrent.duration.FiniteDuration
 
 def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpreter =
