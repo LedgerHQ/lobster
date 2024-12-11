@@ -5,7 +5,6 @@ import cats.syntax.all.*
 import fs2.Stream
 import io.circe.Json
 import lobster.*
-import lobster.scripting.*
 import munit.CatsEffectSuite
 
 class TracerTest extends CatsEffectSuite {
@@ -16,7 +15,7 @@ class TracerTest extends CatsEffectSuite {
       override def apply(req: HttpRequest) = response.pure[IO]
     (for {
       bus <- EventBus.apply.toResource
-      traced    = inner.trace(using bus.publish)
+      traced    = Tracer(inner)(using bus.publish)
       request   = HttpRequest("http://localhost", JrpcRequest(1, "method", Json.Null).pure, Map.empty)
       publisher = Stream.eval(traced(request))
       subscriber <- bus.subscribe

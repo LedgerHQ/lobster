@@ -2,7 +2,6 @@ package lobster.examples
 
 import lobster.ledger.rewriteMevProtectedSend
 import lobster.scripting.dsl.*
-import scala.concurrent.duration.*
 
 @main def main(): Unit =
   val regularNodeUri = "http://localhost:18545"

@@ -1,5 +1,7 @@
 //> using jar "../target/lobster-uber.jar"
+import lobster.ledger.rewriteMevProtectedSend
 import lobster.scripting.dsl.*
+
 import scala.concurrent.duration.*
 
 val expectedEnv       = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "MEV_NODE_URI")
@@ -14,7 +16,7 @@ val mevNodeUri     = sys.env("MEV_NODE_URI")
 
 val regularNode = endpoint(regularNodeUri)
 val mevNode     = endpoint(mevNodeUri)
-  .cicuit(maxFailures = 3, resetTimeout = 1.minute, maxResetTimeout = 5.minutes, openWhen = isInternalServerError)
+  .circuit(maxFailures = 3, resetTimeout = 1.minute, maxResetTimeout = 5.minutes, openWhen = isInternalServerError)
   .fallback(regularNode)
   .mapRequest(rewriteMevProtectedSend)
 val mevProxy = switch(default = regularNode)(
