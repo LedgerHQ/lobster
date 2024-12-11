@@ -3,23 +3,18 @@ import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
-import lobster.Fixtures
-import lobster.Fixtures.someJrpcRequest
-import lobster.Fixtures.someRequest
-import lobster.HttpResponse
-import lobster.JrpcRequest
-import lobster.JrpcResponse
-import lobster.RemoteInterpreter
+import lobster.Fixtures.*
 import lobster.events.EventBus
-import lobster.http4s.Http4sError
-import lobster.http4s.http4sInterpreter
+import lobster.http4s.*
 import lobster.scripting.dsl.*
+import munit.TestOptions
 import org.http4s.HttpRoutes
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.circe.*
 import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 import org.http4s.ember.client.EmberClientBuilder
+
 class DslIntegrationTest extends munit.CatsEffectSuite {
   val fakeNodePort = 7777
   val fakeNodeUrl  = s"http://localhost:$fakeNodePort"
@@ -28,6 +23,18 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
     EmberClientBuilder.default[IO].build.use(cli => http4sInterpreter(cli, EventBus.noopPublish).pure[IO])
 
   val validRequest = someRequest
+
+  val simpleEndpoint = endpoint(fakeNodeUrl)
+  test("simple endpoint", simpleEndpoint) { remote =>
+    for
+      validResponse <- remote(validRequest)
+      _ = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
+
+      invalidResponse <- remote(funkyRequest)
+      _ = assertEquals(invalidResponse.asInstanceOf[Http4sError].originalResponse.status, Status.ServiceUnavailable)
+    yield ()
+  }
+
   val funkyRequest =
     val jrpcRequest = someJrpcRequest.copy(method = "funky method")
     HttpRequest(
@@ -36,46 +43,34 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       queryParams = Map.empty
     )
 
-  test("simple endpoint") {
-    (for {
-      // start the fake node
-      _ <- Fixtures.serve(fakeNode, fakeNodePort)
+  def rewriteTheFunk(req: HttpRequest): HttpRequest =
+    val body = req.body.map(_.copy(method = "method"))
+    req.copy(body = body)
 
-      // create the proxy
-      interpreter <- interpreterIO.toResource
-      proxy = endpoint(fakeNodeUrl)
-      remote <- interpreter.runA(proxy)
-
-      // call the proxy
-
-      validResponse <- remote(validRequest).toResource
-      _ = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
-
-      invalidResponse <- remote(funkyRequest).toResource
-      _ = assertEquals(invalidResponse.asInstanceOf[Http4sError].originalResponse.status, Status.ServiceUnavailable)
-
-    } yield ()).use_
+  test("method rewrite", simpleEndpoint.mapRequest(rewriteTheFunk)) { remote =>
+    for
+      response <- remote(funkyRequest)
+      _ = assertEquals(response.asInstanceOf[HttpResponse].statusCode, 200)
+    yield ()
   }
 
-  test("method rewrite") {
-
-    def rewriteTheFunk(req: HttpRequest): HttpRequest =
-      val body = req.body.map(_.copy(method = "method"))
-      req.copy(body = body)
-
-    (for {
+  def test(name: String | TestOptions, desc: RemoteDesc)(testBody: Remote => IO[Unit]): Unit = {
+    val testIO = (for {
       // start the fake node
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
 
       // create the proxy
       interpreter <- interpreterIO.toResource
-      proxy = endpoint(fakeNodeUrl).mapRequest(rewriteTheFunk)
-      remote <- interpreter.runA(proxy)
+      remote      <- interpreter.runA(desc)
 
-      // call the proxy
-      response <- remote(funkyRequest).toResource
+      // actual testing
+      _ <- testBody(remote).toResource
 
-    } yield assertEquals(response.asInstanceOf[HttpResponse].statusCode, 200)).use_
+    } yield ()).use_
+
+    name match
+      case name: String      => test(name)(testIO)
+      case name: TestOptions => test(name)(testIO)
   }
 
   def fakeNode = {
