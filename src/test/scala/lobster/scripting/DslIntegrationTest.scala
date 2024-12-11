@@ -35,13 +35,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
     yield ()
   }
 
-  val funkyRequest =
-    val jrpcRequest = someJrpcRequest.copy(method = "funky method")
-    HttpRequest(
-      uri = "uri",
-      body = jrpcRequest.pure,
-      queryParams = Map.empty
-    )
+  val funkyRequest = validRequest.copy(body = someJrpcRequest.copy(method = "funky method").pure)
 
   def rewriteTheFunk(req: HttpRequest): HttpRequest =
     val body = req.body.map(_.copy(method = "method"))
