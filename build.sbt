@@ -1,6 +1,6 @@
 ThisBuild / version := "0.1.0-SNAPSHOT"
 
-ThisBuild / scalaVersion := "3.3.3"
+ThisBuild / scalaVersion := "3.5.2"
 
 //turn warnings into errors
 lazy val scalacFromEnv =
@@ -14,11 +14,11 @@ ThisBuild / scalacOptions ++= scalacFromEnv
 
 val http4sVersion   = "0.23.28"
 val circeVersion    = "0.14.10"
-val munitVersion    = "1.0.2"
+val munitVersion    = "1.0.3"
 val circuitVersion  = "0.5.1"
 val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
-val pillarsVersion  = "0.3.17"
+val pillarsVersion  = "0.4.3"
 
 projectDependencies ++= List(
   "org.http4s"        %% "http4s-core"         % http4sVersion,

@@ -1,6 +1,5 @@
 package lobster.scribe
 import _root_.cats.effect.IO
-import _root_.cats.syntax.all.*
 import fs2.Stream
 import lobster.events.*
 import scribe.*

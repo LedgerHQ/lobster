@@ -31,7 +31,7 @@ object SwitchOnQueryParamTest {
     HttpRequest(
       uri = "uri",
       body = jrpcRequest.pure,
-      queryParams = Map(params: _*)
+      queryParams = Map(params*)
     )
   }
 }
