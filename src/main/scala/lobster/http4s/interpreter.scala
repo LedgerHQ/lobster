@@ -4,7 +4,6 @@ import cats.data.StateT
 import cats.effect
 import cats.effect.*
 import cats.effect.IO
-import cats.effect.Resource
 import cats.syntax.all.*
 import lobster.*
 import lobster.circuitbreaker.CircuitBreakerRemote

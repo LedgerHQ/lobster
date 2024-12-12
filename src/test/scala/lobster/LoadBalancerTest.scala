@@ -61,6 +61,6 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
 }
 
 object LoadBalancerTest {
-  def statistics(responses: List[Response]): Map[Response, Int] =
-    responses.groupBy(identity).view.mapValues(_.size).toMap
+  def statistics(responses: List[Response]): Map[R, Int] =
+    responses.groupBy(identity).view.mapValues(_.size).toMap.asInstanceOf[Map[R, Int]]
 }

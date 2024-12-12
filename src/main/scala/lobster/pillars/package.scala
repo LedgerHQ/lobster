@@ -29,5 +29,5 @@ def runPillars[T](proxy: RemoteDesc, path: Path) = {
       _ <- IO.both(srv, logger).toResource
     yield ()).useForever
 
-  Pillars.apply(infos, path).use(run(using _))
+  Pillars.apply(infos, Seq(), path).use(run(using _))
 }

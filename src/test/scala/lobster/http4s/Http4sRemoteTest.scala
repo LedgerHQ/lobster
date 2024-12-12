@@ -11,7 +11,6 @@ import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.implicits.uri
-import org.http4s.server.Server
 
 class Http4sRemoteTest extends munit.CatsEffectSuite {
 
