@@ -13,13 +13,15 @@ enum RemoteDesc:
       guarded: RemoteDesc,
       maxFailures: Int,
       resetTimeout: FiniteDuration,
-      maxResetTimeout: FiniteDuration
+      maxResetTimeout: FiniteDuration,
+      openWhen: Option[Response => Boolean]
   )
   case LoadBalancer(remotes: List[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
   case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
   case MapRequest(remote: RemoteDesc, f: HttpRequest => HttpRequest)
   case MapResponse(remote: RemoteDesc, f: Response => Response)
+  case Tracer(remote: RemoteDesc)
 
 type Env    = Map[RemoteDesc, Remote]
 type Eff[A] = StateT[ResourceIO, Env, A]

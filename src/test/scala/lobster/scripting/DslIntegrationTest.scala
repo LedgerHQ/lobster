@@ -1,0 +1,87 @@
+package lobster.scripting
+import cats.effect.IO
+import cats.syntax.all.*
+import io.circe.syntax.*
+import lobster.*
+import lobster.Fixtures.*
+import lobster.events.EventBus
+import lobster.http4s.*
+import lobster.scripting.dsl.*
+import munit.TestOptions
+import org.http4s.HttpRoutes
+import org.http4s.Response as Http4sResponse
+import org.http4s.Status
+import org.http4s.circe.*
+import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
+import org.http4s.ember.client.EmberClientBuilder
+
+class DslIntegrationTest extends munit.CatsEffectSuite {
+  val fakeNodePort = 7777
+  val fakeNodeUrl  = s"http://localhost:$fakeNodePort"
+
+  val interpreterIO: IO[RemoteInterpreter] =
+    EmberClientBuilder.default[IO].build.use(cli => http4sInterpreter(cli, EventBus.noopPublish).pure[IO])
+
+  val validRequest = someRequest
+
+  val simpleEndpoint = endpoint(fakeNodeUrl)
+  test("simple endpoint", simpleEndpoint) { remote =>
+    for
+      validResponse <- remote(validRequest)
+      _ = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
+
+      invalidResponse <- remote(funkyRequest)
+      _ = assertEquals(invalidResponse.asInstanceOf[Http4sError].originalResponse.status, Status.ServiceUnavailable)
+    yield ()
+  }
+
+  val funkyRequest = validRequest.copy(body = someJrpcRequest.copy(method = "funky method").pure)
+
+  def rewriteTheFunk(req: HttpRequest): HttpRequest =
+    val body = req.body.map(_.copy(method = "method"))
+    req.copy(body = body)
+
+  test("method rewrite", simpleEndpoint.mapRequest(rewriteTheFunk)) { remote =>
+    for
+      response <- remote(funkyRequest)
+      _ = assertEquals(response.asInstanceOf[HttpResponse].statusCode, 200)
+    yield ()
+  }
+
+  def test(name: String | TestOptions, desc: RemoteDesc)(testBody: Remote => IO[Unit]): Unit = {
+    val testIO = (for {
+      // start the fake node
+      _ <- Fixtures.serve(fakeNode, fakeNodePort)
+
+      // create the proxy
+      interpreter <- interpreterIO.toResource
+      remote      <- interpreter.runA(desc)
+
+      // actual testing
+      _ <- testBody(remote).toResource
+
+    } yield ()).use_
+
+    name match
+      case name: String      => test(name)(testIO)
+      case name: TestOptions => test(name)(testIO)
+  }
+
+  def fakeNode = {
+    val remoteResponse = List(JrpcResponse(1, Some("42".asJson), None))
+
+    // the fake node returns a 503 error if the method is not "method"
+    def logic(jrpcRequests: List[JrpcRequest]) =
+      IO.println(s"➡ $jrpcRequests") *>
+        (jrpcRequests match
+          case jrpcRequest :: Nil =>
+            if jrpcRequest.method == "method" then
+              IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity(remoteResponse.asJson))
+            else IO.pure(Http4sResponse[IO](status = Status.ServiceUnavailable))
+          case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
+        )
+
+    HttpRoutes.of[IO]:
+      case r => r.decode[BatchedJrpcRequest](logic).flatTap(r => IO(println(s"⬅ $r")))
+  }
+}

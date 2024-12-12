@@ -13,7 +13,7 @@ api:
       enabled: true
       headers: true
       body: true
-      level: info
+      level: debug
   open-api:
     enabled: true
     path-prefix: ["docs"]

@@ -17,10 +17,6 @@ final case class HttpRequest(
 trait Response
 final case class HttpResponse(statusCode: Int, body: BatchedJrpcResponse) extends Response
 
-def isInternalServerError(response: Response): Boolean = response match
-  case HttpResponse(status, _) => status >= 500 && status < 600
-  case _                       => false
-
 enum Error extends Response:
   case NoRemoteAvailable
 
@@ -32,7 +28,8 @@ trait Remote:
   def healthCheck: IO[Boolean] = IO.pure(true)
 
 class MapRequest(downstream: Remote, f: HttpRequest => HttpRequest) extends Remote:
-  override def apply(req: HttpRequest): IO[Response] = downstream(f(req))
+  override def apply(req: HttpRequest): IO[Response] =
+    downstream(f(req))
 
 class MapResponse(upstream: Remote, f: Response => Response) extends Remote:
   override def apply(req: HttpRequest): IO[Response] = upstream(req).map(f)

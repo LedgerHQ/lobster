@@ -4,6 +4,7 @@ import cats.effect.IO
 import cats.effect.ResourceApp
 import cats.effect.kernel.Resource
 import lobster.HttpRequest
+import lobster.HttpResponse
 import lobster.RemoteDesc
 import lobster.Response
 import lobster.events.EventBus
@@ -24,8 +25,16 @@ def switch(default: RemoteDesc)(remotes: (String, RemoteDesc)*): RemoteDesc =
   RemoteDesc.Switch(remotes.toList, default)
 
 extension (desc: RemoteDesc)
+  def circuit(
+      maxFailures: Int,
+      resetTimeout: FiniteDuration,
+      maxResetTimeout: FiniteDuration,
+      openWhen: Response => Boolean
+  ): RemoteDesc =
+    RemoteDesc.CircuitBreaker(desc, maxFailures, resetTimeout, maxResetTimeout, Some(openWhen))
+
   def circuit(maxFailures: Int, resetTimeout: FiniteDuration, maxResetTimeout: FiniteDuration): RemoteDesc =
-    RemoteDesc.CircuitBreaker(desc, maxFailures, resetTimeout, maxResetTimeout)
+    RemoteDesc.CircuitBreaker(desc, maxFailures, resetTimeout, maxResetTimeout, None)
 
   def fallback(fallback: RemoteDesc): RemoteDesc =
     RemoteDesc.FallBack(desc, fallback)
@@ -35,6 +44,8 @@ extension (desc: RemoteDesc)
 
   def mapResponse(f: Response => Response): RemoteDesc =
     RemoteDesc.MapResponse(desc, f)
+
+  def trace: RemoteDesc = RemoteDesc.Tracer(desc)
 
 def run(desc: RemoteDesc, port: Int): Unit =
   val app = new ResourceApp.Simple:
@@ -49,3 +60,7 @@ def run(desc: RemoteDesc, port: Int): Unit =
     yield ()
 
   app.main(Array.empty)
+
+def isInternalServerError(response: Response): Boolean = response match
+  case HttpResponse(status, _) => status >= 500 && status < 600
+  case _                       => false
