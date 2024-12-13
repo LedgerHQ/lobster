@@ -28,12 +28,12 @@ object Frontend {
 
   def adapt(using proxy: Remote)(req: Http4sRequest[IO]): IO[Http4sResponse[IO]] =
     EitherT(Frontend.adaptRequest(req))
-      .semiflatMap(proxy.apply)
-      .map(Frontend.adaptResponse)
       .leftSemiflatTap((e: DecodeFailure) =>
         LogMessage.log(LogMessage(LogLevel.Error, e.some, "Adapater error"), lobsterLogger)
       )
       .leftSemiflatMap(e => IO(Http4sResponse[IO](Status.BadRequest).withEntity(e.toString)))
+      .semiflatMap(proxy.apply)
+      .map(Frontend.adaptResponse)
       .value
       .map:
         case Right(response) => response
