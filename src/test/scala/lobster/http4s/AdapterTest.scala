@@ -5,13 +5,14 @@ import cats.syntax.all.*
 import io.circe.Json
 import lobster.HttpRequest
 import lobster.JrpcRequest
+import lobster.http4s.server.Adapter
 import munit.CatsEffectSuite
 import org.http4s.Request as Http4sRequest
 import org.http4s.implicits.uri
 
-class FrontendTest extends CatsEffectSuite {
+class AdapterTest extends CatsEffectSuite {
   test("can adapt batched jrpc request") {
-    val actual = Frontend.adaptRequest(
+    val actual = Adapter.adaptRequest(
       Http4sRequest[IO](uri = uri"/foo?bar=baz&qux=quux#fragment")
         .withEntity("""[{"id":1,"jsonrpc":"2.0","method":"method","params":null}]""")
     )
@@ -23,7 +24,7 @@ class FrontendTest extends CatsEffectSuite {
   //   [] => [] a batch request has a batched response
   //   {} => {} a single request has a single response (not batched)
   test("can not adapt not batched jrpc request") {
-    val actual = Frontend.adaptRequest(
+    val actual = Adapter.adaptRequest(
       Http4sRequest[IO](uri = uri"/foo").withEntity("""{"id":1,"jsonrpc":"2.0","method":"method","params":null}""")
     )
     assertIOBoolean(actual.map(_.isLeft))

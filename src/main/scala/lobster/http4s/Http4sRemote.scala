@@ -14,7 +14,6 @@ import org.http4s.circe.*
 import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
-import org.http4s.headers.Host
 
 given EntityDecoder[IO, JrpcResponse] = jsonOf[IO, JrpcResponse]
 
@@ -24,11 +23,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
 
   override def apply(req: HttpRequest): IO[LobsterResponse] = {
     val requestWithUri = Request[IO](method = Method.POST, uri = uri)
-    // it can work without host header fixed in some situation, but HTTP/1.1 requires it
-    val hostHeader = uri.host.map(host => Host(host.value, uri.port))
-    val http4sRequest = hostHeader
-      .fold(requestWithUri)(requestWithUri.putHeaders(_))
-      .withEntity(req.body.asJson)
+    val http4sRequest = requestWithUri.withEntity(req.body.asJson)
     client.run(middleware(http4sRequest)).use { response =>
       if response.status == Status.Ok then response.as[BatchedJrpcResponse].map(LobsterResponse.ok)
       else Http4sError(response).pure[IO]

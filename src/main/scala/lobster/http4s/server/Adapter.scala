@@ -1,4 +1,4 @@
-package lobster.http4s
+package lobster.http4s.server
 
 import cats.data.EitherT
 import cats.effect.IO
@@ -7,6 +7,7 @@ import io.circe.syntax.*
 import lobster.*
 import lobster.HttpRequest as LobsterRequest
 import lobster.Response as LobsterResponse
+import lobster.http4s.Http4sError
 import lobster.log4cats.lobsterLogger
 import org.http4s.DecodeFailure
 import org.http4s.EntityDecoder
@@ -21,19 +22,19 @@ import org.http4s.circe.jsonEncoderOf
 import org.http4s.circe.jsonOf
 import org.typelevel.log4cats.extras.LogLevel
 import org.typelevel.log4cats.extras.LogMessage
-object Frontend {
+object Adapter {
 
   given EntityDecoder[IO, JrpcRequest]  = jsonOf[IO, JrpcRequest]
   given EntityEncoder[IO, JrpcResponse] = jsonEncoderOf[IO, JrpcResponse]
 
   def adapt(using proxy: Remote)(req: Http4sRequest[IO]): IO[Http4sResponse[IO]] =
-    EitherT(Frontend.adaptRequest(req))
+    EitherT(Adapter.adaptRequest(req))
       .leftSemiflatTap((e: DecodeFailure) =>
         LogMessage.log(LogMessage(LogLevel.Error, e.some, "Adapater error"), lobsterLogger)
       )
       .leftSemiflatMap(e => IO(Http4sResponse[IO](Status.BadRequest).withEntity(e.toString)))
       .semiflatMap(proxy.apply)
-      .map(Frontend.adaptResponse)
+      .map(Adapter.adaptResponse)
       .value
       .map:
         case Right(response) => response

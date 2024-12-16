@@ -42,6 +42,14 @@ observability:
   enabled: false
   service-name: lobster
   metrics:
-    enabled: true
+    enabled: false
   traces:
+    enabled: false
+http-client:
+  enabled: true
+  logging:
     enabled: true
+    headers: true
+    body: true
+    level: info
+  follow-redirects: false
