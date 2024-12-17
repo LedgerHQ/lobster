@@ -11,7 +11,6 @@ import lobster.http4s.EntityDecoders.given
 import lobster.http4s.Http4sRemote.RequestMiddleware
 import org.http4s.*
 import org.http4s.Credentials.Token
-import org.http4s.Response as Http4sResponse
 import org.http4s.circe.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
@@ -39,9 +38,9 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
                 response
                   .attemptAs[Json]
                   .value
-                  .map:
-                    case Right(json) => makeError(response.status, req, json)
-                    case Left(_)     => makeError(response.status, req, decodeFailure.toString.asJson)
+                  .flatMap:
+                    case Right(json) => makeError(response.status, req, json).pure[IO]
+                    case Left(_)     => response.as[String].map(body => makeError(response.status, req, body.asJson))
   }
 
   private def makeError(status: Status, req: HttpRequest, error: Json) =
