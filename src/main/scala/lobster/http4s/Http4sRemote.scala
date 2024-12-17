@@ -23,24 +23,14 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
   override def apply(req: HttpRequest): IO[LobsterResponse] = {
     val requestWithUri = Request[IO](method = Method.POST, uri = uri)
     val http4sRequest  = requestWithUri.withEntity(req.body.asJson)
-    val relayedStatus  = Set[Status.ResponseClass](Status.Successful, Status.ClientError)
     client
       .run(middleware(http4sRequest))
       .use: response =>
-        if relayedStatus.contains(response.status.responseClass) then
-          response
-            .attemptAs[BatchedJrpcResponse]
-            .value
-            .flatMap:
-              case Right(batchedJrpcResponse) => LobsterResponse.ok(batchedJrpcResponse).pure[IO]
-              case Left(decodeFailure)        => handleDecodeFailure(response, req)
-        else
-          response
-            .attemptAs[BatchedJrpcResponse]
-            .value
-            .flatMap:
-              case Right(batchedJrpcResponse) => Http4sError(response.status, batchedJrpcResponse).pure[IO]
-              case Left(decodeFailure)        => handleDecodeFailure(response, req)
+        response.attemptAs[BatchedJrpcResponse]
+        .value
+        .flatMap:
+          case Right(batchedJrpcResponse) =>  HttpResponse(response.status.code, batchedJrpcResponse).pure[IO]
+          case Left(decodeFailure)        => handleDecodeFailure(response, req)
   }
 
   private def handleDecodeFailure(response: Http4sResponse[IO], req: HttpRequest) =

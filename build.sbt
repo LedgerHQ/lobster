@@ -43,6 +43,8 @@ projectDependencies ++= List(
   "com.rlemaitre"     %% "pillars-http-client" % pillarsVersion,
 )
 
+
+
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
   .settings(
@@ -65,5 +67,6 @@ lazy val root = (project in file("."))
     },
     buildInfoKeys                    := Seq[BuildInfoKey](name, description, version),
     buildInfoOptions                 := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
-    buildInfoPackage                 := "lobster.pillars"
+    buildInfoPackage                 := "lobster.pillars",
+    Test / parallelExecution       := false //several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
   )
