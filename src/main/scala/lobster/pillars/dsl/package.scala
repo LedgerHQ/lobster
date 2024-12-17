@@ -10,7 +10,7 @@ import scala.jdk.CollectionConverters.*
 
 /** Create a Path inside a jar */
 private def resourcePath(pathStr: String): IO[Path] = IO {
-  val uri = getClass.getClassLoader.getResource(pathStr).toURI
+  val uri = Object.getClassLoader.getResource(pathStr).toURI
   val path =
     uri.getScheme match
       case "jar" => FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava).getPath(pathStr)
