@@ -26,11 +26,12 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
     client
       .run(middleware(http4sRequest))
       .use: response =>
-        response.attemptAs[BatchedJrpcResponse]
-        .value
-        .flatMap:
-          case Right(batchedJrpcResponse) =>  HttpResponse(response.status.code, batchedJrpcResponse).pure[IO]
-          case Left(decodeFailure)        => handleDecodeFailure(response, req)
+        response
+          .attemptAs[BatchedJrpcResponse]
+          .value
+          .flatMap:
+            case Right(batchedJrpcResponse) => HttpResponse(response.status.code, batchedJrpcResponse).pure[IO]
+            case Left(decodeFailure)        => handleDecodeFailure(response, req)
   }
 
   private def handleDecodeFailure(response: Http4sResponse[IO], req: HttpRequest) =
