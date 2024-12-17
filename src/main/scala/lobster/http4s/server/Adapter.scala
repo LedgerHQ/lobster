@@ -10,23 +10,19 @@ import lobster.Response as LobsterResponse
 import lobster.http4s.Http4sError
 import lobster.log4cats.lobsterLogger
 import org.http4s.DecodeFailure
-import org.http4s.EntityDecoder
 import org.http4s.EntityEncoder
 import org.http4s.Query
 import org.http4s.Request as Http4sRequest
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.circe.*
-import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
-import org.http4s.circe.jsonEncoderOf
-import org.http4s.circe.jsonOf
 import org.typelevel.log4cats.extras.LogLevel
 import org.typelevel.log4cats.extras.LogMessage
+import lobster.http4s.EntityDecoders.given
+import lobster.http4s.EntityEncoders.given
+import lobster.circe.Codecs.given
 object Adapter {
-
-  given EntityDecoder[IO, JrpcRequest]  = jsonOf[IO, JrpcRequest]
-  given EntityEncoder[IO, JrpcResponse] = jsonEncoderOf[IO, JrpcResponse]
-
+  
   def adapt(using proxy: Remote)(req: Http4sRequest[IO]): IO[Http4sResponse[IO]] =
     EitherT(Adapter.adaptRequest(req))
       .leftSemiflatTap((e: DecodeFailure) =>

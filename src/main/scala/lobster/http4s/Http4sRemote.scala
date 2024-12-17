@@ -4,18 +4,16 @@ import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
-import lobster.JrpcResponse.given
 import lobster.Response as LobsterResponse
 import lobster.http4s.Http4sRemote.RequestMiddleware
 import org.http4s.*
 import org.http4s.Credentials.Token
 import org.http4s.Response as Http4sResponse
 import org.http4s.circe.*
-import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
-
-given EntityDecoder[IO, JrpcResponse] = jsonOf[IO, JrpcResponse]
+import lobster.circe.Codecs.given
+import lobster.http4s.EntityDecoders.given
 
 case class Http4sError(originalResponse: Http4sResponse[IO]) extends LobsterResponse
 

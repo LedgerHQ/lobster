@@ -9,16 +9,20 @@ import lobster.pillars.runPillars
 import scala.jdk.CollectionConverters.*
 
 /** Create a Path inside a jar */
-private def resourcePath(pathStr: String): Path =
+private def resourcePath(pathStr: String): IO[Path] = IO {
   val uri = ClassLoader.getSystemClassLoader.getResource(pathStr).toURI
   val path =
     uri.getScheme match
-      // TODO grosse IO ici
       case "jar" => FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava).getPath(pathStr)
-      case _     => Paths.get(uri)
+      case _ => Paths.get(uri)
   Path.fromNioPath(path)
+}
+
+def quickPillarsAppIO(desc: RemoteDesc) = 
+  resourcePath("pillars/quickrun.yaml")
+  .flatMap(runPillars(desc, _))
 
 def quickPillarsApp(desc: RemoteDesc): Unit =
   val app = new IOApp.Simple:
-    override def run: IO[Unit] = runPillars(desc, resourcePath("pillars/quickrun.yaml"))
+    override def run: IO[Unit] = quickPillarsAppIO(desc)
   app.main(Array.empty)

@@ -14,6 +14,8 @@ import org.http4s.Status
 import org.http4s.circe.*
 import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 import org.http4s.ember.client.EmberClientBuilder
+import lobster.circe.Codecs.given
+
 
 class DslIntegrationTest extends munit.CatsEffectSuite {
   val fakeNodePort = 7777

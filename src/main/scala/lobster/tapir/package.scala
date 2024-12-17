@@ -7,6 +7,7 @@ import sttp.model.*
 import sttp.tapir.*
 import sttp.tapir.json.circe.jsonBody
 import sttp.tapir.server.ServerEndpoint
+import lobster.circe.Codecs.given
 
 given Schema[lobster.BatchedJrpcRequest]  = Schema.any
 given Schema[lobster.BatchedJrpcResponse] = Schema.any
