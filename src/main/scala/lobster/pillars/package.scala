@@ -6,8 +6,6 @@ import lobster.events.*
 import lobster.http4s.http4sInterpreter
 import lobster.scribe.defaultLevel
 import lobster.tapir.*
-import org.http4s.ember.client.EmberClientBuilder
-import org.http4s.netty.client.NettyClientBuilder
 import pillars.*
 import scribe.*
 import pillars.httpclient.*

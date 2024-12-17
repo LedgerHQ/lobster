@@ -33,7 +33,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       _ = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
 
       invalidResponse <- remote(funkyRequest)
-      _ = assertEquals(invalidResponse.asInstanceOf[Http4sError].originalResponse.status, Status.ServiceUnavailable)
+      _ = assertEquals(invalidResponse.asInstanceOf[Http4sError].status, Status.ServiceUnavailable)
     yield ()
   }
 

@@ -65,6 +65,19 @@ class IntegrationTest extends munit.CatsEffectSuite {
       yield ()
   }
 
+  test("when the remote returns 500 (with a jrpc body)") {
+    setup.use: pillarsClient =>
+      val ok = Fixtures.someJrpcRequest.copy(params = Array(500).asJson)
+      val r = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(List(ok))
+      for _ <- pillarsClient.run(r).use { response =>
+        response.attemptAs[BatchedJrpcResponse]
+          .map(assertEquals(_, List(JrpcResponse(1, None, resultKo))))
+          .leftMap(e => fail(e.toString))
+          .value
+      }
+      yield ()
+  }
+
   def fakeNode = {
     // the fake node returns a response with status taken from parameters
     def logic(jrpcRequests: List[JrpcRequest]) =

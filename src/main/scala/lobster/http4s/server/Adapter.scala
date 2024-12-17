@@ -19,10 +19,10 @@ import org.http4s.circe.*
 import org.typelevel.log4cats.extras.LogLevel
 import org.typelevel.log4cats.extras.LogMessage
 import lobster.http4s.EntityDecoders.given
-import lobster.http4s.EntityEncoders.given
 import lobster.circe.Codecs.given
+import lobster.http4s.EntityEncoders.given
 object Adapter {
-  
+
   def adapt(using proxy: Remote)(req: Http4sRequest[IO]): IO[Http4sResponse[IO]] =
     EitherT(Adapter.adaptRequest(req))
       .leftSemiflatTap((e: DecodeFailure) =>
@@ -44,7 +44,7 @@ object Adapter {
       .value
   }
 
-  def adaptResponse(response: LobsterResponse): Http4sResponse[IO] = {
+  private def adaptResponse(response: LobsterResponse): Http4sResponse[IO] = {
     response match {
       case HttpResponse(statusCode, body) =>
         Status
@@ -52,7 +52,7 @@ object Adapter {
           .map: status =>
             Http4sResponse[IO](status = status).withEntity(body.asJson)
           .getOrElse(internalServerError("Invalid status code"))
-      case Http4sError(response) => response
+      case Http4sError(status, body) => Http4sResponse[IO](status = status).withEntity(body)
       case _                     => internalServerError(s"Unhandled response $response")
     }
   }
