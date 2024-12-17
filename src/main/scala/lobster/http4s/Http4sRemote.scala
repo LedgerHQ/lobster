@@ -11,6 +11,7 @@ import lobster.http4s.EntityDecoders.given
 import lobster.http4s.Http4sRemote.RequestMiddleware
 import org.http4s.*
 import org.http4s.Credentials.Token
+import org.http4s.Response as Http4sResponse
 import org.http4s.circe.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
@@ -27,21 +28,28 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
       .run(middleware(http4sRequest))
       .use: response =>
         if relayedStatus.contains(response.status.responseClass) then
-          response.as[BatchedJrpcResponse].map(LobsterResponse.ok)
+          response
+            .attemptAs[BatchedJrpcResponse]
+            .value
+            .flatMap:
+              case Right(batchedJrpcResponse) => LobsterResponse.ok(batchedJrpcResponse).pure[IO]
+              case Left(decodeFailure)        => handleDecodeFailure(response, req)
         else
           response
             .attemptAs[BatchedJrpcResponse]
             .value
             .flatMap:
               case Right(batchedJrpcResponse) => Http4sError(response.status, batchedJrpcResponse).pure[IO]
-              case Left(decodeFailure) =>
-                response
-                  .attemptAs[Json]
-                  .value
-                  .flatMap:
-                    case Right(json) => makeError(response.status, req, json).pure[IO]
-                    case Left(_)     => response.as[String].map(body => makeError(response.status, req, body.asJson))
+              case Left(decodeFailure)        => handleDecodeFailure(response, req)
   }
+
+  private def handleDecodeFailure(response: Http4sResponse[IO], req: HttpRequest) =
+    response
+      .attemptAs[Json]
+      .value
+      .flatMap:
+        case Right(json) => makeError(response.status, req, json).pure[IO]
+        case Left(_)     => response.as[String].map(body => makeError(response.status, req, body.asJson))
 
   private def makeError(status: Status, req: HttpRequest, error: Json) =
     Http4sError(status, req.body.map(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some)))
