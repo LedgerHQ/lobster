@@ -14,6 +14,7 @@ import org.http4s.server.*
 import org.http4s.syntax.all.*
 
 object ServerSetup {
+
   /**
    * Run a server with a Remote resource
    * @param remoteR

@@ -17,10 +17,10 @@ import org.http4s.implicits.uri
 import scala.concurrent.duration.*
 
 class IntegrationTest extends munit.CatsEffectSuite {
-  val resultOk = Some("ok".asJson)
-  val resultKo = Some("ko".asJson)
+  val resultOk     = Some("ok".asJson)
+  val resultKo     = Some("ko".asJson)
   val fakeNodePort = 7777
-  val proxy = RemoteDesc.Endpoint(s"http://localhost:$fakeNodePort", "")
+  val proxy        = RemoteDesc.Endpoint(s"http://localhost:$fakeNodePort", "")
 
   def retry[A](io: IO[A], n: Int): IO[A] =
     io.handleErrorWith { e =>
@@ -29,8 +29,8 @@ class IntegrationTest extends munit.CatsEffectSuite {
     }
 
   val setup = for {
-    _ <- Fixtures.serve(fakeNode, fakeNodePort)
-    h <- quickPillarsAppIO(proxy).background
+    _   <- Fixtures.serve(fakeNode, fakeNodePort)
+    h   <- quickPillarsAppIO(proxy).background
     cli <- EmberClientBuilder.default[IO].build
     check = cli.get(s"http://localhost:18082/admin/probes/health")(r =>
       if r.status.isSuccess then IO.println("Pillars ✅") else IO.raiseError(new Exception("not healthy"))
@@ -38,43 +38,45 @@ class IntegrationTest extends munit.CatsEffectSuite {
     _ <- retry(check, 10).toResource
   } yield cli
 
-
   test("when the remote returns 200") {
     setup.use: pillarsClient =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(200).asJson)
       val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(List(ok))
       for _ <- pillarsClient.run(r).use { response =>
-                 response.attemptAs[BatchedJrpcResponse]
-                   .map(assertEquals(_, List(JrpcResponse(1, resultOk, None))))
-                   .leftMap(e => fail(e.toString))
-                   .value
-               }
+          response
+            .attemptAs[BatchedJrpcResponse]
+            .map(assertEquals(_, List(JrpcResponse(1, resultOk, None))))
+            .leftMap(e => fail(e.toString))
+            .value
+        }
       yield ()
   }
 
   test("when the remote returns 400 (with a jrpc body)") {
     setup.use: pillarsClient =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson)
-      val r = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(List(ok))
+      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(List(ok))
       for _ <- pillarsClient.run(r).use { response =>
-        response.attemptAs[BatchedJrpcResponse]
-          .map(assertEquals(_, List(JrpcResponse(1, None, resultKo))))
-          .leftMap(e => fail(e.toString))
-          .value
-      }
+          response
+            .attemptAs[BatchedJrpcResponse]
+            .map(assertEquals(_, List(JrpcResponse(1, None, resultKo))))
+            .leftMap(e => fail(e.toString))
+            .value
+        }
       yield ()
   }
 
   test("when the remote returns 500 (with a jrpc body)") {
     setup.use: pillarsClient =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(500).asJson)
-      val r = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(List(ok))
+      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(List(ok))
       for _ <- pillarsClient.run(r).use { response =>
-        response.attemptAs[BatchedJrpcResponse]
-          .map(assertEquals(_, List(JrpcResponse(1, None, resultKo))))
-          .leftMap(e => fail(e.toString))
-          .value
-      }
+          response
+            .attemptAs[BatchedJrpcResponse]
+            .map(assertEquals(_, List(JrpcResponse(1, None, resultKo))))
+            .leftMap(e => fail(e.toString))
+            .value
+        }
       yield ()
   }
 
@@ -84,23 +86,30 @@ class IntegrationTest extends munit.CatsEffectSuite {
       IO.println(s"➡ $jrpcRequests") *>
         (jrpcRequests match
           case jrpcRequest :: Nil =>
-            val id             = jrpcRequest.id
+            val id = jrpcRequest.id
             val status: Status = jrpcRequest.params.asArray
               .flatMap(_.head.asNumber)
               .flatMap(_.toInt)
               .flatMap(i => Status.fromInt(i).toOption)
               .getOrElse(Status.BadRequest)
-            val template       = JrpcResponse(id, None, None)
-            val response       = if status.isSuccess then template.copy(result = resultOk) else template.copy(error = resultKo)
+            val template = JrpcResponse(id, None, None)
+            val response =
+              if status.isSuccess then template.copy(result = resultOk) else template.copy(error = resultKo)
             Http4sResponse[IO](status = status).withEntity(List(response)).pure
-          case _                  => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
+          case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
         )
     HttpRoutes.of[IO]:
-      case r => r.decode[BatchedJrpcRequest](logic).flatTap(r =>
-        val body: IO[List[Byte]] = r.body.compile.toList
-        // convert list of bytes to string
-        body.flatTap(body =>
-          val b = new String(body.toArray, "UTF-8")
-          IO.println(s"⬅ $r, ${b}")).void)
+      case r =>
+        r.decode[BatchedJrpcRequest](logic)
+          .flatTap(r =>
+            val body: IO[List[Byte]] = r.body.compile.toList
+            // convert list of bytes to string
+            body
+              .flatTap(body =>
+                val b = new String(body.toArray, "UTF-8")
+                IO.println(s"⬅ $r, ${b}")
+              )
+              .void
+          )
   }
 }

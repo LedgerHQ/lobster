@@ -7,8 +7,8 @@ import lobster.http4s.http4sInterpreter
 import lobster.scribe.defaultLevel
 import lobster.tapir.*
 import pillars.*
-import scribe.*
 import pillars.httpclient.*
+import scribe.*
 
 def infos: AppInfo = BuildInfo.toAppInfo
 

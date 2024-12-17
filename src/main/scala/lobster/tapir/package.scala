@@ -13,7 +13,7 @@ import sttp.tapir.server.ServerEndpoint
 
 given Schema[lobster.BatchedJrpcRequest]  = Schema.any
 given Schema[lobster.BatchedJrpcResponse] = Schema.any
-val jrpc                                  = endpoint
+val jrpc = endpoint
   .name("jrpc endpoint")
   .post
   .in(extractFromRequest(_.uri))
@@ -24,7 +24,8 @@ val jrpc                                  = endpoint
   .errorOut(statusCode.and(jsonBody[lobster.BatchedJrpcResponse]))
 
 def jrpcEP(remote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogic: (uri, queryParams, jsonRpcRequest) =>
-  lazy val unavailableResponse = jsonRpcRequest.map(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
+  lazy val unavailableResponse =
+    jsonRpcRequest.map(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
   remote(lobster.HttpRequest(uri.toString, jsonRpcRequest, queryParams.toMap)).map:
     case lobster.HttpResponse(statusCode, body)       => Right((StatusCode(statusCode), body))
     case lobster.http4s.Http4sError(status, response) => Left((StatusCode(status.code), response))

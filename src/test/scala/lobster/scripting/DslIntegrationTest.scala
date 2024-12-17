@@ -4,6 +4,7 @@ import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
 import lobster.Fixtures.*
+import lobster.circe.Codecs.given
 import lobster.events.EventBus
 import lobster.http4s.*
 import lobster.scripting.dsl.*
@@ -14,8 +15,6 @@ import org.http4s.Status
 import org.http4s.circe.*
 import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 import org.http4s.ember.client.EmberClientBuilder
-import lobster.circe.Codecs.given
-
 
 class DslIntegrationTest extends munit.CatsEffectSuite {
   val fakeNodePort = 7777

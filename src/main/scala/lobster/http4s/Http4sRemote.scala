@@ -27,7 +27,8 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
     client
       .run(middleware(http4sRequest))
       .use: response =>
-        if relayedStatus.contains(response.status.responseClass) then response.as[BatchedJrpcResponse].map(LobsterResponse.ok)
+        if relayedStatus.contains(response.status.responseClass) then
+          response.as[BatchedJrpcResponse].map(LobsterResponse.ok)
         else
           response
             .attemptAs[BatchedJrpcResponse]
@@ -43,7 +44,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
                     case Left(_)     => makeError(response.status, req, decodeFailure.toString.asJson)
   }
 
-  private def makeError(status: Status, req: HttpRequest, error: Json)                            =
+  private def makeError(status: Status, req: HttpRequest, error: Json) =
     Http4sError(status, req.body.map(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some)))
 
 }

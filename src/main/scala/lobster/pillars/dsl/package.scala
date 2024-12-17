@@ -14,13 +14,13 @@ private def resourcePath(pathStr: String): IO[Path] = IO {
   val path =
     uri.getScheme match
       case "jar" => FileSystems.newFileSystem(uri, Map.empty[String, Any].asJava).getPath(pathStr)
-      case _ => Paths.get(uri)
+      case _     => Paths.get(uri)
   Path.fromNioPath(path)
 }
 
-def quickPillarsAppIO(desc: RemoteDesc) = 
+def quickPillarsAppIO(desc: RemoteDesc) =
   resourcePath("pillars/quickrun.yaml")
-  .flatMap(runPillars(desc, _))
+    .flatMap(runPillars(desc, _))
 
 def quickPillarsApp(desc: RemoteDesc): Unit =
   val app = new IOApp.Simple:
