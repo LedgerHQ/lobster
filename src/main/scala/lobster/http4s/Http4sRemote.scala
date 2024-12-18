@@ -30,6 +30,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
           .attemptAs[BatchedJrpcResponse]
           .value
           .flatMap:
+            // that case handles any http response with a valid jrpc body (200, 400, 500, etc)
             case Right(batchedJrpcResponse) => HttpResponse(response.status.code, batchedJrpcResponse).pure[IO]
             case Left(decodeFailure)        => handleDecodeFailure(response, req)
   }

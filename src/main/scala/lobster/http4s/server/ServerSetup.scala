@@ -16,30 +16,25 @@ import org.http4s.syntax.all.*
 object ServerSetup {
 
   /**
-   * Run a server with a Remote resource
-   * @param remoteR
-   */
-  def run(remoteR: ResourceIO[Remote]): Unit =
-    val program = new IOApp.Simple:
-      override def run: IO[Unit] =
-        (for
-          remote <- remoteR
-          server <- serve(httpApp(remote), 8082)
-        yield server).useForever
-    program.main(Array.empty)
-
-  /**
    * Run a server with a remote description
    * @param desc
    */
   def run(desc: RemoteDesc): Unit =
-    val program = new effect.IOApp.Simple:
-      override def run: IO[Unit] =
-        (for
-          client <- EmberClientBuilder.default[IO].build
-          remote <- http4sInterpreter(client, EventBus.noopPublish).runA(desc)
-          server <- ServerSetup.serve(ServerSetup.httpApp(remote), 8082)
-        yield server).useForever
+    val remoteR =
+      for
+        client <- EmberClientBuilder.default[IO].build
+        remote <- http4sInterpreter(client, EventBus.noopPublish).runA(desc)
+      yield remote
+    run(remoteR)
+
+  /**
+   * Run a server with a Remote resource
+   *
+   * @param remoteR
+   */
+  def run(remoteR: ResourceIO[Remote]): Unit =
+    val program = new IOApp.Simple:
+      override def run: IO[Unit] = remoteR.map(remote => serve(httpApp(remote), 8082)).useForever
     program.main(Array.empty)
 
   def serve(routes: HttpRoutes[IO], port: Int): ResourceIO[Server] = {
