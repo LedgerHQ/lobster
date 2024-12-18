@@ -2,13 +2,11 @@ package lobster.pillars.dsl
 
 import cats.effect.*
 import fs2.io.file.Path
-
+import java.net.URI
 import java.nio.file.FileSystems
 import java.nio.file.Paths
 import lobster.*
 import lobster.pillars.runPillars
-
-import java.net.URI
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
@@ -44,9 +42,11 @@ class ResourceHack {
 }
 
 def quickPillarsAppIO(desc: RemoteDesc, conf: String = "pillars/quickrun.yaml") =
-  ResourceHack().resourcePath(conf).flatMap:
-    case None    => IO.println(s"🟥 Pillars configuration file not found: $conf. Pillars can't run.")
-    case Some(path) => runPillars(desc, path)
+  ResourceHack()
+    .resourcePath(conf)
+    .flatMap:
+      case None       => IO.println(s"🟥 Pillars configuration file not found: $conf. Pillars can't run.")
+      case Some(path) => runPillars(desc, path)
 
 def quickPillarsApp(desc: RemoteDesc): Unit =
   val app = new IOApp.Simple:
