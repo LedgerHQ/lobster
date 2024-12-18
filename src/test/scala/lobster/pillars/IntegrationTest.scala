@@ -30,7 +30,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
 
   val setup = for {
     _   <- Fixtures.serve(fakeNode, fakeNodePort)
-    h   <- quickPillarsAppIO(proxy).background
+    h   <- quickPillarsAppIO(proxy, "pillars/quickrun.yaml").background
     cli <- EmberClientBuilder.default[IO].build
     check = cli.get(s"http://localhost:18082/admin/probes/health")(r =>
       if r.status.isSuccess then IO.println("Pillars ✅") else IO.raiseError(new Exception("not healthy"))
