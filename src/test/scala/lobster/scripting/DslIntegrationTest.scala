@@ -4,6 +4,7 @@ import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
 import lobster.Fixtures.*
+import lobster.circe.Codecs.given
 import lobster.events.EventBus
 import lobster.http4s.*
 import lobster.scripting.dsl.*
@@ -31,7 +32,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       _ = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
 
       invalidResponse <- remote(funkyRequest)
-      _ = assertEquals(invalidResponse.asInstanceOf[Http4sError].originalResponse.status, Status.ServiceUnavailable)
+      _ = assertEquals(invalidResponse.asInstanceOf[Http4sError].status, Status.ServiceUnavailable)
     yield ()
   }
 

@@ -1,7 +1,10 @@
 package lobster.tapir
 
 import cats.effect.IO
+import cats.syntax.all.*
+import io.circe.syntax.*
 import lobster.*
+import lobster.circe.Codecs.given
 import sttp.capabilities.fs2.Fs2Streams
 import sttp.model.*
 import sttp.tapir.*
@@ -18,10 +21,12 @@ val jrpc = endpoint
   .in(jsonBody[lobster.BatchedJrpcRequest])
   .out(statusCode)
   .out(jsonBody[lobster.BatchedJrpcResponse])
+  .errorOut(statusCode.and(jsonBody[lobster.BatchedJrpcResponse]))
 
-def jrpcEP(rootRemote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogic:
-  (uri, queryParams, jsonRpcRequest) =>
-    rootRemote(lobster.HttpRequest(uri.toString, jsonRpcRequest, queryParams.toMap)).map:
-      case lobster.HttpResponse(statusCode, body) => Right((StatusCode(statusCode), body))
-      case lobster.http4s.Http4sError(response)   => Left((StatusCode(500), response))
-      case lobster.Error.NoRemoteAvailable        => Left((StatusCode(503), "no remotes are available"))
+def jrpcEP(remote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogic: (uri, queryParams, jsonRpcRequest) =>
+  lazy val unavailableResponse =
+    jsonRpcRequest.map(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
+  remote(lobster.HttpRequest(uri.toString, jsonRpcRequest, queryParams.toMap)).map:
+    case lobster.HttpResponse(statusCode, body)       => Right((StatusCode(statusCode), body))
+    case lobster.http4s.Http4sError(status, response) => Left((StatusCode(status.code), response))
+    case lobster.Error.NoRemoteAvailable              => Left((StatusCode.ServiceUnavailable, unavailableResponse))

@@ -2,6 +2,8 @@ package lobster
 
 import io.circe.Json
 import io.circe.parser.decode
+import lobster.circe.Codecs.given
+
 class JrpcRequestTest extends munit.FunSuite {
   test("can be deserialized from json") {
     val json = """{

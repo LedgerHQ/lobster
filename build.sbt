@@ -39,8 +39,11 @@ projectDependencies ++= List(
   "co.fs2"            %% "fs2-core"            % fs2Version,
   "co.fs2"            %% "fs2-io"              % fs2Version,
   "org.slf4j"          % "slf4j-simple"        % "2.0.16",
-  "com.rlemaitre"     %% "pillars-core"        % pillarsVersion
+  "com.rlemaitre"     %% "pillars-core"        % pillarsVersion,
+  "com.rlemaitre"     %% "pillars-http-client" % pillarsVersion,
 )
+
+
 
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
@@ -64,5 +67,6 @@ lazy val root = (project in file("."))
     },
     buildInfoKeys                    := Seq[BuildInfoKey](name, description, version),
     buildInfoOptions                 := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
-    buildInfoPackage                 := "lobster.pillars"
+    buildInfoPackage                 := "lobster.pillars",
+    Test / parallelExecution       := false //several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
   )

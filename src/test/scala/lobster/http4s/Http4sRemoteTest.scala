@@ -36,18 +36,18 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
 
   test("when remote returns 404") {
     sut(Http4sRemoteTest.notFoundRoute).use:
-      case Http4sError(response) =>
+      case Http4sError(status, _) =>
         IO {
-          assertEquals(response.status, Status.NotFound)
+          assertEquals(status, Status.NotFound)
         }
       case _ => fail("expected a 404 response")
   }
 
   test("when remote returns 500") {
     sut(Http4sRemoteTest.internalServerErrorRoute).use:
-      case Http4sError(response) =>
+      case Http4sError(status, _) =>
         IO {
-          assertEquals(response.status, Status.InternalServerError)
+          assertEquals(status, Status.InternalServerError)
         }
       case _ => fail("expected a 500 response")
   }
