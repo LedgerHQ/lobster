@@ -10,46 +10,48 @@ import lobster.RemoteDesc.LoadBalancer
 object MermaidDescInterpreter2:
 
   case class Id(i: Int):
-    def next = Id(i+1)
+    def next = Id(i + 1)
 
   given Show[Id] = new Show[Id]:
     override def show(t: Id): String = s"id${t.i}"
 
-  def run(desc: RemoteDesc): String = run(Id(0), desc)._2
+  def run(desc: RemoteDesc): String = run(Id(0), desc)._3
 
-  def run(counter: Id, desc: RemoteDesc): (Id, String) =
+  private type NextId   = Id
+  private type RemoteId = Id
+  def run(id: Id, desc: RemoteDesc): (RemoteId, NextId, String) =
     desc match
       case RemoteDesc.Endpoint(uri, authToken)            =>
-        val thisId  =co + 1
+        val thisId       = id.next
         // we need to remove the protocol from the uri because mermaid try to parse a link
         val url          = """(https?://)?(.*)""".r
         val formattedUri = uri match
           case url(_, rest) => rest
           case _            => uri
-        val repr         = s"id$thisId[🌏 $formattedUri]"
-        (thisId, repr)
+        val repr         = s"${thisId.show}[🌏 $formattedUri]"
+        (thisId, thisId, repr)
+
       case RemoteDesc.CircuitBreaker(guarded, _, _, _, _) =>
-        val thisCounter           = counter + 1
-        val (childCounter, child) = run(thisCounter, guarded)
-        val repr                  = s"""subgraph id$thisCounter [Circuit Breaker]
+        val thisId                   = id.next
+        val (childId, nextId, child) = run(thisId, guarded)
+        val repr                     =
+          s"""subgraph ${thisId.show} [Circuit Breaker]
              |  $child
              |end
              |""".stripMargin
-        (childCounter, repr)
+        (thisId, nextId, repr)
+
       case LoadBalancer(remotes)                          =>
-        val thisCounter = counter + 1
-        val thisId      = s"id$thisCounter"
-        val repr        = s"$thisId[Load Balancer]"
-        val acc         = remotes.foldLeft((thisCounter, StringBuilder(repr))) { (acc: (Int, StringBuilder), child: (RemoteDesc, Int)) =>
-          val (currentCounter, builder) = acc
-          val (childRemote, weight)     = child
-          val (childCounter, childRepr) = run(currentCounter, childRemote)
-          val childId                   = s"id$childCounter"
-          val childRel                  =
-            s"""
-               |$childRepr
-               |$thisId --$weight--> $childId
+        val thisId = id.next
+        val repr   = s"${thisId.show}[Load Balancer]\n"
+        val acc    = remotes.foldLeft((thisId, StringBuilder(repr))) { (acc: (NextId, StringBuilder), child: (RemoteDesc, Int)) =>
+          val (currentId, builder)                 = acc
+          val (childRemote, weight)                = child
+          val (childId, nextId: NextId, childRepr) = run(currentId, childRemote)
+          val childRel                             =
+            s"""$childRepr
+               |${thisId.show} --$weight--> ${childId.show}
                |""".stripMargin
-          (childCounter, builder.append(childRel))
+          (nextId, builder.append(childRel))
         }
-        (acc._1, acc._2.result())
+        (thisId, acc._1, acc._2.result())

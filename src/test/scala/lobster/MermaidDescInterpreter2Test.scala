@@ -33,4 +33,21 @@ class MermaidDescInterpreter2Test extends munit.FunSuite {
         |""".stripMargin
     )
   }
+
+  test("a load balancer that balances with 2 remotes, one of the endpoint is used twice") {
+    val loadBalancer = RemoteDesc.LoadBalancer(
+      List(endpoint -> 24, circuitBreaker -> 76)
+    )
+    val actual = MermaidDescInterpreter2.run(loadBalancer)
+    assertEquals(actual,
+      """id1[Load Balancer]
+        |id2[🌏 localhost:8080]
+        |id1 --24--> id2
+        |subgraph id3 [Circuit Breaker]
+        |  id2[🌏 localhost:8080]
+        |end
+        |id1 --76--> id3
+        |""".stripMargin
+    )
+  }
 }
