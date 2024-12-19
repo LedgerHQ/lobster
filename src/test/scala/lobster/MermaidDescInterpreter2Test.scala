@@ -15,7 +15,8 @@ class MermaidDescInterpreter2Test extends munit.FunSuite {
   test("a circuit breaker that protects an endpoint") {
     val actual = MermaidDescInterpreter2.run(circuitBreaker)
     assertEquals(actual,
-      """subgraph id1 [Circuit Breaker]
+      """id1[Circuit Breaker]
+        |subgraph id1
         |  id2[🌏 localhost:8080]
         |end
         |""".stripMargin)
@@ -43,7 +44,8 @@ class MermaidDescInterpreter2Test extends munit.FunSuite {
       """id1[Load Balancer]
         |id2[🌏 localhost:8080]
         |id1 --24--> id2
-        |subgraph id3 [Circuit Breaker]
+        |id3[Circuit Breaker]
+        |subgraph id3
         |  id2[🌏 localhost:8080]
         |end
         |id1 --76--> id3

@@ -1,9 +1,6 @@
 package lobster
 
 import cats.Show
-import cats.data.State
-import cats.data.StateT
-import cats.effect.ResourceIO
 import cats.syntax.all.*
 import lobster.RemoteDesc.LoadBalancer
 
@@ -15,20 +12,19 @@ object MermaidDescInterpreter2:
   given Show[Id] = new Show[Id]:
     override def show(t: Id): String = s"id${t.i}"
 
-  private def mermaidId(desc: RemoteDesc, id: Id): String = {
+  private def mermaidDesc(desc: RemoteDesc): String = {
     desc match
       case RemoteDesc.Endpoint(uri, authToken) =>
         val url          = """(https?://)?(.*)""".r
         val formattedUri = uri match
           case url(_, rest) => rest
           case _            => uri
-        s"${id.show}[🌏 $formattedUri]"
+        s"[🌏 $formattedUri]"
 
-      case RemoteDesc.CircuitBreaker(guarded, _, _, _, _) =>
-        s"""${id.show}[Circuit Breaker]""".stripMargin
+      case RemoteDesc.CircuitBreaker(_, _, _, _, _) => "[Circuit Breaker]"
 
       case LoadBalancer(_) =>
-        s"${id.show}[Load Balancer]"
+        "[Load Balancer]"
   }
 
   given Show[RemoteDesc.Endpoint] = new Show[RemoteDesc.Endpoint]:
@@ -42,13 +38,15 @@ object MermaidDescInterpreter2:
     desc match
       case RemoteDesc.Endpoint(uri, authToken) =>
         val thisId       = id.next
-        (thisId, thisId, mermaidId(desc, thisId))
+        val repr = s"${thisId.show}${mermaidDesc(desc)}"
+        (thisId, thisId, repr)
 
       case RemoteDesc.CircuitBreaker(guarded, _, _, _, _) =>
         val thisId                   = id.next
         val (childId, nextId, child) = run(thisId, guarded)
         val repr                     =
-          s"""subgraph ${mermaidId(desc, thisId)}
+          s"""${thisId.show}${mermaidDesc(desc)}
+             |subgraph ${thisId.show}
              |  $child
              |end
              |""".stripMargin
@@ -56,7 +54,8 @@ object MermaidDescInterpreter2:
 
       case LoadBalancer(remotes) =>
         val thisId = id.next
-        val acc    = remotes.foldLeft((thisId, StringBuilder(mermaidId(desc, thisId) + "\n"))) { (acc: (NextId, StringBuilder), child: (RemoteDesc, Int)) =>
+        val repr   = s"${thisId.show}${mermaidDesc(desc)}\n"
+        val acc    = remotes.foldLeft((thisId, StringBuilder(repr))) { (acc: (NextId, StringBuilder), child: (RemoteDesc, Int)) =>
           val (currentId, builder)                 = acc
           val (childRemote, weight)                = child
           val (childId, nextId: NextId, childRepr) = run(currentId, childRemote)
