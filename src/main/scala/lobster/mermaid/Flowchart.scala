@@ -1,38 +1,12 @@
-package lobster
+package lobster.mermaid
 
 import cats.Show
 import cats.data.StateT
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.syntax.all.*
-import lobster.RemoteDesc.LoadBalancer
+import lobster.*
 
-private def mermaidLabel(desc: RemoteDesc): String = {
-  desc match
-    case RemoteDesc.Endpoint(uri, authToken) =>
-      val url = """(https?://)?(.*)""".r
-      val formattedUri = uri match
-        case url(_, rest) => rest
-        case _            => uri
-      s"[🌏 $formattedUri]"
-
-    case RemoteDesc.CircuitBreaker(_, _, _, _, _) => "[Circuit Breaker]"
-
-    case LoadBalancer(_) => "[Load Balancer]"
-
-    case RemoteDesc.MapRequest(_, _)  => "[💱]"
-    case RemoteDesc.MapResponse(_, _) => "[💱]"
-    case RemoteDesc.Tracer(_)         => "[🔍]"
-    case RemoteDesc.FallBack(_, _)    => "[Fallback]"
-    case RemoteDesc.Switch(_, _)      => "[Method Switch]"
-}
-
-private case class Id(i: Int):
-  def next: Id = Id(i + 1)
-
-given Ordering[Id] = Ordering.by(_.i)
-
-given Show[Id] = (t: Id) => s"id${t.i}"
 
 object Flowchart {
 
@@ -45,30 +19,32 @@ object Flowchart {
       .runA(Map.empty)
       .use(IO.pure)
 
-  private case class IdRemote(id: Id) extends Remote:
-    def apply(req: HttpRequest): IO[Response] = IO.pure(Error.NoRemoteAvailable)
-
-  private def mermaidId(remote: IdRemote) = remote.id.show
-
   private def run(desc: RemoteDesc): Eff[String] = {
     desc match
       case RemoteDesc.Endpoint(uri, _) =>
+        val url = """(https?://)?(.*)""".r
+        val formattedUri = uri match
+          case url(_, rest) => rest
+          case _ => uri
+        val label = s"[🌏 $formattedUri]"
         for
           remote <- fetch(desc)
-          repr = s"${mermaidId(remote)}${mermaidLabel(desc)}"
+          repr = s"${mermaidId(remote)}$label"
         yield repr
 
-      case RemoteDesc.CircuitBreaker(guarded, _, _, _, _) =>
+      case RemoteDesc.CircuitBreaker(childDesc, _, _, _, _) =>
+        val label = "[Circuit Breaker]"
         for
           remote <- fetch(desc)
           remoteMermaidId = mermaidId(remote)
-          childRepr <- run(guarded)
-          repr = s"""subgraph $remoteMermaidId${mermaidLabel(desc)}
+          childRepr <- run(childDesc)
+          repr = s"""subgraph $remoteMermaidId$label
                             |  $childRepr
                             |end""".stripMargin
         yield repr
 
-      case LoadBalancer(remotes) =>
+      case RemoteDesc.LoadBalancer(remotes) =>
+        val label = "[Load Balancer]"
         def childRepr(remote: IdRemote, child: (RemoteDesc, Int)): Eff[String] = {
           for
             childRemote <- fetch(child._1)
@@ -81,43 +57,47 @@ object Flowchart {
           remote <- fetch(desc)
           remoteMermaidId = mermaidId(remote)
           childrenRepr <- remotes.map(c => childRepr(remote, c)).sequence.map(_.mkString("\n"))
-        yield s"""$remoteMermaidId${mermaidLabel(desc)}
+        yield s"""$remoteMermaidId$label
                 |$childrenRepr""".stripMargin
 
       case RemoteDesc.MapRequest(childDesc, _) =>
+        val label = "[💱]"
         for
           remote    <- fetch(desc)
           child     <- fetch(childDesc)
           childRepr <- run(childDesc)
           repr =
-            s"""${mermaidId(remote)}${mermaidLabel(desc)}
+            s"""${mermaidId(remote)}$label
                |$childRepr
                |${mermaidId(remote)} --Request ➡ Request--> ${mermaidId(child)}""".stripMargin
         yield repr
 
       case RemoteDesc.MapResponse(childDesc, _) =>
+        val label = "[💱]"
         for
           remote    <- fetch(desc)
           child     <- fetch(childDesc)
           childRepr <- run(childDesc)
           repr =
-            s"""${mermaidId(remote)}${mermaidLabel(desc)}
+            s"""${mermaidId(remote)}$label
                |$childRepr
                |${mermaidId(child)} --Response ➡ Response--> ${mermaidId(remote)}""".stripMargin
         yield repr
 
       case RemoteDesc.Tracer(childDesc) =>
+        val label = "[🔍]"
         for
           remote    <- fetch(desc)
           child     <- fetch(childDesc)
           childRepr <- run(childDesc)
           repr =
-            s"""subgraph ${mermaidId(remote)}${mermaidLabel(desc)}
+            s"""subgraph ${mermaidId(remote)}$label
                  |  $childRepr
                  |end""".stripMargin
         yield repr
 
       case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>
+        val label = "[Fallback]"
         for
           remote       <- fetch(desc)
           primary      <- fetch(primaryDesc)
@@ -125,7 +105,7 @@ object Flowchart {
           primaryRepr  <- run(primaryDesc)
           fallbackRepr <- run(fallbackDesc)
           repr =
-            s"""${mermaidId(remote)}${mermaidLabel(desc)}
+            s"""${mermaidId(remote)}$label
                |$primaryRepr
                |${mermaidId(remote)} <--Primary ✅--> ${mermaidId(primary)}
                |$fallbackRepr
@@ -133,6 +113,7 @@ object Flowchart {
         yield repr
 
       case RemoteDesc.Switch(childrenDesc, defaultDesc) =>
+        val label = "[Method Switch]"
         def childRepr(remote: IdRemote, method: String, childDesc: RemoteDesc): Eff[String] =
           for
             child     <- fetch(childDesc)
@@ -146,7 +127,7 @@ object Flowchart {
           childrenRepr <- childrenDesc.traverse((method, childDesc) => childRepr(remote, method, childDesc))
           defaultRepr  <- run(defaultDesc)
           repr =
-            s"""${mermaidId(remote)}${mermaidLabel(desc)}
+            s"""${mermaidId(remote)}$label
                |${childrenRepr.mkString("\n")}
                |$defaultRepr
                |${mermaidId(remote)} <--Default--> ${mermaidId(default)}""".stripMargin
@@ -183,4 +164,16 @@ object Flowchart {
 
   private def store(desc: RemoteDesc, remote: Remote): Eff[Unit] =
     StateT.modify[ResourceIO, Env](env => env + (desc -> remote))
+
+  private case class Id(i: Int):
+    def next: Id = Id(i + 1)
+
+  private given Ordering[Id] = Ordering.by(_.i)
+
+  private given Show[Id] = (t: Id) => s"id${t.i}"
+
+  private case class IdRemote(id: Id) extends Remote:
+    def apply(req: HttpRequest): IO[Response] = IO.pure(Error.NoRemoteAvailable)
+
+  private def mermaidId(remote: IdRemote) = remote.id.show
 }
