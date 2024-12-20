@@ -10,7 +10,7 @@ import lobster.RemoteDesc.LoadBalancer
 private def mermaidLabel(desc: RemoteDesc): String = {
   desc match
     case RemoteDesc.Endpoint(uri, authToken) =>
-      val url          = """(https?://)?(.*)""".r
+      val url = """(https?://)?(.*)""".r
       val formattedUri = uri match
         case url(_, rest) => rest
         case _            => uri
@@ -20,11 +20,11 @@ private def mermaidLabel(desc: RemoteDesc): String = {
 
     case LoadBalancer(_) => "[Load Balancer]"
 
-    case RemoteDesc.MapRequest(_, _) => "[💱]"
+    case RemoteDesc.MapRequest(_, _)  => "[💱]"
     case RemoteDesc.MapResponse(_, _) => "[💱]"
-    case RemoteDesc.Tracer(_) => "[🔍]"
-    case RemoteDesc.FallBack(_, _) => "[Fallback]"
-    case RemoteDesc.Switch(_, _) => "[Method Switch]"
+    case RemoteDesc.Tracer(_)         => "[🔍]"
+    case RemoteDesc.FallBack(_, _)    => "[Fallback]"
+    case RemoteDesc.Switch(_, _)      => "[Method Switch]"
 }
 
 private case class Id(i: Int):
@@ -37,10 +37,13 @@ given Show[Id] = (t: Id) => s"id${t.i}"
 object Flowchart {
 
   def apply(desc: RemoteDesc): IO[String] =
-    run(desc).map { repr =>
-      s"""flowchart TD
+    run(desc)
+      .map { repr =>
+        s"""flowchart TD
          |$repr""".stripMargin
-    }.runA(Map.empty).use(IO.pure)
+      }
+      .runA(Map.empty)
+      .use(IO.pure)
 
   private case class IdRemote(id: Id) extends Remote:
     def apply(req: HttpRequest): IO[Response] = IO.pure(Error.NoRemoteAvailable)
@@ -52,15 +55,15 @@ object Flowchart {
       case RemoteDesc.Endpoint(uri, _) =>
         for
           remote <- fetch(desc)
-          repr    = s"${mermaidId(remote)}${mermaidLabel(desc)}"
+          repr = s"${mermaidId(remote)}${mermaidLabel(desc)}"
         yield repr
 
       case RemoteDesc.CircuitBreaker(guarded, _, _, _, _) =>
         for
-          remote         <- fetch(desc)
+          remote <- fetch(desc)
           remoteMermaidId = mermaidId(remote)
-          childRepr      <- run(guarded)
-          repr            = s"""subgraph $remoteMermaidId${mermaidLabel(desc)}
+          childRepr <- run(guarded)
+          repr = s"""subgraph $remoteMermaidId${mermaidLabel(desc)}
                             |  $childRepr
                             |end""".stripMargin
         yield repr
@@ -75,18 +78,18 @@ object Flowchart {
         }
 
         for
-          remote         <- fetch(desc)
+          remote <- fetch(desc)
           remoteMermaidId = mermaidId(remote)
-          childrenRepr   <- remotes.map(c => childRepr(remote, c)).sequence.map(_.mkString("\n"))
+          childrenRepr <- remotes.map(c => childRepr(remote, c)).sequence.map(_.mkString("\n"))
         yield s"""$remoteMermaidId${mermaidLabel(desc)}
                 |$childrenRepr""".stripMargin
 
       case RemoteDesc.MapRequest(childDesc, _) =>
         for
-          remote     <- fetch(desc)
-          child      <- fetch(childDesc)
-          childRepr  <- run(childDesc)
-          repr        =
+          remote    <- fetch(desc)
+          child     <- fetch(childDesc)
+          childRepr <- run(childDesc)
+          repr =
             s"""${mermaidId(remote)}${mermaidLabel(desc)}
                |$childRepr
                |${mermaidId(remote)} --Request ➡ Request--> ${mermaidId(child)}""".stripMargin
@@ -94,10 +97,10 @@ object Flowchart {
 
       case RemoteDesc.MapResponse(childDesc, _) =>
         for
-          remote     <- fetch(desc)
-          child      <- fetch(childDesc)
-          childRepr  <- run(childDesc)
-          repr        =
+          remote    <- fetch(desc)
+          child     <- fetch(childDesc)
+          childRepr <- run(childDesc)
+          repr =
             s"""${mermaidId(remote)}${mermaidLabel(desc)}
                |$childRepr
                |${mermaidId(child)} --Response ➡ Response--> ${mermaidId(remote)}""".stripMargin
@@ -105,23 +108,23 @@ object Flowchart {
 
       case RemoteDesc.Tracer(childDesc) =>
         for
-            remote     <- fetch(desc)
-            child      <- fetch(childDesc)
-            childRepr  <- run(childDesc)
-            repr        =
-                s"""subgraph ${mermaidId(remote)}${mermaidLabel(desc)}
+          remote    <- fetch(desc)
+          child     <- fetch(childDesc)
+          childRepr <- run(childDesc)
+          repr =
+            s"""subgraph ${mermaidId(remote)}${mermaidLabel(desc)}
                  |  $childRepr
                  |end""".stripMargin
         yield repr
 
       case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>
         for
-          remote      <- fetch(desc)
-          primary     <- fetch(primaryDesc)
-          fallback    <- fetch(fallbackDesc)
-          primaryRepr <- run(primaryDesc)
+          remote       <- fetch(desc)
+          primary      <- fetch(primaryDesc)
+          fallback     <- fetch(fallbackDesc)
+          primaryRepr  <- run(primaryDesc)
           fallbackRepr <- run(fallbackDesc)
-          repr        =
+          repr =
             s"""${mermaidId(remote)}${mermaidLabel(desc)}
                |$primaryRepr
                |${mermaidId(remote)} <--Primary ✅--> ${mermaidId(primary)}
@@ -131,18 +134,18 @@ object Flowchart {
 
       case RemoteDesc.Switch(childrenDesc, defaultDesc) =>
         def childRepr(remote: IdRemote, method: String, childDesc: RemoteDesc): Eff[String] =
-            for
-                child <- fetch(childDesc)
-                childRepr <- run(childDesc)
-            yield s"""$childRepr
+          for
+            child     <- fetch(childDesc)
+            childRepr <- run(childDesc)
+          yield s"""$childRepr
                     |${mermaidId(remote)} <--$method()--> ${mermaidId(child)}""".stripMargin
         for
-          remote    <- fetch(desc)
-          remotes   <- childrenDesc.traverse((method, desc) => fetch(desc).tupleLeft(method))
-          default   <- fetch(defaultDesc)
+          remote       <- fetch(desc)
+          remotes      <- childrenDesc.traverse((method, desc) => fetch(desc).tupleLeft(method))
+          default      <- fetch(defaultDesc)
           childrenRepr <- childrenDesc.traverse((method, childDesc) => childRepr(remote, method, childDesc))
-          defaultRepr <- run(defaultDesc)
-          repr       =
+          defaultRepr  <- run(defaultDesc)
+          repr =
             s"""${mermaidId(remote)}${mermaidLabel(desc)}
                |${childrenRepr.mkString("\n")}
                |$defaultRepr
@@ -152,30 +155,30 @@ object Flowchart {
 
   private def fetch(desc: RemoteDesc): Eff[IdRemote] = {
     for
-      env    <- StateT.get[ResourceIO, Env]
+      env <- StateT.get[ResourceIO, Env]
       remote <- env.get(desc) match
-                  case Some(remote: IdRemote) => remote.pure[Eff]
-                  case _                      => newRemote(desc)
+        case Some(remote: IdRemote) => remote.pure[Eff]
+        case _                      => newRemote(desc)
     yield remote
   }
 
   private def newRemote(desc: RemoteDesc): Eff[IdRemote] = {
     for
-      id    <- maxId
+      id <- maxId
       remote = IdRemote(id.next)
-      _     <- store(desc, remote)
+      _ <- store(desc, remote)
     yield remote
   }
 
   private def maxId: Eff[Id] =
     for
       env <- StateT.get[ResourceIO, Env]
-      max  = env.values
-               .collect { case IdRemote(id) =>
-                 id
-               }
-               .maxOption
-               .getOrElse(Id(0))
+      max = env.values
+        .collect { case IdRemote(id) =>
+          id
+        }
+        .maxOption
+        .getOrElse(Id(0))
     yield max
 
   private def store(desc: RemoteDesc, remote: Remote): Eff[Unit] =

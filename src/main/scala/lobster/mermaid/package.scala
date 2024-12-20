@@ -12,7 +12,7 @@ case class Id(i: Int):
 
 given Ordering[Id] = Ordering.by(_.i)
 
-given Show[Id]                                     = new Show[Id]:
+given Show[Id] = new Show[Id]:
   override def show(t: Id): String = s"id${t.i}"
 
 case class IdRemote(id: Id) extends Remote:
@@ -25,15 +25,15 @@ def run(desc: RemoteDesc): Eff[String] = {
     case RemoteDesc.Endpoint(uri, _) =>
       for
         remote <- fetch(desc)
-        repr    = s"${mermaidId(remote)}${mermaidLabel(desc)}"
+        repr = s"${mermaidId(remote)}${mermaidLabel(desc)}"
       yield repr
 
     case RemoteDesc.CircuitBreaker(guarded, _, _, _, _) =>
       for
-        remote         <- fetch(desc)
+        remote <- fetch(desc)
         remoteMermaidId = mermaidId(remote)
-        childRepr      <- run(guarded)
-        repr            = s"""subgraph $remoteMermaidId${mermaidLabel(desc)}
+        childRepr <- run(guarded)
+        repr = s"""subgraph $remoteMermaidId${mermaidLabel(desc)}
                              |  $childRepr
                              |end""".stripMargin
       yield repr
@@ -47,50 +47,50 @@ def run(desc: RemoteDesc): Eff[String] = {
                  |${mermaidId(remote)} --${child._2}--> ${mermaidId(childRemote)}""".stripMargin
       }
       for
-        remote         <- fetch(desc)
+        remote <- fetch(desc)
         remoteMermaidId = mermaidId(remote)
-        childrenRepr   <- remotes.map(c => childRepr(remote, c)).sequence.map(_.mkString("\n"))
+        childrenRepr <- remotes.map(c => childRepr(remote, c)).sequence.map(_.mkString("\n"))
       yield s"""$remoteMermaidId${mermaidLabel(desc)}
                |$childrenRepr""".stripMargin
 
-    case RemoteDesc.MapRequest(childDesc,_) =>
-        for
-            remote <- fetch(desc)
-            child <- fetch(childDesc)
-            childRepr <- run(childDesc)
-            repr    =
-              s"""${mermaidId(remote)}${mermaidLabel(desc)}
+    case RemoteDesc.MapRequest(childDesc, _) =>
+      for
+        remote    <- fetch(desc)
+        child     <- fetch(childDesc)
+        childRepr <- run(childDesc)
+        repr =
+          s"""${mermaidId(remote)}${mermaidLabel(desc)}
                  |$childRepr
                  |${mermaidId(remote)} --Request➡Request--> ${mermaidId(child)}""".stripMargin
-        yield repr
+      yield repr
 }
 
 private def fetch(desc: RemoteDesc): Eff[IdRemote] = {
   for
-    env    <- StateT.get[ResourceIO, Env]
+    env <- StateT.get[ResourceIO, Env]
     remote <- env.get(desc) match
-                case Some(remote: IdRemote) => remote.pure[Eff]
-                case _                      => newRemote(desc)
+      case Some(remote: IdRemote) => remote.pure[Eff]
+      case _                      => newRemote(desc)
   yield remote
 }
 
 private def newRemote(desc: RemoteDesc): Eff[IdRemote] = {
   for
-    id    <- maxId
+    id <- maxId
     remote = IdRemote(id.next)
-    _     <- store(desc, remote)
+    _ <- store(desc, remote)
   yield remote
 }
 
 private def maxId: Eff[Id] =
   for
     env <- StateT.get[ResourceIO, Env]
-    max  = env.values
-             .collect { case IdRemote(id) =>
-               id
-             }
-             .maxOption
-             .getOrElse(Id(0))
+    max = env.values
+      .collect { case IdRemote(id) =>
+        id
+      }
+      .maxOption
+      .getOrElse(Id(0))
   yield max
 
 private def store(desc: RemoteDesc, remote: Remote): Eff[Unit] =
@@ -99,7 +99,7 @@ private def store(desc: RemoteDesc, remote: Remote): Eff[Unit] =
 private def mermaidLabel(desc: RemoteDesc): String = {
   desc match
     case RemoteDesc.Endpoint(uri, authToken) =>
-      val url          = """(https?://)?(.*)""".r
+      val url = """(https?://)?(.*)""".r
       val formattedUri = uri match
         case url(_, rest) => rest
         case _            => uri
@@ -110,5 +110,5 @@ private def mermaidLabel(desc: RemoteDesc): String = {
     case RemoteDesc.LoadBalancer(_) =>
       "[Load Balancer]"
 
-    case RemoteDesc.MapRequest(_,_) => "[💱]"
+    case RemoteDesc.MapRequest(_, _) => "[💱]"
 }
