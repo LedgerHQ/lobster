@@ -24,7 +24,7 @@ def runPillars[T](proxy: RemoteDesc, path: Path) = {
         .drain
         .toResource
         .useForever
-      srv = pillars.server.start(List(jrpcEP(remote)))
+      srv = pillars.server.start(List(jrpcEP(remote), flowchartEp(proxy)))
       _ <- IO.both(srv, logger).toResource
     yield ()).useForever
 
