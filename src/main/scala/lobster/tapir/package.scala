@@ -35,6 +35,7 @@ def jrpcEP(remote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogi
 
 val flowchart = endpoint
   .name("flowchart")
+  .in("")
   .get
   .out(htmlBodyUtf8)
 
