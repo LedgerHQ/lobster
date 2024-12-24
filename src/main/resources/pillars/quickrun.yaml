@@ -39,10 +39,10 @@ admin:
     use-relative-paths: true
     show-extensions: false
 observability:
-  enabled: false
+  enabled: true
   service-name: lobster
   metrics:
-    enabled: false
+    enabled: true
   traces:
     enabled: false
 http-client:
