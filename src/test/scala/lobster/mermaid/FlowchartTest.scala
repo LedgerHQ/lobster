@@ -22,7 +22,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     assertEquals(actual,
       """flowchart TD
         |id1[🌏 localhost:8080]
-        |subgraph id2[Circuit Breaker]
+        |subgraph id2[Circuit Breaker 🔓]
         |  id1
         |end""".stripMargin)
   }
@@ -34,9 +34,9 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual = sut(loadBalancer)
     assertEquals(actual,
       """flowchart TD
-        |id1[Load Balancer]
+        |id1[Load Balancer ⚖️]
         |id2[🌏 localhost:8080]
-        |id1 <--100--> id2""".stripMargin
+        |id1 --100--> id2""".stripMargin
     )
   }
 
@@ -47,13 +47,13 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual = sut(loadBalancer)
     assertEquals(actual,
       """flowchart TD
-        |id1[Load Balancer]
+        |id1[Load Balancer ⚖️]
         |id2[🌏 localhost:8080]
-        |subgraph id3[Circuit Breaker]
+        |subgraph id3[Circuit Breaker 🔓]
         |  id2
         |end
-        |id1 <--24--> id2
-        |id1 <--76--> id3""".stripMargin
+        |id1 --24--> id2
+        |id1 --76--> id3""".stripMargin
     )
   }
 
@@ -63,7 +63,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     assertEquals(actual,
       """flowchart TD
         |id1[🌏 localhost:8080]
-        |id2[💱]
+        |id2[Map Request 💱]
         |id2 --Request ➡ Request--> id1""".stripMargin)
   }
 
@@ -73,7 +73,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     assertEquals(actual,
       """flowchart TD
         |id1[🌏 localhost:8080]
-        |id2[💱]
+        |id2[Map Response 💱]
         |id2 --Response ➡ Response--> id1""".stripMargin)
   }
 
@@ -93,13 +93,13 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual = sut(fallback)
     assertEquals(actual,
       """flowchart TD
-        |id1[Fallback]
+        |id1[Fallback 🪂]
         |id2[🌏 localhost:8080]
-        |subgraph id3[Circuit Breaker]
+        |subgraph id3[Circuit Breaker 🔓]
         |  id2
         |end
-        |id1 <--Primary ✅--> id2
-        |id1 <--Fallback ⚠--> id3""".stripMargin)
+        |id1 --Primary ✅--> id2
+        |id1 --Fallback ⚠--> id3""".stripMargin)
   }
 
   test("method switch") {
@@ -113,7 +113,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
         |id1[Method Switch 🔀]
         |id2[🌏 mevprotection.com]
         |id3[🌏 localhost:8080]
-        |id1 <--send_rawTransaction()--> id2
-        |id1 <--Default()--> id3""".stripMargin)
+        |id1 --send_rawTransaction()--> id2
+        |id1 --Default()--> id3""".stripMargin)
   }
 }
