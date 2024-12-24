@@ -5,6 +5,8 @@ import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.Codecs.given
+import lobster.mermaid.Flowchart
+import scala.io.Source
 import sttp.capabilities.fs2.Fs2Streams
 import sttp.model.*
 import sttp.tapir.*
@@ -30,3 +32,11 @@ def jrpcEP(remote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogi
     case lobster.HttpResponse(statusCode, body)       => Right((StatusCode(statusCode), body))
     case lobster.http4s.Http4sError(status, response) => Left((StatusCode(status.code), response))
     case lobster.Error.NoRemoteAvailable              => Left((StatusCode.ServiceUnavailable, unavailableResponse))
+
+val flowchart = endpoint
+  .name("flowchart")
+  .get
+  .out(htmlBodyUtf8)
+
+def flowchartEp(desc: RemoteDesc): ServerEndpoint[Fs2Streams[IO], IO] = flowchart.serverLogicSuccess: Unit =>
+  IO(Source.fromResource("mermaid/mermaid.html").mkString.replace("{{mermaid}}", Flowchart(desc)))
