@@ -6,13 +6,12 @@ import io.circe.syntax.*
 import lobster.*
 import lobster.circe.Codecs.given
 import lobster.mermaid.Flowchart
+import scala.io.Source
 import sttp.capabilities.fs2.Fs2Streams
 import sttp.model.*
 import sttp.tapir.*
 import sttp.tapir.json.circe.jsonBody
 import sttp.tapir.server.ServerEndpoint
-
-import scala.io.Source
 
 given Schema[lobster.BatchedJrpcRequest]  = Schema.any
 given Schema[lobster.BatchedJrpcResponse] = Schema.any
@@ -40,4 +39,4 @@ val flowchart = endpoint
   .out(htmlBodyUtf8)
 
 def flowchartEp(desc: RemoteDesc): ServerEndpoint[Fs2Streams[IO], IO] = flowchart.serverLogicSuccess: Unit =>
-    IO(Source.fromResource("mermaid/mermaid.html").mkString.replace("{{mermaid}}", Flowchart(desc)))
+  IO(Source.fromResource("mermaid/mermaid.html").mkString.replace("{{mermaid}}", Flowchart(desc)))
