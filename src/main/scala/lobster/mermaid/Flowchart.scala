@@ -39,8 +39,8 @@ object Flowchart {
           remoteMermaidId = mermaidId(remote)
           childRepr <- run(childDesc)
           repr = s"""subgraph $remoteMermaidId$label
-                            |  $childRepr
-                            |end""".stripMargin
+                    |  $childRepr
+                    |end""".stripMargin
         yield repr
 
       case RemoteDesc.LoadBalancer(remotes) =>
