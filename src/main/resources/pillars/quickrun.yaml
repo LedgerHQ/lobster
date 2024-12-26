@@ -51,5 +51,5 @@ http-client:
     enabled: true
     headers: true
     body: true
-    level: info
+    level: debug
   follow-redirects: false
