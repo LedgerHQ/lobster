@@ -41,6 +41,9 @@ runs:
           build-${{ github.ref }}
           build-
 
+    - name: Install sbt
+      uses: sbt/setup-sbt@v1
+
     - name: Run sbt
       shell: bash
       run: sbt -v "${{ inputs.command }}" ${{ inputs.background == 'true' && '&' || '' }}
