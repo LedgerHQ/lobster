@@ -12,13 +12,13 @@ lazy val scalacFromEnv =
   )
 ThisBuild / scalacOptions ++= scalacFromEnv
 
-val http4sVersion   = "0.23.28"
+val http4sVersion   = "0.23.30"
 val circeVersion    = "0.14.10"
-val munitVersion    = "1.0.3"
+val munitVersion    = "1.0.4"
 val circuitVersion  = "0.5.1"
 val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
-val pillarsVersion  = "0.4.3"
+val pillarsVersion  = "0.4.4"
 
 projectDependencies ++= List(
   "org.http4s"        %% "http4s-core"         % http4sVersion,
