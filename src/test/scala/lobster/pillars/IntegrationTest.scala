@@ -16,6 +16,9 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.implicits.uri
 import scala.concurrent.duration.*
 
+// They do run with sbt cli, but within intellij they fail with due to env variables in quickrun.yaml
+// One fix can be to add the env variables in the run configuration in intellij
+// Another fix can be to make a second configuration test without any environment variables
 class IntegrationTest extends munit.CatsEffectSuite {
   private val resultOk     = Some("ok".asJson)
   private val resultKo     = Some("ko".asJson)
