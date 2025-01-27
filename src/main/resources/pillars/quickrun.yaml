@@ -45,6 +45,8 @@ observability:
     enabled: true
   traces:
     enabled: false
+  common-attributes:
+    deployment-name: ${RELEASE_NAME}
 http-client:
   enabled: true
   logging:

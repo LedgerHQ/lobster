@@ -6,7 +6,7 @@
 #   The script and its dependencies are compiled and packaged in the image
 #   That means we get an instant start of the script
 
-FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-alpine-22_36_1.10.2_3.5.1 As lobster-builder
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-alpine-22_36_1.10.7_3.6.3 As lobster-builder
 
 WORKDIR /app
 
@@ -16,7 +16,7 @@ COPY src src/
 
 RUN sbt clean compile test assembly
 
-FROM docker.io/virtuslab/scala-cli:1.5.1 as script-builder
+FROM docker.io/virtuslab/scala-cli:1.6.1 as script-builder
 
 WORKDIR /app
 

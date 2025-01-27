@@ -1,6 +1,6 @@
-ThisBuild / version := "0.1.0-SNAPSHOT"
-
-ThisBuild / scalaVersion := "3.5.2"
+ThisBuild / scalaVersion     := "3.6.3"
+ThisBuild / versionScheme    := Some("semver-spec")
+ThisBuild / organization     := "co.ledger"
 
 //turn warnings into errors
 lazy val scalacFromEnv =
@@ -18,7 +18,7 @@ val munitVersion    = "1.0.4"
 val circuitVersion  = "0.5.1"
 val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
-val pillarsVersion  = "0.4.4"
+val pillarsVersion  = "0.4.5"
 
 projectDependencies ++= List(
   "org.http4s"        %% "http4s-core"         % http4sVersion,
@@ -68,5 +68,7 @@ lazy val root = (project in file("."))
     buildInfoKeys                    := Seq[BuildInfoKey](name, description, version),
     buildInfoOptions                 := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
     buildInfoPackage                 := "lobster.pillars",
-    Test / parallelExecution       := false //several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
+    Test / parallelExecution       := false, //several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
+    Test / fork := true,
+    Test / envVars := Map("RELEASE_NAME" -> name.value)
   )
