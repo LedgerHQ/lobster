@@ -6,7 +6,7 @@
 #   The script and its dependencies are compiled and packaged in the image
 #   That means we get an instant start of the script
 
-FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-alpine-22_36_1.10.7_3.6.3 As lobster-builder
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-alpine-21.0.5_11_1.10.7_3.6.3 As lobster-builder
 
 WORKDIR /app
 
