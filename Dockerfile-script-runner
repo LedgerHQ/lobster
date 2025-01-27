@@ -18,7 +18,7 @@ COPY src src/
 
 RUN sbt clean compile test assembly
 
-FROM ghcr.io/ledgerhq/scala-cli:v1.5.1
+FROM ghcr.io/ledgerhq/scala-cli:v1.6.1
 
 USER root
 RUN chown ledger:ledger /app && chmod u+w /app
