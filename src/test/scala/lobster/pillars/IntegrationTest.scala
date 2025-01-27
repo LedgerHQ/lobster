@@ -1,12 +1,9 @@
 package lobster.pillars
 
 import cats.effect.IO
-import cats.effect.std.Env
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
-import lobster.http4s.EntityDecoders.given
-import lobster.http4s.EntityEncoders.given
 import lobster.pillars.dsl.*
 import org.http4s.HttpRoutes
 import org.http4s.Method
