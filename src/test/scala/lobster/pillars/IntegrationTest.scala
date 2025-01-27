@@ -1,6 +1,7 @@
 package lobster.pillars
 
 import cats.effect.IO
+import cats.effect.std.Env
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
@@ -14,13 +15,14 @@ import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.implicits.uri
+
 import scala.concurrent.duration.*
 
 class IntegrationTest extends munit.CatsEffectSuite {
-  val resultOk     = Some("ok".asJson)
-  val resultKo     = Some("ko".asJson)
-  val fakeNodePort = 7777
-  val proxy        = RemoteDesc.Endpoint(s"http://localhost:$fakeNodePort", "")
+  private val resultOk     = Some("ok".asJson)
+  private val resultKo     = Some("ko".asJson)
+  private val fakeNodePort = 7777
+  private val proxy        = RemoteDesc.Endpoint(s"http://localhost:$fakeNodePort", "")
 
   def retry[A](io: IO[A], n: Int): IO[A] =
     io.handleErrorWith { e =>
@@ -28,9 +30,9 @@ class IntegrationTest extends munit.CatsEffectSuite {
       else IO.raiseError(e)
     }
 
-  val setup = for {
+  private val setup = for {
     _   <- Fixtures.serve(fakeNode, fakeNodePort)
-    h   <- quickPillarsAppIO(proxy, "pillars/quickrun.yaml").background
+    h   <- quickPillarsAppIO(proxy).background
     cli <- EmberClientBuilder.default[IO].build
     check = cli.get(s"http://localhost:18082/admin/probes/health")(r =>
       if r.status.isSuccess then IO.println("Pillars ✅") else IO.raiseError(new Exception("not healthy"))
@@ -80,7 +82,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
       yield ()
   }
 
-  def fakeNode = {
+  private def fakeNode = {
     // the fake node returns a response with status taken from parameters
     def logic(jrpcRequests: List[JrpcRequest]) =
       IO.println(s"➡ $jrpcRequests") *>
@@ -107,7 +109,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
             body
               .flatTap(body =>
                 val b = new String(body.toArray, "UTF-8")
-                IO.println(s"⬅ $r, ${b}")
+                IO.println(s"⬅ $r, $b")
               )
               .void
           )

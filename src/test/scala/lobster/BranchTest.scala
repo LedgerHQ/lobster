@@ -9,7 +9,6 @@ import lobster.Fixtures.*
 import lobster.events.Event
 import lobster.events.EventBus
 import munit.CatsEffectSuite
-import pillars.*
 
 class BranchTest extends CatsEffectSuite {
 
@@ -37,7 +36,6 @@ class BranchTest extends CatsEffectSuite {
       notMatchingRequest       = matchRequest.copy(method = "not matching method")
       multiMethodHeterogeneous = reqBoth.copy(body = List(matchRequest, notMatchingRequest))
       _ <- assertIO(remoteAnd(multiMethodHeterogeneous), R(2))
-      _ <- IO.println(s"version: ${BuildInfo.version}")
 
       // empty body case
       emptyBody = reqBoth.copy(body = List.empty)

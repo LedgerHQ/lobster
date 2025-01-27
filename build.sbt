@@ -1,5 +1,6 @@
 ThisBuild / scalaVersion     := "3.6.3"
 ThisBuild / versionScheme    := Some("semver-spec")
+ThisBuild / organization     := "co.ledger"
 
 //turn warnings into errors
 lazy val scalacFromEnv =
@@ -67,5 +68,7 @@ lazy val root = (project in file("."))
     buildInfoKeys                    := Seq[BuildInfoKey](name, description, version),
     buildInfoOptions                 := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
     buildInfoPackage                 := "lobster.pillars",
-    Test / parallelExecution       := false //several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
+    Test / parallelExecution       := false, //several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
+    Test / fork := true,
+    Test / envVars := Map("RELEASE_NAME" -> name.value)
   )
