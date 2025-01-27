@@ -1,6 +1,5 @@
-ThisBuild / version := "0.1.0-SNAPSHOT"
-
-ThisBuild / scalaVersion := "3.5.2"
+ThisBuild / scalaVersion     := "3.6.3"
+ThisBuild / versionScheme    := Some("semver-spec")
 
 //turn warnings into errors
 lazy val scalacFromEnv =
@@ -18,7 +17,7 @@ val munitVersion    = "1.0.4"
 val circuitVersion  = "0.5.1"
 val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
-val pillarsVersion  = "0.4.4"
+val pillarsVersion  = "0.4.5"
 
 projectDependencies ++= List(
   "org.http4s"        %% "http4s-core"         % http4sVersion,
