@@ -13,6 +13,8 @@ WORKDIR /app
 COPY project project/
 COPY build.sbt ./
 COPY src src/
+ARG VERSION
+ENV VERSION=${VERSION}
 
 RUN sbt clean compile test assembly
 

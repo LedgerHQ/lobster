@@ -1,6 +1,7 @@
 ThisBuild / scalaVersion     := "3.6.3"
 ThisBuild / versionScheme    := Some("semver-spec")
 ThisBuild / organization     := "co.ledger"
+ThisBuild / version          := sys.env.getOrElse("VERSION", "HEAD")
 
 //turn warnings into errors
 lazy val scalacFromEnv =

@@ -102,6 +102,8 @@ jobs:
           context: .
           containerfiles: Dockerfile-script-runner
           layers: true
+          build-args: |-
+            VERSION=${{ steps.vars.outputs.version }}
           tags: |-
             ghcr.io/ledgerhq/lobster:rolling
             ghcr.io/ledgerhq/lobster:${{ steps.vars.outputs.version }}
