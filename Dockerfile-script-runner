@@ -8,13 +8,15 @@
 
 # See `Dockerfile-script-builder` for a way to compile the script once and run it instantly
 
-FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-alpine-21.0.5_11_1.10.7_3.6.3 As lobster-builder
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-alpine-21.0.5_11_1.10.7_3.6.3 AS lobster-builder
 
 WORKDIR /app
 
 COPY project project/
 COPY build.sbt ./
 COPY src src/
+ARG VERSION
+ENV VERSION=${VERSION}
 
 RUN sbt clean compile test assembly
 
