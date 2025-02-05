@@ -9,6 +9,13 @@ on:
 env:
   GITHUB_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
 
+permissions:
+  contents: write
+  id-token: write
+  attestations: write  # Mandatory for jfrog attestations
+  packages: write
+  actions: write
+
 jobs:
 
   check-formatting:
@@ -76,12 +83,13 @@ jobs:
 
   build-image:
     name: Build container image
-    runs-on: ubuntu-latest
+    runs-on: ledgerhq-shared-medium
     needs: create-release-note
     strategy:
       fail-fast: false
     steps:
       - uses: actions/checkout@v4
+
       - name: Setup workflow Variables
         id: vars
         shell: bash
@@ -89,24 +97,38 @@ jobs:
         run: |-
                echo "build_date=$(date --rfc-3339=seconds --utc)" >> $GITHUB_OUTPUT
                echo "version=${{ needs.create-release-note.outputs.version }}" >> $GITHUB_OUTPUT
-      - name: Log in to Ledger registry
-        uses: redhat-actions/podman-login@v1
+
+      - name: Setup GHCR
+        uses: docker/login-action@v3
         with:
-          registry: ghcr.io/ledgerhq
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build container image
-        id: build_image
-        uses: redhat-actions/buildah-build@v2.12
+          
+      - name: Login to JFrog Ledger
+        id: jfrog-login
+        uses: LedgerHQ/actions-security/actions/jfrog-login@actions/jfrog-login-1
+  
+      - name: Login to JFrog OCI Registry
+        uses: docker/login-action@v3
+        with:
+          registry: jfrog.ledgerlabs.net/bbs-oci-prod-green
+          username: ${{ steps.jfrog-login.outputs.oidc-user }}
+          password: ${{ steps.jfrog-login.outputs.oidc-token }}
+
+      - name: Build and push container image
+        id: build_and_push_image
+        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6
         with:
           context: .
           containerfiles: Dockerfile-script-runner
-          layers: true
           build-args: |-
             VERSION=${{ steps.vars.outputs.version }}
           tags: |-
             ghcr.io/ledgerhq/lobster:rolling
             ghcr.io/ledgerhq/lobster:${{ steps.vars.outputs.version }}
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:rolling
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:${{ steps.vars.outputs.version }}
           labels: |-
             ${{ steps.vars.outputs.chan_label_type }}.created="${{ steps.vars.outputs.build_date }}"
             ${{ steps.vars.outputs.chan_label_type }}.title="lobster"
@@ -116,12 +138,18 @@ jobs:
             ${{ steps.vars.outputs.chan_label_type }}.build.url="https://github.com/ledgerhq/lobster/actions/runs/${{ github.run_id }}"
             ${{ steps.vars.outputs.chan_label_type }}.documentation="https://github.com/ledgerhq/lobster/README.md"
             ${{ steps.vars.outputs.chan_label_type }}.revision="${{ github.sha }}"
-      - name: Push To GHCR
-        id: push_to_ghcr
-        uses: redhat-actions/push-to-registry@v2.7
+          push: true
+
+      - name: Attest
+        uses: LedgerHQ/actions-security/actions/attest@actions/attest-1
         with:
-          image: lobster
-          tags: ghcr.io/ledgerhq/lobster:rolling ghcr.io/ledgerhq/lobster:${{ steps.vars.outputs.version }}
-          registry: ghcr.io/ledgerhq
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          subject-name: jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster
+          subject-digest: ${{ steps.build_and_push_image.outputs.digest }}
+
+      - name: Sign
+        uses: LedgerHQ/actions-security/actions/sign-container@actions/sign-container-1
+        with:
+          tags: |-
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:rolling
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:${{ steps.vars.outputs.version }}
+          digest: ${{ steps.build_and_push_image.outputs.digest }}
