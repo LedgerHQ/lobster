@@ -47,6 +47,8 @@ observability:
     enabled: false
   custom-attributes:
     deployment-name: ${RELEASE_NAME}
+    cloud.region: ${RELEASE_NAME}
+    cloud.availability_zone: ${RELEASE_NAME}
 http-client:
   enabled: true
   logging:
