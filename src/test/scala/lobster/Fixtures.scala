@@ -17,8 +17,8 @@ object Fixtures {
     override def apply(req: HttpRequest): IO[Response] = IO.pure(R(i))
     override def healthCheck: IO[Boolean]              = IO.pure(healthy)
 
-  val someJrpcRequest = JrpcRequest(id = 1, method = "method", params = Json.Null)
-  val someRequest = HttpRequest(
+  val someJrpcRequest: JrpcRequest = JrpcRequest(id = 1, method = "method", params = Json.Null)
+  val someRequest: HttpRequest = HttpRequest(
     uri = "uri",
     body = someJrpcRequest.pure,
     queryParams = Map.empty
