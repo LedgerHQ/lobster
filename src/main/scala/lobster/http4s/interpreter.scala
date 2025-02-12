@@ -78,12 +78,12 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
 
         case RemoteDesc.JrpcFailover(headDesc, fallbackDesc) =>
           for
-              headRemote     <- fetch(headDesc)
-              fallbackRemote <- fetch(fallbackDesc)
-  
-              remote = JrpcFailover(headRemote, fallbackRemote)(using bus)
-  
-              _ <- store(desc, remote)
+            headRemote     <- fetch(headDesc)
+            fallbackRemote <- fetch(fallbackDesc)
+
+            remote = JrpcFailover(headRemote, fallbackRemote)(using bus)
+
+            _ <- store(desc, remote)
           yield remote
 
         case RemoteDesc.Switch(remotesDesc, default) =>

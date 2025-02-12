@@ -123,7 +123,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
 
   test("jrpcFailover") {
     val jrpcFailover = RemoteDesc.JrpcFailover(endpoint, circuitBreaker)
-    val actual   = sut(jrpcFailover)
+    val actual       = sut(jrpcFailover)
     assertEquals(
       actual,
       """flowchart TD

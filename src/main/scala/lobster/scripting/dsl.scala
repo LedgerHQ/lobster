@@ -30,7 +30,7 @@ extension (desc: RemoteDesc)
 
   def fallback(fallback: RemoteDesc): RemoteDesc =
     RemoteDesc.FallBack(desc, fallback)
-  
+
   def jrpcFailover(secondary: RemoteDesc): RemoteDesc =
     RemoteDesc.JrpcFailover(desc, secondary)
 

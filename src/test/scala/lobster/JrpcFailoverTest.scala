@@ -69,6 +69,34 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
       )
     )
   }
+
+  test("batched requests when primary is healthy but some responses are in error and secondary not healthy") {
+    val actual =
+      JrpcFailover(primary = SemiErrorRemoteMock(1, healthy = true), secondary = HttpRemoteMock(2, healthy = false))
+        .apply(
+          someRequest.copy(body =
+            List(
+              JrpcRequest(1, "method1", Json.Null),
+              JrpcRequest(2, "method2", Json.Null),
+              JrpcRequest(3, "method1", Json.Null),
+              JrpcRequest(4, "method2", Json.Null)
+            )
+          )
+        )
+    assertIO(
+      actual,
+      HttpResponse(
+        200,
+        List(
+          JrpcResponse(1, Some(1.asJson), None),
+          JrpcResponse(2, Some(1.asJson), Some(Json.Null)),
+          JrpcResponse(3, Some(1.asJson), None),
+          JrpcResponse(4, Some(1.asJson), Some(Json.Null))
+        )
+      )
+    )
+  }
+
 }
 
 object JrpcFailoverTest:
