@@ -18,6 +18,7 @@ enum RemoteDesc:
   )
   case LoadBalancer(remotes: List[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
+  case JrpcFailover(primary: RemoteDesc, fallback: RemoteDesc)
   case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
   case MapRequest(remote: RemoteDesc, f: HttpRequest => HttpRequest)
   case MapResponse(remote: RemoteDesc, f: Response => Response)

@@ -121,6 +121,22 @@ class FlowchartTest extends munit.CatsEffectSuite {
     )
   }
 
+  test("jrpcFailover") {
+    val jrpcFailover = RemoteDesc.JrpcFailover(endpoint, circuitBreaker)
+    val actual   = sut(jrpcFailover)
+    assertEquals(
+      actual,
+      """flowchart TD
+        |id1[JrpcFailover 🔁]
+        |id2[🌏 localhost:8080]
+        |subgraph id3[Circuit Breaker 🔓]
+        |  id2
+        |end
+        |id1 --Primary ✅--> id2
+        |id1 --Secondary ⚠--> id3""".stripMargin
+    )
+  }
+
   test("method switch") {
     val switch = RemoteDesc.Switch(
       List("send_rawTransaction" -> RemoteDesc.Endpoint("http://mevprotection.com", "")),
