@@ -24,10 +24,7 @@ class JrpcFailover(primary: Remote, secondary: Remote, publish: Event => IO[Unit
         case _ => response.pure[IO]
     }
 
-  override def healthCheck: IO[Boolean] =
-    primary.healthCheck.flatMap:
-      case true  => true.pure[IO]
-      case false => secondary.healthCheck
+  override def healthCheck: IO[Boolean] = primary.healthCheck
 
 object JrpcFailover:
   case object UsingJrpcFailover extends Event
