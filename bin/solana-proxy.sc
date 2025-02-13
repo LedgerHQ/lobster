@@ -1,17 +1,16 @@
 //> using jar "../target/lobster-uber.jar"
 import concurrent.duration.*
-import lobster.ledger.rewriteMevProtectedSend
 import lobster.pillars.dsl.*
 import lobster.scripting.dsl.*
 
-val expectedEnv       = Set("FULL_NODE_HOST", "FULL_NODE_PORT", "ARCHIVE_NODE_URI")
+val expectedEnv       = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "ARCHIVE_NODE_URI")
 lazy val envMissing   = expectedEnv.diff(sys.env.keySet)
 lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin
 if envMissing.nonEmpty then throw new Exception(errorMessage)
 
-val fullNodeUri = s"http://${sys.env("FULL_NODE_HOST")}:${sys.env("FULL_NODE_PORT")}"
+val fullNodeUri = s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}"
 val archiveNodeUri     = sys.env("ARCHIVE_NODE_URI")
 
 val fullNode = endpoint(fullNodeUri)
