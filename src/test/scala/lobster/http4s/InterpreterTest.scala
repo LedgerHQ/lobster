@@ -17,7 +17,9 @@ class InterpreterTest extends munit.CatsEffectSuite {
       _ = assert(lbRemote.isInstanceOf[LoadBalancer])
       fallbackRemote <- interpreter.runA(endpoint("http://foo").fallback(endpoint("http://bar")))
       _ = assert(fallbackRemote.isInstanceOf[Fallback])
-      jrpcFailoverRemote <- interpreter.runA(endpoint("http://foo").jrpcFailover(endpoint("http://bar")))
+      jrpcFailoverRemote <- interpreter.runA(
+        endpoint("http://foo").jrpcFailover(endpoint("http://bar"), _.error.isDefined)
+      )
       _ = assert(jrpcFailoverRemote.isInstanceOf[JrpcFailover])
       switchRemote <- interpreter.runA(switch(endpoint("http://foo"))("foo" -> endpoint("http://foo")))
       _ = assert(switchRemote.isInstanceOf[Switch])

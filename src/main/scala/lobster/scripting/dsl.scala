@@ -2,6 +2,7 @@ package lobster.scripting.dsl
 
 import lobster.HttpRequest
 import lobster.HttpResponse
+import lobster.JrpcResponse
 import lobster.RemoteDesc
 import lobster.Response
 export scala.concurrent.duration.FiniteDuration
@@ -31,8 +32,8 @@ extension (desc: RemoteDesc)
   def fallback(fallback: RemoteDesc): RemoteDesc =
     RemoteDesc.FallBack(desc, fallback)
 
-  def jrpcFailover(secondary: RemoteDesc): RemoteDesc =
-    RemoteDesc.JrpcFailover(desc, secondary)
+  def jrpcFailover(secondary: RemoteDesc, f: JrpcResponse => Boolean = _.error.isDefined): RemoteDesc =
+    RemoteDesc.JrpcFailover(desc, secondary, f)
 
   def mapRequest(f: HttpRequest => HttpRequest): RemoteDesc =
     RemoteDesc.MapRequest(desc, f)

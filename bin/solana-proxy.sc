@@ -23,6 +23,7 @@ val proxy = switch(archiveNode)(
   "getAccountInfo" -> fullNodeWithFallback,
   "getMultipleAccounts" -> fullNodeWithFallback,
   "getBlock" -> fullNodeWithFailover,
+  "getTransaction" -> fullNodeWithFallback.jrpcFailover(archiveNode, _.result.isEmpty),
   "getBlockHeight" -> fullNodeWithFallback,
   "getSlot" -> fullNodeWithFallback,
 )
