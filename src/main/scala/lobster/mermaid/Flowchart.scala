@@ -84,7 +84,7 @@ object Flowchart {
           .pipe(childRel(_, primaryDesc, "Primary ✅"))
           .pipe(childRel(_, fallbackDesc, "Fallback ⚠"))
 
-      case RemoteDesc.JrpcFailover(primaryDesc, secondaryDesc) =>
+      case RemoteDesc.JrpcFailover(primaryDesc, secondaryDesc, _) =>
         val label = "JrpcFailover 🔁"
         def childRel(state: State, child: RemoteDesc, relLabel: String): State =
           run(state, child).pipe(state => state.addRelation(desc, child, -->(state, relLabel)))
