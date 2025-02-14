@@ -9,7 +9,7 @@ class JrpcFailover(primary: Remote, secondary: Remote, publish: Event => IO[Unit
   override def apply(req: HttpRequest): IO[Response] =
     primary.apply(req).flatMap { response =>
       response match
-        case HttpResponse(_, jrpcResponses) =>
+        case HttpResponse(200, jrpcResponses) =>
           val idInError = jrpcResponses.collect { case JrpcResponse(id, _, Some(_), _) =>
             id
           }
@@ -17,7 +17,7 @@ class JrpcFailover(primary: Remote, secondary: Remote, publish: Event => IO[Unit
           else
             val failedRequests = req.copy(body = req.body.filter(rpc => idInError.contains(rpc.id)))
             publish(UsingJrpcFailover) *> secondary.apply(failedRequests).map {
-              case HttpResponse(_, newBody) =>
+              case HttpResponse(200, newBody) =>
                 HttpResponse(200, (newBody ++ jrpcResponses.filterNot(_.error.isDefined)).sortBy(_.id))
               case _ => response
             }

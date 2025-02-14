@@ -23,17 +23,17 @@ object Flowchart {
   private type Render         = Id => String
   private type RenderRelation = (RemoteDesc, RemoteDesc) => String
   private type Relation       = (RemoteDesc, RemoteDesc, RenderRelation)
-  private case class State(nodes: Map[RemoteDesc, (Id, Render)], relations: List[Relation], maxId: Id):
+  private case class State(nodes: Map[RemoteDesc, (Id, Render)], relations: Set[Relation], maxId: Id):
     def define(desc: RemoteDesc, render: Id => String): State =
       if nodes.contains(desc) then this else this.copy(nodes = nodes + (desc -> (maxId, render)), maxId = maxId.next)
-    def addRelation(rel: Relation): State = this.copy(relations = relations :+ rel)
+    def addRelation(rel: Relation): State = this.copy(relations = relations + rel)
     def render(desc: RemoteDesc): String =
       val (id, render) = nodes(desc)
       render(id)
     def id(desc: RemoteDesc): Id         = nodes(desc)._1
     def node(id: Id): Option[RemoteDesc] = nodes.collectFirst { case (desc, (nodeId, _)) if nodeId == id => desc }
 
-  private val empty = State(Map.empty, List.empty, Id(1))
+  private val empty = State(Map.empty, Set.empty, Id(1))
 
   private def run(state: State, desc: RemoteDesc): State = {
     desc match

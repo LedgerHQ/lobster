@@ -19,12 +19,12 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], Remote])(using pu
 
 // TODO generaliser avec une Map
 object Switch:
-  def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote): Remote =
+  def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote)(using Event => IO[Unit]): Remote =
     def predicate(req: HttpRequest): Remote = if req.queryParams.exists(_ == param) then whenMatch else otherwise
-    Switch(predicate.andThen(remote => WriterT.liftF(Some(remote))))(using EventBus.noopPublish)
+    Switch(predicate.andThen(remote => WriterT.liftF(Some(remote))))
 
   case class MethodSwitch(methods: List[Method]) extends Event
-  def method(switch: Map[Method, Remote], default: Remote)(using publish: Event => IO[Unit]): Remote =
+  def method(switch: Map[Method, Remote], default: Remote)(using Event => IO[Unit]): Remote =
     def predicate(req: HttpRequest): WriterT[Option, List[Event], Remote] =
       val methods = req.body.map(_.method).distinct
       methods.map(switch.getOrElse(_, default)).distinct match
