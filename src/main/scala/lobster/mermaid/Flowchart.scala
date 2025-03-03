@@ -17,7 +17,7 @@ object Flowchart {
       }
     val allRelations = state.relations.map { case (x, y, render) => render(x, y) }
     val all          = (allNodes ++ allRelations).mkString("\n")
-    s"""flowchart TD
+    s"""flowchart LR
        |$all""".stripMargin
 
   private type Render         = Id => String

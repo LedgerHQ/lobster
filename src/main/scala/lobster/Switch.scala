@@ -5,7 +5,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import lobster.events.*
 
-class Switch(pred: HttpRequest => WriterT[Option, List[Event], Remote])(using publish: Event => IO[Unit])
+class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Remote])(using publish: Event => IO[Unit])
     extends Remote:
   override def apply(req: HttpRequest): IO[Response] =
     val writer = pred(req)
@@ -13,22 +13,41 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], Remote])(using pu
       case None         => IO.unit
       case Some(events) => events.traverse(publish).void
     val applyRemote = writer.value match
-      case None         => Error.NoRemoteAvailable.pure[IO]
-      case Some(remote) => remote(req)
+      case None => Error.NoRemoteAvailable.pure[IO]
+      case Some(jrpcPredicate) =>
+        val returns = req.body.zipWithIndex.swapF
+          .groupBy(jrpcWithIndex => jrpcPredicate(jrpcWithIndex._2))
+          .toList
+          .flatTraverse:
+            case (remote, tuples) =>
+              remote(req.copy(body = tuples.map(_._2))).map:
+                case HttpResponse(200, body) =>
+                  tuples.map(_._1).zip(body)
+        returns.map: responses =>
+          Response.ok(responses.sortBy(_._1).map(_._2))
     publishEvents *> applyRemote
 
 // TODO generaliser avec une Map
 object Switch:
   def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote)(using Event => IO[Unit]): Remote =
     def predicate(req: HttpRequest): Remote = if req.queryParams.exists(_ == param) then whenMatch else otherwise
-    Switch(predicate.andThen(remote => WriterT.liftF(Some(remote))))
+    Switch(predicate.andThen(remote => WriterT.liftF(Some(_ => remote))))
 
   case class MethodSwitch(methods: List[Method]) extends Event
   def method(switch: Map[Method, Remote], default: Remote)(using Event => IO[Unit]): Remote =
-    def predicate(req: HttpRequest): WriterT[Option, List[Event], Remote] =
-      val methods = req.body.map(_.method).distinct
-      methods.map(switch.getOrElse(_, default)).distinct match
-        case Nil                                => WriterT.valueT(None)
-        case remote :: Nil if remote != default => WriterT.put(remote)(MethodSwitch(methods).pure)
-        case _                                  => default.pure
+    def predicate(req: HttpRequest): WriterT[Option, List[Event], JrpcRequest => Remote] =
+      req.body match
+        case Nil => WriterT.valueT(None)
+        case jrpcRequests =>
+          val methodToRemote = (method: Method) => switch.getOrElse(method, default)
+          val methodSwitchEvents = jrpcRequests
+            .map(_.method)
+            .distinct
+            .groupBy(methodToRemote)
+            .toList
+            .map:
+              case (remote, methods) =>
+                MethodSwitch(methods)
+          WriterT.put((jrpc: JrpcRequest) => methodToRemote(jrpc.method))(methodSwitchEvents)
+
     Switch(predicate)
