@@ -49,8 +49,8 @@ object SwitchOnJrpcMethodTest {
 
   def resp(i: Int) = HttpResponse(200, mkJrpcResponse(1, i).pure[List])
 
-  def mkJrpcResponse(id:Int, i: Int) = JrpcResponse(id = id, result = i.asJson.some, error = None)
-  def mkJrpcRequest(method: String) = JrpcRequest(id = 1, method = method, params = Json.Null)
+  def mkJrpcResponse(id: Int, i: Int) = JrpcResponse(id = id, result = i.asJson.some, error = None)
+  def mkJrpcRequest(method: String)   = JrpcRequest(id = 1, method = method, params = Json.Null)
   def mkRequest(method: String) = {
     HttpRequest(
       uri = "uri",
