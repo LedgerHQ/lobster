@@ -53,3 +53,4 @@ http-client:
     body: true
     level: debug
   follow-redirects: false
+  maxConnections: 1000
