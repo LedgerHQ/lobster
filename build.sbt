@@ -15,11 +15,11 @@ ThisBuild / scalacOptions ++= scalacFromEnv
 
 val http4sVersion   = "0.23.30"
 val circeVersion    = "0.14.10"
-val munitVersion    = "1.0.4"
+val munitVersion    = "1.1.0"
 val circuitVersion  = "0.5.1"
 val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
-val pillarsVersion  = "0.4.5"
+val pillarsVersion  = "0.5.0"
 
 projectDependencies ++= List(
   "org.http4s"        %% "http4s-core"         % http4sVersion,
@@ -39,9 +39,9 @@ projectDependencies ++= List(
   "org.typelevel"     %% "log4cats-slf4j"      % log4catsVersion,
   "co.fs2"            %% "fs2-core"            % fs2Version,
   "co.fs2"            %% "fs2-io"              % fs2Version,
-  "org.slf4j"          % "slf4j-simple"        % "2.0.16",
-  "com.rlemaitre"     %% "pillars-core"        % pillarsVersion,
-  "com.rlemaitre"     %% "pillars-http-client" % pillarsVersion,
+  "org.slf4j"          % "slf4j-simple"        % "2.0.17",
+  "io.funktional"     %% "pillars-core"        % pillarsVersion,
+  "io.funktional"     %% "pillars-http-client" % pillarsVersion,
 )
 
 
