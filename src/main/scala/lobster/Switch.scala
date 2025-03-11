@@ -45,8 +45,8 @@ object Switch:
             .distinct
             .groupBy(methodToRemote)
             .toList
-            .map:
-              case (remote, methods) =>
+            .collect:
+              case (remote, methods) if remote != default =>
                 MethodSwitch(methods)
           WriterT.put((jrpc: JrpcRequest) => methodToRemote(jrpc.method))(methodSwitchEvents)
 
