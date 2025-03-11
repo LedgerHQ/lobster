@@ -19,7 +19,7 @@ object Fixtures {
     override def healthCheck: IO[Boolean]              = IO.pure(healthy)
 
   def mkJrpcResponse(id: Int, i: Int): JrpcResponse = JrpcResponse(id = id, result = i.asJson.some, error = None)
-  def resp200(jrpcResponse: JrpcResponse*) = HttpResponse(200, jrpcResponse.toList)
+  def resp200(jrpcResponse: JrpcResponse*)          = HttpResponse(200, jrpcResponse.toList)
   def mkJrpcRequest(method: String, id: Int = 1, params: Json = Json.Null) = JrpcRequest(id, method, params)
 
   case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:

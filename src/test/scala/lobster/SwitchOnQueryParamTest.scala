@@ -28,7 +28,7 @@ object SwitchOnQueryParamTest {
   val remote42         = mkRemote(42)
 
   val jrpcRequest = JrpcRequest(id = 1, method = "metheod", params = Json.Null)
-  
+
   def mkRequest(params: (String, String)*) = {
     HttpRequest(
       uri = "uri",
