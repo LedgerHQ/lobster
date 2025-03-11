@@ -12,7 +12,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual = sut(endpoint)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[🌏 localhost:8080]""".stripMargin
     )
   }
@@ -28,7 +28,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual = sut(circuitBreaker)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[🌏 localhost:8080]
         |subgraph id2[Circuit Breaker 🔓]
         |  id1
@@ -43,7 +43,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual = sut(loadBalancer)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[Load Balancer ⚖️]
         |id2[🌏 localhost:8080]
         |id1 --100--> id2""".stripMargin
@@ -57,7 +57,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual = sut(loadBalancer)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[Load Balancer ⚖️]
         |id2[🌏 localhost:8080]
         |subgraph id3[Circuit Breaker 🔓]
@@ -73,7 +73,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual     = sut(mapRequest)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[🌏 localhost:8080]
         |id2[Map Request 💱]
         |id2 --Request ➡ Request--> id1""".stripMargin
@@ -85,7 +85,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual      = sut(mapResponse)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[🌏 localhost:8080]
         |id2[Map Response 💱]
         |id2 --Response ➡ Response--> id1""".stripMargin
@@ -97,7 +97,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual = sut(tracer)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[🌏 localhost:8080]
         |subgraph id2[🔍]
         |  id1
@@ -110,7 +110,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual   = sut(fallback)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[Fallback 🪂]
         |id2[🌏 localhost:8080]
         |subgraph id3[Circuit Breaker 🔓]
@@ -126,7 +126,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual       = sut(jrpcFailover)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[JrpcFailover 🔁]
         |id2[🌏 localhost:8080]
         |subgraph id3[Circuit Breaker 🔓]
@@ -145,7 +145,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val actual = sut(switch)
     assertEquals(
       actual,
-      """flowchart TD
+      """flowchart LR
         |id1[Method Switch 🔀]
         |id2[🌏 mevprotection.com]
         |id3[🌏 localhost:8080]

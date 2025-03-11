@@ -1,9 +1,9 @@
 package lobster
 
-import cats.effect.IO
 import cats.syntax.all.*
-import io.circe.Json
-import io.circe.syntax.*
+import lobster.Fixtures.HttpRemoteMock
+import lobster.Fixtures.mkJrpcRequest
+import lobster.Fixtures.mkJrpcResponse
 import lobster.SwitchOnJrpcMethodTest.*
 import lobster.events.EventBus
 import munit.CatsEffectSuite
@@ -36,12 +36,6 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 }
 
 object SwitchOnJrpcMethodTest {
-  case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:
-    override def apply(req: HttpRequest): IO[HttpResponse] =
-      IO.pure(HttpResponse(200, req.body.map(r => mkJrpcResponse(r.id, i))))
-
-    override def healthCheck: IO[Boolean] = IO.pure(healthy)
-
   def mkRemote(i: Int) = HttpRemoteMock(i, healthy = true)
   val remote1          = mkRemote(1)
   val remote2          = mkRemote(2)
@@ -49,8 +43,6 @@ object SwitchOnJrpcMethodTest {
 
   def resp(i: Int) = HttpResponse(200, mkJrpcResponse(1, i).pure[List])
 
-  def mkJrpcResponse(id: Int, i: Int) = JrpcResponse(id = id, result = i.asJson.some, error = None)
-  def mkJrpcRequest(method: String)   = JrpcRequest(id = 1, method = method, params = Json.Null)
   def mkRequest(method: String) = {
     HttpRequest(
       uri = "uri",
