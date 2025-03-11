@@ -27,7 +27,6 @@ val proxy = switch(archiveNode)(
   "getBlockHeight" -> fullNodeWithFallback,
   "getSlot" -> fullNodeWithFallback,
 )
-// getTransaction by signature sends null on full node, so let it on default archive node
 // getSignatureForAddress sends empty array on full node, so let it on default archive node
 // getTokenAccountsByOwner send time out, so let it on default archive node
 
