@@ -20,14 +20,14 @@ object Fixtures {
 
   def mkJrpcResponse(id: Int, i: Int): JrpcResponse = JrpcResponse(id = id, result = i.asJson.some, error = None)
   def resp200(jrpcResponse: JrpcResponse*)          = HttpResponse(200, jrpcResponse.toList)
-  def mkJrpcRequest(method: String, id: Int = 1, params: Json = Json.Null) = JrpcRequest(id, method, params)
+  def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None) = JrpcRequest(id, method, params)
 
   case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): IO[HttpResponse] =
       IO.pure(HttpResponse(200, req.body.map(r => mkJrpcResponse(r.id, i))))
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
-  val someJrpcRequest: JrpcRequest = JrpcRequest(id = 1, method = "method", params = Json.Null)
+  val someJrpcRequest: JrpcRequest = JrpcRequest(id = 1, method = "method", params = None)
   val someRequest: HttpRequest = HttpRequest(
     uri = "uri",
     body = someJrpcRequest.pure,

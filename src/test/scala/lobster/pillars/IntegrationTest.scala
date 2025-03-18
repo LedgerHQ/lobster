@@ -43,7 +43,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
 
   test("when the remote returns 200") {
     setup.use: pillarsClient =>
-      val ok = Fixtures.someJrpcRequest.copy(params = Array(200).asJson)
+      val ok = Fixtures.someJrpcRequest.copy(params = Array(200).asJson.some)
       val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(List(ok))
       for _ <- pillarsClient.run(r).use { response =>
           response
@@ -57,7 +57,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
 
   test("when the remote returns 400 (with a jrpc body)") {
     setup.use: pillarsClient =>
-      val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson)
+      val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson.some)
       val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(List(ok))
       for _ <- pillarsClient.run(r).use { response =>
           response
@@ -71,7 +71,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
 
   test("when the remote returns 500 (with a jrpc body)") {
     setup.use: pillarsClient =>
-      val ok = Fixtures.someJrpcRequest.copy(params = Array(500).asJson)
+      val ok = Fixtures.someJrpcRequest.copy(params = Array(500).asJson.some)
       val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(List(ok))
       for _ <- pillarsClient.run(r).use { response =>
           response
@@ -90,10 +90,13 @@ class IntegrationTest extends munit.CatsEffectSuite {
         (jrpcRequests match
           case jrpcRequest :: Nil =>
             val id = jrpcRequest.id
-            val status: Status = jrpcRequest.params.asArray
-              .flatMap(_.head.asNumber)
-              .flatMap(_.toInt)
-              .flatMap(i => Status.fromInt(i).toOption)
+            val status: Status = jrpcRequest.params
+              .flatMap(
+                _.asArray
+                  .flatMap(_.head.asNumber)
+                  .flatMap(_.toInt)
+                  .flatMap(i => Status.fromInt(i).toOption)
+              )
               .getOrElse(Status.BadRequest)
             val template = JrpcResponse(id, None, None)
             val response =

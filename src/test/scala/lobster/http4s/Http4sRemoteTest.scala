@@ -3,7 +3,6 @@ package lobster.http4s
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.syntax.all.*
-import io.circe.Json
 import lobster.*
 import lobster.Response as LobsterResponse
 import org.http4s.HttpRoutes
@@ -19,7 +18,7 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
       _            <- Fixtures.serve(server, 9999)
       remoteClient <- EmberClientBuilder.default[IO].build
       remote  = Http4sRemote.builder(remoteClient, uri"http://localhost:9999")
-      request = HttpRequest("http://osef/node/btc", JrpcRequest(1, "getblockcount", Json.Null).pure, Map.empty)
+      request = HttpRequest("http://osef/node/btc", JrpcRequest(1, "getblockcount", None).pure, Map.empty)
       response <- remote(request).toResource
     } yield response
   }
