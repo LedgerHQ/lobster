@@ -3,7 +3,6 @@ package lobster
 import cats.effect.IO
 import cats.effect.Ref
 import cats.syntax.all.*
-import io.circe.Json
 import lobster.Branch.*
 import lobster.Fixtures.*
 import lobster.events.Event
@@ -13,7 +12,7 @@ import munit.CatsEffectSuite
 class BranchTest extends CatsEffectSuite {
 
   val matchMethod     = "method"
-  val matchRequest    = JrpcRequest(id = 1, method = matchMethod, params = Json.Null)
+  val matchRequest    = JrpcRequest(id = 1, method = matchMethod, params = None)
   val matchParam      = "param" -> "value"
   val reqBoth         = HttpRequest(uri = "uri", body = matchRequest.pure, queryParams = Map(matchParam))
   val reqNotMatchingM = reqBoth.copy(body = matchRequest.copy(method = "not matching method").pure)

@@ -1,7 +1,6 @@
 package lobster
 
 import cats.syntax.all.*
-import io.circe.Json
 import lobster.Fixtures.*
 import lobster.SwitchOnQueryParamTest.*
 import lobster.events.EventBus
@@ -27,7 +26,7 @@ object SwitchOnQueryParamTest {
   val remote2          = mkRemote(2)
   val remote42         = mkRemote(42)
 
-  val jrpcRequest = JrpcRequest(id = 1, method = "metheod", params = Json.Null)
+  val jrpcRequest = JrpcRequest(id = 1, method = "metheod", params = None)
 
   def mkRequest(params: (String, String)*) = {
     HttpRequest(
