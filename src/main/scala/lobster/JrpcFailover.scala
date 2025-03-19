@@ -11,20 +11,25 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: JrpcResponse => 
     primary.apply(req).flatMap { response =>
       response match
         case HttpResponse(200, jrpcResponses) =>
-          val (inError, oks) = jrpcResponses.zipWithIndex.partitionMap {
-            case (r, idx) if isError(r) => Left(idx)
-            case (r, idx)               => Right((idx, r))
-          }
-          if inError.isEmpty then response.pure[IO]
-          else
-            val failedRequests = req.copy(body = inError.map(req.body(_)))
-            publish(UsingJrpcFailover) *> secondary.apply(failedRequests).map {
-              case HttpResponse(200, body) =>
-                val secondaryResponses = inError.zip(body)
-                val outputBody         = (oks ++ secondaryResponses).sortBy(_._1).map(_._2)
-                HttpResponse(200, outputBody)
-              case _ => response
-            }
+          jrpcResponses match
+            case jrpc: JrpcResponse if isError(jrpc) => publish(UsingJrpcFailover) *> secondary.apply(req)
+            case jrpc: JrpcResponse                  => response.pure[IO]
+            case batch: BatchedJrpcResponse =>
+              val (inError, oks) = batch.zipWithIndex.partitionMap {
+                case (r, idx) if isError(r) => Left(idx)
+                case (r, idx)               => Right((idx, r))
+              }
+              if inError.isEmpty then response.pure[IO]
+              else
+                val failedRequests =
+                  req.copy(body = inError.map(req.body.customMapList(identity)(_)))
+                publish(UsingJrpcFailover) *> secondary.apply(failedRequests).map {
+                  case HttpResponse(200, body) =>
+                    val secondaryResponses = inError.zip(body.toList)
+                    Response.ok((oks ++ secondaryResponses).sortBy(_._1).map(_._2))
+                  case _ => response
+                }
+        case r => r.pure[IO]
     }
 
   override def healthCheck: IO[Boolean] = primary.healthCheck

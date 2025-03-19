@@ -24,7 +24,7 @@ object Fixtures {
 
   case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): IO[HttpResponse] =
-      IO.pure(HttpResponse(200, req.body.map(r => mkJrpcResponse(r.id, i))))
+      IO.pure(HttpResponse(200, req.body.customMap(r => mkJrpcResponse(r.id, i))))
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   val someJrpcRequest: JrpcRequest = JrpcRequest(id = 1, method = "method", params = None)

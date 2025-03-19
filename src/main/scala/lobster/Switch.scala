@@ -15,16 +15,21 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Re
     val applyRemote = writer.value match
       case None => Error.NoRemoteAvailable.pure[IO]
       case Some(jrpcPredicate) =>
-        val returns = req.body.zipWithIndex.swapF
-          .groupBy(jrpcWithIndex => jrpcPredicate(jrpcWithIndex._2))
-          .toList
-          .flatTraverse:
-            case (remote, tuples) =>
-              remote(req.copy(body = tuples.map(_._2))).map:
-                case HttpResponse(200, body) =>
-                  tuples.map(_._1).zip(body)
-        returns.map: responses =>
-          Response.ok(responses.sortBy(_._1).map(_._2))
+        req.body match {
+          case jrpc: JrpcRequest => jrpcPredicate(jrpc)(req)
+          case jrpcs: BatchedJrpcRequest =>
+            val returns = jrpcs.zipWithIndex.swapF
+              .groupBy(jrpcWithIndex => jrpcPredicate(jrpcWithIndex._2))
+              .toList
+              .flatTraverse:
+                case (remote, tuples) =>
+                  remote(req.copy(body = tuples.map(_._2))).map:
+                    case HttpResponse(200, body) =>
+                      tuples.map(_._1).zip(body.toList)
+                    case r => List.empty
+            returns.map: responses =>
+              Response.ok(responses.sortBy(_._1).map(_._2))
+        }
     publishEvents *> applyRemote
 
 // TODO generaliser avec une Map
@@ -41,7 +46,7 @@ object Switch:
         case jrpcRequests =>
           val methodToRemote = (method: Method) => switch.getOrElse(method, default)
           val methodSwitchEvents = jrpcRequests
-            .map(_.method)
+            .customMapList(_.method)
             .distinct
             .groupBy(methodToRemote)
             .toList
