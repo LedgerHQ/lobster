@@ -14,7 +14,7 @@ object Codecs:
   given Codec[HttpRequest]  = deriveCodec[HttpRequest]
   given Codec[HttpResponse] = deriveCodec[HttpResponse]
 
-  given given_request: Codec[BatchedJrpcRequest | JrpcRequest] = Codec.from(
+  given Codec[RequestBody] = Codec.from(
     Decoder[BatchedJrpcRequest].widen or Decoder[JrpcRequest].widen,
     {
       case a: BatchedJrpcRequest => Encoder[BatchedJrpcRequest].apply(a)
@@ -22,7 +22,7 @@ object Codecs:
     }
   )
 
-  given given_response: Codec[BatchedJrpcResponse | JrpcResponse] = Codec.from(
+  given Codec[ResponseBody] = Codec.from(
     Decoder[BatchedJrpcResponse].widen or Decoder[JrpcResponse].widen,
     {
       case a: BatchedJrpcResponse => Encoder[BatchedJrpcResponse].apply(a)

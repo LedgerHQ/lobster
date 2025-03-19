@@ -25,7 +25,7 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Re
                 case (remote, tuples) =>
                   remote(req.copy(body = tuples.map(_._2))).map:
                     case HttpResponse(200, body) =>
-                      tuples.map(_._1).zip(body.asInstanceOf[BatchedJrpcResponse]) // TODO asInstanceOf
+                      tuples.map(_._1).zip(body.toList)
                     case r => List.empty
             returns.map: responses =>
               Response.ok(responses.sortBy(_._1).map(_._2))

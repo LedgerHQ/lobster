@@ -16,7 +16,7 @@ import org.http4s.circe.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
 
-case class Http4sError(status: Status, body: BatchedJrpcResponse | JrpcResponse) extends LobsterResponse
+case class Http4sError(status: Status, body: ResponseBody) extends LobsterResponse
 
 class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) extends Remote {
 
@@ -27,7 +27,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, middleware: RequestMiddleware) 
       .run(middleware(http4sRequest))
       .use: response =>
         response
-          .attemptAs[BatchedJrpcResponse | JrpcResponse]
+          .attemptAs[ResponseBody]
           .value
           .flatMap:
             // that case handles any http response with a valid jrpc body (200, 400, 500, etc)

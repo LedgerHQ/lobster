@@ -22,10 +22,10 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: JrpcResponse => 
               if inError.isEmpty then response.pure[IO]
               else
                 val failedRequests =
-                  req.copy(body = inError.map(req.body.asInstanceOf[BatchedJrpcRequest](_))) // TODO asInstanceOf
+                  req.copy(body = inError.map(req.body.customMapList(identity)(_)))
                 publish(UsingJrpcFailover) *> secondary.apply(failedRequests).map {
                   case HttpResponse(200, body) =>
-                    val secondaryResponses = inError.zip(body.asInstanceOf[BatchedJrpcResponse]) // TODO asInstanceOf
+                    val secondaryResponses = inError.zip(body.toList)
                     Response.ok((oks ++ secondaryResponses).sortBy(_._1).map(_._2))
                   case _ => response
                 }
