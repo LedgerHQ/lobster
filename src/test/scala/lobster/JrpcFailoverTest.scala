@@ -97,7 +97,10 @@ object JrpcFailoverTest:
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): IO[HttpResponse] = IO.pure(
-      HttpResponse(200, req.body.map(r => JrpcResponse(r.id, Some(i.asJson), Option.when(r.id % 2 == 0)(Json.Null))))
+      HttpResponse(
+        200,
+        req.body.customMap(r => JrpcResponse(r.id, Some(i.asJson), Option.when(r.id % 2 == 0)(Json.Null)))
+      )
     )
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -105,7 +108,8 @@ object JrpcFailoverTest:
     override def apply(req: HttpRequest): IO[HttpResponse] = IO.pure(
       HttpResponse(
         200,
-        req.body.map(r => JrpcResponse(r.id, Option.when(r.id % 2 == 1)(s"remote $i".asJson), Some(i.asJson)))
+        req.body.customMap(r => JrpcResponse(r.id, Option.when(r.id % 2 == 1)(s"remote $i".asJson), Some(i.asJson)))
       )
     )
+
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

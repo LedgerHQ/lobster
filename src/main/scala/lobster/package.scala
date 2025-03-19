@@ -9,19 +9,27 @@ final case class JrpcResponse(id: Int, result: Option[Json], error: Option[Json]
 type BatchedJrpcRequest  = List[JrpcRequest]
 type BatchedJrpcResponse = List[JrpcResponse]
 
+extension (req: JrpcRequest | BatchedJrpcRequest)
+  def customMap[A](f: JrpcRequest => A): A | List[A] = req match
+    case t: JrpcRequest        => f(t)
+    case l: BatchedJrpcRequest => l.map(f)
+  def customMapList[A](f: JrpcRequest => A): List[A] = req match
+    case t: JrpcRequest        => f(t).pure
+    case l: BatchedJrpcRequest => l.map(f)
+
 final case class HttpRequest(
     uri: String,
-    body: BatchedJrpcRequest,
+    body: BatchedJrpcRequest | JrpcRequest,
     queryParams: Map[String, String]
 )
 trait Response
-final case class HttpResponse(statusCode: Int, body: BatchedJrpcResponse) extends Response
+final case class HttpResponse(statusCode: Int, body: BatchedJrpcResponse | JrpcResponse) extends Response
 
 enum Error extends Response:
   case NoRemoteAvailable
 
 object Response:
-  def ok(body: BatchedJrpcResponse): Response = HttpResponse(200, body)
+  def ok(body: BatchedJrpcResponse | JrpcResponse): Response = HttpResponse(200, body)
 
 trait Remote:
   def apply(req: HttpRequest): IO[Response]
