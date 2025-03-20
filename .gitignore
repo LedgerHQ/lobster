@@ -7,7 +7,6 @@
 .ensime
 .ensime_cache
 *.env
-/*.conf
 .history
 .idea/
 *.iml
