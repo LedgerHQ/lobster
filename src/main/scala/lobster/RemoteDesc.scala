@@ -5,7 +5,6 @@ import cats.effect.IO
 import cats.effect.Resource
 import cats.effect.ResourceIO
 import scala.concurrent.duration.*
-import scala.concurrent.duration.FiniteDuration
 
 enum RemoteDesc:
   case Endpoint(uri: String, authToken: String)

@@ -3,8 +3,7 @@ package lobster.http4s
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.syntax.all.*
-import lobster.*
-import lobster.Response as LobsterResponse
+import lobster.{Response as LobsterResponse, *}
 import org.http4s.HttpRoutes
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
