@@ -9,7 +9,6 @@ import lobster.Remote
 import lobster.Response
 import lobster.circuitbreaker.CircuitBreakerRemote.OpenTheCircuit
 import scala.concurrent.duration.*
-import scala.concurrent.duration.FiniteDuration
 
 /**
  * A remote that wraps the `apply` IO around a circuit breaker. It implements `healthCheck` based on the circuit breaker state.

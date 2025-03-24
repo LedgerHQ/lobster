@@ -5,7 +5,6 @@ import lobster.*
 import lobster.circe.Codecs.given
 import org.http4s.EntityDecoder
 import org.http4s.EntityEncoder
-import org.http4s.circe.*
 import org.http4s.circe.jsonEncoderOf
 import org.http4s.circe.jsonOf
 
