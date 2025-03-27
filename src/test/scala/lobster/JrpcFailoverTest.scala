@@ -120,7 +120,7 @@ object JrpcFailoverTest:
           JrpcResponse(
             r.id,
             r.id match
-              case identifier: Int if identifier % 2 == 0 => Some(s"remote $identifier".asJson)
+              case identifier: Int if identifier % 2 == 1 => Some(s"remote $i".asJson)
               case _ => None
             ,
             Some(i.asJson)
