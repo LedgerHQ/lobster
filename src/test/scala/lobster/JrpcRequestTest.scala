@@ -18,6 +18,19 @@ class JrpcRequestTest extends munit.FunSuite {
     assertEquals(decode[JrpcRequest](json), Right(expected))
   }
 
+  test("can be deserialized from json with string id") {
+    val json =
+      """{
+        |  "jsonrpc" : "2.0",
+        |  "id" : "test1",
+        |  "method" : "getblockchaininfo",
+        |  "params" : [
+        |  ]
+        |}""".stripMargin
+    val expected = JrpcRequest("test1", "getblockchaininfo", Json.fromValues(Nil).some)
+    assertEquals(decode[JrpcRequest](json), Right(expected))
+  }
+
   test("can be deserialized from json without params") {
     val json = """{
                  |  "jsonrpc" : "2.0",

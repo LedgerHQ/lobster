@@ -9,6 +9,13 @@ import io.circe.generic.semiauto.deriveCodec
 import lobster.*
 
 object Codecs:
+  given Codec[Id] = Codec.from(
+    Decoder[Int].widen or Decoder[String].widen,
+    {
+      case i: Int    => Encoder[Int].apply(i)
+      case s: String => Encoder[String].apply(s)
+    }
+  )
   given Codec[JrpcRequest]  = deriveCodec[JrpcRequest]
   given Codec[JrpcResponse] = deriveCodec[JrpcResponse]
   given Codec[HttpRequest]  = deriveCodec[HttpRequest]

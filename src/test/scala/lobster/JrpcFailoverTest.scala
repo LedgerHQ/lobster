@@ -88,7 +88,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
 }
 
 object JrpcFailoverTest:
-  def HttpR(id: Int, i: Int): HttpResponse = HttpResponse(200, JrpcResponse(id, Some(i.asJson), None).pure[List])
+  def HttpR(id: Id, i: Int): HttpResponse = HttpResponse(200, JrpcResponse(id, Some(i.asJson), None).pure[List])
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): IO[HttpResponse] =
@@ -99,7 +99,15 @@ object JrpcFailoverTest:
     override def apply(req: HttpRequest): IO[HttpResponse] = IO.pure(
       HttpResponse(
         200,
-        req.body.customMap(r => JrpcResponse(r.id, Some(i.asJson), Option.when(r.id % 2 == 0)(Json.Null)))
+        req.body.customMap(r =>
+          JrpcResponse(
+            r.id,
+            Some(i.asJson),
+            r.id match
+              case identifier: Int if identifier % 2 == 0 => Some(Json.Null)
+              case _ => None
+          )
+        )
       )
     )
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
@@ -108,7 +116,16 @@ object JrpcFailoverTest:
     override def apply(req: HttpRequest): IO[HttpResponse] = IO.pure(
       HttpResponse(
         200,
-        req.body.customMap(r => JrpcResponse(r.id, Option.when(r.id % 2 == 1)(s"remote $i".asJson), Some(i.asJson)))
+        req.body.customMap(r =>
+          JrpcResponse(
+            r.id,
+            r.id match
+              case identifier: Int if identifier % 2 == 0 => Some(s"remote $identifier".asJson)
+              case _ => None
+            ,
+            Some(i.asJson)
+          )
+        )
       )
     )
 
