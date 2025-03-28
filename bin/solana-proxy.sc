@@ -17,15 +17,25 @@ val fullNode = endpoint(fullNodeUri)
   .circuit(maxFailures = 3, resetTimeout = 1.minute, maxResetTimeout = 5.minutes, openWhen = isInternalServerError)
 val archiveNode = endpoint(archiveNodeUri).trace
   .circuit(maxFailures = 3, resetTimeout = 1.minute, maxResetTimeout = 5.minutes, openWhen = isInternalServerError)
-val fullNodeWithFallback = fullNode.fallback(archiveNode)
-val fullNodeWithFailover = fullNodeWithFallback.jrpcFailover(archiveNode)
+val fullNodeWithFallback            = fullNode.fallback(archiveNode)
+val fullNodeWithErrorFailover       = fullNodeWithFallback.jrpcFailover(archiveNode)
+val fullNodeWithEmptyResultFailover = fullNodeWithFallback.jrpcFailover(archiveNode, _.result.isEmpty)
 val proxy = switch(archiveNode)(
-  "getAccountInfo" -> fullNodeWithFallback,
-  "getMultipleAccounts" -> fullNodeWithFallback,
-  "getBlock" -> fullNodeWithFailover,
-  "getTransaction" -> fullNodeWithFallback.jrpcFailover(archiveNode, _.result.isEmpty),
-  "getBlockHeight" -> fullNodeWithFallback,
-  "getSlot" -> fullNodeWithFallback,
+  "getAccountInfo"                    -> fullNodeWithFallback,
+  "getMultipleAccounts"               -> fullNodeWithFallback,
+  "getBlock"                          -> fullNodeWithErrorFailover,
+  "getTransaction"                    -> fullNodeWithEmptyResultFailover,
+  "getBlockHeight"                    -> fullNodeWithFallback,
+  "getSlot"                           -> fullNodeWithFallback,
+  "getBalance"                        -> fullNodeWithFallback,
+  "getMinimumBalanceForRentExemption" -> fullNodeWithFallback,
+  "getLatestBlockhash"                -> fullNodeWithFallback,
+  "getFeeForMessage"                  -> fullNodeWithFallback,
+  "getRecentPrioritizationFees"       -> fullNodeWithFallback,
+  "simulateTransaction"               -> fullNodeWithFallback,
+  "getEpochInfo"                      -> fullNodeWithFallback,
+  "getInflationReward"                -> fullNodeWithErrorFailover,
+  "getBlockTime"                      -> fullNodeWithErrorFailover
 )
 // getSignatureForAddress sends empty array on full node, so let it on default archive node
 // getTokenAccountsByOwner send time out, so let it on default archive node
