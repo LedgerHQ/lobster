@@ -6,6 +6,8 @@ import io.circe.Decoder
 import io.circe.Encoder
 import io.circe.Json
 import io.circe.generic.semiauto.deriveCodec
+import io.circe.generic.semiauto.deriveDecoder
+import io.circe.generic.semiauto.deriveEncoder
 import lobster.*
 
 object Codecs:
@@ -16,10 +18,13 @@ object Codecs:
       case s: String => Encoder[String].apply(s)
     }
   )
-  given Codec[JrpcRequest]  = deriveCodec[JrpcRequest]
-  given Codec[JrpcResponse] = deriveCodec[JrpcResponse]
-  given Codec[HttpRequest]  = deriveCodec[HttpRequest]
-  given Codec[HttpResponse] = deriveCodec[HttpResponse]
+
+  given Encoder[JrpcRequest]  = deriveEncoder[JrpcRequest].mapJson(_.deepDropNullValues)
+  given Decoder[JrpcRequest]  = deriveDecoder[JrpcRequest]
+  given Encoder[JrpcResponse] = deriveEncoder[JrpcResponse].mapJson(_.deepDropNullValues)
+  given Decoder[JrpcResponse] = deriveDecoder[JrpcResponse]
+  given Codec[HttpRequest]    = deriveCodec[HttpRequest]
+  given Codec[HttpResponse]   = deriveCodec[HttpResponse]
 
   given Codec[RequestBody] = Codec.from(
     Decoder[BatchedJrpcRequest].widen or Decoder[JrpcRequest].widen,
