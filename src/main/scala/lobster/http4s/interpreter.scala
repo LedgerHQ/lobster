@@ -115,4 +115,11 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
             result = Tracer(remote)(using bus)
             _ <- store(desc, result)
           yield result
+
+        case RemoteDesc.HealthCheck(remoteDesc, method, period) =>
+          for
+            remote <- fetch(remoteDesc)
+            result <- Eff.fromResourceIO(HealthCheck.create(remote, method, period))
+            _      <- store(desc, result)
+          yield result
   }

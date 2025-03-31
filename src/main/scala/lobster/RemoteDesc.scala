@@ -22,12 +22,14 @@ enum RemoteDesc:
   case MapRequest(remote: RemoteDesc, f: HttpRequest => HttpRequest)
   case MapResponse(remote: RemoteDesc, f: Response => Response)
   case Tracer(remote: RemoteDesc)
+  case HealthCheck(remote: RemoteDesc, method: String, period: FiniteDuration)
 
 type Env    = Map[RemoteDesc, Remote]
 type Eff[A] = StateT[ResourceIO, Env, A]
 
 object Eff {
-  def fromIO[A](a: IO[A]): Eff[A] = StateT.liftF[ResourceIO, Env, A](a.toResource)
+  def fromIO[A](a: IO[A]): Eff[A]                 = StateT.liftF[ResourceIO, Env, A](a.toResource)
+  def fromResourceIO[A](a: ResourceIO[A]): Eff[A] = StateT.liftF[ResourceIO, Env, A](a)
 }
 
 trait RemoteInterpreter:

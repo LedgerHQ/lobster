@@ -51,6 +51,11 @@ object Flowchart {
         run(state, childDesc)
           .pipe(state => state.define(desc, subgraph(state, _, label, childDesc)))
 
+      case desc: RemoteDesc.HealthCheck =>
+        val label = "Circuit Breaker 🔓"
+        run(state, desc.remote)
+          .pipe(state => state.define(desc, subgraph(state, _, label, desc.remote)))
+
       case RemoteDesc.LoadBalancer(remotes) =>
         val label = "Load Balancer ⚖️"
         def childRepr(state: State, child: (RemoteDesc, Int)): State =

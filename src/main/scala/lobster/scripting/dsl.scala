@@ -43,6 +43,9 @@ extension (desc: RemoteDesc)
 
   def trace: RemoteDesc = RemoteDesc.Tracer(desc)
 
+  def healhCheck(method: String, period: FiniteDuration): RemoteDesc =
+    RemoteDesc.HealthCheck(desc, method, period)
+
 def isInternalServerError(response: Response): Boolean = response match
   case HttpResponse(status, _) => status >= 500 && status < 600
   case _                       => false
