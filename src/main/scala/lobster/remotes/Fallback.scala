@@ -1,9 +1,14 @@
-package lobster
+package lobster.remotes
 
 import cats.effect.IO
 import cats.syntax.all.*
-import lobster.Fallback.UsingFallback
+import lobster.Error
+import lobster.HttpRequest
+import lobster.Remote
+import lobster.Response
 import lobster.events.Event
+import lobster.remotes.Fallback.UsingFallback
+
 class Fallback(primary: Remote, secondary: Remote, publish: Event => IO[Unit]) extends Remote:
   override def apply(req: HttpRequest): IO[Response] =
     select.flatMap(_.fold(Error.NoRemoteAvailable.pure[IO])(_.apply(req)))

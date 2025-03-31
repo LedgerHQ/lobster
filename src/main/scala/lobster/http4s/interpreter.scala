@@ -5,9 +5,9 @@ import cats.effect
 import cats.effect.*
 import cats.syntax.all.*
 import lobster.*
-import lobster.circuitbreaker.CircuitBreakerRemote
 import lobster.events.Event
 import lobster.events.Tracer
+import lobster.remotes.*
 import org.http4s.*
 import org.http4s.client.Client
 import scala.concurrent.duration.FiniteDuration
@@ -114,5 +114,12 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
             remote <- fetch(remoteDesc)
             result = Tracer(remote)(using bus)
             _ <- store(desc, result)
+          yield result
+
+        case RemoteDesc.HealthCheck(remoteDesc, method, period) =>
+          for
+            remote <- fetch(remoteDesc)
+            result <- Eff.fromResourceIO(HealthCheck.create(remote, method, period))
+            _      <- store(desc, result)
           yield result
   }

@@ -1,7 +1,8 @@
-package lobster
+package lobster.remotes
 
+import lobster.*
 import lobster.Fixtures.*
-import lobster.LoadBalancerTest.statistics
+import lobster.remotes.LoadBalancerTest.statistics
 
 class LoadBalancerTest extends munit.CatsEffectSuite {
 

@@ -1,6 +1,7 @@
-package lobster
+package lobster.remotes
 
 import cats.effect.IO
+import lobster.Error
 import lobster.Fixtures.*
 import lobster.events.Event
 import lobster.events.EventBus

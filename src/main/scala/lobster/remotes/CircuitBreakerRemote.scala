@@ -1,4 +1,4 @@
-package lobster.circuitbreaker
+package lobster.remotes
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -7,7 +7,7 @@ import io.chrisdavenport.circuit.CircuitBreaker.default
 import lobster.HttpRequest
 import lobster.Remote
 import lobster.Response
-import lobster.circuitbreaker.CircuitBreakerRemote.OpenTheCircuit
+import lobster.remotes.CircuitBreakerRemote.OpenTheCircuit
 import scala.concurrent.duration.*
 
 /**

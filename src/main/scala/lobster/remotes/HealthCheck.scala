@@ -1,0 +1,38 @@
+package lobster.remotes
+
+import cats.effect.IO
+import cats.effect.kernel.Resource
+import lobster.*
+import scala.concurrent.duration.FiniteDuration
+
+object HealthCheck {
+  def create(parent: Remote, method: String, period: FiniteDuration): Resource[IO, Remote] =
+
+    def check: IO[Boolean] =
+      parent.healthCheck.flatMap {
+        case true =>
+          parent(HttpRequest("/", JrpcRequest(0, method, None), Map.empty)).map {
+            case HttpResponse(status, body) =>
+              status == 200 && body.toList.forall(_.error.isEmpty)
+            case _ => false
+          }
+        case false => IO.pure(false)
+      }
+
+    Resource.eval(IO.ref(true)).flatMap { ref =>
+      val bg = check.attempt.flatMap {
+        case Right(bool) => ref.set(bool)
+        case Left(error) => ref.set(false)
+      }
+      (bg *> IO.sleep(period)).foreverM.background.map { _ =>
+        new Remote {
+          override def apply(req: HttpRequest): IO[Response] = parent(req)
+
+          override def healthCheck: IO[Boolean] = ref.get
+
+        }
+
+      }
+    }
+
+}

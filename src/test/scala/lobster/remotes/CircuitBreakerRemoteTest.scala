@@ -1,4 +1,4 @@
-package lobster.circuitbreaker
+package lobster.remotes
 
 import cats.effect.IO
 import lobster.Fixtures.*

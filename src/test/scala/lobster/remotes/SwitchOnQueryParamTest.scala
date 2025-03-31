@@ -1,15 +1,17 @@
-package lobster
+package lobster.remotes
 
 import cats.syntax.all.*
+import lobster.*
 import lobster.Fixtures.*
-import lobster.SwitchOnQueryParamTest.*
 import lobster.events.EventBus
+import lobster.remotes.SwitchOnQueryParamTest.*
 import munit.CatsEffectSuite
 
 class SwitchOnQueryParamTest extends CatsEffectSuite {
   test("Switch to the correct remote") {
 
-    val methodSwitcher = Switch.queryParam(("mevProtected", "true"), remote1, remote2)(using EventBus.noopPublish)
+    val methodSwitcher =
+      Switch.queryParam(("mevProtected", "true"), remote1, remote2)(using EventBus.noopPublish)
 
     for {
       _ <- assertIO(methodSwitcher(mkRequest("mevProtected" -> "true")), resp200(mkJrpcResponse(1, 1)))

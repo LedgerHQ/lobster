@@ -1,6 +1,6 @@
 package lobster.http4s
 import lobster.*
-import lobster.circuitbreaker.CircuitBreakerRemote
+import lobster.remotes.*
 import lobster.scripting.dsl.*
 import scala.concurrent.duration.*
 

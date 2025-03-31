@@ -1,8 +1,9 @@
-package lobster
+package lobster.remotes
 
 import cats.effect.IO
 import cats.effect.Ref
 import cats.syntax.all.*
+import lobster.*
 import scala.annotation.tailrec
 
 class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends Remote:
