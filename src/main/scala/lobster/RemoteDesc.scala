@@ -23,6 +23,7 @@ enum RemoteDesc:
   case MapResponse(remote: RemoteDesc, f: Response => Response)
   case Tracer(remote: RemoteDesc)
   case HealthCheck(remote: RemoteDesc, method: String, period: FiniteDuration)
+  case Rewrite(remote: RemoteDesc, mapping: Map[String, String])
 
 type Env    = Map[RemoteDesc, Remote]
 type Eff[A] = StateT[ResourceIO, Env, A]

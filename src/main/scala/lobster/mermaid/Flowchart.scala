@@ -109,6 +109,13 @@ object Flowchart {
           .andThen(run(defaultDesc))
           .andThen(Context.addRelation(desc, defaultDesc, "Default()"))
 
+      // TODO: more context on the rewrite (esp. the mapping)
+      case RemoteDesc.Rewrite(childDesc, _) =>
+        val label = "Rewrite 📝"
+        run(state, childDesc)
+          .pipe(_.define(desc, node(label)))
+          .pipe(state => state.addRelation((desc, childDesc, -->(state, "Rewrite"))))
+
   }
 
   private object Render

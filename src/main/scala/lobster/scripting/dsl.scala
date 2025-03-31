@@ -46,6 +46,9 @@ extension (desc: RemoteDesc)
   def healthCheck(method: String, period: FiniteDuration): RemoteDesc =
     RemoteDesc.HealthCheck(desc, method, period)
 
+  def rewrite(mapping: (String, String)*): RemoteDesc =
+    RemoteDesc.Rewrite(desc, mapping.toMap)
+
 def isInternalServerError(response: Response): Boolean = response match
   case HttpResponse(status, _) => status >= 500 && status < 600
   case _                       => false
