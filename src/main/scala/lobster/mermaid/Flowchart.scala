@@ -52,7 +52,7 @@ object Flowchart {
           .pipe(state => state.define(desc, subgraph(state, _, label, childDesc)))
 
       case desc: RemoteDesc.HealthCheck =>
-        val label = "Circuit Breaker 🔓"
+        val label = "Health Check 🩺"
         run(state, desc.remote)
           .pipe(state => state.define(desc, subgraph(state, _, label, desc.remote)))
 
