@@ -1,6 +1,7 @@
 package lobster
 
 import cats.syntax.all.*
+import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.Codecs.given
 
@@ -22,6 +23,28 @@ class JrpcResponseTest extends munit.FunSuite {
                          |  "jsonrpc" : "2.0"
                          |}""".stripMargin
     val jrpcResponse = JrpcResponse(1, None, "Rpc call in error".asJson.some)
+    assertEquals(jrpcResponse.asJson.toString, expectedJson)
+  }
+
+  test("can be serialized to json, omitting error but leaving deep null") {
+    val expectedJson = """{
+                         |  "id" : "ddd40d09-6d80-463e-b746-a95d8fca2fae",
+                         |  "result" : {
+                         |    "context" : {
+                         |      "slot" : 330357014,
+                         |      "apiVersion" : "2.1.9"
+                         |    },
+                         |    "value" : null
+                         |  },
+                         |  "jsonrpc" : "2.0"
+                         |}""".stripMargin
+    val jrpcResponse = JrpcResponse(
+      "ddd40d09-6d80-463e-b746-a95d8fca2fae",
+      Json
+        .obj("context" -> Json.obj("slot" -> 330357014.asJson, "apiVersion" -> "2.1.9".asJson), "value" -> Json.Null)
+        .some,
+      None
+    )
     assertEquals(jrpcResponse.asJson.toString, expectedJson)
   }
 }

@@ -21,7 +21,7 @@ object Codecs:
 
   given Encoder[JrpcRequest]  = deriveEncoder[JrpcRequest].mapJson(_.deepDropNullValues)
   given Decoder[JrpcRequest]  = deriveDecoder[JrpcRequest]
-  given Encoder[JrpcResponse] = deriveEncoder[JrpcResponse].mapJson(_.deepDropNullValues)
+  given Encoder[JrpcResponse] = deriveEncoder[JrpcResponse].mapJson(_.dropNullValues)
   given Decoder[JrpcResponse] = deriveDecoder[JrpcResponse]
   given Codec[HttpRequest]    = deriveCodec[HttpRequest]
   given Codec[HttpResponse]   = deriveCodec[HttpResponse]
