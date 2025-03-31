@@ -5,9 +5,9 @@ import cats.effect
 import cats.effect.*
 import cats.syntax.all.*
 import lobster.*
-import lobster.circuitbreaker.CircuitBreakerRemote
 import lobster.events.Event
 import lobster.events.Tracer
+import lobster.remotes.*
 import org.http4s.*
 import org.http4s.client.Client
 import scala.concurrent.duration.FiniteDuration

@@ -1,8 +1,9 @@
-package lobster
+package lobster.remotes
 
 import cats.data.WriterT
 import cats.effect.IO
 import cats.syntax.all.*
+import lobster.*
 import lobster.events.*
 
 class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Remote])(using publish: Event => IO[Unit])

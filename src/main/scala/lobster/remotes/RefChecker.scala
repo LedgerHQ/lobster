@@ -1,7 +1,8 @@
-package lobster
+package lobster.remotes
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.Resource
+import lobster.*
 import scala.concurrent.duration.FiniteDuration
 
 class RefChecker(remote: Remote, healthCheckCache: Ref[IO, Boolean]) extends Remote:

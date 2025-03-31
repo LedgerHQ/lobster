@@ -1,8 +1,9 @@
-package lobster
+package lobster.remotes
 
 import cats.effect.IO
 import cats.effect.Ref
 import cats.syntax.all.*
+import lobster.*
 import lobster.Fixtures.R
 import scala.concurrent.duration.*
 

@@ -1,11 +1,12 @@
-package lobster
+package lobster.remotes
 
 import cats.data.Writer
 import cats.effect.IO
 import cats.kernel.Semigroup
 import cats.syntax.all.*
-import lobster.Branch.*
+import lobster.*
 import lobster.events.*
+import lobster.remotes.Branch.*
 import scala.annotation.targetName
 
 class Branch(pred: Predicate, yes: Remote, no: Remote)(using publish: Event => IO[Unit]) extends Remote:

@@ -1,9 +1,10 @@
-package lobster
+package lobster.remotes
 
 import cats.effect.IO
 import cats.syntax.all.*
-import lobster.JrpcFailover.UsingJrpcFailover
+import lobster.*
 import lobster.events.Event
+import lobster.remotes.JrpcFailover.UsingJrpcFailover
 
 class JrpcFailover(primary: Remote, secondary: Remote, isError: JrpcResponse => Boolean, publish: Event => IO[Unit])
     extends Remote:

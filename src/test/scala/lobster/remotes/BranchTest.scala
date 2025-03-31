@@ -1,12 +1,13 @@
-package lobster
+package lobster.remotes
 
 import cats.effect.IO
 import cats.effect.Ref
 import cats.syntax.all.*
-import lobster.Branch.*
+import lobster.*
 import lobster.Fixtures.*
 import lobster.events.Event
 import lobster.events.EventBus
+import lobster.remotes.Branch.*
 import munit.CatsEffectSuite
 
 class BranchTest extends CatsEffectSuite {

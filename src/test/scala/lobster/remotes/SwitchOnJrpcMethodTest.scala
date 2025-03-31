@@ -1,11 +1,12 @@
-package lobster
+package lobster.remotes
 
 import cats.syntax.all.*
+import lobster.*
 import lobster.Fixtures.HttpRemoteMock
 import lobster.Fixtures.mkJrpcRequest
 import lobster.Fixtures.mkJrpcResponse
-import lobster.SwitchOnJrpcMethodTest.*
 import lobster.events.EventBus
+import lobster.remotes.SwitchOnJrpcMethodTest.*
 import munit.CatsEffectSuite
 
 class SwitchOnJrpcMethodTest extends CatsEffectSuite {
@@ -24,7 +25,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
   }
 
   test("batch of heterogeneous methods are dispatched") {
-    val methodSwitcher = Switch.method(
+    val methodSwitcher = remotes.Switch.method(
       Map("method1" -> remote1, "method2" -> remote2),
       remote42
     )(using EventBus.noopPublish)
