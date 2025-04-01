@@ -56,10 +56,6 @@ object CircuitBreakerRemote {
       resetTimeout: FiniteDuration = 1.minute,
       maxResetTimeout: FiniteDuration = 10.seconds,
       backoff: FiniteDuration => FiniteDuration = identity,
-      onOpen: IO[Unit] = IO.unit,
-      onClosed: IO[Unit] = IO.unit,
-      onHalfOpen: IO[Unit] = IO.unit,
-      onRejected: IO[Unit] = IO.unit,
       // a predicate to open the circuit breaker. The predicate is checked on the response of the guarded remote.
       openWhen: Option[Response => Boolean] = None
   ) {
@@ -74,15 +70,15 @@ object CircuitBreakerRemote {
     val cb = default(maxFailures = config.maxFailures, resetTimeout = config.resetTimeout)
       .withBackOff(config.backoff)
       .withMaxResetTimout(config.maxResetTimeout)
-      .withOnOpen(config.onOpen)
-      .withOnClosed(config.onClosed)
-      .withOnHalfOpen(config.onHalfOpen)
-      .withOnRejected(config.onRejected)
+      .withOnOpen(IO.println("Circuit breaker opened"))
+      .withOnClosed(IO.println("Circuit breaker closed"))
+      .withOnHalfOpen(IO.println("Circuit breaker half open"))
+      .withOnRejected(IO.println("Circuit breaker rejected"))
       .build
 
     cb.map(CircuitBreakerRemote(guarded, _))
 
-  case class OpenTheCircuit(capture: Response) extends RuntimeException("Open the circuit!")
+  case class OpenTheCircuit(capture: Response) extends RuntimeException(s"Open the circuit!\n$capture")
 
   private def raiseWhen(guarded: Remote, predicate: Response => Boolean): Remote =
     new Remote {
