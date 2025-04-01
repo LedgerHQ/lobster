@@ -7,7 +7,7 @@ import lobster.Response
 
 class CircuitBreakerRemoteTest extends munit.CatsEffectSuite {
 
-  val retry3 = CircuitBreakerRemote.Config(maxFailures = 3, onOpen = IO.println("󰺟"))
+  val retry3 = CircuitBreakerRemote.Config(maxFailures = 3)
 
   test("circuit breaker handle healthy check") {
     val sickRemote = new RemoteMock(1, healthy = true):
