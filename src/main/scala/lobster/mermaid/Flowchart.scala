@@ -110,11 +110,10 @@ object Flowchart {
           .andThen(Context.addRelation(desc, defaultDesc, "Default()"))
 
       // TODO: more context on the rewrite (esp. the mapping)
-      case RemoteDesc.Rewrite(childDesc, _) =>
-        val label = "Rewrite 📝"
-        run(state, childDesc)
-          .pipe(_.define(desc, node(label)))
-          .pipe(state => state.addRelation((desc, childDesc, -->(state, "Rewrite"))))
+      case RemoteDesc.Rewrite(childDesc, mapping) =>
+        run(childDesc)
+          .andThen(State.define(desc, node("Rewrite 📝")))
+          .andThen(State.addRelation(desc, childDesc, mapping.map((from, to) => s"$from = $to").mkString(", ")))
 
   }
 
