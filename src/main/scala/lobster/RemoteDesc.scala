@@ -13,14 +13,12 @@ enum RemoteDesc:
       maxFailures: Int,
       resetTimeout: FiniteDuration,
       maxResetTimeout: FiniteDuration,
-      openWhen: Option[Response => Boolean]
+      openWhen: Option[ResponseFilter]
   )
   case LoadBalancer(remotes: List[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
   case JrpcFailover(primary: RemoteDesc, fallback: RemoteDesc, f: JrpcResponse => Boolean)
   case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
-  case MapRequest(remote: RemoteDesc, f: HttpRequest => HttpRequest)
-  case MapResponse(remote: RemoteDesc, f: Response => Response)
   case Tracer(remote: RemoteDesc)
   case HealthCheck(remote: RemoteDesc, method: String, period: FiniteDuration)
   case Rewrite(remote: RemoteDesc, mapping: Map[String, String])

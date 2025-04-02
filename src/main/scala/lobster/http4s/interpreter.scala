@@ -39,7 +39,7 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
               maxFailures: Int,
               resetTimeout: FiniteDuration,
               maxResetTimeout: FiniteDuration,
-              openWhen
+              openWhen: Option[ResponseFilter]
             ) =>
           for
 
@@ -49,7 +49,7 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
               resetTimeout = resetTimeout,
               maxFailures = maxFailures,
               maxResetTimeout = maxResetTimeout,
-              openWhen = openWhen
+              openWhen = openWhen.map(_.predicate)
             )
 
             remote <- Eff.fromIO(CircuitBreakerRemote.build(guarded, config))
@@ -94,20 +94,6 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
 
             _ <- store(desc, switcher)
           yield switcher
-
-        case RemoteDesc.MapRequest(remoteDesc, f) =>
-          for
-            remote <- fetch(remoteDesc)
-            result = MapRequest(remote, f)
-            _ <- store(desc, result)
-          yield result
-
-        case RemoteDesc.MapResponse(remoteDesc, f) =>
-          for
-            remote <- fetch(remoteDesc)
-            result = MapResponse(remote, f)
-            _ <- store(desc, result)
-          yield result
 
         case RemoteDesc.Tracer(remoteDesc) =>
           for

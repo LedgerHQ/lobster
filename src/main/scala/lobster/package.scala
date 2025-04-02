@@ -44,9 +44,25 @@ trait Remote:
   def apply(req: HttpRequest): IO[Response]
   def healthCheck: IO[Boolean] = IO.pure(true)
 
-class MapRequest(downstream: Remote, f: HttpRequest => HttpRequest) extends Remote:
-  override def apply(req: HttpRequest): IO[Response] =
-    downstream(f(req))
+enum ResponseFilter:
+  case StatusRange(fromInclusive: Int, toExclusive: Int)
+  case And(left: ResponseFilter, right: ResponseFilter)
+  case Or(left: ResponseFilter, right: ResponseFilter)
+  case Not(filter: ResponseFilter)
 
-class MapResponse(upstream: Remote, f: Response => Response) extends Remote:
-  override def apply(req: HttpRequest): IO[Response] = upstream(req).map(f)
+  def predicate: Response => Boolean = this match
+    case StatusRange(from, to) => {
+      case HttpResponse(status, _) => status >= from && status < to
+      case _                       => false
+    }
+    case And(left, right) =>
+      val lhs = left.predicate
+      val rhs = right.predicate
+      resp => lhs(resp) && rhs(resp)
+    case Or(left, right) =>
+      val lhs = left.predicate
+      val rhs = right.predicate
+      resp => lhs(resp) || rhs(resp)
+    case Not(filter) =>
+      val pred = filter.predicate
+      resp => !pred(resp)

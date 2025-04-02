@@ -70,18 +70,6 @@ object Flowchart {
           previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, weight.toString))
         }
 
-      case RemoteDesc.MapRequest(childDesc, _) =>
-        val label = "Map Request 💱"
-        run(childDesc)
-          .andThen(Context.define(desc, node(label)))
-          .andThen(Context.addRelation(desc, childDesc, "Request ➡ Request"))
-
-      case RemoteDesc.MapResponse(childDesc, _) =>
-        val label = "Map Response 💱"
-        run(childDesc)
-          .andThen(Context.define(desc, node(label)))
-          .andThen(Context.addRelation(desc, childDesc, "Response ➡ Response"))
-
       case RemoteDesc.Tracer(childDesc) =>
         run(childDesc).andThen(Context.defineSubgraph(desc, "🔍", childDesc))
 
