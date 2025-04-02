@@ -2,7 +2,6 @@ package lobster.mermaid
 
 import lobster.JrpcResponseFilter
 import lobster.RemoteDesc
-import lobster.remotes.JrpcFailover
 import scala.concurrent.duration.*
 
 class FlowchartTest extends munit.CatsEffectSuite {

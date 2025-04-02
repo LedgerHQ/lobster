@@ -55,6 +55,12 @@ enum HttpResponseFilter:
 
 enum JrpcResponseFilter:
   case IsError
+  case IsSuccess
+  case Not(pred: JrpcResponseFilter)
 
   def compile: JrpcResponse => Boolean = this match
-    case IsError => _.error.isDefined
+    case IsError   => _.error.isDefined
+    case IsSuccess => _.result.isDefined
+    case Not(pred) =>
+      val p = pred.compile
+      response => !p(response)
