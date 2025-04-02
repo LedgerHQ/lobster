@@ -26,15 +26,11 @@ object RemoteDescParser:
     P(name ~ "{" ~ value ~ "}")
 
   def endpoint[$: P]: P[RemoteDesc] =
-    P(struct("Endpoint", named("uri", string) ~ ("," ~ named("auth", string)).?))
+    P("Endpoint" ~ "{" ~ "uri" ~ ":" ~ string ~ ("," ~ "auth" ~ ":" ~ string).? ~ "}")
       .map(RemoteDesc.Endpoint.apply)
 
-  def tracer[$: P]: P[RemoteDesc] =
-    P(struct("Tracer", remoteDesc))
-      .map(RemoteDesc.Tracer.apply)
-
   def switch[$: P]: P[RemoteDesc] =
-    P(struct("Switch", (identifier ~ "->" ~ remoteDesc).rep(1) ~ "default" ~ "->" ~ remoteDesc))
+    P("Switch" ~ "{" ~ (identifier ~ "->" ~ remoteDesc).rep(1) ~ "default" ~ "->" ~ remoteDesc ~ "}")
       .map(RemoteDesc.Switch.apply)
 
   def loadBalancer[$: P]: P[RemoteDesc] =
@@ -45,7 +41,7 @@ object RemoteDescParser:
     def rec[$: P]: P[HttpResponseFilter] = statusRange
 
     def statusRange[$: P]: P[HttpResponseFilter] =
-      P("status" ~ "in" ~ "[" ~ integer ~ "," ~ integer ~ "]").map(HttpResponseFilter.StatusRange.apply)
+      P("StatusRange" ~ "(" ~ integer ~ "," ~ integer ~ ")").map(HttpResponseFilter.StatusRange.apply)
 
     rec
 
@@ -93,7 +89,7 @@ object RemoteDescParser:
       struct(
         "HealthCheck",
         named("remote", remoteDesc) ~ "," ~
-          named("method", string) ~ "," ~
+          named("method", identifier) ~ "," ~
           named("period", duration)
       )
     )
@@ -104,13 +100,19 @@ object RemoteDescParser:
       struct(
         "Rewrite",
         named("remote", remoteDesc) ~ "," ~
-          struct("mapping", (string ~ "->" ~ string).rep(1))
+          struct("mapping", (identifier ~ "->" ~ identifier).rep(1))
       )
     )
       .map(RemoteDesc.Rewrite.apply)
 
   def remoteDesc[$: P]: P[RemoteDesc] =
-    endpoint | tracer | switch | loadBalancer | circuit | fallback | failover | healthCheck | rewrite
+    endpoint | switch // | loadBalancer | circuit | fallback | failover | healthCheck | rewrite
+
+  def parseJrpcFilter(input: String): Parsed[JrpcResponseFilter] =
+    fastparse.parse(input, jrpcResponseFilter(using _))
+
+  def parseHttpFilter(input: String): Parsed[HttpResponseFilter] =
+    fastparse.parse(input, httpResponseFilter(using _))
 
   def parse(input: String): Parsed[RemoteDesc] =
-    fastparse.parse(input, remoteDesc(using _))
+    fastparse.parse(input, remoteDesc(using _), verboseFailures = true)

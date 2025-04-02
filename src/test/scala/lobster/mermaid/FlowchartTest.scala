@@ -6,7 +6,7 @@ import scala.concurrent.duration.*
 
 class FlowchartTest extends munit.CatsEffectSuite {
 
-  val endpoint = RemoteDesc.Endpoint("http://localhost:8080", "")
+  val endpoint = RemoteDesc.Endpoint("http://localhost:8080", None)
 
   def sut(desc: RemoteDesc): String = Flowchart(desc)
   test("can represent an endpoint") {
@@ -83,7 +83,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("rewrite") {
-    val rewrite = RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar"))
+    val rewrite = RemoteDesc.Rewrite(endpoint, Seq("foo" -> "bar"))
     val actual  = sut(rewrite)
     assertEquals(
       actual,
@@ -128,7 +128,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
 
   test("method switch") {
     val switch = RemoteDesc.Switch(
-      List("send_rawTransaction" -> RemoteDesc.Endpoint("http://mevprotection.com", "")),
+      List("send_rawTransaction" -> RemoteDesc.Endpoint("http://mevprotection.com", None)),
       default = endpoint
     )
     val actual = sut(switch)
