@@ -44,25 +44,23 @@ trait Remote:
   def apply(req: HttpRequest): IO[Response]
   def healthCheck: IO[Boolean] = IO.pure(true)
 
-enum ResponseFilter:
+enum HttpResponseFilter:
   case StatusRange(fromInclusive: Int, toExclusive: Int)
-  case And(left: ResponseFilter, right: ResponseFilter)
-  case Or(left: ResponseFilter, right: ResponseFilter)
-  case Not(filter: ResponseFilter)
 
   def compile: Response => Boolean = this match
     case StatusRange(from, to) => {
       case HttpResponse(status, _) => status >= from && status < to
       case _                       => false
     }
-    case And(left, right) =>
-      val lhs = left.compile
-      val rhs = right.compile
-      resp => lhs(resp) && rhs(resp)
-    case Or(left, right) =>
-      val lhs = left.compile
-      val rhs = right.compile
-      resp => lhs(resp) || rhs(resp)
-    case Not(filter) =>
-      val pred = filter.compile
-      resp => !pred(resp)
+
+enum JrpcResponseFilter:
+  case IsError
+  case IsSuccess
+  case Not(pred: JrpcResponseFilter)
+
+  def compile: JrpcResponse => Boolean = this match
+    case IsError   => _.error.isDefined
+    case IsSuccess => _.result.isDefined
+    case Not(pred) =>
+      val p = pred.compile
+      response => !p(response)

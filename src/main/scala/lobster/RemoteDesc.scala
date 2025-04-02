@@ -13,11 +13,11 @@ enum RemoteDesc:
       maxFailures: Int,
       resetTimeout: FiniteDuration,
       maxResetTimeout: FiniteDuration,
-      openWhen: Option[ResponseFilter]
+      openWhen: Option[HttpResponseFilter]
   )
   case LoadBalancer(remotes: List[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
-  case JrpcFailover(primary: RemoteDesc, fallback: RemoteDesc, f: JrpcResponse => Boolean)
+  case JrpcFailover(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
   case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
   case Tracer(remote: RemoteDesc)
   case HealthCheck(remote: RemoteDesc, method: String, period: FiniteDuration)

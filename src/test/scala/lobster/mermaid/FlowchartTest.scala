@@ -1,5 +1,6 @@
 package lobster.mermaid
 
+import lobster.JrpcResponseFilter
 import lobster.RemoteDesc
 import scala.concurrent.duration.*
 
@@ -110,7 +111,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("jrpcFailover") {
-    val jrpcFailover = RemoteDesc.JrpcFailover(endpoint, circuitBreaker, _.error.isDefined)
+    val jrpcFailover = RemoteDesc.JrpcFailover(endpoint, circuitBreaker, JrpcResponseFilter.IsError)
     val actual       = sut(jrpcFailover)
     assertEquals(
       actual,
