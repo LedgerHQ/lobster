@@ -74,7 +74,7 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
             headRemote     <- fetch(headDesc)
             fallbackRemote <- fetch(fallbackDesc)
 
-            remote = JrpcFailover(headRemote, fallbackRemote, f)(using bus)
+            remote = JrpcFailover(headRemote, fallbackRemote, f.compile)(using bus)
 
             _ <- store(desc, remote)
           yield remote
