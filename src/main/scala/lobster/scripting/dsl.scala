@@ -1,10 +1,8 @@
 package lobster.scripting.dsl
 
-import lobster.HttpRequest
-import lobster.HttpResponse
 import lobster.JrpcResponse
 import lobster.RemoteDesc
-import lobster.Response
+import lobster.ResponseFilter
 export scala.concurrent.duration.FiniteDuration
 export scala.concurrent.duration.FiniteDuration.*
 
@@ -22,7 +20,7 @@ extension (desc: RemoteDesc)
       maxFailures: Int,
       resetTimeout: FiniteDuration,
       maxResetTimeout: FiniteDuration,
-      openWhen: Response => Boolean
+      openWhen: ResponseFilter
   ): RemoteDesc =
     RemoteDesc.CircuitBreaker(desc, maxFailures, resetTimeout, maxResetTimeout, Some(openWhen))
 
@@ -35,12 +33,6 @@ extension (desc: RemoteDesc)
   def jrpcFailover(secondary: RemoteDesc, f: JrpcResponse => Boolean = _.error.isDefined): RemoteDesc =
     RemoteDesc.JrpcFailover(desc, secondary, f)
 
-  def mapRequest(f: HttpRequest => HttpRequest): RemoteDesc =
-    RemoteDesc.MapRequest(desc, f)
-
-  def mapResponse(f: Response => Response): RemoteDesc =
-    RemoteDesc.MapResponse(desc, f)
-
   def trace: RemoteDesc = RemoteDesc.Tracer(desc)
 
   def healthCheck(method: String, period: FiniteDuration): RemoteDesc =
@@ -49,6 +41,4 @@ extension (desc: RemoteDesc)
   def rewrite(mapping: (String, String)*): RemoteDesc =
     RemoteDesc.Rewrite(desc, mapping.toMap)
 
-def isInternalServerError(response: Response): Boolean = response match
-  case HttpResponse(status, _) => status >= 500 && status < 600
-  case _                       => false
+val isInternalServerError: ResponseFilter = ResponseFilter.StatusRange(500, 600)

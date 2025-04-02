@@ -56,9 +56,9 @@ object Flowchart {
 
         Context.define(desc, repr)
 
-      case RemoteDesc.CircuitBreaker(childDesc, _, _, _, _) =>
+      case desc: RemoteDesc.CircuitBreaker =>
         val label = "Circuit Breaker 🔓"
-        run(childDesc) andThen Context.defineSubgraph(desc, label, childDesc)
+        run(desc.guarded) andThen Context.defineSubgraph(desc, label, desc.guarded)
 
       case desc: RemoteDesc.HealthCheck =>
         val label = "Health Check 🩺"
@@ -69,18 +69,6 @@ object Flowchart {
         remotes.foldLeft(Context.define(desc, node(label))) { case (previous, (branch, weight)) =>
           previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, weight.toString))
         }
-
-      case RemoteDesc.MapRequest(childDesc, _) =>
-        val label = "Map Request 💱"
-        run(childDesc)
-          .andThen(Context.define(desc, node(label)))
-          .andThen(Context.addRelation(desc, childDesc, "Request ➡ Request"))
-
-      case RemoteDesc.MapResponse(childDesc, _) =>
-        val label = "Map Response 💱"
-        run(childDesc)
-          .andThen(Context.define(desc, node(label)))
-          .andThen(Context.addRelation(desc, childDesc, "Response ➡ Response"))
 
       case RemoteDesc.Tracer(childDesc) =>
         run(childDesc).andThen(Context.defineSubgraph(desc, "🔍", childDesc))

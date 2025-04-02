@@ -34,22 +34,16 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
           val remote = builder(client, Uri.unsafeFromString(uri))
           store(desc, remote).as(remote)
 
-        case RemoteDesc.CircuitBreaker(
-              guardedDesc: RemoteDesc,
-              maxFailures: Int,
-              resetTimeout: FiniteDuration,
-              maxResetTimeout: FiniteDuration,
-              openWhen
-            ) =>
+        case desc: RemoteDesc.CircuitBreaker =>
           for
 
-            guarded <- fetch(guardedDesc)
+            guarded <- fetch(desc.guarded)
 
             config = CircuitBreakerRemote.Config(
-              resetTimeout = resetTimeout,
-              maxFailures = maxFailures,
-              maxResetTimeout = maxResetTimeout,
-              openWhen = openWhen
+              resetTimeout = desc.resetTimeout,
+              maxFailures = desc.maxFailures,
+              maxResetTimeout = desc.maxResetTimeout,
+              openWhen = desc.openWhen.map(_.compile)
             )
 
             remote <- Eff.fromIO(CircuitBreakerRemote.build(guarded, config))
@@ -94,20 +88,6 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
 
             _ <- store(desc, switcher)
           yield switcher
-
-        case RemoteDesc.MapRequest(remoteDesc, f) =>
-          for
-            remote <- fetch(remoteDesc)
-            result = MapRequest(remote, f)
-            _ <- store(desc, result)
-          yield result
-
-        case RemoteDesc.MapResponse(remoteDesc, f) =>
-          for
-            remote <- fetch(remoteDesc)
-            result = MapResponse(remote, f)
-            _ <- store(desc, result)
-          yield result
 
         case RemoteDesc.Tracer(remoteDesc) =>
           for
