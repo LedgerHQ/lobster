@@ -3,13 +3,12 @@ package lobster.mermaid
 import cats.Show
 import cats.syntax.all.*
 import lobster.*
-import scala.util.chaining.scalaUtilChainingOps
 
 object Flowchart {
 
   def apply(desc: RemoteDesc): String =
-    val state = run(empty, desc)
-    val allNodes = (empty.maxId.i to state.maxId.i)
+    val state = run(desc)(State.empty)
+    val allNodes = (State.empty.maxId.i to state.maxId.i)
       .map(Id.apply)
       .map(state.node)
       .collect { case Some(desc) =>
@@ -33,9 +32,19 @@ object Flowchart {
     def id(desc: RemoteDesc): Id         = nodes(desc)._1
     def node(id: Id): Option[RemoteDesc] = nodes.collectFirst { case (desc, (nodeId, _)) if nodeId == id => desc }
 
-  private val empty = State(Map.empty, Set.empty, Id(1))
+  private object State:
+    val empty = State(Map.empty, Set.empty, Id(1))
 
-  private def run(state: State, desc: RemoteDesc): State = {
+    def define(desc: RemoteDesc, render: Render): State => State =
+      state => state.define(desc, render)
+
+    def defineSubgraph(desc: RemoteDesc, label: String, child: RemoteDesc): State => State =
+      state => state.define(desc, subgraph(state, label, child))
+
+    def addRelation(from: RemoteDesc, to: RemoteDesc, label: String): State => State =
+      state => state.addRelation(from, to, -->(state, label))
+
+  private def run(desc: RemoteDesc): State => State = {
     desc match
       case RemoteDesc.Endpoint(uri, _) =>
         val url = """(https?://)?(.*)""".r
@@ -44,76 +53,68 @@ object Flowchart {
           case _            => uri
         val label        = s"[🌏 $formattedUri]"
         def repr(id: Id) = s"${id.show}$label"
-        state.define(desc, repr)
+
+        State.define(desc, repr)
 
       case RemoteDesc.CircuitBreaker(childDesc, _, _, _, _) =>
         val label = "Circuit Breaker 🔓"
-        run(state, childDesc)
-          .pipe(state => state.define(desc, subgraph(state, _, label, childDesc)))
+        run(childDesc) andThen State.defineSubgraph(desc, label, childDesc)
 
       case desc: RemoteDesc.HealthCheck =>
         val label = "Health Check 🩺"
-        run(state, desc.remote)
-          .pipe(state => state.define(desc, subgraph(state, _, label, desc.remote)))
+        run(desc.remote) andThen State.defineSubgraph(desc, label, desc.remote)
 
       case RemoteDesc.LoadBalancer(remotes) =>
         val label = "Load Balancer ⚖️"
-        def childRepr(state: State, child: (RemoteDesc, Int)): State =
-          run(state, child._1)
-            .pipe(state => state.addRelation((desc, child._1, -->(state, child._2.toString))))
-        remotes.foldLeft(state.define(desc, node(label)))(childRepr)
+        remotes.foldLeft(State.define(desc, node(label))) { case (previous, (branch, weight)) =>
+          previous.andThen(run(branch)).andThen(State.addRelation(desc, branch, weight.toString))
+        }
 
       case RemoteDesc.MapRequest(childDesc, _) =>
         val label = "Map Request 💱"
-        run(state, childDesc)
-          .pipe(_.define(desc, node(label)))
-          .pipe(state => state.addRelation((desc, childDesc, -->(state, "Request ➡ Request"))))
+        run(childDesc)
+          .andThen(State.define(desc, node(label)))
+          .andThen(State.addRelation(desc, childDesc, "Request ➡ Request"))
 
       case RemoteDesc.MapResponse(childDesc, _) =>
         val label = "Map Response 💱"
-        run(state, childDesc)
-          .pipe(_.define(desc, node(label)))
-          .pipe(state => state.addRelation((desc, childDesc, -->(state, "Response ➡ Response"))))
+        run(childDesc)
+          .andThen(State.define(desc, node(label)))
+          .andThen(State.addRelation(desc, childDesc, "Response ➡ Response"))
 
       case RemoteDesc.Tracer(childDesc) =>
-        val label = "🔍"
-        run(state, childDesc).pipe(state => state.define(desc, subgraph(state, _, label, childDesc)))
+        run(childDesc).andThen(State.defineSubgraph(desc, "🔍", childDesc))
 
       case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>
-        val label = "Fallback 🪂"
-        def childRel(state: State, child: RemoteDesc, relLabel: String): State =
-          run(state, child).pipe(state => state.addRelation(desc, child, -->(state, relLabel)))
-
-        state
-          .define(desc, node(label))
-          .pipe(childRel(_, primaryDesc, "Primary ✅"))
-          .pipe(childRel(_, fallbackDesc, "Fallback ⚠"))
+        State
+          .define(desc, node("Fallback 🪂"))
+          .andThen(run(primaryDesc))
+          .andThen(State.addRelation(desc, primaryDesc, "Primary ✅"))
+          .andThen(run(fallbackDesc))
+          .andThen(State.addRelation(desc, fallbackDesc, "Fallback ⚠"))
 
       case RemoteDesc.JrpcFailover(primaryDesc, secondaryDesc, _) =>
-        val label = "JrpcFailover 🔁"
-        def childRel(state: State, child: RemoteDesc, relLabel: String): State =
-          run(state, child).pipe(state => state.addRelation(desc, child, -->(state, relLabel)))
-
-        state
-          .define(desc, node(label))
-          .pipe(childRel(_, primaryDesc, "Primary ✅"))
-          .pipe(childRel(_, secondaryDesc, "Secondary ⚠"))
+        State
+          .define(desc, node("JrpcFailover 🔁"))
+          .andThen(run(primaryDesc))
+          .andThen(State.addRelation(desc, primaryDesc, "Primary ✅"))
+          .andThen(run(secondaryDesc))
+          .andThen(State.addRelation(desc, secondaryDesc, "Secondary ⚠"))
 
       case RemoteDesc.Switch(childrenDesc, defaultDesc) =>
-        val label = "Method Switch 🔀"
-        def childRel(state: State, child: RemoteDesc, method: String): State =
-          run(state, child).pipe(state => state.addRelation(desc, child, -->(state, s"$method()")))
-        state
-          .define(desc, node(label))
-          .pipe(state => childrenDesc.foldLeft(state)((state, child) => childRel(state, child._2, child._1)))
-          .pipe(childRel(_, defaultDesc, "Default"))
+        childrenDesc
+          .foldLeft(State.define(desc, node("Method Switch 🔀"))) { case (previous, (method, branch)) =>
+            previous.andThen(run(branch)).andThen(State.addRelation(desc, branch, method + "()"))
+          }
+          .andThen(run(defaultDesc))
+          .andThen(State.addRelation(desc, defaultDesc, "Default()"))
 
   }
 
-  private def node(label: String)(id: Id) = s"${id.show}[$label]"
+  private object Render
+  private def node(label: String): Render = id => s"${id.show}[$label]"
 
-  private def subgraph(state: State, id: Id, label: String, child: RemoteDesc) =
-    s"""subgraph ${node(label)(id)}
+  private def subgraph(state: State, label: String, child: RemoteDesc): Render = id => s"""subgraph ${node(label)(id)}
        |  ${state.id(child).show}
        |end""".stripMargin
 
