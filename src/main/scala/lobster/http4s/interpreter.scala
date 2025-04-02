@@ -29,8 +29,9 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
       desc match
         case RemoteDesc.Endpoint(uri, authToken) =>
           val remote = authToken match
-            case ""   => Http4sRemote(client, Uri.unsafeFromString(uri), None)
-            case auth => Http4sRemote(client, Uri.unsafeFromString(uri), Some(BasicCredentials.fromString(auth).get))
+            case None => Http4sRemote(client, Uri.unsafeFromString(uri), None)
+            case Some(auth) =>
+              Http4sRemote(client, Uri.unsafeFromString(uri), Some(BasicCredentials.fromString(auth).get))
           store(desc, remote).as(remote)
 
         case desc: RemoteDesc.CircuitBreaker =>
@@ -105,7 +106,7 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
         case RemoteDesc.Rewrite(remoteDesc, mapping) =>
           for
             remote <- fetch(remoteDesc)
-            result = Rewrite.create(remote, mapping)
+            result = Rewrite.create(remote, mapping.toMap)
             _ <- store(desc, result)
           yield result
   }

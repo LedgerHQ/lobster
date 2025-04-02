@@ -6,8 +6,11 @@ import lobster.RemoteDesc
 export scala.concurrent.duration.FiniteDuration
 export scala.concurrent.duration.FiniteDuration.*
 
-def endpoint(uri: String, authToken: String = ""): RemoteDesc =
-  RemoteDesc.Endpoint(uri, authToken)
+def endpoint(uri: String): RemoteDesc =
+  RemoteDesc.Endpoint(uri, None)
+
+def endpoint(uri: String, authToken: String): RemoteDesc =
+  RemoteDesc.Endpoint(uri, Some(authToken))
 
 def balance(remotes: (RemoteDesc, Int)*): RemoteDesc =
   RemoteDesc.LoadBalancer(remotes.toList)
@@ -39,6 +42,6 @@ extension (desc: RemoteDesc)
     RemoteDesc.HealthCheck(desc, method, period)
 
   def rewrite(mapping: (String, String)*): RemoteDesc =
-    RemoteDesc.Rewrite(desc, mapping.toMap)
+    RemoteDesc.Rewrite(desc, mapping)
 
 val isInternalServerError = HttpResponseFilter.StatusRange(500, 600)

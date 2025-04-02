@@ -22,6 +22,7 @@ val log4catsVersion = "2.7.0"
 val pillarsVersion  = "0.5.0"
 
 projectDependencies ++= List(
+  "com.lihaoyi"       %% "fastparse"           % "3.1.1",
   "org.http4s"        %% "http4s-core"         % http4sVersion,
   "org.http4s"        %% "http4s-client"       % http4sVersion,
   "org.http4s"        %% "http4s-server"       % http4sVersion,

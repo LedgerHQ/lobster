@@ -7,7 +7,7 @@ import cats.effect.ResourceIO
 import scala.concurrent.duration.*
 
 enum RemoteDesc:
-  case Endpoint(uri: String, authToken: String)
+  case Endpoint(uri: String, authToken: Option[String])
   case CircuitBreaker(
       guarded: RemoteDesc,
       maxFailures: Int,
@@ -15,13 +15,13 @@ enum RemoteDesc:
       maxResetTimeout: FiniteDuration,
       openWhen: Option[HttpResponseFilter]
   )
-  case LoadBalancer(remotes: List[(RemoteDesc, Int)])
+  case LoadBalancer(remotes: Seq[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
   case JrpcFailover(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
-  case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
+  case Switch(remotes: Seq[(String, RemoteDesc)], default: RemoteDesc)
   case Tracer(remote: RemoteDesc)
   case HealthCheck(remote: RemoteDesc, method: String, period: FiniteDuration)
-  case Rewrite(remote: RemoteDesc, mapping: Map[String, String])
+  case Rewrite(remote: RemoteDesc, mapping: Seq[(String, String)])
 
 type Env    = Map[RemoteDesc, Remote]
 type Eff[A] = StateT[ResourceIO, Env, A]
