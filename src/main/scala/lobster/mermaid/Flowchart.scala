@@ -7,8 +7,8 @@ import lobster.*
 object Flowchart {
 
   def apply(desc: RemoteDesc): String =
-    val state = run(desc)(State.empty)
-    val allNodes = (State.empty.maxId.i to state.maxId.i)
+    val state = run(desc)(Context.empty)
+    val allNodes = (Context.empty.maxId.i to state.maxId.i)
       .map(Id.apply)
       .map(state.node)
       .collect { case Some(desc) =>
@@ -22,29 +22,29 @@ object Flowchart {
   private type Render         = Id => String
   private type RenderRelation = (RemoteDesc, RemoteDesc) => String
   private type Relation       = (RemoteDesc, RemoteDesc, RenderRelation)
-  private case class State(nodes: Map[RemoteDesc, (Id, Render)], relations: Set[Relation], maxId: Id):
-    def define(desc: RemoteDesc, render: Id => String): State =
+  private case class Context(nodes: Map[RemoteDesc, (Id, Render)], relations: Set[Relation], maxId: Id):
+    def define(desc: RemoteDesc, render: Id => String): Context =
       if nodes.contains(desc) then this else this.copy(nodes = nodes + (desc -> (maxId, render)), maxId = maxId.next)
-    def addRelation(rel: Relation): State = this.copy(relations = relations + rel)
+    def addRelation(rel: Relation): Context = this.copy(relations = relations + rel)
     def render(desc: RemoteDesc): String =
       val (id, render) = nodes(desc)
       render(id)
     def id(desc: RemoteDesc): Id         = nodes(desc)._1
     def node(id: Id): Option[RemoteDesc] = nodes.collectFirst { case (desc, (nodeId, _)) if nodeId == id => desc }
 
-  private object State:
-    val empty = State(Map.empty, Set.empty, Id(1))
+  private object Context:
+    val empty = Context(Map.empty, Set.empty, Id(1))
 
-    def define(desc: RemoteDesc, render: Render): State => State =
+    def define(desc: RemoteDesc, render: Render): Context => Context =
       state => state.define(desc, render)
 
-    def defineSubgraph(desc: RemoteDesc, label: String, child: RemoteDesc): State => State =
+    def defineSubgraph(desc: RemoteDesc, label: String, child: RemoteDesc): Context => Context =
       state => state.define(desc, subgraph(state, label, child))
 
-    def addRelation(from: RemoteDesc, to: RemoteDesc, label: String): State => State =
+    def addRelation(from: RemoteDesc, to: RemoteDesc, label: String): Context => Context =
       state => state.addRelation(from, to, -->(state, label))
 
-  private def run(desc: RemoteDesc): State => State = {
+  private def run(desc: RemoteDesc): Context => Context = {
     desc match
       case RemoteDesc.Endpoint(uri, _) =>
         val url = """(https?://)?(.*)""".r
@@ -54,71 +54,71 @@ object Flowchart {
         val label        = s"[🌏 $formattedUri]"
         def repr(id: Id) = s"${id.show}$label"
 
-        State.define(desc, repr)
+        Context.define(desc, repr)
 
       case RemoteDesc.CircuitBreaker(childDesc, _, _, _, _) =>
         val label = "Circuit Breaker 🔓"
-        run(childDesc) andThen State.defineSubgraph(desc, label, childDesc)
+        run(childDesc) andThen Context.defineSubgraph(desc, label, childDesc)
 
       case desc: RemoteDesc.HealthCheck =>
         val label = "Health Check 🩺"
-        run(desc.remote) andThen State.defineSubgraph(desc, label, desc.remote)
+        run(desc.remote) andThen Context.defineSubgraph(desc, label, desc.remote)
 
       case RemoteDesc.LoadBalancer(remotes) =>
         val label = "Load Balancer ⚖️"
-        remotes.foldLeft(State.define(desc, node(label))) { case (previous, (branch, weight)) =>
-          previous.andThen(run(branch)).andThen(State.addRelation(desc, branch, weight.toString))
+        remotes.foldLeft(Context.define(desc, node(label))) { case (previous, (branch, weight)) =>
+          previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, weight.toString))
         }
 
       case RemoteDesc.MapRequest(childDesc, _) =>
         val label = "Map Request 💱"
         run(childDesc)
-          .andThen(State.define(desc, node(label)))
-          .andThen(State.addRelation(desc, childDesc, "Request ➡ Request"))
+          .andThen(Context.define(desc, node(label)))
+          .andThen(Context.addRelation(desc, childDesc, "Request ➡ Request"))
 
       case RemoteDesc.MapResponse(childDesc, _) =>
         val label = "Map Response 💱"
         run(childDesc)
-          .andThen(State.define(desc, node(label)))
-          .andThen(State.addRelation(desc, childDesc, "Response ➡ Response"))
+          .andThen(Context.define(desc, node(label)))
+          .andThen(Context.addRelation(desc, childDesc, "Response ➡ Response"))
 
       case RemoteDesc.Tracer(childDesc) =>
-        run(childDesc).andThen(State.defineSubgraph(desc, "🔍", childDesc))
+        run(childDesc).andThen(Context.defineSubgraph(desc, "🔍", childDesc))
 
       case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>
-        State
+        Context
           .define(desc, node("Fallback 🪂"))
           .andThen(run(primaryDesc))
-          .andThen(State.addRelation(desc, primaryDesc, "Primary ✅"))
+          .andThen(Context.addRelation(desc, primaryDesc, "Primary ✅"))
           .andThen(run(fallbackDesc))
-          .andThen(State.addRelation(desc, fallbackDesc, "Fallback ⚠"))
+          .andThen(Context.addRelation(desc, fallbackDesc, "Fallback ⚠"))
 
       case RemoteDesc.JrpcFailover(primaryDesc, secondaryDesc, _) =>
-        State
+        Context
           .define(desc, node("JrpcFailover 🔁"))
           .andThen(run(primaryDesc))
-          .andThen(State.addRelation(desc, primaryDesc, "Primary ✅"))
+          .andThen(Context.addRelation(desc, primaryDesc, "Primary ✅"))
           .andThen(run(secondaryDesc))
-          .andThen(State.addRelation(desc, secondaryDesc, "Secondary ⚠"))
+          .andThen(Context.addRelation(desc, secondaryDesc, "Secondary ⚠"))
 
       case RemoteDesc.Switch(childrenDesc, defaultDesc) =>
         childrenDesc
-          .foldLeft(State.define(desc, node("Method Switch 🔀"))) { case (previous, (method, branch)) =>
-            previous.andThen(run(branch)).andThen(State.addRelation(desc, branch, method + "()"))
+          .foldLeft(Context.define(desc, node("Method Switch 🔀"))) { case (previous, (method, branch)) =>
+            previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, method + "()"))
           }
           .andThen(run(defaultDesc))
-          .andThen(State.addRelation(desc, defaultDesc, "Default()"))
+          .andThen(Context.addRelation(desc, defaultDesc, "Default()"))
 
   }
 
   private object Render
   private def node(label: String): Render = id => s"${id.show}[$label]"
 
-  private def subgraph(state: State, label: String, child: RemoteDesc): Render = id => s"""subgraph ${node(label)(id)}
+  private def subgraph(state: Context, label: String, child: RemoteDesc): Render = id => s"""subgraph ${node(label)(id)}
        |  ${state.id(child).show}
        |end""".stripMargin
 
-  private def -->(state: State, label: String)(x: RemoteDesc, y: RemoteDesc) =
+  private def -->(state: Context, label: String)(x: RemoteDesc, y: RemoteDesc) =
     s"${state.id(x).show} --$label--> ${state.id(y).show}"
 
   private case class Id(i: Int):
