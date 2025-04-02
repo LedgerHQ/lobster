@@ -12,7 +12,7 @@ import lobster.scripting.dsl.*
   val mevNode = endpoint(mevNodeUri).trace
     .circuit(maxFailures = 3, resetTimeout = 1.minute, maxResetTimeout = 5.minutes, openWhen = isInternalServerError)
     .fallback(regularNode)
-    .rewrite("ledger_sendMevProtectedTransaction" -> "ledger_sendTransaction")
+    .rewrite("ledger_sendMevProtectedTransaction" -> "eth_sendRawTransaction")
 
   val mevProxy = switch(default = regularNode)(
     "ledger_sendMevProtectedTransaction" -> mevNode
