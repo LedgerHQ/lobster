@@ -38,11 +38,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
 
   val funkyRequest = validRequest.copy(body = someJrpcRequest.copy(method = "funky method").pure)
 
-  def rewriteTheFunk(req: HttpRequest): HttpRequest =
-    val body = req.body.customMap(_.copy(method = "method"))
-    req.copy(body = body)
-
-  test("method rewrite", simpleEndpoint.mapRequest(rewriteTheFunk)) { remote =>
+  test("method rewrite", simpleEndpoint.rewrite("funky method" -> "method")) { remote =>
     for
       response <- remote(funkyRequest)
       _ = assertEquals(response.asInstanceOf[HttpResponse].statusCode, 200)

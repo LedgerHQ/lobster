@@ -68,30 +68,6 @@ class FlowchartTest extends munit.CatsEffectSuite {
     )
   }
 
-  test("map request") {
-    val mapRequest = RemoteDesc.MapRequest(endpoint, identity)
-    val actual     = sut(mapRequest)
-    assertEquals(
-      actual,
-      """flowchart LR
-        |id1[🌏 localhost:8080]
-        |id2[Map Request 💱]
-        |id2 --Request ➡ Request--> id1""".stripMargin
-    )
-  }
-
-  test("map response") {
-    val mapResponse = RemoteDesc.MapResponse(endpoint, identity)
-    val actual      = sut(mapResponse)
-    assertEquals(
-      actual,
-      """flowchart LR
-        |id1[🌏 localhost:8080]
-        |id2[Map Response 💱]
-        |id2 --Response ➡ Response--> id1""".stripMargin
-    )
-  }
-
   test("tracer") {
     val tracer = RemoteDesc.Tracer(endpoint)
     val actual = sut(tracer)
@@ -102,6 +78,18 @@ class FlowchartTest extends munit.CatsEffectSuite {
         |subgraph id2[🔍]
         |  id1
         |end""".stripMargin
+    )
+  }
+
+  test("rewrite") {
+    val rewrite = RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar"))
+    val actual  = sut(rewrite)
+    assertEquals(
+      actual,
+      """flowchart LR
+        |id1[🌏 localhost:8080]
+        |id2[Rewrite 📝]
+        |id2 --foo = bar--> id1""".stripMargin
     )
   }
 

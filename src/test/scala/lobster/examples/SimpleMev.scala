@@ -1,7 +1,6 @@
 package lobster.examples
 
 import concurrent.duration.*
-import lobster.ledger.rewriteMevProtectedSend
 import lobster.pillars.dsl.*
 import lobster.scripting.dsl.*
 
@@ -13,7 +12,7 @@ import lobster.scripting.dsl.*
   val mevNode = endpoint(mevNodeUri).trace
     .circuit(maxFailures = 3, resetTimeout = 1.minute, maxResetTimeout = 5.minutes, openWhen = isInternalServerError)
     .fallback(regularNode)
-    .mapRequest(rewriteMevProtectedSend)
+    .rewrite("ledger_sendMevProtectedTransaction" -> "ledger_sendTransaction")
 
   val mevProxy = switch(default = regularNode)(
     "ledger_sendMevProtectedTransaction" -> mevNode

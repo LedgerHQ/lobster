@@ -50,19 +50,19 @@ enum ResponseFilter:
   case Or(left: ResponseFilter, right: ResponseFilter)
   case Not(filter: ResponseFilter)
 
-  def predicate: Response => Boolean = this match
+  def compile: Response => Boolean = this match
     case StatusRange(from, to) => {
       case HttpResponse(status, _) => status >= from && status < to
       case _                       => false
     }
     case And(left, right) =>
-      val lhs = left.predicate
-      val rhs = right.predicate
+      val lhs = left.compile
+      val rhs = right.compile
       resp => lhs(resp) && rhs(resp)
     case Or(left, right) =>
-      val lhs = left.predicate
-      val rhs = right.predicate
+      val lhs = left.compile
+      val rhs = right.compile
       resp => lhs(resp) || rhs(resp)
     case Not(filter) =>
-      val pred = filter.predicate
+      val pred = filter.compile
       resp => !pred(resp)
