@@ -1,0 +1,21 @@
+package lobster.remotes
+
+import cats.effect.IO
+import lobster.*
+
+object Rewrite {
+  def create(parent: Remote, mapping: Map[String, String]): Remote =
+
+    def rewriteOrKeep(input: String): String =
+      mapping.getOrElse(input, input)
+
+    new Remote {
+
+      override def apply(req: HttpRequest): IO[Response] =
+        val rewritten = req.copy(body = req.body.customMap(req => req.copy(method = rewriteOrKeep(req.method))))
+        parent(rewritten)
+
+      override def healthCheck: IO[Boolean] = parent.healthCheck
+
+    }
+}

@@ -109,14 +109,21 @@ object Flowchart {
           .andThen(run(defaultDesc))
           .andThen(Context.addRelation(desc, defaultDesc, "Default()"))
 
+      // TODO: more context on the rewrite (esp. the mapping)
+      case RemoteDesc.Rewrite(childDesc, mapping) =>
+        run(childDesc)
+          .andThen(Context.define(desc, node("Rewrite 📝")))
+          .andThen(Context.addRelation(desc, childDesc, mapping.map((from, to) => s"$from = $to").mkString(", ")))
+
   }
 
   private object Render
   private def node(label: String): Render = id => s"${id.show}[$label]"
 
-  private def subgraph(state: Context, label: String, child: RemoteDesc): Render = id => s"""subgraph ${node(label)(id)}
-       |  ${state.id(child).show}
-       |end""".stripMargin
+  private def subgraph(state: Context, label: String, child: RemoteDesc): Render =
+    id => s"""subgraph ${node(label)(id)}
+             |  ${state.id(child).show}
+             |end""".stripMargin
 
   private def -->(state: Context, label: String)(x: RemoteDesc, y: RemoteDesc) =
     s"${state.id(x).show} --$label--> ${state.id(y).show}"
