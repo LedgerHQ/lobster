@@ -28,10 +28,9 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
 
       desc match
         case RemoteDesc.Endpoint(uri, authToken) =>
-          val builder = authToken match
-            case ""   => Http4sRemote.builder
-            case auth => Http4sRemote.builder.withAuthToken(auth)
-          val remote = builder(client, Uri.unsafeFromString(uri))
+          val remote = authToken match
+            case ""   => Http4sRemote(client, Uri.unsafeFromString(uri), None)
+            case auth => Http4sRemote(client, Uri.unsafeFromString(uri), Some(BasicCredentials.fromString(auth).get))
           store(desc, remote).as(remote)
 
         case desc: RemoteDesc.CircuitBreaker =>
