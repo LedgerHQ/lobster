@@ -4,26 +4,12 @@ import io.circe.*
 
 type Method = String
 type Id     = Int | String
+
 final case class JrpcRequest(id: Id, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
 final case class JrpcResponse(id: Id, result: Option[Json], error: Option[Json], jsonrpc: "2.0" = "2.0")
-type BatchedJrpcRequest  = List[JrpcRequest]
-type BatchedJrpcResponse = List[JrpcResponse]
 
-type RequestBody  = BatchedJrpcRequest | JrpcRequest
-type ResponseBody = BatchedJrpcResponse | JrpcResponse
-
-extension (resp: ResponseBody)
-  def toList: List[JrpcResponse] = resp match
-    case t: JrpcResponse        => t.pure
-    case l: BatchedJrpcResponse => l
-
-extension (req: RequestBody)
-  def customMap[A](f: JrpcRequest => A): A | List[A] = req match
-    case t: JrpcRequest        => f(t)
-    case l: BatchedJrpcRequest => l.map(f)
-  def customMapList[A](f: JrpcRequest => A): List[A] = req match
-    case t: JrpcRequest        => f(t).pure
-    case l: BatchedJrpcRequest => l.map(f)
+type RequestBody  = Bag[JrpcRequest]
+type ResponseBody = Bag[JrpcResponse]
 
 sealed trait HttpMessage
 

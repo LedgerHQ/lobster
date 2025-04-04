@@ -19,19 +19,20 @@ given [A: Schema]: Schema[NonEmptyList[A]] =
 
 given [A: Schema]: Schema[Bag[A]] = Schema.derived
 
-given request: Schema[lobster.BatchedJrpcRequest | lobster.JrpcRequest]    = Schema.any
-given response: Schema[lobster.BatchedJrpcResponse | lobster.JrpcResponse] = Schema.any
+given Schema[JrpcRequest]  = Schema.any // TODO
+given Schema[JrpcResponse] = Schema.any // TODO
+
 val jrpc = endpoint
   .name("jrpc endpoint")
   .post
   .in(extractFromRequest(_.uri))
   .in(queryParams)
-  .in(jsonBody[lobster.BatchedJrpcRequest | lobster.JrpcRequest])
-  .out(statusCode and jsonBody[lobster.BatchedJrpcResponse | lobster.JrpcResponse])
-  .errorOut(statusCode and jsonBody[lobster.BatchedJrpcResponse | lobster.JrpcResponse])
+  .in(jsonBody[Bag[JrpcRequest]])
+  .out(statusCode and jsonBody[Bag[JrpcResponse]])
+  .errorOut(statusCode and jsonBody[Bag[JrpcResponse]])
 
-def unavailable(body: RequestBody): lobster.BatchedJrpcResponse | lobster.JrpcResponse =
-  body.customMap(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
+def unavailable(body: RequestBody): ResponseBody =
+  body.map(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
 
 def jrpcEP(remote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogic:
   (uri: Uri, queryParams: QueryParams, body: RequestBody) =>

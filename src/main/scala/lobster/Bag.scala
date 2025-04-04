@@ -26,17 +26,29 @@ enum Bag[A]:
     case bag: Single[A]   => NonEmptyMap.one(key(bag.a), bag)
     case bag: Multiple[A] => bag.as.groupByNem(key).map(Bag.Multiple.apply)
 
-  def attemptSingle: Bag[A] =
+  def shape: Bag.Shape =
     this match
-      case Multiple(as) => if as.tail.isEmpty then Single(as.head) else this
-      case bag          => bag
+      case bag: Single[A]   => Bag.Shape.Single
+      case bag: Multiple[A] => Bag.Shape.Multiple(bag.as.size)
 
-  def attemptMultiple: Bag[A] =
-    this match
-      case Single(a) => Multiple(NonEmptyList.one(a))
-      case bag       => bag
+  def attemptReshape(shape: Bag.Shape): Option[Bag[A]] =
+    shape match
+      case Bag.Shape.Single =>
+        this match
+          case bag: Single[A] => Some(bag)
+          case Multiple(as)   => Option.when(as.size == 1)(Single(as.head))
+
+      case Bag.Shape.Multiple(n) =>
+        this match
+          case bag: Single[A]   => Option.when(n == 1)(Multiple(NonEmptyList.of(bag.a)))
+          case bag: Multiple[A] => Option.when(bag.as.size == n)(bag)
 
 object Bag:
+
+  enum Shape:
+    case Single
+    case Multiple(n: Int)
+
   def one[A](a: A): Bag.Single[A] = Single(a)
 
   def multiple[A](a: A, as: A*): Bag.Multiple[A] = Multiple(NonEmptyList.of(a, as*))

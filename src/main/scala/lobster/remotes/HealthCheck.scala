@@ -9,7 +9,7 @@ import scala.concurrent.duration.FiniteDuration
 object HealthCheck {
   def create(parent: Remote, method: String, period: FiniteDuration): Resource[IO, Remote] =
 
-    val checkRequest = HttpRequest("/", JrpcRequest(0, method, None), Map.empty)
+    val checkRequest = HttpRequest("/", Bag.one(JrpcRequest(0, method, None)), Map.empty)
 
     def check: IO[Boolean] =
       parent.healthCheck.flatMap {

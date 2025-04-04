@@ -19,19 +19,20 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Re
       case Some(events) => events.traverse(publish).void
     val applyRemote = OptionT.fromOption[IO](writer.value).flatMap { predicate =>
       req.body match {
-        case jrpc: JrpcRequest => predicate(jrpc)(req)
-        case jrpcs: BatchedJrpcRequest =>
-          val returns = jrpcs.zipWithIndex.swapF
-            .groupBy((_, req) => predicate(req))
+        case Bag.Single(jrpc) => predicate(jrpc)(req)
+        case Bag.Multiple(jrpcs) =>
+          val groups = jrpcs.zipWithIndex
+            .groupBy((req, _) => predicate(req))
             .toList
-            .flatTraverse:
-              case (remote, tuples) =>
-                remote(req.copy(body = tuples.map(_._2))).map:
-                  case HttpResponse(200, body) =>
-                    tuples.map(_._1).zip(body.toList)
-                  case r => List.empty
+          val returns = groups.traverse { (remote, tuples) =>
+            assert(tuples.nonEmpty, "following a group by groups present are not empty")
+            val batch = Bag.unsafeMultiple(tuples.map((req, _) => req))
+            remote(req.copy(body = batch)).map { response =>
+              Option.when(response.statusCode == 200)(response.body)
+            }
+          }
           returns.map: responses =>
-            HttpResponse(200, responses.sortBy(_._1).map(_._2))
+            HttpResponse(200, ???)
       }
     }
     OptionT.liftF(publishEvents) *> applyRemote
@@ -45,18 +46,15 @@ object Switch:
   case class MethodSwitch(methods: List[Method]) extends Event
   def method(switch: Map[Method, Remote], default: Remote)(using Event => IO[Unit]): Remote =
     def predicate(req: HttpRequest): WriterT[Option, List[Event], JrpcRequest => Remote] =
-      req.body match
-        case Nil => WriterT.valueT(None)
-        case jrpcRequests =>
-          val methodToRemote = (method: Method) => switch.getOrElse(method, default)
-          val methodSwitchEvents = jrpcRequests
-            .customMapList(_.method)
-            .distinct
-            .groupBy(methodToRemote)
-            .toList
-            .collect:
-              case (remote, methods) if remote != default =>
-                MethodSwitch(methods)
-          WriterT.put((jrpc: JrpcRequest) => methodToRemote(jrpc.method))(methodSwitchEvents)
+      val methodToRemote = (method: Method) => switch.getOrElse(method, default)
+      val methodSwitchEvents = req.body.toList
+        .map(_.method)
+        .distinct
+        .groupBy(methodToRemote)
+        .toList
+        .collect:
+          case (remote, methods) if remote != default =>
+            MethodSwitch(methods)
+      WriterT.put((jrpc: JrpcRequest) => methodToRemote(jrpc.method))(methodSwitchEvents)
 
     Switch(predicate)
