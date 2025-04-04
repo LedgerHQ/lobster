@@ -1,5 +1,6 @@
 package lobster.remotes
 
+import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
 import lobster.*
@@ -8,29 +9,30 @@ import lobster.remotes.JrpcFailover.UsingJrpcFailover
 
 class JrpcFailover(primary: Remote, secondary: Remote, isError: JrpcResponse => Boolean, publish: Event => IO[Unit])
     extends Remote:
-  override def apply(req: HttpRequest): IO[Response] =
+  override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     primary.apply(req).flatMap { response =>
       response match
         case HttpResponse(200, jrpcResponses) =>
           jrpcResponses match
-            case jrpc: JrpcResponse if isError(jrpc) => publish(UsingJrpcFailover) *> secondary.apply(req)
-            case jrpc: JrpcResponse                  => response.pure[IO]
+            case jrpc: JrpcResponse if isError(jrpc) =>
+              OptionT.liftF(publish(UsingJrpcFailover)) *> secondary.apply(req)
+            case jrpc: JrpcResponse => response.pure
             case batch: BatchedJrpcResponse =>
               val (inError, oks) = batch.zipWithIndex.partitionMap {
                 case (r, idx) if isError(r) => Left(idx)
                 case (r, idx)               => Right((idx, r))
               }
-              if inError.isEmpty then response.pure[IO]
+              if inError.isEmpty then response.pure
               else
                 val failedRequests =
                   req.copy(body = inError.map(req.body.customMapList(identity)(_)))
-                publish(UsingJrpcFailover) *> secondary.apply(failedRequests).map {
+                OptionT.liftF(publish(UsingJrpcFailover)) *> secondary.apply(failedRequests).map {
                   case HttpResponse(200, body) =>
                     val secondaryResponses = inError.zip(body.toList)
-                    Response.ok((oks ++ secondaryResponses).sortBy(_._1).map(_._2))
+                    HttpResponse(200, (oks ++ secondaryResponses).sortBy(_._1).map(_._2))
                   case _ => response
                 }
-        case r => r.pure[IO]
+        case r => r.pure
     }
 
   override def healthCheck: IO[Boolean] = primary.healthCheck

@@ -24,13 +24,14 @@ val jrpc = endpoint
   .out(statusCode and jsonBody[lobster.BatchedJrpcResponse | lobster.JrpcResponse])
   .errorOut(statusCode and jsonBody[lobster.BatchedJrpcResponse | lobster.JrpcResponse])
 
+def unavailable(body: RequestBody): lobster.BatchedJrpcResponse | lobster.JrpcResponse =
+  body.customMap(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
+
 def jrpcEP(remote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogic:
-  (uri: Uri, queryParams: QueryParams, jsonRpcRequest: lobster.BatchedJrpcRequest | lobster.JrpcRequest) =>
-    lazy val unavailableResponse: lobster.BatchedJrpcResponse | lobster.JrpcResponse =
-      jsonRpcRequest.customMap(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
-    remote(lobster.HttpRequest(uri.toString, jsonRpcRequest, queryParams.toMap)).map:
-      case lobster.HttpResponse(statusCode, body) => Right((StatusCode(statusCode), body))
-      case lobster.Error.NoRemoteAvailable        => Left((StatusCode.ServiceUnavailable, unavailableResponse))
+  (uri: Uri, queryParams: QueryParams, body: RequestBody) =>
+    remote(lobster.HttpRequest(uri.toString, body, queryParams.toMap)).value.map:
+      case Some(lobster.HttpResponse(statusCode, body)) => Right((StatusCode(statusCode), body))
+      case None                                         => Left((StatusCode.ServiceUnavailable, unavailable(body)))
 
 val flowchart = endpoint
   .name("flowchart")

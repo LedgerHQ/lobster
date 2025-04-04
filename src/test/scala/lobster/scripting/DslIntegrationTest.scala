@@ -1,4 +1,5 @@
 package lobster.scripting
+import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
@@ -45,7 +46,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
     yield ()
   }
 
-  def test(name: String | TestOptions, desc: RemoteDesc)(testBody: Remote => IO[Unit]): Unit = {
+  def test(name: String | TestOptions, desc: RemoteDesc)(testBody: Remote => OptionT[IO, Unit]): Unit = {
     val testIO = (for {
       // start the fake node
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
@@ -55,7 +56,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       remote      <- interpreter.runA(desc)
 
       // actual testing
-      _ <- testBody(remote).toResource
+      _ <- testBody(remote).value.toResource
 
     } yield ()).use_
 

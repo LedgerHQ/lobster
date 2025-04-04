@@ -1,5 +1,6 @@
 package lobster.remotes
 
+import cats.data.OptionT
 import cats.data.WriterT
 import cats.effect.IO
 import cats.syntax.all.*
@@ -11,30 +12,29 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Re
 
   override def healthCheck: IO[Boolean] = true.pure
 
-  override def apply(req: HttpRequest): IO[Response] =
+  override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     val writer = pred(req)
     val publishEvents = writer.written match
       case None         => IO.unit
       case Some(events) => events.traverse(publish).void
-    val applyRemote = writer.value match
-      case None => Error.NoRemoteAvailable.pure[IO]
-      case Some(jrpcPredicate) =>
-        req.body match {
-          case jrpc: JrpcRequest => jrpcPredicate(jrpc)(req)
-          case jrpcs: BatchedJrpcRequest =>
-            val returns = jrpcs.zipWithIndex.swapF
-              .groupBy(jrpcWithIndex => jrpcPredicate(jrpcWithIndex._2))
-              .toList
-              .flatTraverse:
-                case (remote, tuples) =>
-                  remote(req.copy(body = tuples.map(_._2))).map:
-                    case HttpResponse(200, body) =>
-                      tuples.map(_._1).zip(body.toList)
-                    case r => List.empty
-            returns.map: responses =>
-              Response.ok(responses.sortBy(_._1).map(_._2))
-        }
-    publishEvents *> applyRemote
+    val applyRemote = OptionT.fromOption[IO](writer.value).flatMap { predicate =>
+      req.body match {
+        case jrpc: JrpcRequest => predicate(jrpc)(req)
+        case jrpcs: BatchedJrpcRequest =>
+          val returns = jrpcs.zipWithIndex.swapF
+            .groupBy((_, req) => predicate(req))
+            .toList
+            .flatTraverse:
+              case (remote, tuples) =>
+                remote(req.copy(body = tuples.map(_._2))).map:
+                  case HttpResponse(200, body) =>
+                    tuples.map(_._1).zip(body.toList)
+                  case r => List.empty
+          returns.map: responses =>
+            HttpResponse(200, responses.sortBy(_._1).map(_._2))
+      }
+    }
+    OptionT.liftF(publishEvents) *> applyRemote
 
 // TODO generaliser avec une Map
 object Switch:

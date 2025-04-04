@@ -25,19 +25,15 @@ extension (req: RequestBody)
     case t: JrpcRequest        => f(t).pure
     case l: BatchedJrpcRequest => l.map(f)
 
+sealed trait HttpMessage
+
 final case class HttpRequest(
     uri: String,
     body: RequestBody,
     queryParams: Map[String, String]
-)
-trait Response
-final case class HttpResponse(statusCode: Int, body: ResponseBody) extends Response
+) extends HttpMessage
 
-enum Error extends Response:
-  case NoRemoteAvailable
-
-object Response:
-  def ok(body: ResponseBody): Response = HttpResponse(200, body)
+final case class HttpResponse(statusCode: Int, body: ResponseBody) extends HttpMessage
 
 enum JrpcResponseFilter:
   case IsError

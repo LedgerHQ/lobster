@@ -3,7 +3,7 @@ package lobster.http4s
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.syntax.all.*
-import lobster.{Response as LobsterResponse, *}
+import lobster.HttpResponse
 import org.http4s.HttpRoutes
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
@@ -12,7 +12,7 @@ import org.http4s.implicits.uri
 
 class Http4sRemoteTest extends munit.CatsEffectSuite {
 
-  def sut(server: HttpRoutes[IO]): ResourceIO[LobsterResponse] = {
+  def sut(server: HttpRoutes[IO]): ResourceIO[HttpResponse] = {
     for {
       _            <- Fixtures.serve(server, 9999)
       remoteClient <- EmberClientBuilder.default[IO].build
