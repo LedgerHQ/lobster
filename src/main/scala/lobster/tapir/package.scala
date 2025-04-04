@@ -1,10 +1,11 @@
 package lobster.tapir
 
+import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
-import lobster.circe.Codecs.given
+import lobster.circe.given
 import lobster.mermaid.Flowchart
 import scala.io.Source
 import sttp.capabilities.fs2.Fs2Streams
@@ -12,6 +13,11 @@ import sttp.model.*
 import sttp.tapir.*
 import sttp.tapir.json.circe.jsonBody
 import sttp.tapir.server.ServerEndpoint
+
+given [A: Schema]: Schema[NonEmptyList[A]] =
+  summon[Schema[List[A]]].map(NonEmptyList.fromList)(_.toList)
+
+given [A: Schema]: Schema[Bag[A]] = Schema.derived
 
 given request: Schema[lobster.BatchedJrpcRequest | lobster.JrpcRequest]    = Schema.any
 given response: Schema[lobster.BatchedJrpcResponse | lobster.JrpcResponse] = Schema.any

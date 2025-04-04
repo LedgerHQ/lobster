@@ -2,7 +2,7 @@ package lobster.http4s
 
 import cats.effect.IO
 import lobster.*
-import lobster.circe.Codecs.given
+import lobster.circe.given
 import org.http4s.EntityDecoder
 import org.http4s.EntityEncoder
 import org.http4s.circe.jsonEncoderOf

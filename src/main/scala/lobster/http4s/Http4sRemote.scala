@@ -10,7 +10,7 @@ import lobster.HttpResponse
 import lobster.JrpcResponse
 import lobster.Remote
 import lobster.ResponseBody
-import lobster.circe.Codecs.given
+import lobster.circe.given
 import lobster.customMap
 import lobster.http4s.EntityDecoders.given
 import org.http4s.*
