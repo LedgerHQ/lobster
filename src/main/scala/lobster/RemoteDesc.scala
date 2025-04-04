@@ -8,13 +8,6 @@ import scala.concurrent.duration.*
 
 enum RemoteDesc:
   case Endpoint(uri: String, authToken: String)
-  case CircuitBreaker(
-      guarded: RemoteDesc,
-      maxFailures: Int,
-      resetTimeout: FiniteDuration,
-      maxResetTimeout: FiniteDuration,
-      openWhen: Option[HttpResponseFilter]
-  )
   case LoadBalancer(remotes: List[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
   case JrpcFailover(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)

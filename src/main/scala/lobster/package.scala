@@ -39,15 +39,6 @@ enum Error extends Response:
 object Response:
   def ok(body: ResponseBody): Response = HttpResponse(200, body)
 
-enum HttpResponseFilter:
-  case StatusRange(fromInclusive: Int, toExclusive: Int)
-
-  def compile: Response => Boolean = this match
-    case StatusRange(from, to) => {
-      case HttpResponse(status, _) => status >= from && status < to
-      case _                       => false
-    }
-
 enum JrpcResponseFilter:
   case IsError
   case IsSuccess

@@ -2,7 +2,7 @@ package lobster.mermaid
 
 import lobster.JrpcResponseFilter
 import lobster.RemoteDesc
-import scala.concurrent.duration.*
+import lobster.scripting.dsl.trace
 
 class FlowchartTest extends munit.CatsEffectSuite {
 
@@ -15,25 +15,6 @@ class FlowchartTest extends munit.CatsEffectSuite {
       actual,
       """flowchart LR
         |id1[🌏 localhost:8080]""".stripMargin
-    )
-  }
-
-  val circuitBreaker = RemoteDesc.CircuitBreaker(
-    endpoint,
-    maxFailures = 3,
-    resetTimeout = 1.minute,
-    maxResetTimeout = 2.minutes,
-    openWhen = None
-  )
-  test("a circuit breaker that protects an endpoint") {
-    val actual = sut(circuitBreaker)
-    assertEquals(
-      actual,
-      """flowchart LR
-        |id1[🌏 localhost:8080]
-        |subgraph id2[Circuit Breaker 🔓]
-        |  id1
-        |end""".stripMargin
     )
   }
 
@@ -53,7 +34,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
 
   test("a load balancer that balances with 2 remotes, one of the endpoint is used twice") {
     val loadBalancer = RemoteDesc.LoadBalancer(
-      List(endpoint -> 24, circuitBreaker -> 76)
+      List(endpoint -> 24, endpoint.trace -> 76)
     )
     val actual = sut(loadBalancer)
     assertEquals(
@@ -61,7 +42,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
       """flowchart LR
         |id1[Load Balancer ⚖️]
         |id2[🌏 localhost:8080]
-        |subgraph id3[Circuit Breaker 🔓]
+        |subgraph id3[🔍]
         |  id2
         |end
         |id1 --24--> id2
@@ -95,14 +76,14 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("fallback") {
-    val fallback = RemoteDesc.FallBack(endpoint, circuitBreaker)
+    val fallback = RemoteDesc.FallBack(endpoint, endpoint.trace)
     val actual   = sut(fallback)
     assertEquals(
       actual,
       """flowchart LR
         |id1[Fallback 🪂]
         |id2[🌏 localhost:8080]
-        |subgraph id3[Circuit Breaker 🔓]
+        |subgraph id3[🔍]
         |  id2
         |end
         |id1 --Primary ✅--> id2
@@ -111,14 +92,14 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("jrpcFailover") {
-    val jrpcFailover = RemoteDesc.JrpcFailover(endpoint, circuitBreaker, JrpcResponseFilter.IsError)
+    val jrpcFailover = RemoteDesc.JrpcFailover(endpoint, endpoint.trace, JrpcResponseFilter.IsError)
     val actual       = sut(jrpcFailover)
     assertEquals(
       actual,
       """flowchart LR
         |id1[JrpcFailover 🔁]
         |id2[🌏 localhost:8080]
-        |subgraph id3[Circuit Breaker 🔓]
+        |subgraph id3[🔍]
         |  id2
         |end
         |id1 --Primary ✅--> id2
