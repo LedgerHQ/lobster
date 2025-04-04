@@ -10,7 +10,6 @@ import lobster.events.Tracer
 import lobster.remotes.*
 import org.http4s.*
 import org.http4s.client.Client
-import scala.concurrent.duration.FiniteDuration
 
 def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpreter =
   new RemoteInterpreter {
@@ -32,22 +31,6 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
             case ""   => Http4sRemote(client, Uri.unsafeFromString(uri), None)
             case auth => Http4sRemote(client, Uri.unsafeFromString(uri), Some(BasicCredentials.fromString(auth).get))
           store(desc, remote).as(remote)
-
-        case desc: RemoteDesc.CircuitBreaker =>
-          for
-
-            guarded <- fetch(desc.guarded)
-
-            config = CircuitBreakerRemote.Config(
-              resetTimeout = desc.resetTimeout,
-              maxFailures = desc.maxFailures,
-              maxResetTimeout = desc.maxResetTimeout,
-              openWhen = desc.openWhen.map(_.compile)
-            )
-
-            remote <- Eff.fromIO(CircuitBreakerRemote.build(guarded, config))
-            _      <- store(desc, remote)
-          yield remote
 
         case RemoteDesc.LoadBalancer(remotesDesc) =>
           for

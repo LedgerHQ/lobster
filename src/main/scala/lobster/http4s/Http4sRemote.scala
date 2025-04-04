@@ -33,6 +33,8 @@ class Http4sRemote(client: Client[IO], uri: Uri, auth: Option[BasicCredentials])
     }
   }
 
+  override def healthCheck: IO[Boolean] = true.pure
+
   private def handleDecodeFailure(response: Http4sResponse[IO], req: HttpRequest) =
     response.attemptAs[Json].value.flatMap {
       case Right(json) => makeError(response.status, req, json).pure[IO]

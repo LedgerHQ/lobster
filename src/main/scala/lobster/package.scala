@@ -1,5 +1,4 @@
 package lobster
-import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.*
 
@@ -39,19 +38,6 @@ enum Error extends Response:
 
 object Response:
   def ok(body: ResponseBody): Response = HttpResponse(200, body)
-
-trait Remote:
-  def apply(req: HttpRequest): IO[Response]
-  def healthCheck: IO[Boolean] = IO.pure(true)
-
-enum HttpResponseFilter:
-  case StatusRange(fromInclusive: Int, toExclusive: Int)
-
-  def compile: Response => Boolean = this match
-    case StatusRange(from, to) => {
-      case HttpResponse(status, _) => status >= from && status < to
-      case _                       => false
-    }
 
 enum JrpcResponseFilter:
   case IsError

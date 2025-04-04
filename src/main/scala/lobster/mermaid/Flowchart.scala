@@ -56,10 +56,6 @@ object Flowchart {
 
         Context.define(desc, repr)
 
-      case desc: RemoteDesc.CircuitBreaker =>
-        val label = "Circuit Breaker 🔓"
-        run(desc.guarded) andThen Context.defineSubgraph(desc, label, desc.guarded)
-
       case desc: RemoteDesc.HealthCheck =>
         val label = "Health Check 🩺"
         run(desc.remote) andThen Context.defineSubgraph(desc, label, desc.remote)

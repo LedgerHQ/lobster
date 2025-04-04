@@ -8,6 +8,9 @@ import lobster.events.*
 
 class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Remote])(using publish: Event => IO[Unit])
     extends Remote:
+
+  override def healthCheck: IO[Boolean] = true.pure
+
   override def apply(req: HttpRequest): IO[Response] =
     val writer = pred(req)
     val publishEvents = writer.written match

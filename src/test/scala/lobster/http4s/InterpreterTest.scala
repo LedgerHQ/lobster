@@ -2,7 +2,6 @@ package lobster.http4s
 import lobster.*
 import lobster.remotes.*
 import lobster.scripting.dsl.*
-import scala.concurrent.duration.*
 
 class InterpreterTest extends munit.CatsEffectSuite {
   test("can interpret all known remotes") {
@@ -10,9 +9,6 @@ class InterpreterTest extends munit.CatsEffectSuite {
     for
       endpointRemote <- interpreter.runA(endpoint("http://foo"))
       _ = assert(endpointRemote.isInstanceOf[Http4sRemote])
-
-      cbRemote <- interpreter.runA(endpoint("http://foo").circuit(1, 1.second, 1.second))
-      _ = assert(cbRemote.isInstanceOf[CircuitBreakerRemote])
 
       lbRemote <- interpreter.runA(balance(endpoint("http://foo") -> 1, endpoint("http://bar") -> 1))
       _ = assert(lbRemote.isInstanceOf[LoadBalancer])
