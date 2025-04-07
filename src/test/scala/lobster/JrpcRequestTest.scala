@@ -1,9 +1,10 @@
 package lobster
 
+import cats.data.NonEmptyList
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.parser.decode
-import lobster.circe.Codecs.given
+import lobster.circe.given
 
 class JrpcRequestTest extends munit.FunSuite {
   test("can be deserialized from json") {
@@ -47,7 +48,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}]""".stripMargin
-    val expected = List(JrpcRequest(1, "getblockchaininfo", None))
+    val expected = Bag.Multiple(NonEmptyList.one(JrpcRequest(1, "getblockchaininfo", None)))
     assertEquals(decode[RequestBody](json), Right(expected))
   }
 
@@ -57,7 +58,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}""".stripMargin
-    val expected = JrpcRequest(1, "getblockchaininfo", None)
+    val expected = Bag.Single(JrpcRequest(1, "getblockchaininfo", None))
     assertEquals(decode[RequestBody](json), Right(expected))
   }
 }

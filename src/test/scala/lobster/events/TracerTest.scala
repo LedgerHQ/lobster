@@ -1,5 +1,6 @@
 package lobster.events
 
+import cats.data.OptionT
 import cats.effect.*
 import cats.syntax.all.*
 import fs2.Stream
@@ -9,14 +10,15 @@ import munit.CatsEffectSuite
 class TracerTest extends CatsEffectSuite {
 
   test("trace requests and responses") {
-    val response = Response.ok(JrpcResponse(1, None, None).pure)
+    val response = HttpResponse(200, Bag.Single(JrpcResponse(1, None, None)))
     val inner = new Remote:
-      override def apply(req: HttpRequest) = response.pure[IO]
+      override def apply(req: HttpRequest) = OptionT.pure(response)
+      override def healthCheck             = IO.pure(true)
     (for {
       bus <- EventBus.apply.toResource
       traced    = Tracer(inner)(using bus.publish)
-      request   = HttpRequest("http://localhost", JrpcRequest(1, "method", None).pure, Map.empty)
-      publisher = Stream.eval(traced(request))
+      request   = HttpRequest("http://localhost", Bag.Single(JrpcRequest(1, "method", None)), Map.empty)
+      publisher = Stream.eval(traced(request).value).drain
       subscriber <- bus.subscribe
       events     <- subscriber.concurrently(publisher).take(2).compile.toList.toResource
     } yield {

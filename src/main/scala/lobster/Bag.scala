@@ -2,7 +2,6 @@ package lobster
 
 import cats.Functor
 import cats.SemigroupK
-import cats.Traverse
 import cats.data.Ior
 import cats.data.Ior.Both
 import cats.data.NonEmptyList
@@ -25,10 +24,6 @@ enum Bag[A]:
   def map[B](f: A => B): Bag[B] = this match
     case Single(a)    => Single(f(a))
     case Multiple(as) => Multiple(as.map(f))
-
-  def distinct(using Order[A]): Bag[A] = this match
-    case Single(a)    => Single(a)
-    case Multiple(as) => Multiple(as.distinct)
 
   def groupBy[K](key: A => K)(using Order[K]): NonEmptyMap[K, Bag[A]] =
     toNel.groupMapReduceNem(key)(Single.apply)

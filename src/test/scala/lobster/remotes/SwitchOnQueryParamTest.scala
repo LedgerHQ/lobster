@@ -1,6 +1,5 @@
 package lobster.remotes
 
-import cats.syntax.all.*
 import lobster.*
 import lobster.Fixtures.*
 import lobster.events.EventBus
@@ -14,9 +13,9 @@ class SwitchOnQueryParamTest extends CatsEffectSuite {
       Switch.queryParam(("mevProtected", "true"), remote1, remote2)(using EventBus.noopPublish)
 
     for {
-      _ <- assertIO(methodSwitcher(mkRequest("mevProtected" -> "true")), resp200(mkJrpcResponse(1, 1)))
-      _ <- assertIO(methodSwitcher(mkRequest("mevProtected" -> "false")), resp200(mkJrpcResponse(1, 2)))
-      _ <- assertIO(methodSwitcher(mkRequest("raclette" -> "true")), resp200(mkJrpcResponse(1, 2)))
+      _ <- assertIO(methodSwitcher(mkRequest("mevProtected" -> "true")).value, Some(resp200(mkJrpcResponse(1, 1))))
+      _ <- assertIO(methodSwitcher(mkRequest("mevProtected" -> "false")).value, Some(resp200(mkJrpcResponse(1, 2))))
+      _ <- assertIO(methodSwitcher(mkRequest("raclette" -> "true")).value, Some(resp200(mkJrpcResponse(1, 2))))
     } yield ()
   }
 
@@ -33,7 +32,7 @@ object SwitchOnQueryParamTest {
   def mkRequest(params: (String, String)*) = {
     HttpRequest(
       uri = "uri",
-      body = jrpcRequest.pure,
+      body = Bag.Single(jrpcRequest),
       queryParams = Map(params*)
     )
   }
