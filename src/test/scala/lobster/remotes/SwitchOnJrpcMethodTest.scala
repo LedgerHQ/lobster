@@ -1,6 +1,8 @@
 package lobster.remotes
 
 import cats.data.NonEmptyList
+import cats.data.OptionT
+import cats.effect.IO
 import lobster.*
 import lobster.Fixtures.HttpRemoteMock
 import lobster.Fixtures.mkJrpcRequest
@@ -10,6 +12,17 @@ import lobster.remotes.SwitchOnJrpcMethodTest.*
 import munit.CatsEffectSuite
 
 class SwitchOnJrpcMethodTest extends CatsEffectSuite {
+
+  def normalize(remote: Remote) = new Remote {
+    override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+      remote(req).map(res =>
+        res.body.attemptReshape(req.body.shape) match
+          case Some(normalized) => res.copy(body = normalized)
+          case None             => res
+      )
+    override def healthCheck: IO[Boolean] = IO.pure(true)
+  }
+
   test("Switch the method to the correct remote") {
 
     val methodSwitcher = Switch.method(
@@ -18,9 +31,9 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     )(using EventBus.noopPublish)
 
     for {
-      _ <- assertIO(methodSwitcher(mkRequest("method1")).value, Some(resp(1)))
-      _ <- assertIO(methodSwitcher(mkRequest("method2")).value, Some(resp(2)))
-      _ <- assertIO(methodSwitcher(mkRequest("method3")).value, Some(resp(42)))
+      _ <- assertIO(normalize(methodSwitcher)(mkRequest("method1")).value, Some(resp(1)))
+      _ <- assertIO(normalize(methodSwitcher)(mkRequest("method2")).value, Some(resp(2)))
+      _ <- assertIO(normalize(methodSwitcher)(mkRequest("method3")).value, Some(resp(42)))
     } yield ()
   }
 

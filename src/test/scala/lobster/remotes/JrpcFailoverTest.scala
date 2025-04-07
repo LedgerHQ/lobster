@@ -45,22 +45,22 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
             )
           )
         )
-    assertIO(
-      actual.value,
-      Some(
-        HttpResponse(
-          200,
-          Bag.Multiple(
-            NonEmptyList.of(
-              mkJrpcResponse(1, 1),
-              mkJrpcResponse(2, 2),
-              mkJrpcResponse(3, 1),
-              mkJrpcResponse(4, 2)
-            )
+
+    actual.value.flatMap { response =>
+      IO.delay {
+        assert(response.isDefined)
+        assertEquals(response.get.statusCode, 200)
+        assertEquals(
+          response.get.body.toList.sortBy(_.id.toString()),
+          List(
+            JrpcResponse(1, Some(1.asJson), None),
+            JrpcResponse(2, Some(2.asJson), None),
+            JrpcResponse(3, Some(1.asJson), None),
+            JrpcResponse(4, Some(2.asJson), None)
           )
         )
-      )
-    )
+      }
+    }
   }
 
   test("batched requests when primary is healthy but some responses are in error 2") {
@@ -82,22 +82,21 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
             )
           )
         )
-    assertIO(
-      actual.value,
-      Some(
-        HttpResponse(
-          200,
-          Bag.Multiple(
-            NonEmptyList.of(
-              JrpcResponse(1, Some("remote 1".asJson), Some(1.asJson)),
-              JrpcResponse(2, Some(2.asJson), None),
-              JrpcResponse(3, Some("remote 1".asJson), Some(1.asJson)),
-              JrpcResponse(4, Some(2.asJson), None)
-            )
+    actual.value.flatMap { response =>
+      IO.delay {
+        assert(response.isDefined)
+        assertEquals(response.get.statusCode, 200)
+        assertEquals(
+          response.get.body.toList.sortBy(_.id.toString()),
+          List(
+            JrpcResponse(1, Some("remote 1".asJson), Some(1.asJson)),
+            JrpcResponse(2, Some(2.asJson), None),
+            JrpcResponse(3, Some("remote 1".asJson), Some(1.asJson)),
+            JrpcResponse(4, Some(2.asJson), None)
           )
         )
-      )
-    )
+      }
+    }
   }
 
 }

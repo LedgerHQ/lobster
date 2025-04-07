@@ -2,7 +2,6 @@ package lobster.events
 
 import cats.data.OptionT
 import cats.effect.*
-import cats.syntax.all.*
 import fs2.Stream
 import lobster.*
 import munit.CatsEffectSuite
