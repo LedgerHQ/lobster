@@ -3,12 +3,20 @@ package lobster.remotes
 import cats.data.OptionT
 import cats.data.WriterT
 import cats.effect.IO
+import cats.kernel.Order
 import cats.syntax.all.*
+import io.circe.syntax.*
 import lobster.*
 import lobster.events.*
 
 class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Remote])(using publish: Event => IO[Unit])
     extends Remote:
+
+  given Order[Remote] = Order.by(_.hashCode())
+
+  def onRemoteNotFound(batch: Bag[JrpcRequest]): Bag[JrpcResponse] =
+    val message = Some("switch predicate did not found an available remote".asJson)
+    batch.map(req => JrpcResponse(req.id, None, message))
 
   override def healthCheck: IO[Boolean] = true.pure
 
@@ -17,23 +25,14 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Re
     val publishEvents = writer.written match
       case None         => IO.unit
       case Some(events) => events.traverse(publish).void
+
     val applyRemote = OptionT.fromOption[IO](writer.value).flatMap { predicate =>
-      req.body match {
-        case Bag.Single(jrpc) => predicate(jrpc)(req)
-        case Bag.Multiple(jrpcs) =>
-          val groups = jrpcs.zipWithIndex
-            .groupBy((req, _) => predicate(req))
-            .toList
-          val returns = groups.traverse { (remote, tuples) =>
-            assert(tuples.nonEmpty, "following a group by groups present are not empty")
-            val batch = Bag.unsafeMultiple(tuples.map((req, _) => req))
-            remote(req.copy(body = batch)).map { response =>
-              Option.when(response.statusCode == 200)(response.body)
-            }
-          }
-          returns.map: responses =>
-            HttpResponse(200, ???)
+      val responses = req.body.groupBy(predicate).toNel.parFlatTraverse { (remote, batch) =>
+        remote(req.copy(body = batch)).map(_.body.toNel).getOrElse(onRemoteNotFound(batch).toNel)
       }
+      OptionT.liftF(responses.map { body =>
+        HttpResponse(200, Bag.Multiple(body))
+      })
     }
     OptionT.liftF(publishEvents) *> applyRemote
 

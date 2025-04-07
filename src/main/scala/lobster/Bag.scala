@@ -1,10 +1,14 @@
 package lobster
 
 import cats.Functor
-import cats.Reducible
+import cats.SemigroupK
+import cats.Traverse
+import cats.data.Ior
+import cats.data.Ior.Both
 import cats.data.NonEmptyList
 import cats.data.NonEmptyMap
 import cats.kernel.Order
+import cats.kernel.Semigroup
 
 enum Bag[A]:
   case Single(a: A)
@@ -14,6 +18,10 @@ enum Bag[A]:
     case Single(a)    => a :: Nil
     case Multiple(as) => as.toList
 
+  def toNel: NonEmptyList[A] = this match
+    case Single(a)    => NonEmptyList.one(a)
+    case Multiple(as) => as
+
   def map[B](f: A => B): Bag[B] = this match
     case Single(a)    => Single(f(a))
     case Multiple(as) => Multiple(as.map(f))
@@ -22,9 +30,29 @@ enum Bag[A]:
     case Single(a)    => Single(a)
     case Multiple(as) => Multiple(as.distinct)
 
-  def groupBy[K](using Order[K])(key: A => K): NonEmptyMap[K, Bag[A]] = this match
-    case bag: Single[A]   => NonEmptyMap.one(key(bag.a), bag)
-    case bag: Multiple[A] => bag.as.groupByNem(key).map(Bag.Multiple.apply)
+  def groupBy[K](key: A => K)(using Order[K]): NonEmptyMap[K, Bag[A]] =
+    toNel.groupMapReduceNem(key)(Single.apply)
+
+  def partition(f: A => Boolean): Ior[Bag[A], Bag[A]] = this match
+    case bag: Single[A] => if f(bag.a) then Ior.Right(bag) else Ior.Left(bag)
+
+    case Multiple(as) =>
+      val init =
+        if f(as.head)
+        then Ior.Right(NonEmptyList.one(as.head))
+        else Ior.Left(NonEmptyList.one(as.head))
+
+      as.tail.foldRight(init) {
+        case (elem, Ior.Right(as)) if f(elem)         => Ior.Right(elem :: as)
+        case (elem, Ior.Right(as))                    => Ior.Both(NonEmptyList.one(elem), as)
+        case (elem, Ior.Left(as)) if f(elem)          => Ior.Both(as, NonEmptyList.one(elem))
+        case (elem, Ior.Left(as))                     => Ior.Left(elem :: as)
+        case (elem, Ior.Both(left, right)) if f(elem) => Ior.Both(left, elem :: right)
+        case (elem, Ior.Both(left, right))            => Ior.Both(elem :: left, right)
+      } match
+        case Ior.Left(a)    => Ior.Left(Bag.Multiple(a))
+        case Ior.Right(b)   => Ior.Right(Bag.Multiple(b))
+        case Ior.Both(a, b) => Both(Bag.Multiple(a), Bag.Multiple(b))
 
   def shape: Bag.Shape =
     this match
@@ -49,16 +77,18 @@ object Bag:
     case Single
     case Multiple(n: Int)
 
-  def one[A](a: A): Bag.Single[A] = Single(a)
-
-  def multiple[A](a: A, as: A*): Bag.Multiple[A] = Multiple(NonEmptyList.of(a, as*))
-
-  def unsafeMultiple[A](as: List[A]): Bag.Multiple[A] =
-    require(as.nonEmpty, "Bag cannot be empty")
-    Multiple(NonEmptyList.fromListUnsafe(as))
-
-  def concat[A, M[_]: Reducible](bags: M[Bag.Multiple[A]]): Bag.Multiple[A] =
-    Bag.Multiple(Reducible[M].reduceMap(bags)(_.as))
+  def concat[A](left: Bag[A], right: Bag[A]): Bag[A] =
+    (left, right) match
+      case (Single(a), Single(b))     => Multiple(NonEmptyList.of(a, b))
+      case (Single(a), Multiple(b))   => Multiple(b.prepend(a))
+      case (Multiple(a), Single(b))   => Multiple(a.append(b))
+      case (Multiple(a), Multiple(b)) => Multiple(a.concatNel(b))
 
   given Functor[Bag] with
     def map[A, B](fa: Bag[A])(f: A => B): Bag[B] = fa.map(f)
+
+  given [A]: Semigroup[Bag[A]] with
+    def combine(x: Bag[A], y: Bag[A]): Bag[A] = concat(x, y)
+
+  given SemigroupK[Bag] with
+    def combineK[A](x: Bag[A], y: Bag[A]): Bag[A] = concat(x, y)

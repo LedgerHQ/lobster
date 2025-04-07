@@ -35,10 +35,14 @@ def unavailable(body: RequestBody): ResponseBody =
   body.map(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
 
 def jrpcEP(remote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogic:
-  (uri: Uri, queryParams: QueryParams, body: RequestBody) =>
-    remote(lobster.HttpRequest(uri.toString, body, queryParams.toMap)).value.map:
-      case Some(lobster.HttpResponse(statusCode, body)) => Right((StatusCode(statusCode), body))
-      case None                                         => Left((StatusCode.ServiceUnavailable, unavailable(body)))
+  (uri: Uri, queryParams: QueryParams, request: RequestBody) =>
+    remote(lobster.HttpRequest(uri.toString, request, queryParams.toMap)).value.map:
+      case Some(lobster.HttpResponse(statusCode, response)) =>
+        response.attemptReshape(request.shape) match
+          case Some(response) => Right((StatusCode(statusCode), response))
+          case None           => Left((StatusCode.ExpectationFailed, ???))
+      case None =>
+        Left((StatusCode.ServiceUnavailable, unavailable(request)))
 
 val flowchart = endpoint
   .name("flowchart")

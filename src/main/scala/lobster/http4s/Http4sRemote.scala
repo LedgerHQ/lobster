@@ -11,7 +11,6 @@ import lobster.JrpcResponse
 import lobster.Remote
 import lobster.ResponseBody
 import lobster.circe.given
-import lobster.customMap
 import lobster.http4s.EntityDecoders.given
 import org.http4s.*
 import org.http4s.circe.*
@@ -42,6 +41,6 @@ class Http4sRemote(client: Client[IO], uri: Uri, auth: Option[BasicCredentials])
   override def healthCheck: IO[Boolean] = true.pure
 
   private def makeError(status: Status, req: HttpRequest, error: Json) =
-    HttpResponse(status.code, req.body.customMap(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some)))
+    HttpResponse(status.code, req.body.map(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some)))
 
 }
