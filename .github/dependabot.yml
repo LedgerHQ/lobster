@@ -11,9 +11,3 @@ updates:
       interval: "daily"
     commit-message:
       prefix: "build(deps): "
-  - package-ecosystem: "docker"
-    directory: "/"
-    schedule:
-      interval: "daily"
-    commit-message:
-      prefix: "build(deps): "
