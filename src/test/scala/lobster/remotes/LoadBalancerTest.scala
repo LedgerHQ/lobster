@@ -10,7 +10,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r1 = RemoteMock(1, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 3))
-      statistics <- weightedLB(someRequest).replicateA(60).map(statistics)
+      statistics <- weightedLB(someRequest).value.replicateA(60).map(statistics)
       _ = assertEquals(statistics, Map(R(1) -> 60))
     } yield ()
   }
@@ -21,7 +21,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r3 = RemoteMock(3, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
-      statistics <- weightedLB(someRequest).replicateA(60).map(statistics)
+      statistics <- weightedLB(someRequest).value.replicateA(60).map(statistics)
       _ = assertEquals(statistics, Map(R(1) -> 10, R(2) -> 20, R(3) -> 30))
     } yield ()
   }
@@ -33,7 +33,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
       expected = List(R(1), R(3), R(3), R(3))
-      statistics <- weightedLB(someRequest).replicateA(40).map(statistics)
+      statistics <- weightedLB(someRequest).value.replicateA(40).map(statistics)
       _ = assertEquals(statistics, Map(R(1) -> 10, R(3) -> 30))
     } yield ()
   }
@@ -44,8 +44,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r3 = RemoteMock(3, healthy = false)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
-      expected = Error.NoRemoteAvailable
-      _ <- assertIO(weightedLB(someRequest).replicateA(60), List.fill(60)(expected))
+      _          <- assertIO(weightedLB(someRequest).value.replicateA(60), List.fill(60)(None))
     } yield ()
 
   }
@@ -55,13 +54,13 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r2 = RemoteMock(2, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> Int.MaxValue, r2 -> Int.MaxValue))
-      statistics <- weightedLB(someRequest).replicateA(60).map(statistics)
+      statistics <- weightedLB(someRequest).value.replicateA(60).map(statistics)
       _ = assertEquals(statistics, Map(R(1) -> 30, R(2) -> 30))
     } yield ()
   }
 }
 
 object LoadBalancerTest {
-  def statistics(responses: List[Response]): Map[R, Int] =
-    responses.groupBy(identity).view.mapValues(_.size).toMap.asInstanceOf[Map[R, Int]]
+  def statistics(responses: List[Option[HttpResponse]]): Map[Option[HttpResponse], Int] =
+    responses.groupBy(identity).view.mapValues(_.size).toMap
 }

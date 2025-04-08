@@ -1,5 +1,7 @@
 package lobster
 
+import cats.data.NonEmptyList
+import cats.data.OptionT
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.syntax.all.*
@@ -13,24 +15,30 @@ import org.http4s.server.Router
 import org.http4s.server.Server
 
 object Fixtures {
-  case class R(i: Int) extends Response
-  case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
-    override def apply(req: HttpRequest): IO[Response] = IO.pure(R(i))
-    override def healthCheck: IO[Boolean]              = IO.pure(healthy)
 
-  def mkJrpcResponse(id: Id, i: Int): JrpcResponse = JrpcResponse(id = id, result = i.asJson.some, error = None)
-  def resp200(jrpcResponse: JrpcResponse*)         = HttpResponse(200, jrpcResponse.toList)
+  def R(i: Int): Option[HttpResponse] =
+    Some(HttpResponse(200, Bag.Single(JrpcResponse(1, i.asJson.some, None))))
+
+  case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
+    override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+      OptionT.pure(HttpResponse(200, req.body.map(r => mkJrpcResponse(r.id, i))))
+
+    override def healthCheck: IO[Boolean] = IO.pure(healthy)
+
+  def mkJrpcResponse(id: Id, i: Int): JrpcResponse =
+    JrpcResponse(id = id, result = i.asJson.some, error = None)
+  def resp200(rpc: JrpcResponse, rpcs: JrpcResponse*) = HttpResponse(200, Bag.Multiple(NonEmptyList.of(rpc, rpcs*)))
   def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None) = JrpcRequest(id, method, params)
 
   case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:
-    override def apply(req: HttpRequest): IO[HttpResponse] =
-      IO.pure(HttpResponse(200, req.body.customMap(r => mkJrpcResponse(r.id, i))))
+    override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+      OptionT.pure(HttpResponse(200, req.body.map(r => mkJrpcResponse(r.id, i))))
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   val someJrpcRequest: JrpcRequest = JrpcRequest(id = 1, method = "method", params = None)
   val someRequest: HttpRequest = HttpRequest(
     uri = "uri",
-    body = someJrpcRequest.pure,
+    body = Bag.Single(someJrpcRequest),
     queryParams = Map.empty
   )
 

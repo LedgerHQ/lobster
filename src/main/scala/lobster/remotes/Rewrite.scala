@@ -1,5 +1,6 @@
 package lobster.remotes
 
+import cats.data.OptionT
 import cats.effect.IO
 import lobster.*
 
@@ -10,9 +11,8 @@ object Rewrite {
       mapping.getOrElse(input, input)
 
     new Remote {
-
-      override def apply(req: HttpRequest): IO[Response] =
-        val rewritten = req.copy(body = req.body.customMap(req => req.copy(method = rewriteOrKeep(req.method))))
+      override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+        val rewritten = req.copy(body = req.body.map(req => req.copy(method = rewriteOrKeep(req.method))))
         parent(rewritten)
 
       override def healthCheck: IO[Boolean] = parent.healthCheck
