@@ -1,18 +1,21 @@
 package lobster.http4s
 
+import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
-import lobster.{Response as LobsterResponse, *}
-import lobster.circe.Codecs.given
+import lobster.HttpRequest
+import lobster.HttpResponse
+import lobster.JrpcResponse
+import lobster.Remote
+import lobster.ResponseBody
+import lobster.circe.given
 import lobster.http4s.EntityDecoders.given
-import org.http4s.{Response as Http4sResponse, *}
+import org.http4s.*
 import org.http4s.circe.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
-
-case class Http4sError(status: Status, body: ResponseBody) extends LobsterResponse
 
 class Http4sRemote(client: Client[IO], uri: Uri, auth: Option[BasicCredentials]) extends Remote {
   val base = {
@@ -22,26 +25,22 @@ class Http4sRemote(client: Client[IO], uri: Uri, auth: Option[BasicCredentials])
       case Some(token) => request.putHeaders(Authorization(token))
   }
 
-  override def apply(req: HttpRequest): IO[LobsterResponse] = {
+  override def apply(req: HttpRequest): OptionT[IO, HttpResponse] = {
     val request = base.withEntity(req.body.asJson)
-    client.run(request).use { response =>
-      response.attemptAs[ResponseBody].value.flatMap {
-        // that case handles any http response with a valid jrpc body (200, 400, 500, etc)
-        case Right(batchedJrpcResponse) => HttpResponse(response.status.code, batchedJrpcResponse).pure[IO]
-        case Left(decodeFailure)        => handleDecodeFailure(response, req)
+    OptionT.liftF {
+      client.run(request).use { response =>
+        val jrpcBody = response.attemptAs[ResponseBody].map(body => HttpResponse(response.status.code, body))
+        val jsonBody = response.attemptAs[Json].map(json => makeError(response.status, req, json))
+        val strBody  = response.as[String].map(body => makeError(response.status, req, body.asJson))
+
+        (jrpcBody orElse jsonBody).getOrElseF(strBody)
       }
     }
   }
 
   override def healthCheck: IO[Boolean] = true.pure
 
-  private def handleDecodeFailure(response: Http4sResponse[IO], req: HttpRequest) =
-    response.attemptAs[Json].value.flatMap {
-      case Right(json) => makeError(response.status, req, json).pure[IO]
-      case Left(_)     => response.as[String].map(body => makeError(response.status, req, body.asJson))
-    }
-
   private def makeError(status: Status, req: HttpRequest, error: Json) =
-    Http4sError(status, req.body.customMap(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some)))
+    HttpResponse(status.code, req.body.map(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some)))
 
 }

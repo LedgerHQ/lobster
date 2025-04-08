@@ -2,8 +2,7 @@ package lobster.http4s
 
 import cats.effect.IO
 import cats.effect.ResourceIO
-import cats.syntax.all.*
-import lobster.{Response as LobsterResponse, *}
+import lobster.*
 import org.http4s.HttpRoutes
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
@@ -12,22 +11,22 @@ import org.http4s.implicits.uri
 
 class Http4sRemoteTest extends munit.CatsEffectSuite {
 
-  def sut(server: HttpRoutes[IO]): ResourceIO[LobsterResponse] = {
+  def sut(server: HttpRoutes[IO]): ResourceIO[Option[HttpResponse]] = {
     for {
       _            <- Fixtures.serve(server, 9999)
       remoteClient <- EmberClientBuilder.default[IO].build
       remote  = Http4sRemote(remoteClient, uri"http://localhost:9999", None)
-      request = HttpRequest("http://osef/node/btc", JrpcRequest(1, "getblockcount", None).pure, Map.empty)
-      response <- remote(request).toResource
+      request = HttpRequest("http://osef/node/btc", Bag.Single(JrpcRequest(1, "getblockcount", None)), Map.empty)
+      response <- remote(request).value.toResource
     } yield response
   }
 
   test("when remote returns 200") {
     sut(Http4sRemoteTest.okJrpc).use:
-      case HttpResponse(200, body) =>
+      case Some(HttpResponse(200, body)) =>
         body match
-          case jrpc: JrpcResponse => fail("expected a batched response")
-          case jrpcs: BatchedJrpcResponse =>
+          case Bag.Single(jrpc) => fail("expected a batched response")
+          case Bag.Multiple(jrpcs) =>
             IO {
               assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
               assertEquals(jrpcs.head.id, 1)
@@ -37,18 +36,18 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
 
   test("when remote returns 404") {
     sut(Http4sRemoteTest.notFoundRoute).use:
-      case Http4sError(status, _) =>
+      case Some(HttpResponse(status, _)) =>
         IO {
-          assertEquals(status, Status.NotFound)
+          assertEquals(Status.fromInt(status), Right(Status.NotFound))
         }
       case _ => fail("expected a 404 response")
   }
 
   test("when remote returns 500") {
     sut(Http4sRemoteTest.internalServerErrorRoute).use:
-      case Http4sError(status, _) =>
+      case Some(HttpResponse(status, _)) =>
         IO {
-          assertEquals(status, Status.InternalServerError)
+          assertEquals(Status.fromInt(status), Right(Status.InternalServerError))
         }
       case _ => fail("expected a 500 response")
   }

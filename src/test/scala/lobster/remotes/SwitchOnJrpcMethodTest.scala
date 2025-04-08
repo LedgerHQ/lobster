@@ -1,6 +1,8 @@
 package lobster.remotes
 
-import cats.syntax.all.*
+import cats.data.NonEmptyList
+import cats.data.OptionT
+import cats.effect.IO
 import lobster.*
 import lobster.Fixtures.HttpRemoteMock
 import lobster.Fixtures.mkJrpcRequest
@@ -10,6 +12,17 @@ import lobster.remotes.SwitchOnJrpcMethodTest.*
 import munit.CatsEffectSuite
 
 class SwitchOnJrpcMethodTest extends CatsEffectSuite {
+
+  def normalize(remote: Remote) = new Remote {
+    override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+      remote(req).map(res =>
+        res.body.attemptReshape(req.body.shape) match
+          case Some(normalized) => res.copy(body = normalized)
+          case None             => res
+      )
+    override def healthCheck: IO[Boolean] = IO.pure(true)
+  }
+
   test("Switch the method to the correct remote") {
 
     val methodSwitcher = Switch.method(
@@ -18,9 +31,9 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     )(using EventBus.noopPublish)
 
     for {
-      _ <- assertIO(methodSwitcher(mkRequest("method1")), resp(1))
-      _ <- assertIO(methodSwitcher(mkRequest("method2")), resp(2))
-      _ <- assertIO(methodSwitcher(mkRequest("method3")), resp(42))
+      _ <- assertIO(normalize(methodSwitcher)(mkRequest("method1")).value, Some(resp(1)))
+      _ <- assertIO(normalize(methodSwitcher)(mkRequest("method2")).value, Some(resp(2)))
+      _ <- assertIO(normalize(methodSwitcher)(mkRequest("method3")).value, Some(resp(42)))
     } yield ()
   }
 
@@ -30,8 +43,14 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
       remote42
     )(using EventBus.noopPublish)
     assertIO(
-      methodSwitcher(HttpRequest(uri = "/", List(mkJrpcRequest("method1"), mkJrpcRequest("method2")), Map.empty)),
-      HttpResponse(200, List(mkJrpcResponse(1, 1), mkJrpcResponse(1, 2)))
+      methodSwitcher(
+        HttpRequest(
+          uri = "/",
+          Bag.Multiple(NonEmptyList.of(mkJrpcRequest("method1"), mkJrpcRequest("method2"))),
+          Map.empty
+        )
+      ).value,
+      Some(HttpResponse(200, Bag.Multiple(NonEmptyList.of(mkJrpcResponse(1, 1), mkJrpcResponse(1, 2)))))
     )
   }
 }
@@ -42,12 +61,12 @@ object SwitchOnJrpcMethodTest {
   val remote2          = mkRemote(2)
   val remote42         = mkRemote(42)
 
-  def resp(i: Int) = HttpResponse(200, mkJrpcResponse(1, i).pure[List])
+  def resp(i: Int) = HttpResponse(200, Bag.Single(mkJrpcResponse(1, i)))
 
   def mkRequest(method: String) = {
     HttpRequest(
       uri = "uri",
-      body = mkJrpcRequest(method).pure,
+      body = Bag.Single(mkJrpcRequest(method)),
       queryParams = Map.empty
     )
   }

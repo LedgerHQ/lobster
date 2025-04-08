@@ -1,10 +1,11 @@
 package lobster.scripting
+import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
 import lobster.Fixtures.*
-import lobster.circe.Codecs.given
+import lobster.circe.given
 import lobster.events.EventBus
 import lobster.http4s.*
 import lobster.scripting.dsl.*
@@ -32,11 +33,11 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       _ = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
 
       invalidResponse <- remote(funkyRequest)
-      _ = assertEquals(invalidResponse.asInstanceOf[Http4sError].status, Status.ServiceUnavailable)
+      _ = assertEquals(invalidResponse.asInstanceOf[HttpResponse].statusCode, Status.ServiceUnavailable.code)
     yield ()
   }
 
-  val funkyRequest = validRequest.copy(body = someJrpcRequest.copy(method = "funky method").pure)
+  val funkyRequest = validRequest.copy(body = Bag.Single(someJrpcRequest.copy(method = "funky method")))
 
   test("method rewrite", simpleEndpoint.rewrite("funky method" -> "method")) { remote =>
     for
@@ -45,7 +46,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
     yield ()
   }
 
-  def test(name: String | TestOptions, desc: RemoteDesc)(testBody: Remote => IO[Unit]): Unit = {
+  def test(name: String | TestOptions, desc: RemoteDesc)(testBody: Remote => OptionT[IO, Unit]): Unit = {
     val testIO = (for {
       // start the fake node
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
@@ -55,7 +56,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       remote      <- interpreter.runA(desc)
 
       // actual testing
-      _ <- testBody(remote).toResource
+      _ <- testBody(remote).value.toResource
 
     } yield ()).use_
 
@@ -65,20 +66,20 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   }
 
   def fakeNode = {
-    val remoteResponse = List(JrpcResponse(1, Some("42".asJson), None))
+    val remoteResponse = Bag.Single(JrpcResponse(1, Some("42".asJson), None))
 
     // the fake node returns a 503 error if the method is not "method"
-    def logic(jrpcRequests: List[JrpcRequest]) =
+    def logic(jrpcRequests: Bag[JrpcRequest]) =
       IO.println(s"➡ $jrpcRequests") *>
         (jrpcRequests match
-          case jrpcRequest :: Nil =>
-            if jrpcRequest.method == "method" then
+          case Bag.Single(rpc) =>
+            if rpc.method == "method" then
               IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity(remoteResponse.asJson))
             else IO.pure(Http4sResponse[IO](status = Status.ServiceUnavailable))
           case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
         )
 
     HttpRoutes.of[IO]:
-      case r => r.decode[BatchedJrpcRequest](logic).flatTap(r => IO(println(s"⬅ $r")))
+      case r => r.decode[Bag[JrpcRequest]](logic).flatTap(r => IO(println(s"⬅ $r")))
   }
 }

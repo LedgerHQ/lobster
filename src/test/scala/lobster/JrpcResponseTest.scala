@@ -3,7 +3,7 @@ package lobster
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
-import lobster.circe.Codecs.given
+import lobster.circe.given
 
 class JrpcResponseTest extends munit.FunSuite {
   test("can be serialized to json, omitting error") {

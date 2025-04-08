@@ -1,10 +1,11 @@
 package lobster.tapir
 
+import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
-import lobster.circe.Codecs.given
+import lobster.circe.given
 import lobster.mermaid.Flowchart
 import scala.io.Source
 import sttp.capabilities.fs2.Fs2Streams
@@ -13,26 +14,35 @@ import sttp.tapir.*
 import sttp.tapir.json.circe.jsonBody
 import sttp.tapir.server.ServerEndpoint
 
-given request: Schema[lobster.BatchedJrpcRequest | lobster.JrpcRequest]    = Schema.any
-given response: Schema[lobster.BatchedJrpcResponse | lobster.JrpcResponse] = Schema.any
+given [A: Schema]: Schema[NonEmptyList[A]] =
+  summon[Schema[List[A]]].map(NonEmptyList.fromList)(_.toList)
+
+given [A: Schema]: Schema[Bag[A]] = Schema.derived
+
+given Schema[JrpcRequest]  = Schema.any // TODO
+given Schema[JrpcResponse] = Schema.any // TODO
+
 val jrpc = endpoint
   .name("jrpc endpoint")
   .post
   .in(extractFromRequest(_.uri))
   .in(queryParams)
-  .in(jsonBody[lobster.BatchedJrpcRequest | lobster.JrpcRequest])
-  .out(statusCode)
-  .out(jsonBody[lobster.BatchedJrpcResponse | lobster.JrpcResponse])
-  .errorOut(statusCode.and(jsonBody[lobster.BatchedJrpcResponse | lobster.JrpcResponse]))
+  .in(jsonBody[Bag[JrpcRequest]])
+  .out(statusCode and jsonBody[Bag[JrpcResponse]])
+  .errorOut(statusCode and jsonBody[Bag[JrpcResponse]])
+
+def unavailable(body: RequestBody): ResponseBody =
+  body.map(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
 
 def jrpcEP(remote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogic:
-  (uri: Uri, queryParams: QueryParams, jsonRpcRequest: lobster.BatchedJrpcRequest | lobster.JrpcRequest) =>
-    lazy val unavailableResponse: lobster.BatchedJrpcResponse | lobster.JrpcResponse =
-      jsonRpcRequest.customMap(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
-    remote(lobster.HttpRequest(uri.toString, jsonRpcRequest, queryParams.toMap)).map:
-      case lobster.HttpResponse(statusCode, body)       => Right((StatusCode(statusCode), body))
-      case lobster.http4s.Http4sError(status, response) => Left((StatusCode(status.code), response))
-      case lobster.Error.NoRemoteAvailable              => Left((StatusCode.ServiceUnavailable, unavailableResponse))
+  (uri: Uri, queryParams: QueryParams, request: RequestBody) =>
+    remote(lobster.HttpRequest(uri.toString, request, queryParams.toMap)).value.map:
+      case Some(lobster.HttpResponse(statusCode, response)) =>
+        response.attemptReshape(request.shape) match
+          case Some(response) => Right((StatusCode(statusCode), response))
+          case None           => Left((StatusCode.ExpectationFailed, ???))
+      case None =>
+        Left((StatusCode.ServiceUnavailable, unavailable(request)))
 
 val flowchart = endpoint
   .name("flowchart")
