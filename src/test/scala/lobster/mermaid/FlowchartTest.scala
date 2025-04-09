@@ -1,12 +1,13 @@
 package lobster.mermaid
 
+import lobster.HealthCheckDesc
 import lobster.JrpcResponseFilter
 import lobster.RemoteDesc
 import lobster.scripting.dsl.trace
 
 class FlowchartTest extends munit.CatsEffectSuite {
 
-  val endpoint = RemoteDesc.Endpoint("http://localhost:8080", "")
+  val endpoint = RemoteDesc.Endpoint("http://localhost:8080", "", HealthCheckDesc.AlwaysEnabled)
 
   def sut(desc: RemoteDesc): String = Flowchart(desc)
   test("can represent an endpoint") {
@@ -109,7 +110,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
 
   test("method switch") {
     val switch = RemoteDesc.Switch(
-      List("send_rawTransaction" -> RemoteDesc.Endpoint("http://mevprotection.com", "")),
+      List("send_rawTransaction" -> RemoteDesc.Endpoint("http://mevprotection.com", "", HealthCheckDesc.AlwaysEnabled)),
       default = endpoint
     )
     val actual = sut(switch)

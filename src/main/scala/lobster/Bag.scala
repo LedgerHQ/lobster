@@ -49,6 +49,8 @@ enum Bag[A]:
         case Ior.Right(b)   => Ior.Right(Bag.Multiple(b))
         case Ior.Both(a, b) => Both(Bag.Multiple(a), Bag.Multiple(b))
 
+  def forall(f: A => Boolean): Boolean = toNel.forall(f)
+
   def shape: Bag.Shape =
     this match
       case bag: Single[A]   => Bag.Shape.Single
