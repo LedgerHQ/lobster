@@ -59,7 +59,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
         val requestByID = req.body.map(req => req.id -> req).toList.toMap
         res.body.toNel.traverse { res =>
           val attributes = Vector.concat(
-            Http4sRemote.requestMetricsAttributes(requestByID(res.id)),
+            requestByID.get(res.id).foldMap(Http4sRemote.requestMetricsAttributes),
             Http4sRemote.responseMetricsAttributes(res)
           )
           instr.requestCount.inc(attributes*)
