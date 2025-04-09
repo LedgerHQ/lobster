@@ -3,7 +3,6 @@ package lobster
 import cats.Functor
 import cats.SemigroupK
 import cats.data.Ior
-import cats.data.Ior.Both
 import cats.data.NonEmptyList
 import cats.data.NonEmptyMap
 import cats.kernel.Order
@@ -47,7 +46,7 @@ enum Bag[A]:
       } match
         case Ior.Left(a)    => Ior.Left(Bag.Multiple(a))
         case Ior.Right(b)   => Ior.Right(Bag.Multiple(b))
-        case Ior.Both(a, b) => Both(Bag.Multiple(a), Bag.Multiple(b))
+        case Ior.Both(a, b) => Ior.Both(Bag.Multiple(a), Bag.Multiple(b))
 
   def forall(f: A => Boolean): Boolean = toNel.forall(f)
 

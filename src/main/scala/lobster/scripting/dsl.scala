@@ -17,8 +17,13 @@ extension (desc: HealthCheckDesc)
   def every(period: FiniteDuration): HealthCheckDesc =
     HealthCheckDesc.Periodic(desc, period)
 
-def endpoint(uri: String, authToken: String = "", healthCheck: HealthCheckDesc = Checks.enabled): RemoteDesc =
-  RemoteDesc.Endpoint(uri, authToken, healthCheck)
+def endpoint(
+    name: String,
+    uri: String,
+    authToken: String = "",
+    healthCheck: HealthCheckDesc = Checks.enabled
+): RemoteDesc =
+  RemoteDesc.Endpoint(name, uri, Option.when(authToken.nonEmpty)(authToken), healthCheck)
 
 def balance(remotes: (RemoteDesc, Int)*): RemoteDesc =
   RemoteDesc.LoadBalancer(remotes.toList)

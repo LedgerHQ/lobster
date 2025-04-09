@@ -14,8 +14,9 @@ import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
+import org.typelevel.otel4s.metrics.Meter
 
-def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpreter =
+def http4sInterpreter(meter: Meter[IO], client: Client[IO], bus: Event => IO[Unit]): RemoteInterpreter =
   new RemoteInterpreter {
     override def run(desc: RemoteDesc): Eff[Remote] =
       def fetch(desc: RemoteDesc): Eff[Remote] =
@@ -30,14 +31,13 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
         StateT.modify[ResourceIO, Env](env => env + (desc -> remote))
 
       desc match
-        case RemoteDesc.Endpoint(uriString, authToken, healthDesc) =>
+        case RemoteDesc.Endpoint(name, uriString, authToken, healthDesc) =>
           val uri = Uri.unsafeFromString(uriString)
 
-          val authedClient =
-            if authToken.nonEmpty then
-              val token = BasicCredentials.fromString(authToken).get
+          val authedClient = authToken.flatMap(BasicCredentials.fromString) match
+            case Some(token) =>
               Client.apply[IO](req => client.run(req.putHeaders(Authorization(token))))
-            else client
+            case None => client
 
           def compileHealthCheck(desc: HealthCheckDesc): ResourceIO[IO[Boolean]] =
             desc match
@@ -75,8 +75,10 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
                 }
 
           Eff.fromResourceIO(compileHealthCheck(healthDesc)).flatMap { check =>
-            val remote = Http4sRemote(client, uri, check)
-            store(desc, remote).as(remote)
+            Eff.fromIO(Http4sRemote.Instruments.init(meter, name)).flatMap { instr =>
+              val remote = Http4sRemote(client, uri, check, instr)
+              store(desc, remote).as(remote)
+            }
           }
 
         case RemoteDesc.LoadBalancer(remotesDesc) =>

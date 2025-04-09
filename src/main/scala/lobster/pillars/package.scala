@@ -16,7 +16,7 @@ def runPillars[T](proxy: RemoteDesc, path: Path) = {
   def run: Run[IO, IO[Unit]] =
     (for
       bus    <- EventBus.apply.toResource
-      remote <- http4sInterpreter(http, bus.publish).runA(proxy)
+      remote <- http4sInterpreter(Observability[IO].metrics, http, bus.publish).runA(proxy)
       events <- bus.subscribe
       logger = lobster.scribe
         .eventLogger(events, defaultLevel)(using pillars.logger)
