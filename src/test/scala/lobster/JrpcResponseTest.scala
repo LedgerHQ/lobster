@@ -12,7 +12,7 @@ class JrpcResponseTest extends munit.FunSuite {
                  |  "result" : "My super result",
                  |  "jsonrpc" : "2.0"
                  |}""".stripMargin
-    val jrpcResponse = JrpcResponse(1, "My super result".asJson.some, None)
+    val jrpcResponse = JrpcResponse(RequestID.Num(1), "My super result".asJson.some, None)
     assertEquals(jrpcResponse.asJson.toString, expectedJson)
   }
 
@@ -22,7 +22,7 @@ class JrpcResponseTest extends munit.FunSuite {
                          |  "error" : "Rpc call in error",
                          |  "jsonrpc" : "2.0"
                          |}""".stripMargin
-    val jrpcResponse = JrpcResponse(1, None, "Rpc call in error".asJson.some)
+    val jrpcResponse = JrpcResponse(RequestID.Num(1), None, "Rpc call in error".asJson.some)
     assertEquals(jrpcResponse.asJson.toString, expectedJson)
   }
 
@@ -39,7 +39,7 @@ class JrpcResponseTest extends munit.FunSuite {
                          |  "jsonrpc" : "2.0"
                          |}""".stripMargin
     val jrpcResponse = JrpcResponse(
-      "ddd40d09-6d80-463e-b746-a95d8fca2fae",
+      RequestID.Txt("ddd40d09-6d80-463e-b746-a95d8fca2fae"),
       Json
         .obj("context" -> Json.obj("slot" -> 330357014.asJson, "apiVersion" -> "2.1.9".asJson), "value" -> Json.Null)
         .some,

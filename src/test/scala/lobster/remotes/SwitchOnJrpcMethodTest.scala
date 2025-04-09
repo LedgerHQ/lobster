@@ -50,7 +50,17 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
           Map.empty
         )
       ).value,
-      Some(HttpResponse(200, Bag.Multiple(NonEmptyList.of(mkJrpcResponse(1, 1), mkJrpcResponse(1, 2)))))
+      Some(
+        HttpResponse(
+          200,
+          Bag.Multiple(
+            NonEmptyList.of(
+              mkJrpcResponse(RequestID.Num(1), 1),
+              mkJrpcResponse(RequestID.Num(1), 2)
+            )
+          )
+        )
+      )
     )
   }
 }
@@ -61,7 +71,7 @@ object SwitchOnJrpcMethodTest {
   val remote2          = mkRemote(2)
   val remote42         = mkRemote(42)
 
-  def resp(i: Int) = HttpResponse(200, Bag.Single(mkJrpcResponse(1, i)))
+  def resp(i: Int) = HttpResponse(200, Bag.Single(mkJrpcResponse(RequestID.Num(1), i)))
 
   def mkRequest(method: String) = {
     HttpRequest(

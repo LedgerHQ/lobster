@@ -15,8 +15,12 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
     for {
       _            <- Fixtures.serve(server, 9999)
       remoteClient <- EmberClientBuilder.default[IO].build
-      remote  = Http4sRemote(remoteClient, uri"http://localhost:9999", IO.pure(true))
-      request = HttpRequest("http://osef/node/btc", Bag.Single(JrpcRequest(1, "getblockcount", None)), Map.empty)
+      remote = Http4sRemote(remoteClient, uri"http://localhost:9999", IO.pure(true))
+      request = HttpRequest(
+        "http://osef/node/btc",
+        Bag.Single(JrpcRequest(RequestID.Num(1), "getblockcount", None)),
+        Map.empty
+      )
       response <- remote(request).value.toResource
     } yield response
   }
@@ -29,7 +33,7 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
           case Bag.Multiple(jrpcs) =>
             IO {
               assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
-              assertEquals(jrpcs.head.id, 1)
+              assertEquals(jrpcs.head.id, RequestID.Num(1))
             }
       case _ => fail("expected a 200 response")
   }
