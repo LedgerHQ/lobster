@@ -53,10 +53,10 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
         assertEquals(
           response.get.body.toList.sortBy(_.id.toString()),
           List(
-            JrpcResponse(1, Some(1.asJson), None),
-            JrpcResponse(2, Some(2.asJson), None),
-            JrpcResponse(3, Some(1.asJson), None),
-            JrpcResponse(4, Some(2.asJson), None)
+            JrpcResponse(RequestID.Num(1), Some(1.asJson), None),
+            JrpcResponse(RequestID.Num(2), Some(2.asJson), None),
+            JrpcResponse(RequestID.Num(3), Some(1.asJson), None),
+            JrpcResponse(RequestID.Num(4), Some(2.asJson), None)
           )
         )
       }
@@ -89,10 +89,10 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
         assertEquals(
           response.get.body.toList.sortBy(_.id.toString()),
           List(
-            JrpcResponse(1, Some("remote 1".asJson), Some(1.asJson)),
-            JrpcResponse(2, Some(2.asJson), None),
-            JrpcResponse(3, Some("remote 1".asJson), Some(1.asJson)),
-            JrpcResponse(4, Some(2.asJson), None)
+            JrpcResponse(RequestID.Num(1), Some("remote 1".asJson), Some(1.asJson)),
+            JrpcResponse(RequestID.Num(2), Some(2.asJson), None),
+            JrpcResponse(RequestID.Num(3), Some("remote 1".asJson), Some(1.asJson)),
+            JrpcResponse(RequestID.Num(4), Some(2.asJson), None)
           )
         )
       }
@@ -102,12 +102,12 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
 }
 
 object JrpcFailoverTest:
-  def HttpR(id: Id, i: Int): HttpResponse =
+  def HttpR(id: RequestID, i: Int): HttpResponse =
     HttpResponse(200, Bag.Single(JrpcResponse(id, Some(i.asJson), None)))
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      OptionT.pure(HttpResponse(200, Bag.Single(JrpcResponse(i, None, Some(Json.Null)))))
+      OptionT.pure(HttpResponse(200, Bag.Single(JrpcResponse(RequestID.Num(i), None, Some(Json.Null)))))
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
@@ -119,7 +119,7 @@ object JrpcFailoverTest:
             r.id,
             Some(i.asJson),
             r.id match
-              case identifier: Int if identifier % 2 == 0 => Some(Json.Null)
+              case RequestID.Num(id) if id % 2 == 0 => Some(Json.Null)
               case _ => None
           )
         )
@@ -135,7 +135,7 @@ object JrpcFailoverTest:
           JrpcResponse(
             r.id,
             r.id match
-              case identifier: Int if identifier % 2 == 1 => Some(s"remote $i".asJson)
+              case RequestID.Num(id) if id % 2 == 1 => Some(s"remote $i".asJson)
               case _ => None
             ,
             Some(i.asJson)

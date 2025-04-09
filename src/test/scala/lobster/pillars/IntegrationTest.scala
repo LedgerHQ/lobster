@@ -48,7 +48,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
       for _ <- pillarsClient.run(r).use { response =>
           response
             .attemptAs[Bag[JrpcResponse]]
-            .map(assertEquals(_, Bag.Single(JrpcResponse(1, resultOk, None))))
+            .map(assertEquals(_, Bag.Single(JrpcResponse(RequestID.Num(1), resultOk, None))))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -62,7 +62,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
       for _ <- pillarsClient.run(r).use { response =>
           response
             .attemptAs[Bag[JrpcResponse]]
-            .map(assertEquals(_, Bag.Single(JrpcResponse(1, None, resultKo))))
+            .map(assertEquals(_, Bag.Single(JrpcResponse(RequestID.Num(1), None, resultKo))))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -76,7 +76,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
       for _ <- pillarsClient.run(r).use { response =>
           response
             .attemptAs[Bag[JrpcResponse]]
-            .map(assertEquals(_, Bag.Single(JrpcResponse(1, None, resultKo))))
+            .map(assertEquals(_, Bag.Single(JrpcResponse(RequestID.Num(1), None, resultKo))))
             .leftMap(e => fail(e.toString))
             .value
         }

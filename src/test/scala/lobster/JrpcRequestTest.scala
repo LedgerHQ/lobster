@@ -15,7 +15,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "params" : [
                  |  ]
                  |}""".stripMargin
-    val expected = JrpcRequest(1, "getblockchaininfo", Json.fromValues(Nil).some)
+    val expected = JrpcRequest(RequestID.Num(1), "getblockchaininfo", Json.fromValues(Nil).some)
     assertEquals(decode[JrpcRequest](json), Right(expected))
   }
 
@@ -28,7 +28,7 @@ class JrpcRequestTest extends munit.FunSuite {
         |  "params" : [
         |  ]
         |}""".stripMargin
-    val expected = JrpcRequest("test1", "getblockchaininfo", Json.fromValues(Nil).some)
+    val expected = JrpcRequest(RequestID.Txt("test1"), "getblockchaininfo", Json.fromValues(Nil).some)
     assertEquals(decode[JrpcRequest](json), Right(expected))
   }
 
@@ -38,7 +38,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}""".stripMargin
-    val expected = JrpcRequest(1, "getblockchaininfo", None)
+    val expected = JrpcRequest(RequestID.Num(1), "getblockchaininfo", None)
     assertEquals(decode[JrpcRequest](json), Right(expected))
   }
 
@@ -48,7 +48,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}]""".stripMargin
-    val expected = Bag.Multiple(NonEmptyList.one(JrpcRequest(1, "getblockchaininfo", None)))
+    val expected = Bag.Multiple(NonEmptyList.one(JrpcRequest(RequestID.Num(1), "getblockchaininfo", None)))
     assertEquals(decode[RequestBody](json), Right(expected))
   }
 
@@ -58,7 +58,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}""".stripMargin
-    val expected = Bag.Single(JrpcRequest(1, "getblockchaininfo", None))
+    val expected = Bag.Single(JrpcRequest(RequestID.Num(1), "getblockchaininfo", None))
     assertEquals(decode[RequestBody](json), Right(expected))
   }
 }

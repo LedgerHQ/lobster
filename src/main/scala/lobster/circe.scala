@@ -9,28 +9,32 @@ import io.circe.Json
 import io.circe.generic.semiauto.deriveCodec
 import io.circe.generic.semiauto.deriveDecoder
 import io.circe.generic.semiauto.deriveEncoder
+import io.circe.syntax.*
 import lobster.*
 
-given Codec[Id] = Codec.from(
-  Decoder[Int].widen or Decoder[String].widen,
-  {
-    case i: Int    => Encoder[Int].apply(i)
-    case s: String => Encoder[String].apply(s)
-  }
-)
+given Encoder[RequestID] = Encoder.instance:
+  case RequestID.Num(value) => value.asJson
+  case RequestID.Txt(value) => value.asJson
 
-given [A: Encoder]: Encoder[Bag[A]] = Encoder.instance {
-  case Bag.Single(a)    => Encoder[A].apply(a)
-  case Bag.Multiple(as) => Encoder[NonEmptyList[A]].apply(as)
-}
+given Decoder[RequestID] =
+  val num = Decoder[Int].map(RequestID.Num.apply)
+  val txt = Decoder[String].map(RequestID.Txt.apply)
+  num or txt
 
-given [A: Decoder]: Decoder[Bag[A]] = Decoder.instance { c =>
-  c.as[NonEmptyList[A]].map(Bag.Multiple.apply).orElse(c.as[A].map(Bag.Single.apply))
-}
+given [A: Encoder]: Encoder[Bag[A]] = Encoder.instance:
+  case Bag.Single(a)    => a.asJson
+  case Bag.Multiple(as) => as.asJson
 
-given Encoder[JrpcRequest]  = deriveEncoder[JrpcRequest].mapJson(_.deepDropNullValues)
-given Decoder[JrpcRequest]  = deriveDecoder[JrpcRequest]
+given [A: Decoder]: Decoder[Bag[A]] =
+  val multiple = Decoder[NonEmptyList[A]].map(Bag.Multiple.apply)
+  val single   = Decoder[A].map(Bag.Single.apply)
+  multiple or single
+
+given Encoder[JrpcRequest] = deriveEncoder[JrpcRequest].mapJson(_.deepDropNullValues)
+given Decoder[JrpcRequest] = deriveDecoder[JrpcRequest]
+
 given Encoder[JrpcResponse] = deriveEncoder[JrpcResponse].mapJson(_.dropNullValues)
 given Decoder[JrpcResponse] = deriveDecoder[JrpcResponse]
-given Codec[HttpRequest]    = deriveCodec[HttpRequest]
-given Codec[HttpResponse]   = deriveCodec[HttpResponse]
+
+given Codec[HttpRequest]  = deriveCodec[HttpRequest]
+given Codec[HttpResponse] = deriveCodec[HttpResponse]

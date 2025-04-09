@@ -13,9 +13,18 @@ class SwitchOnQueryParamTest extends CatsEffectSuite {
       Switch.queryParam(("mevProtected", "true"), remote1, remote2)(using EventBus.noopPublish)
 
     for {
-      _ <- assertIO(methodSwitcher(mkRequest("mevProtected" -> "true")).value, Some(resp200(mkJrpcResponse(1, 1))))
-      _ <- assertIO(methodSwitcher(mkRequest("mevProtected" -> "false")).value, Some(resp200(mkJrpcResponse(1, 2))))
-      _ <- assertIO(methodSwitcher(mkRequest("raclette" -> "true")).value, Some(resp200(mkJrpcResponse(1, 2))))
+      _ <- assertIO(
+        methodSwitcher(mkRequest("mevProtected" -> "true")).value,
+        Some(resp200(mkJrpcResponse(RequestID.Num(1), 1)))
+      )
+      _ <- assertIO(
+        methodSwitcher(mkRequest("mevProtected" -> "false")).value,
+        Some(resp200(mkJrpcResponse(RequestID.Num(1), 2)))
+      )
+      _ <- assertIO(
+        methodSwitcher(mkRequest("raclette" -> "true")).value,
+        Some(resp200(mkJrpcResponse(RequestID.Num(1), 2)))
+      )
     } yield ()
   }
 
@@ -27,7 +36,7 @@ object SwitchOnQueryParamTest {
   val remote2          = mkRemote(2)
   val remote42         = mkRemote(42)
 
-  val jrpcRequest = JrpcRequest(id = 1, method = "metheod", params = None)
+  val jrpcRequest = JrpcRequest(id = RequestID.Num(1), method = "metheod", params = None)
 
   def mkRequest(params: (String, String)*) = {
     HttpRequest(

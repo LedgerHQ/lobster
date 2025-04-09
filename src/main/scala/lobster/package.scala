@@ -3,23 +3,27 @@ import cats.syntax.all.*
 import io.circe.*
 
 type Method = String
-type Id     = Int | String
 
-final case class JrpcRequest(id: Id, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
-final case class JrpcResponse(id: Id, result: Option[Json], error: Option[Json], jsonrpc: "2.0" = "2.0")
+enum RequestID:
+  case Num(value: Int)
+  case Txt(value: String)
+
+final case class JrpcRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
+final case class JrpcResponse(id: RequestID, result: Option[Json], error: Option[Json], jsonrpc: "2.0" = "2.0")
 
 type RequestBody  = Bag[JrpcRequest]
 type ResponseBody = Bag[JrpcResponse]
-
-sealed trait HttpMessage
 
 final case class HttpRequest(
     uri: String,
     body: RequestBody,
     queryParams: Map[String, String]
-) extends HttpMessage
+)
 
-final case class HttpResponse(statusCode: Int, body: ResponseBody) extends HttpMessage
+final case class HttpResponse(
+    statusCode: Int,
+    body: ResponseBody
+)
 
 enum JrpcResponseFilter:
   case IsError
