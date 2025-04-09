@@ -21,9 +21,10 @@ import scala.concurrent.duration.*
 // Another fix can be to make a second configuration test without any environment variables
 class IntegrationTest extends munit.CatsEffectSuite {
   private val resultOk     = Some("ok".asJson)
-  private val resultKo     = Some("ko".asJson)
+  private val resultKo     = Some(JrpcError(-32603, "Internal error", None))
   private val fakeNodePort = 7777
-  private val proxy        = RemoteDesc.Endpoint(s"http://localhost:$fakeNodePort", "", HealthCheckDesc.AlwaysEnabled)
+  private val proxy =
+    RemoteDesc.Endpoint("localhost", s"http://localhost:$fakeNodePort", None, HealthCheckDesc.AlwaysEnabled)
 
   def retry[A](io: IO[A], n: Int): IO[A] =
     io.handleErrorWith { e =>

@@ -127,5 +127,11 @@ object Http4sRemote {
         .withUnit("{request}")
 
       (batchNumber.create, batchDuration.create, requestNumber.create).mapN(Instruments.apply)
+
+    def noop: Instruments = Instruments(
+      batchCount = Counter.noop[IO, Long],
+      batchDuration = Histogram.noop[IO, Long],
+      requestCount = Counter.noop[IO, Long]
+    )
   }
 }
