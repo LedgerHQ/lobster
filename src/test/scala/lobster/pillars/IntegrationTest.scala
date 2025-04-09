@@ -23,7 +23,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
   private val resultOk     = Some("ok".asJson)
   private val resultKo     = Some("ko".asJson)
   private val fakeNodePort = 7777
-  private val proxy        = RemoteDesc.Endpoint(s"http://localhost:$fakeNodePort", "")
+  private val proxy        = RemoteDesc.Endpoint(s"http://localhost:$fakeNodePort", "", HealthCheckDesc.AlwaysEnabled)
 
   def retry[A](io: IO[A], n: Int): IO[A] =
     io.handleErrorWith { e =>

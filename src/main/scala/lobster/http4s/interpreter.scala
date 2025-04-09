@@ -4,12 +4,16 @@ import cats.data.StateT
 import cats.effect
 import cats.effect.*
 import cats.syntax.all.*
+import io.circe.syntax.*
 import lobster.*
+import lobster.circe.given
 import lobster.events.Event
 import lobster.events.Tracer
 import lobster.remotes.*
 import org.http4s.*
+import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
+import org.http4s.headers.Authorization
 
 def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpreter =
   new RemoteInterpreter {
@@ -26,11 +30,54 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
         StateT.modify[ResourceIO, Env](env => env + (desc -> remote))
 
       desc match
-        case RemoteDesc.Endpoint(uri, authToken) =>
-          val remote = authToken match
-            case ""   => Http4sRemote(client, Uri.unsafeFromString(uri), None)
-            case auth => Http4sRemote(client, Uri.unsafeFromString(uri), Some(BasicCredentials.fromString(auth).get))
-          store(desc, remote).as(remote)
+        case RemoteDesc.Endpoint(uriString, authToken, healthDesc) =>
+          val uri = Uri.unsafeFromString(uriString)
+
+          val authedClient =
+            if authToken.nonEmpty then
+              val token = BasicCredentials.fromString(authToken).get
+              Client.apply[IO](req => client.run(req.putHeaders(Authorization(token))))
+            else client
+
+          def compileHealthCheck(desc: HealthCheckDesc): ResourceIO[IO[Boolean]] =
+            desc match
+              case HealthCheckDesc.AlwaysEnabled  => Resource.pure(IO.pure(true))
+              case HealthCheckDesc.AlwaysDisabled => Resource.pure(IO.pure(false))
+              case HealthCheckDesc.Periodic(check, period) =>
+                val inner = compileHealthCheck(check)
+                inner.flatMap { check =>
+                  IO.ref(false).toResource.flatMap { ref =>
+                    val tick = check.attempt.flatMap {
+                      case Right(bool) => ref.set(bool)
+                      case Left(_)     => ref.set(false)
+                    }
+                    tick.andWait(period).foreverM.background.as(ref.get)
+                  }
+                }
+
+              case HealthCheckDesc.CheckHttp(path) =>
+                val base = Request[IO](Method.GET, uri / path)
+                Resource.pure(authedClient.run(base).use(res => IO.pure(res.status == Status.Ok)))
+
+              case HealthCheckDesc.CheckJrpc(request) =>
+                val base = Request[IO](Method.POST, uri).withEntity(request.asJson)
+                Resource.pure {
+                  authedClient.run(base).use { response =>
+                    val jrpcOK = response.as[ResponseBody].attempt.map {
+                      case Right(body) => body.forall(_.error.isEmpty)
+                      case Left(_)     => false
+                    }
+
+                    if response.status == Status.Ok
+                    then jrpcOK
+                    else false.pure
+                  }
+                }
+
+          Eff.fromResourceIO(compileHealthCheck(healthDesc)).flatMap { check =>
+            val remote = Http4sRemote(client, uri, check)
+            store(desc, remote).as(remote)
+          }
 
         case RemoteDesc.LoadBalancer(remotesDesc) =>
           for
@@ -76,13 +123,6 @@ def http4sInterpreter(client: Client[IO], bus: Event => IO[Unit]): RemoteInterpr
             remote <- fetch(remoteDesc)
             result = Tracer(remote)(using bus)
             _ <- store(desc, result)
-          yield result
-
-        case RemoteDesc.HealthCheck(remoteDesc, method, period) =>
-          for
-            remote <- fetch(remoteDesc)
-            result <- Eff.fromResourceIO(HealthCheck.create(remote, method, period))
-            _      <- store(desc, result)
           yield result
 
         case RemoteDesc.Rewrite(remoteDesc, mapping) =>

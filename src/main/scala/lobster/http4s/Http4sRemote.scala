@@ -16,18 +16,15 @@ import lobster.http4s.EntityDecoders.given
 import org.http4s.*
 import org.http4s.circe.*
 import org.http4s.client.Client
-import org.http4s.headers.Authorization
 import scala.concurrent.duration.*
 
-class Http4sRemote(client: Client[IO], uri: Uri, auth: Option[BasicCredentials]) extends Remote {
-  val base = {
-    val request = Request[IO](method = Method.POST, uri = uri)
-    auth match
-      case None        => request
-      case Some(token) => request.putHeaders(Authorization(token))
-  }
+class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Remote {
+  val base = Request[IO](method = Method.POST, uri = uri)
 
-  def call(req: HttpRequest, retries: Int): IO[HttpResponse] = {
+  private def makeError(status: Status, req: HttpRequest, error: Json) =
+    HttpResponse(status.code, req.body.map(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some)))
+
+  def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
     val request = base.withEntity(req.body.asJson)
     client
       .run(request)
@@ -49,14 +46,8 @@ class Http4sRemote(client: Client[IO], uri: Uri, auth: Option[BasicCredentials])
           then scribe.cats.io.warn(msg).andWait(50.millis) *> call(req, retries - 1)
           else scribe.cats.io.error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
 
-  }
-
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     OptionT.liftF(call(req, 5))
 
-  override def healthCheck: IO[Boolean] = true.pure
-
-  private def makeError(status: Status, req: HttpRequest, error: Json) =
-    HttpResponse(status.code, req.body.map(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some)))
-
+  override def healthCheck: IO[Boolean] = check
 }
