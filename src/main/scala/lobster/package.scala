@@ -8,8 +8,10 @@ enum RequestID:
   case Num(value: Int)
   case Txt(value: String)
 
+final case class JrpcError(code: Int, message: String, data: Option[Json])
+
 final case class JrpcRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
-final case class JrpcResponse(id: RequestID, result: Option[Json], error: Option[Json], jsonrpc: "2.0" = "2.0")
+final case class JrpcResponse(id: RequestID, result: Option[Json], error: Option[JrpcError], jsonrpc: "2.0" = "2.0")
 
 type RequestBody  = Bag[JrpcRequest]
 type ResponseBody = Bag[JrpcResponse]

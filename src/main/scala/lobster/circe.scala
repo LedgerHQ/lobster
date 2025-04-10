@@ -33,6 +33,9 @@ given [A: Decoder]: Decoder[Bag[A]] =
 given Encoder[JrpcRequest] = deriveEncoder[JrpcRequest].mapJson(_.deepDropNullValues)
 given Decoder[JrpcRequest] = deriveDecoder[JrpcRequest]
 
+given Encoder[JrpcError] = deriveEncoder[JrpcError].mapJson(_.dropNullValues)
+given Decoder[JrpcError] = deriveDecoder[JrpcError]
+
 given Encoder[JrpcResponse] = deriveEncoder[JrpcResponse].mapJson(_.dropNullValues)
 given Decoder[JrpcResponse] = deriveDecoder[JrpcResponse]
 
