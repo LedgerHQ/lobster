@@ -1,4 +1,4 @@
-package lobster.http4s
+package lobster
 
 import cats.effect.IO
 import cats.effect.kernel.Resource
