@@ -16,17 +16,18 @@ import org.http4s.Status
 import org.http4s.circe.*
 import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
 import org.http4s.ember.client.EmberClientBuilder
+import org.typelevel.otel4s.metrics.Meter
 
 class DslIntegrationTest extends munit.CatsEffectSuite {
   val fakeNodePort = 7777
   val fakeNodeUrl  = s"http://localhost:$fakeNodePort"
 
   val interpreterIO: IO[RemoteInterpreter] =
-    EmberClientBuilder.default[IO].build.use(cli => http4sInterpreter(cli, EventBus.noopPublish).pure[IO])
+    EmberClientBuilder.default[IO].build.use(cli => http4sInterpreter(Meter.noop, cli, EventBus.noopPublish).pure[IO])
 
   val validRequest = someRequest
 
-  val simpleEndpoint = endpoint(fakeNodeUrl)
+  val simpleEndpoint = endpoint("faketh", fakeNodeUrl)
   test("simple endpoint", simpleEndpoint) { remote =>
     for
       validResponse <- remote(validRequest)

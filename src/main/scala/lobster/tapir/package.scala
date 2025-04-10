@@ -3,7 +3,6 @@ package lobster.tapir
 import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.all.*
-import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
 import lobster.mermaid.Flowchart
@@ -32,7 +31,8 @@ val jrpc = endpoint
   .errorOut(statusCode and jsonBody[Bag[JrpcResponse]])
 
 def unavailable(body: RequestBody): ResponseBody =
-  body.map(req => lobster.JrpcResponse(req.id, None, "No remote available".asJson.some))
+  val error = JrpcError(-32603, "No remote available", None)
+  body.map(req => lobster.JrpcResponse(req.id, None, error.some))
 
 def jrpcEP(remote: Remote): ServerEndpoint[Fs2Streams[IO], IO] = jrpc.serverLogic:
   (uri: Uri, queryParams: QueryParams, request: RequestBody) =>

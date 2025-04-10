@@ -5,7 +5,6 @@ import cats.data.WriterT
 import cats.effect.IO
 import cats.kernel.Order
 import cats.syntax.all.*
-import io.circe.syntax.*
 import lobster.*
 import lobster.events.*
 
@@ -15,8 +14,8 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Re
   given Order[Remote] = Order.by(_.hashCode())
 
   def onRemoteNotFound(batch: Bag[JrpcRequest]): Bag[JrpcResponse] =
-    val message = Some("switch predicate did not found an available remote".asJson)
-    batch.map(req => JrpcResponse(req.id, None, message))
+    val message = "switch predicate did not found an available remote"
+    batch.map(req => JrpcResponse(req.id, None, Some(JrpcError(-32603, message, None))))
 
   override def healthCheck: IO[Boolean] = true.pure
 

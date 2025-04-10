@@ -10,6 +10,7 @@ import lobster.remotes.JrpcFailover.UsingJrpcFailover
 
 class JrpcFailover(primary: Remote, secondary: Remote, isError: JrpcResponse => Boolean, publish: Event => IO[Unit])
     extends Remote:
+
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     primary.apply(req).flatMap {
       case response if response.statusCode == 200 =>

@@ -7,7 +7,7 @@ import cats.effect.ResourceIO
 import scala.concurrent.duration.*
 
 enum RemoteDesc:
-  case Endpoint(uri: String, authToken: String, healthDesc: HealthCheckDesc)
+  case Endpoint(name: String, uri: String, authToken: Option[String], healthDesc: HealthCheckDesc)
   case LoadBalancer(remotes: List[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
   case JrpcFailover(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
