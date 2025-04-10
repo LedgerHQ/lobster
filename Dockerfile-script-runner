@@ -22,7 +22,7 @@ RUN sbt assembly
 
 FROM ghcr.io/ledgerhq/scala-cli:v1.7.1
 
-ENV JDK_VERSION="zulu:24"
+ENV JDK_VERSION="zulu:21"
 
 USER root
 RUN chown ledger:ledger /app && chmod u+w /app
