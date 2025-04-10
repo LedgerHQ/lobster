@@ -1,5 +1,8 @@
 //> using jar "../target/lobster-uber.jar"
 import concurrent.duration.*
+import lobster.JrpcRequest
+import lobster.JrpcResponseFilter.*
+import lobster.RequestID
 import lobster.pillars.dsl.*
 import lobster.scripting.dsl.*
 
@@ -12,14 +15,14 @@ if envMissing.nonEmpty then throw new Exception(errorMessage)
 
 val fullNodeUri    = s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}"
 val archiveNodeUri = sys.env("ARCHIVE_NODE_URI")
-
-val fullNode = endpoint(fullNodeUri)
-  .circuit(maxFailures = 3, resetTimeout = 1.minute, maxResetTimeout = 5.minutes, openWhen = isInternalServerError)
-val archiveNode = endpoint(archiveNodeUri).trace
-  .circuit(maxFailures = 3, resetTimeout = 1.minute, maxResetTimeout = 5.minutes, openWhen = isInternalServerError)
+val fullNode = endpoint("Internal Solana Node",
+  fullNodeUri,
+  healthCheck = Checks.jrpc(JrpcRequest(RequestID.Txt("healthCheck"), "getHealth", params = None)).every(100.millis)
+)
+val archiveNode                     = endpoint("Helius backend", archiveNodeUri).trace
 val fullNodeWithFallback            = fullNode.fallback(archiveNode)
 val fullNodeWithErrorFailover       = fullNodeWithFallback.jrpcFailover(archiveNode)
-val fullNodeWithEmptyResultFailover = fullNodeWithFallback.jrpcFailover(archiveNode, _.result.isEmpty)
+val fullNodeWithEmptyResultFailover = fullNodeWithFallback.jrpcFailover(archiveNode, Not(IsSuccess))
 val proxy = switch(archiveNode)(
   "getAccountInfo"                    -> fullNodeWithFallback,
   "getMultipleAccounts"               -> fullNodeWithFallback,
