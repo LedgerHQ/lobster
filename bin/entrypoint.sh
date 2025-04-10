@@ -10,5 +10,7 @@ set +o allexport
 echo "Running script: $1"
 /app/scala-cli run --verbose \
                    --jvm $JDK_VERSION \
+                   --java-opt "-XX:+UseZGC" \
+                   --java-opt "-XX:+ZGenerational" \
                    --extra-jar /app/lobster-uber.jar \
                    "$1" 
