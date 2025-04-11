@@ -3,6 +3,7 @@ package lobster.remotes
 import cats.data.NonEmptyList
 import cats.data.OptionT
 import cats.effect.IO
+import fs2.Stream
 import lobster.*
 import lobster.Fixtures.HttpRemoteMock
 import lobster.Fixtures.mkJrpcRequest
@@ -15,11 +16,11 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
   def normalize(remote: Remote) = new Remote {
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      remote(req).map(res =>
-        res.body.attemptReshape(req.body.shape) match
-          case Some(normalized) => res.copy(body = normalized)
-          case None             => res
-      )
+      remote(req).map { res =>
+        req.body.shape match
+          case Shape.Single      => res.copy(body = res.body.head)
+          case Shape.Multiple(n) => res.copy(body = res.body)
+      }
     override def healthCheck: IO[Boolean] = IO.pure(true)
   }
 
@@ -53,11 +54,9 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
       Some(
         HttpResponse(
           200,
-          Bag.Multiple(
-            NonEmptyList.of(
-              mkJrpcResponse(RequestID.Num(1), 1),
-              mkJrpcResponse(RequestID.Num(1), 2)
-            )
+          Stream(
+            mkJrpcResponse(RequestID.Num(1), 1),
+            mkJrpcResponse(RequestID.Num(1), 2)
           )
         )
       )
@@ -71,7 +70,7 @@ object SwitchOnJrpcMethodTest {
   val remote2          = mkRemote(2)
   val remote42         = mkRemote(42)
 
-  def resp(i: Int) = HttpResponse(200, Bag.Single(mkJrpcResponse(RequestID.Num(1), i)))
+  def resp(i: Int) = HttpResponse(200, Stream(mkJrpcResponse(RequestID.Num(1), i)))
 
   def mkRequest(method: String) = {
     HttpRequest(

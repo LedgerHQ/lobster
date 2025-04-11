@@ -13,9 +13,10 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Re
 
   given Order[Remote] = Order.by(_.hashCode())
 
-  def onRemoteNotFound(batch: Bag[JrpcRequest]): Bag[JrpcResponse] =
+  def onRemoteNotFound(batch: Bag[JrpcRequest]): ResponseBody =
     val message = "switch predicate did not found an available remote"
-    batch.map(req => JrpcResponse(req.id, None, Some(JrpcError(-32603, message, None))))
+    val error   = JrpcError(-32603, message, None)
+    fs2.Stream.emits(batch.toList).map(req => JrpcResponse(req.id, None, Some(error)))
 
   override def healthCheck: IO[Boolean] = true.pure
 
@@ -25,13 +26,16 @@ class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Re
       case None         => IO.unit
       case Some(events) => events.traverse(publish).void
 
-    val applyRemote = OptionT.fromOption[IO](writer.value).flatMap { predicate =>
-      val responses = req.body.groupBy(predicate).toNel.parFlatTraverse { (remote, batch) =>
-        remote(req.copy(body = batch)).map(_.body.toNel).getOrElse(onRemoteNotFound(batch).toNel)
-      }
-      OptionT.liftF(responses.map { body =>
-        HttpResponse(200, Bag.Multiple(body))
-      })
+    val applyRemote = OptionT.fromOption[IO](writer.value).map { predicate =>
+      val responses = fs2.Stream
+        .emits(req.body.groupBy(predicate).toNel.toList)
+        .map { (remote, batch) =>
+          val result = remote(req.copy(body = batch)).map(_.body).getOrElse(onRemoteNotFound(batch))
+          fs2.Stream.eval(result).flatten
+        }
+        .parJoinUnbounded
+
+      HttpResponse(200, responses)
     }
     OptionT.liftF(publishEvents) *> applyRemote
 

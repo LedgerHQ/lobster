@@ -1,4 +1,5 @@
 package lobster
+import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.*
 
@@ -14,7 +15,7 @@ final case class JrpcRequest(id: RequestID, method: Method, params: Option[Json]
 final case class JrpcResponse(id: RequestID, result: Option[Json], error: Option[JrpcError], jsonrpc: "2.0" = "2.0")
 
 type RequestBody  = Bag[JrpcRequest]
-type ResponseBody = Bag[JrpcResponse]
+type ResponseBody = fs2.Stream[IO, JrpcResponse]
 
 final case class HttpRequest(
     uri: String,

@@ -28,13 +28,13 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
   test("when remote returns 200") {
     sut(Http4sRemoteTest.okJrpc).use:
       case Some(HttpResponse(200, body)) =>
-        body match
-          case Bag.Single(jrpc) => fail("expected a batched response")
-          case Bag.Multiple(jrpcs) =>
-            IO {
-              assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
-              assertEquals(jrpcs.head.id, RequestID.Num(1))
-            }
+        body.compile.toList.flatMap { jrpcs =>
+          IO {
+            assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
+            assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
+            assertEquals(jrpcs.head.id, RequestID.Num(1))
+          }
+        }
       case _ => fail("expected a 200 response")
   }
 

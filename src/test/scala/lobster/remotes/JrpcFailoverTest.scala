@@ -4,6 +4,7 @@ import cats.data.NonEmptyList
 import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
+import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.*
@@ -50,8 +51,9 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
       IO.delay {
         assert(response.isDefined)
         assertEquals(response.get.statusCode, 200)
+      } *> response.get.body.compile.toList.map { values =>
         assertEquals(
-          response.get.body.toList.sortBy(_.id.toString()),
+          values.sortBy(_.id.toString()),
           List(
             JrpcResponse(RequestID.Num(1), Some(1.asJson), None),
             JrpcResponse(RequestID.Num(2), Some(2.asJson), None),
@@ -86,8 +88,9 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
       IO.delay {
         assert(response.isDefined)
         assertEquals(response.get.statusCode, 200)
+      } *> response.get.body.compile.toList.map { values =>
         assertEquals(
-          response.get.body.toList.sortBy(_.id.toString()),
+          values.sortBy(_.id.toString()),
           List(
             JrpcResponse(RequestID.Num(1), Some("remote 1".asJson), jrpcError(1.asJson)),
             JrpcResponse(RequestID.Num(2), Some(2.asJson), None),
@@ -103,29 +106,31 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
 
 object JrpcFailoverTest:
   def HttpR(id: RequestID, i: Int): HttpResponse =
-    HttpResponse(200, Bag.Single(JrpcResponse(id, Some(i.asJson), None)))
+    HttpResponse(200, Stream(JrpcResponse(id, Some(i.asJson), None)))
 
   def jrpcError(data: Json): Option[JrpcError] =
     JrpcError(1, "fake", data.some).some
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      OptionT.pure(HttpResponse(200, Bag.Single(JrpcResponse(RequestID.Num(i), None, jrpcError(Json.Null)))))
+      OptionT.pure(HttpResponse(200, Stream(JrpcResponse(RequestID.Num(i), None, jrpcError(Json.Null)))))
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] = OptionT.pure(
       HttpResponse(
         200,
-        req.body.map(r =>
-          JrpcResponse(
-            r.id,
-            Some(i.asJson),
-            r.id match
-              case RequestID.Num(id) if id % 2 == 0 => jrpcError(Json.Null)
-              case _ => None
+        Stream
+          .emits(req.body.toList)
+          .map(r =>
+            JrpcResponse(
+              r.id,
+              Some(i.asJson),
+              r.id match
+                case RequestID.Num(id) if id % 2 == 0 => jrpcError(Json.Null)
+                case _ => None
+            )
           )
-        )
       )
     )
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
@@ -134,16 +139,18 @@ object JrpcFailoverTest:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] = OptionT.pure(
       HttpResponse(
         200,
-        req.body.map(r =>
-          JrpcResponse(
-            r.id,
-            r.id match
-              case RequestID.Num(id) if id % 2 == 1 => Some(s"remote $i".asJson)
-              case _ => None
-            ,
-            jrpcError(i.asJson)
+        Stream
+          .emits(req.body.toList)
+          .map(r =>
+            JrpcResponse(
+              r.id,
+              r.id match
+                case RequestID.Num(id) if id % 2 == 1 => Some(s"remote $i".asJson)
+                case _ => None
+              ,
+              jrpcError(i.asJson)
+            )
           )
-        )
       )
     )
 

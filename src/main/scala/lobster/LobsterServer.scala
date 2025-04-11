@@ -4,37 +4,36 @@ import cats.effect.IO
 import cats.effect.kernel.Resource
 import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
+import fs2.Stream
 import lobster.*
 import lobster.circe.given
+import lobster.streams.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Server
 
 object LobsterServer {
+
+  def errorResponse(body: RequestBody, error: JrpcError): ResponseBody =
+    Stream.emits(body.toList).map(req => lobster.JrpcResponse(req.id, None, Some(error)))
+
+  def unavailable(body: RequestBody): ResponseBody =
+    errorResponse(body, JrpcError(-32603, "No remote available", None))
+
   def routes(remote: Remote): HttpRoutes[IO] =
-
-    def unavailable(body: RequestBody): ResponseBody =
-      val error = JrpcError(-32603, "No remote available", None)
-      body.map(req => lobster.JrpcResponse(req.id, None, Some(error)))
-
-    def expectationFailed(body: RequestBody): ResponseBody =
-      val error = JrpcError(-32603, "Expectation failed", None)
-      body.map(req => lobster.JrpcResponse(req.id, None, Some(error)))
-
     HttpRoutes.of[IO] { case req =>
-      req.as[RequestBody].flatMap { body =>
+      req.as[RequestBody].flatMap { request =>
         val uri = req.uri.renderString
-        remote(lobster.HttpRequest(uri, body, req.params)).value.map:
+        remote(lobster.HttpRequest(uri, request, req.params)).value.map:
           case Some(lobster.HttpResponse(code, response)) =>
-            response.attemptReshape(body.shape) match
-              case Some(response) =>
-                val status = Status.fromInt(code).getOrElse(Status.Ok)
-                Response[IO](status).withEntity(response)
-              case None =>
-                Response[IO](Status.ExpectationFailed).withEntity(expectationFailed(body))
+            val status = Status.fromInt(code).getOrElse(Status.Ok)
+            val body   = responseBodyToByteStream(request.shape)(response)
+            Response[IO](status, body = body)
           case None =>
-            Response[IO](Status.ServiceUnavailable).withEntity(unavailable(body))
+            val status = Status.ServiceUnavailable
+            val body   = responseBodyToByteStream(request.shape)(unavailable(request))
+            Response[IO](status, body = body)
       }
     }
 

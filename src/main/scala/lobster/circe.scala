@@ -39,5 +39,4 @@ given Decoder[JrpcError] = deriveDecoder[JrpcError]
 given Encoder[JrpcResponse] = deriveEncoder[JrpcResponse].mapJson(_.dropNullValues)
 given Decoder[JrpcResponse] = deriveDecoder[JrpcResponse]
 
-given Codec[HttpRequest]  = deriveCodec[HttpRequest]
-given Codec[HttpResponse] = deriveCodec[HttpResponse]
+given Codec[HttpRequest] = deriveCodec[HttpRequest]

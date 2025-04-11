@@ -9,7 +9,7 @@ import munit.CatsEffectSuite
 class TracerTest extends CatsEffectSuite {
 
   test("trace requests and responses") {
-    val response = HttpResponse(200, Bag.Single(JrpcResponse(RequestID.Num(1), None, None)))
+    val response = HttpResponse(200, Stream(JrpcResponse(RequestID.Num(1), None, None)))
     val inner = new Remote:
       override def apply(req: HttpRequest) = OptionT.pure(response)
       override def healthCheck             = IO.pure(true)
