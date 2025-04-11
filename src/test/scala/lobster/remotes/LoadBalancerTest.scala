@@ -1,10 +1,26 @@
 package lobster.remotes
 
+import cats.effect.IO
 import lobster.*
 import lobster.Fixtures.*
 import lobster.remotes.LoadBalancerTest.statistics
+import scala.collection.immutable.HashSet
 
 class LoadBalancerTest extends munit.CatsEffectSuite {
+
+  def assertResponse(obtained: Option[HttpResponse], expected: Option[HttpResponse]): IO[Unit] = {
+    (obtained, expected) match
+      case (None, None)           => IO.unit
+      case (None, Some(_))        => IO(fail("Expected a response but got None"))
+      case (Some(response), None) => IO(fail(s"Expected None but got a response: $response"))
+      case (Some(obtained), Some(expected)) =>
+        assertEquals(obtained.statusCode, expected.statusCode)
+        for
+          obtained <- obtained.body.compile.to(HashSet)
+          expected <- expected.body.compile.to(HashSet)
+        yield assertEquals(obtained, expected)
+
+  }
 
   test("works with a single remote") {
     val r1 = RemoteMock(1, healthy = true)

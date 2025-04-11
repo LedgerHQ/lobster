@@ -1,6 +1,7 @@
 package lobster.streams
 import cats.effect.IO
 import fs2.Chunk
+import fs2.Pipe
 import fs2.Stream
 import io.circe.Encoder
 import io.circe.syntax.*
@@ -8,12 +9,12 @@ import lobster.*
 import lobster.circe.given
 
 // Naive implementation, TODO use fs2-data
-def byteStreamToResponseBody(stream: Stream[IO, Byte]): ResponseBody =
+def byteStreamToResponseBody: Pipe[IO, Byte, JrpcResponse] = stream =>
   Stream.eval(stream.compile.toVector).flatMap { bytes =>
     Stream.eval(IO.fromEither(io.circe.parser.parse(String(bytes.toArray)))).flatMap { json =>
       if json.isArray //
-      then Stream.emit(json.as[List[JrpcResponse]]).rethrow.flatMap(Stream.emits)
-      else Stream.emit(json.as[JrpcResponse]).rethrow.map(Stream.emit)
+      then Stream.eval(IO.fromEither(json.as[List[JrpcResponse]])).flatMap(Stream.emits)
+      else Stream.eval(IO.fromEither(json.as[JrpcResponse])).flatMap(Stream.emit)
     }
   }
 
@@ -22,9 +23,9 @@ def jsonBytes[A: Encoder](a: A): Stream[IO, Byte] =
   Stream.chunk(Chunk.array(bytes))
 
 // Naive implementation, TODO use fs2-data
-def responseBodyToByteStream(shape: Shape)(body: ResponseBody): Stream[IO, Byte] =
+def responseBodyToByteStream(shape: Shape): Pipe[IO, JrpcResponse, Byte] = responses =>
   shape match
     case Shape.Single =>
-      body.head.flatMap(jsonBytes)
+      responses.head.flatMap(jsonBytes)
     case Shape.Multiple(n) =>
-      body.foldMap(rpc => Seq(rpc)).flatMap(jsonBytes)
+      responses.foldMap(rpc => Seq(rpc)).flatMap(jsonBytes)

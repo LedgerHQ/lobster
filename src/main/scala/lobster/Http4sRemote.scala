@@ -5,9 +5,7 @@ import cats.data.OptionT
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.effect.kernel.Resource.ExitCase
-import cats.instances.byte
 import cats.syntax.all.*
-import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
 import java.util.concurrent.TimeUnit

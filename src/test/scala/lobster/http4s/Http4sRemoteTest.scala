@@ -2,6 +2,8 @@ package lobster.http4s
 
 import cats.effect.IO
 import cats.effect.ResourceIO
+import cats.effect.kernel.Resource
+import cats.syntax.all.*
 import lobster.*
 import org.http4s.HttpRoutes
 import org.http4s.Response as Http4sResponse
@@ -21,7 +23,7 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
         Bag.Single(JrpcRequest(RequestID.Num(1), "getblockcount", None)),
         Map.empty
       )
-      response <- remote(request).value.toResource
+      response <- Resource.make(remote(request).value)(_.traverse_(_.body.compile.drain.attempt.void))
     } yield response
   }
 
