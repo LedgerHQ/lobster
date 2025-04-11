@@ -1,5 +1,6 @@
 package lobster
 
+import _root_.scribe.cats.io.*
 import cats.data.OptionT
 import cats.effect.IO
 import cats.effect.kernel.Resource
@@ -7,7 +8,6 @@ import cats.effect.kernel.Resource.ExitCase
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
-import java.nio.channels.ClosedChannelException
 import java.util.concurrent.TimeUnit
 import lobster.circe.given
 import org.http4s.*
@@ -33,11 +33,20 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
     client
       .run(request)
       .use { response =>
-        val jrpcBody = response.attemptAs[ResponseBody].map(body => HttpResponse(response.status.code, body))
-        val jsonBody = response.attemptAs[Json].map(json => makeError(response.status, req, json))
-        val strBody  = response.as[String].map(body => makeError(response.status, req, body.asJson))
+        val jrpcBody = response
+          .attemptAs[ResponseBody]
+          .map(body => HttpResponse(response.status.code, body))
 
-        (jrpcBody orElse jsonBody).getOrElseF(strBody)
+        val jsonBody = response
+          .attemptAs[Json]
+          .map(json => makeError(response.status, req, json))
+
+        val rawBody = EntityDecoder
+          .text[IO]
+          .decode(response, strict = false)
+          .map(text => makeError(response.status, req, text.asJson))
+
+        (jrpcBody orElse jsonBody orElse rawBody).rethrowT
       }
       .handleErrorWith:
         // here we retry a maximum of 5 times with a small delay for the dust to settle
@@ -46,8 +55,8 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
         case NonFatal(e) =>
           def msg = s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)"
           if retries > 0
-          then _root_.scribe.cats.io.warn(msg).andWait(50.millis) *> call(req, retries - 1)
-          else _root_.scribe.cats.io.error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
+          then warn(msg).andWait(50.millis) *> call(req, retries - 1)
+          else error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
       .flatTap { res =>
         val requestByID = req.body.map(req => req.id -> req).toList.toMap
         res.body.toNel.traverse { res =>

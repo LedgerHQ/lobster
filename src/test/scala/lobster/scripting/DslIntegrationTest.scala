@@ -7,7 +7,6 @@ import lobster.*
 import lobster.Fixtures.*
 import lobster.circe.given
 import lobster.events.EventBus
-import lobster.http4s.*
 import lobster.scripting.dsl.*
 import munit.TestOptions
 import org.http4s.HttpRoutes
@@ -23,7 +22,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   val fakeNodeUrl  = s"http://localhost:$fakeNodePort"
 
   val interpreterIO: IO[RemoteInterpreter] =
-    EmberClientBuilder.default[IO].build.use(cli => http4sInterpreter(Meter.noop, cli, EventBus.noopPublish).pure[IO])
+    EmberClientBuilder.default[IO].build.use(cli => Http4sInterpreter(Meter.noop, cli, EventBus.noopPublish).pure[IO])
 
   val validRequest = someRequest
 

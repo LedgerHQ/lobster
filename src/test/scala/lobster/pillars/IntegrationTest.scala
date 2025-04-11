@@ -4,14 +4,14 @@ import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
-import lobster.http4s.EntityDecoders.given
-import lobster.http4s.EntityEncoders.given
+import lobster.circe.given
 import lobster.pillars.dsl.*
 import org.http4s.HttpRoutes
 import org.http4s.Method
 import org.http4s.Request
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
+import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.implicits.uri
 import scala.concurrent.duration.*
