@@ -15,11 +15,11 @@ if envMissing.nonEmpty then throw new Exception(errorMessage)
 
 val fullNodeUri    = s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}"
 val archiveNodeUri = sys.env("ARCHIVE_NODE_URI")
-val fullNode = endpoint("Internal Solana Node",
+val fullNode = endpoint("internalSolanaNode",
   fullNodeUri,
   healthCheck = Checks.jrpc(JrpcRequest(RequestID.Txt("healthCheck"), "getHealth", params = None)).every(100.millis)
 )
-val archiveNode                     = endpoint("Helius backend", archiveNodeUri).trace
+val archiveNode                     = endpoint("heliusBackend", archiveNodeUri).trace
 val fullNodeWithFallback            = fullNode.fallback(archiveNode)
 val fullNodeWithErrorFailover       = fullNodeWithFallback.jrpcFailover(archiveNode)
 val fullNodeWithEmptyResultFailover = fullNodeWithFallback.jrpcFailover(archiveNode, Not(IsSuccess))
