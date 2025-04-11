@@ -1,4 +1,4 @@
-package lobster.http4s
+package lobster
 
 import cats.data.OptionT
 import cats.effect.IO
@@ -9,23 +9,17 @@ import io.circe.Json
 import io.circe.syntax.*
 import java.nio.channels.ClosedChannelException
 import java.util.concurrent.TimeUnit
-import lobster.HttpRequest
-import lobster.HttpResponse
-import lobster.JrpcError
-import lobster.JrpcRequest
-import lobster.JrpcResponse
-import lobster.Remote
-import lobster.ResponseBody
 import lobster.circe.given
-import lobster.http4s.EntityDecoders.given
 import org.http4s.*
 import org.http4s.circe.*
+import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Histogram
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
+import scala.util.control.NonFatal
 
 class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http4sRemote.Instruments) extends Remote {
   val base = Request[IO](method = Method.POST, uri = uri)
@@ -46,15 +40,14 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
         (jrpcBody orElse jsonBody).getOrElseF(strBody)
       }
       .handleErrorWith:
-        // this error is likely linked to the server closing abruptly the connection
         // here we retry a maximum of 5 times with a small delay for the dust to settle
         // This could be greatly improved using a proper `Retry` remote
         // Also this could be a Client[IO] middleware
-        case e: ClosedChannelException =>
-          def msg = s"Http4sRemote($uri): ClosedChannelException (retries left: $retries)"
+        case NonFatal(e) =>
+          def msg = s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)"
           if retries > 0
-          then scribe.cats.io.warn(msg).andWait(50.millis) *> call(req, retries - 1)
-          else scribe.cats.io.error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
+          then _root_.scribe.cats.io.warn(msg).andWait(50.millis) *> call(req, retries - 1)
+          else _root_.scribe.cats.io.error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
       .flatTap { res =>
         val requestByID = req.body.map(req => req.id -> req).toList.toMap
         res.body.toNel.traverse { res =>

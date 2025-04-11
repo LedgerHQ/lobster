@@ -1,11 +1,11 @@
 package lobster.pillars
 import cats.effect.*
 import fs2.io.file.Path
+import lobster.Http4sInterpreter
 import lobster.LobsterClient
 import lobster.LobsterServer
 import lobster.RemoteDesc
 import lobster.events.*
-import lobster.http4s.http4sInterpreter
 import lobster.scribe.defaultLevel
 import pillars.*
 import scribe.*
@@ -18,7 +18,7 @@ def runPillars(proxy: RemoteDesc, path: Path) = {
     (for
       bus    <- EventBus.apply.toResource
       client <- LobsterClient.of
-      remote <- http4sInterpreter(Observability[IO].metrics, client, bus.publish).runA(proxy)
+      remote <- Http4sInterpreter(Observability[IO].metrics, client, bus.publish).runA(proxy)
       server = LobsterServer.of(config.api.http.host, config.api.http.port, remote)
       events <- bus.subscribe
       logger = lobster.scribe
