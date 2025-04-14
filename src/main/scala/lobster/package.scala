@@ -11,11 +11,11 @@ enum RequestID:
 
 final case class JrpcError(code: Int, message: String, data: Option[Json])
 
-final case class JrpcRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
-final case class JrpcResponse(id: RequestID, result: Option[Json], error: Option[JrpcError], jsonrpc: "2.0" = "2.0")
+final case class WireRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
+final case class WireResponse(id: RequestID, result: Option[Json], error: Option[JrpcError], jsonrpc: "2.0" = "2.0")
 
-type RequestBody  = Bag[JrpcRequest]
-type ResponseBody = fs2.Stream[IO, JrpcResponse]
+type RequestBody  = Bag[WireRequest]
+type ResponseBody = fs2.Stream[IO, WireResponse]
 
 final case class HttpRequest(
     uri: String,
@@ -33,7 +33,7 @@ enum JrpcResponseFilter:
   case IsSuccess
   case Not(pred: JrpcResponseFilter)
 
-  def compile: JrpcResponse => Boolean = this match
+  def compile: WireResponse => Boolean = this match
     case IsError   => _.error.isDefined
     case IsSuccess => _.result.isDefined
     case Not(pred) =>

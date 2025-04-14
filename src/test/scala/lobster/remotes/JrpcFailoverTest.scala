@@ -52,10 +52,10 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
       CompiledResponse(
         200,
         HashSet(
-          JrpcResponse(RequestID.Num(1), Some(1.asJson), None),
-          JrpcResponse(RequestID.Num(2), Some(2.asJson), None),
-          JrpcResponse(RequestID.Num(3), Some(1.asJson), None),
-          JrpcResponse(RequestID.Num(4), Some(2.asJson), None)
+          WireResponse(RequestID.Num(1), Some(1.asJson), None),
+          WireResponse(RequestID.Num(2), Some(2.asJson), None),
+          WireResponse(RequestID.Num(3), Some(1.asJson), None),
+          WireResponse(RequestID.Num(4), Some(2.asJson), None)
         )
       )
     )
@@ -87,10 +87,10 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
       CompiledResponse(
         200,
         HashSet(
-          JrpcResponse(RequestID.Num(1), Some("remote 1".asJson), jrpcError(1.asJson)),
-          JrpcResponse(RequestID.Num(2), Some(2.asJson), None),
-          JrpcResponse(RequestID.Num(3), Some("remote 1".asJson), jrpcError(1.asJson)),
-          JrpcResponse(RequestID.Num(4), Some(2.asJson), None)
+          WireResponse(RequestID.Num(1), Some("remote 1".asJson), jrpcError(1.asJson)),
+          WireResponse(RequestID.Num(2), Some(2.asJson), None),
+          WireResponse(RequestID.Num(3), Some("remote 1".asJson), jrpcError(1.asJson)),
+          WireResponse(RequestID.Num(4), Some(2.asJson), None)
         )
       )
     )
@@ -108,14 +108,14 @@ object JrpcFailoverTest:
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       OptionT.liftF(IO.println(s"ErrorRemoteMock $req")) *>
-        OptionT.pure(HttpResponse(200, Stream(JrpcResponse(RequestID.Num(i), None, jrpcError(Json.Null)))))
+        OptionT.pure(HttpResponse(200, Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)))))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       val body = req.body.map(r =>
-        JrpcResponse(
+        WireResponse(
           r.id,
           Some(i.asJson),
           r.id match
@@ -135,7 +135,7 @@ object JrpcFailoverTest:
         Stream
           .emits(req.body.toList)
           .map(r =>
-            JrpcResponse(
+            WireResponse(
               r.id,
               r.id match
                 case RequestID.Num(id) if id % 2 == 1 => Some(s"remote $i".asJson)

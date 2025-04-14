@@ -30,13 +30,13 @@ given [A: Decoder]: Decoder[Bag[A]] =
   val single   = Decoder[A].map(Bag.Single.apply)
   multiple or single
 
-given Encoder[JrpcRequest] = deriveEncoder[JrpcRequest].mapJson(_.deepDropNullValues)
-given Decoder[JrpcRequest] = deriveDecoder[JrpcRequest]
+given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.deepDropNullValues)
+given Decoder[WireRequest] = deriveDecoder[WireRequest]
 
 given Encoder[JrpcError] = deriveEncoder[JrpcError].mapJson(_.dropNullValues)
 given Decoder[JrpcError] = deriveDecoder[JrpcError]
 
-given Encoder[JrpcResponse] = deriveEncoder[JrpcResponse].mapJson(_.dropNullValues)
-given Decoder[JrpcResponse] = deriveDecoder[JrpcResponse]
+given Encoder[WireResponse] = deriveEncoder[WireResponse].mapJson(_.dropNullValues)
+given Decoder[WireResponse] = deriveDecoder[WireResponse]
 
 given Codec[HttpRequest] = deriveCodec[HttpRequest]

@@ -19,7 +19,7 @@ enum HealthCheckDesc:
   case AlwaysDisabled
   case Periodic(check: HealthCheckDesc, period: FiniteDuration)
   case CheckHttp(path: String)
-  case CheckJrpc(request: JrpcRequest)
+  case CheckJrpc(request: WireRequest)
 
 type Env    = Map[RemoteDesc, Remote]
 type Eff[A] = StateT[ResourceIO, Env, A]

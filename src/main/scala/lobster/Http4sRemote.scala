@@ -28,14 +28,14 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
       status.code,
-      fs2.Stream.emits(req.body.toList).map(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some))
+      fs2.Stream.emits(req.body.toList).map(jrpcReq => WireResponse(jrpcReq.id, None, error = error.some))
     )
 
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
     val request     = base.withEntity(req.body.asJson)
     val requestByID = req.body.map(req => req.id -> req).toList.toMap
 
-    def updateMetrics(res: JrpcResponse): IO[Unit] =
+    def updateMetrics(res: WireResponse): IO[Unit] =
       val attributes = Vector.concat(
         requestByID.get(res.id).foldMap(Http4sRemote.requestMetricsAttributes),
         Http4sRemote.responseMetricsAttributes(res)
@@ -70,12 +70,12 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
 
 object Http4sRemote {
 
-  def requestMetricsAttributes(req: JrpcRequest): Vector[Attribute[?]] =
+  def requestMetricsAttributes(req: WireRequest): Vector[Attribute[?]] =
     Vector(
       Attribute("method", req.method)
     )
 
-  def responseMetricsAttributes(res: JrpcResponse): Vector[Attribute[?]] =
+  def responseMetricsAttributes(res: WireResponse): Vector[Attribute[?]] =
     res.error match
       case Some(error) =>
         Vector(

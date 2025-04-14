@@ -68,10 +68,10 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   }
 
   def fakeNode = {
-    val remoteResponse = Bag.Single(JrpcResponse(RequestID.Num(1), Some("42".asJson), None))
+    val remoteResponse = Bag.Single(WireResponse(RequestID.Num(1), Some("42".asJson), None))
 
     // the fake node returns a 503 error if the method is not "method"
-    def logic(jrpcRequests: Bag[JrpcRequest]) =
+    def logic(jrpcRequests: Bag[WireRequest]) =
       IO.println(s"➡ $jrpcRequests") *>
         (jrpcRequests match
           case Bag.Single(rpc) =>
@@ -82,6 +82,6 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
         )
 
     HttpRoutes.of[IO]:
-      case r => r.decode[Bag[JrpcRequest]](logic).flatTap(r => IO(println(s"⬅ $r")))
+      case r => r.decode[Bag[WireRequest]](logic).flatTap(r => IO(println(s"⬅ $r")))
   }
 }
