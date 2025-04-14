@@ -16,9 +16,6 @@ import org.http4s.server.Server
 
 object Fixtures {
 
-  def R(i: Int): Option[HttpResponse] =
-    Some(HttpResponse(200, Stream(JrpcResponse(RequestID.Num(1), i.asJson.some, None))))
-
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r.id, i)).toList)))
@@ -34,7 +31,8 @@ object Fixtures {
 
   case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r.id, i)).toList)))
+      OptionT.liftF(IO.println(s"SuccessRemoteMock $req")) *>
+        OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r.id, i)).toList)))
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   val someJrpcRequest: JrpcRequest = JrpcRequest(id = RequestID.Num(1), method = "method", params = None)

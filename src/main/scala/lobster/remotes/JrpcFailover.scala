@@ -16,8 +16,7 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: JrpcResponse => 
     primary.apply(req).flatMap {
       case response if response.statusCode == 200 =>
         OptionT.liftF(response.body.compile.toVector).flatMap { values =>
-          val (successes, failures) = values.partition(isError)
-
+          val (failures, successes) = values.partition(isError)
           NonEmptyList.fromList(failures.toList) match
             case Some(failures) =>
               val requestByID = req.body.toList.map(req => req.id -> req).toMap
