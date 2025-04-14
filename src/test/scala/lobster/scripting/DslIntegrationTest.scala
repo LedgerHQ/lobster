@@ -30,9 +30,11 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   test("simple endpoint", simpleEndpoint) { remote =>
     for
       validResponse <- remote(validRequest)
+      _             <- OptionT.liftF(validResponse.body.compile.drain.attempt.void)
       _ = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
 
       invalidResponse <- remote(funkyRequest)
+      _               <- OptionT.liftF(invalidResponse.body.compile.drain.attempt.void)
       _ = assertEquals(invalidResponse.asInstanceOf[HttpResponse].statusCode, Status.ServiceUnavailable.code)
     yield ()
   }
@@ -42,6 +44,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   test("method rewrite", simpleEndpoint.rewrite("funky method" -> "method")) { remote =>
     for
       response <- remote(funkyRequest)
+      _        <- OptionT.liftF(response.body.compile.drain.attempt.void)
       _ = assertEquals(response.asInstanceOf[HttpResponse].statusCode, 200)
     yield ()
   }

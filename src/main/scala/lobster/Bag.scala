@@ -50,28 +50,24 @@ enum Bag[A]:
 
   def forall(f: A => Boolean): Boolean = toNel.forall(f)
 
-  def shape: Bag.Shape =
+  def shape: Shape =
     this match
-      case bag: Single[A]   => Bag.Shape.Single
-      case bag: Multiple[A] => Bag.Shape.Multiple(bag.as.size)
+      case bag: Single[A]   => Shape.Single
+      case bag: Multiple[A] => Shape.Multiple(bag.as.size)
 
-  def attemptReshape(shape: Bag.Shape): Option[Bag[A]] =
+  def attemptReshape(shape: Shape): Option[Bag[A]] =
     shape match
-      case Bag.Shape.Single =>
+      case Shape.Single =>
         this match
           case bag: Single[A] => Some(bag)
           case Multiple(as)   => Option.when(as.size == 1)(Single(as.head))
 
-      case Bag.Shape.Multiple(n) =>
+      case Shape.Multiple(n) =>
         this match
           case bag: Single[A]   => Option.when(n == 1)(Multiple(NonEmptyList.of(bag.a)))
           case bag: Multiple[A] => Option.when(bag.as.size == n)(bag)
 
 object Bag:
-
-  enum Shape:
-    case Single
-    case Multiple(n: Int)
 
   def concat[A](left: Bag[A], right: Bag[A]): Bag[A] =
     (left, right) match

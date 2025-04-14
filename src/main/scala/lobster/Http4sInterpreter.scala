@@ -62,7 +62,8 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO], bus: Event => IO[U
               val base = Request[IO](Method.POST, uri).withEntity(request.asJson)
               Resource.pure {
                 authedClient.run(base).use { response =>
-                  val jrpcOK = response.as[ResponseBody].attempt.map {
+                  val compiled = streams.byteStreamToResponseBody(response.body).compile.toList
+                  val jrpcOK = compiled.attempt.map {
                     case Right(body) => body.forall(_.error.isEmpty)
                     case Left(_)     => false
                   }

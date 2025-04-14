@@ -10,9 +10,9 @@ import io.circe.Json
 import io.circe.syntax.*
 import java.util.concurrent.TimeUnit
 import lobster.circe.given
+import lobster.streams.*
 import org.http4s.*
 import org.http4s.circe.*
-import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
@@ -26,29 +26,32 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
 
   private def makeError(status: Status, req: HttpRequest, data: Json) =
     val error = JrpcError(-32603, "Internal error", data.some)
-    HttpResponse(status.code, req.body.map(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some)))
+    HttpResponse(
+      status.code,
+      fs2.Stream.emits(req.body.toList).map(jrpcReq => JrpcResponse(jrpcReq.id, None, error = error.some))
+    )
 
-  def call(req: HttpRequest, retries: Int): IO[HttpResponse] = instr.recordBatch.surround {
-    val request = base.withEntity(req.body.asJson)
-    client
-      .run(request)
-      .use { response =>
-        val jrpcBody = response
-          .attemptAs[ResponseBody]
-          .map(body => HttpResponse(response.status.code, body))
+  def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
+    val request     = base.withEntity(req.body.asJson)
+    val requestByID = req.body.map(req => req.id -> req).toList.toMap
 
-        val jsonBody = response
-          .attemptAs[Json]
-          .map(json => makeError(response.status, req, json))
+    def updateMetrics(res: JrpcResponse): IO[Unit] =
+      val attributes = Vector.concat(
+        requestByID.get(res.id).foldMap(Http4sRemote.requestMetricsAttributes),
+        Http4sRemote.responseMetricsAttributes(res)
+      )
+      instr.requestCount.inc(attributes*)
 
-        val rawBody = EntityDecoder
-          .text[IO]
-          .decode(response, strict = false)
-          .map(text => makeError(response.status, req, text.asJson))
-
-        (jrpcBody orElse jsonBody orElse rawBody).rethrowT
+    instr.recordBatch.surround {
+      val run = client.run(request).allocated.map { case (response, release) =>
+        HttpResponse(
+          response.status.code,
+          byteStreamToResponseBody(response.body)
+            .evalTap(updateMetrics)
+            .onFinalize(release)
+        )
       }
-      .handleErrorWith:
+      run.handleErrorWith:
         // here we retry a maximum of 5 times with a small delay for the dust to settle
         // This could be greatly improved using a proper `Retry` remote
         // Also this could be a Client[IO] middleware
@@ -57,17 +60,8 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
           if retries > 0
           then warn(msg).andWait(50.millis) *> call(req, retries - 1)
           else error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
-      .flatTap { res =>
-        val requestByID = req.body.map(req => req.id -> req).toList.toMap
-        res.body.toNel.traverse { res =>
-          val attributes = Vector.concat(
-            requestByID.get(res.id).foldMap(Http4sRemote.requestMetricsAttributes),
-            Http4sRemote.responseMetricsAttributes(res)
-          )
-          instr.requestCount.inc(attributes*)
-        }
-      }
-  }
+
+    }
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     OptionT.liftF(call(req, 5))
 

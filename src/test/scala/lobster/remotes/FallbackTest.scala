@@ -1,28 +1,31 @@
 package lobster.remotes
 
 import cats.effect.IO
+import cats.syntax.all.*
+import lobster.CompiledResponse
 import lobster.Fixtures.*
-import lobster.HttpResponse
+import lobster.RemoteClient
 import lobster.events.Event
 import lobster.events.EventBus
 
 class FallbackTest extends munit.CatsEffectSuite {
+
+  val R1 = CompiledResponse.simpleMock(1).some
+  val R2 = CompiledResponse.simpleMock(2).some
+
   given (Event => IO[Unit]) = EventBus.noopPublish
   test("when primary is healthy") {
-    val actual =
-      Fallback(primary = RemoteMock(1, healthy = true), secondary = RemoteMock(2, healthy = true)).apply(someRequest)
-    assertIO(actual.value, R(1))
+    val remote = Fallback(primary = RemoteMock(1, healthy = true), secondary = RemoteMock(2, healthy = true))
+    RemoteClient(remote).process(someRequest).flatMap(res => IO(assertEquals(res, R1)))
   }
 
   test("fallback on secondary when primary is not healthy") {
-    val actual =
-      Fallback(primary = RemoteMock(1, healthy = false), secondary = RemoteMock(2, healthy = true)).apply(someRequest)
-    assertIO(actual.value, R(2))
+    val remote = Fallback(primary = RemoteMock(1, healthy = false), secondary = RemoteMock(2, healthy = true))
+    RemoteClient(remote).process(someRequest).flatMap(res => IO(assertEquals(res, R2)))
   }
 
   test("error if both primary and secondary are not healthy") {
-    val actual =
-      Fallback(primary = RemoteMock(1, healthy = false), secondary = RemoteMock(2, healthy = false)).apply(someRequest)
-    assertIO(actual.value, None)
+    val remote = Fallback(primary = RemoteMock(1, healthy = false), secondary = RemoteMock(2, healthy = false))
+    RemoteClient(remote).process(someRequest).flatMap(res => IO(assertEquals(res, None)))
   }
 }
