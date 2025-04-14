@@ -38,6 +38,7 @@ object Flowchart {
     def define(desc: RemoteDesc, render: Render): Context => Context =
       state => state.define(desc, render)
 
+    // This method is not used anymore, but I keep it in case of we need to draw subgraphs
     def defineSubgraph(desc: RemoteDesc, label: String, child: RemoteDesc): Context => Context =
       state => state.define(desc, subgraph(state, label, child))
 
@@ -57,9 +58,6 @@ object Flowchart {
         remotes.foldLeft(Context.define(desc, node(label))) { case (previous, (branch, weight)) =>
           previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, weight.toString))
         }
-
-      case RemoteDesc.Tracer(childDesc) =>
-        run(childDesc).andThen(Context.defineSubgraph(desc, "🔍", childDesc))
 
       case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>
         Context

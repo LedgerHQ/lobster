@@ -5,10 +5,7 @@ import lobster.Http4sInterpreter
 import lobster.LobsterClient
 import lobster.LobsterServer
 import lobster.RemoteDesc
-import lobster.events.*
-import lobster.scribe.defaultLevel
 import pillars.*
-import scribe.*
 
 def infos: AppInfo = BuildInfo.toAppInfo
 
@@ -16,17 +13,9 @@ def runPillars(proxy: RemoteDesc, path: Path) = {
 
   def run: Run[IO, IO[Unit]] =
     (for
-      bus    <- EventBus.apply.toResource
       client <- LobsterClient.of
-      remote <- Http4sInterpreter(Observability[IO].metrics, client, bus.publish).runA(proxy)
-      server = LobsterServer.of(config.api.http.host, config.api.http.port, remote)
-      events <- bus.subscribe
-      logger = lobster.scribe
-        .eventLogger(events, defaultLevel)(using pillars.logger)
-        .compile
-        .drain
-        .toResource
-      _ <- IO.both(server.useForever, logger.useForever).toResource
+      remote <- Http4sInterpreter(Observability[IO].metrics, client).runA(proxy)
+      _      <- LobsterServer.of(config.api.http.host, config.api.http.port, remote)
     yield ()).useForever
 
   Pillars.apply(infos, Seq.empty, path).use(run(using _))

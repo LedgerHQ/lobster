@@ -8,7 +8,7 @@ import lobster.scripting.dsl.*
   val mevNodeUri     = "http://localhost:28545"
 
   val regularNode = endpoint("regular", regularNodeUri)
-  val mevNode = endpoint("MEV", mevNodeUri).trace
+  val mevNode = endpoint("MEV", mevNodeUri)
     .fallback(regularNode)
     .rewrite("ledger_sendMevProtectedTransaction" -> "eth_sendRawTransaction")
 

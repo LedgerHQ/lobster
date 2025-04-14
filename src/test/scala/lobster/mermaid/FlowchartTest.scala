@@ -3,7 +3,7 @@ package lobster.mermaid
 import lobster.HealthCheckDesc
 import lobster.JrpcResponseFilter
 import lobster.RemoteDesc
-import lobster.scripting.dsl.trace
+import lobster.scripting.dsl.rewrite
 
 class FlowchartTest extends munit.CatsEffectSuite {
 
@@ -35,7 +35,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
 
   test("a load balancer that balances with 2 remotes, one of the endpoint is used twice") {
     val loadBalancer = RemoteDesc.LoadBalancer(
-      List(endpoint -> 24, endpoint.trace -> 76)
+      List(endpoint -> 24, endpoint.rewrite("a" -> "b") -> 76)
     )
     val actual = sut(loadBalancer)
     assertEquals(
@@ -43,24 +43,10 @@ class FlowchartTest extends munit.CatsEffectSuite {
       """flowchart LR
         |id1[Load Balancer ⚖️]
         |id2[🌏 localhost:8080]
-        |subgraph id3[🔍]
-        |  id2
-        |end
+        |id3[Rewrite 📝]
         |id1 --24--> id2
+        |id3 --a = b--> id2
         |id1 --76--> id3""".stripMargin
-    )
-  }
-
-  test("tracer") {
-    val tracer = RemoteDesc.Tracer(endpoint)
-    val actual = sut(tracer)
-    assertEquals(
-      actual,
-      """flowchart LR
-        |id1[🌏 localhost:8080]
-        |subgraph id2[🔍]
-        |  id1
-        |end""".stripMargin
     )
   }
 
@@ -77,33 +63,31 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("fallback") {
-    val fallback = RemoteDesc.FallBack(endpoint, endpoint.trace)
+    val fallback = RemoteDesc.FallBack(endpoint, endpoint.rewrite("foo" -> "bar"))
     val actual   = sut(fallback)
     assertEquals(
       actual,
       """flowchart LR
         |id1[Fallback 🪂]
         |id2[🌏 localhost:8080]
-        |subgraph id3[🔍]
-        |  id2
-        |end
+        |id3[Rewrite 📝]
         |id1 --Primary ✅--> id2
+        |id3 --foo = bar--> id2
         |id1 --Fallback ⚠--> id3""".stripMargin
     )
   }
 
   test("jrpcFailover") {
-    val jrpcFailover = RemoteDesc.JrpcFailover(endpoint, endpoint.trace, JrpcResponseFilter.IsError)
+    val jrpcFailover = RemoteDesc.JrpcFailover(endpoint, endpoint.rewrite("foo" -> "bar"), JrpcResponseFilter.IsError)
     val actual       = sut(jrpcFailover)
     assertEquals(
       actual,
       """flowchart LR
         |id1[JrpcFailover 🔁]
         |id2[🌏 localhost:8080]
-        |subgraph id3[🔍]
-        |  id2
-        |end
+        |id3[Rewrite 📝]
         |id1 --Primary ✅--> id2
+        |id3 --foo = bar--> id2
         |id1 --Secondary ⚠--> id3""".stripMargin
     )
   }
