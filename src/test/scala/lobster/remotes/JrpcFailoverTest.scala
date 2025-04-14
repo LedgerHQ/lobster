@@ -108,19 +108,27 @@ object JrpcFailoverTest:
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       OptionT.liftF(IO.println(s"ErrorRemoteMock $req")) *>
-        OptionT.pure(HttpResponse(200, Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)))))
+        OptionT.pure(
+          HttpResponse(
+            200,
+            Stream(JrpcResponse(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)), req.body.toNel.head))
+          )
+        )
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       val body = req.body.map(r =>
-        WireResponse(
-          r.id,
-          Some(i.asJson),
-          r.id match
-            case RequestID.Num(id) if id % 2 == 0 => jrpcError(Json.Null)
-            case _ => None
+        JrpcResponse(
+          WireResponse(
+            r.id,
+            Some(i.asJson),
+            r.id match
+              case RequestID.Num(id) if id % 2 == 0 => jrpcError(Json.Null)
+              case _ => None
+          ),
+          r
         )
       )
       OptionT.liftF(IO.println(s"$req -> 200 $body")) *>
@@ -135,13 +143,16 @@ object JrpcFailoverTest:
         Stream
           .emits(req.body.toList)
           .map(r =>
-            WireResponse(
-              r.id,
-              r.id match
-                case RequestID.Num(id) if id % 2 == 1 => Some(s"remote $i".asJson)
-                case _ => None
-              ,
-              jrpcError(i.asJson)
+            JrpcResponse(
+              WireResponse(
+                r.id,
+                r.id match
+                  case RequestID.Num(id) if id % 2 == 1 => Some(s"remote $i".asJson)
+                  case _ => None
+                ,
+                jrpcError(i.asJson)
+              ),
+              r
             )
           )
       )

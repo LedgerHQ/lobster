@@ -18,21 +18,20 @@ object Fixtures {
 
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r.id, i)).toList)))
+      OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r, i)).toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
-  def mkJrpcResponse(id: RequestID, i: Int): WireResponse =
-    WireResponse(id = id, result = i.asJson.some, error = None)
-  def resp200(rpc: WireResponse, rpcs: WireResponse*) =
-    HttpResponse(200, Stream(rpc) ++ Stream(rpcs*))
+  def mkJrpcResponse(req: WireRequest, i: Int): JrpcResponse =
+    JrpcResponse(WireResponse(id = req.id, result = i.asJson.some, error = None), req)
+
   def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None) =
     WireRequest(RequestID.Num(id), method, params)
 
   case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       OptionT.liftF(IO.println(s"SuccessRemoteMock $req")) *>
-        OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r.id, i)).toList)))
+        OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r, i)).toList)))
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = "method", params = None)

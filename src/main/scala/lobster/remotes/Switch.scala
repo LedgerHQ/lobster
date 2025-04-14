@@ -36,7 +36,7 @@ object Switch:
   def onRemoteNotFound(batch: Bag[WireRequest]): ResponseBody =
     val message = "switch predicate did not found an available remote"
     val error   = JrpcError(-32603, message, None)
-    fs2.Stream.emits(batch.toList).map(req => WireResponse(req.id, None, Some(error)))
+    fs2.Stream.emits(batch.toList).map(req => JrpcResponse(WireResponse(req.id, None, Some(error)), req))
 
   def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote): Remote =
     QueryParamSwitch(param, whenMatch, otherwise)
