@@ -9,27 +9,10 @@ import io.circe.Json
 import io.circe.syntax.*
 import lobster.*
 import lobster.Fixtures.*
-import lobster.events.Event
-import lobster.events.EventBus
 import lobster.remotes.JrpcFailoverTest.*
 import scala.collection.immutable.HashSet
 
 class JrpcFailoverTest extends munit.CatsEffectSuite {
-  given (Event => IO[Unit]) = EventBus.noopPublish
-
-  def assertResponse(obtained: Option[HttpResponse], expected: Option[HttpResponse]): IO[Unit] = {
-    (obtained, expected) match
-      case (None, None)           => IO.unit
-      case (None, Some(_))        => IO(fail("Expected a response but got None"))
-      case (Some(response), None) => IO(fail(s"Expected None but got a response: $response"))
-      case (Some(obtained), Some(expected)) =>
-        assertEquals(obtained.statusCode, expected.statusCode)
-        for
-          obtained <- obtained.body.compile.to(HashSet)
-          expected <- expected.body.compile.to(HashSet)
-        yield assertEquals(obtained, expected)
-
-  }
 
   test("when primary is healthy but response is in error") {
     val remote = RemoteClient(

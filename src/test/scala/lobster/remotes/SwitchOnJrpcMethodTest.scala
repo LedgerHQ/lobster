@@ -7,14 +7,10 @@ import lobster.*
 import lobster.Fixtures.HttpRemoteMock
 import lobster.Fixtures.mkJrpcRequest
 import lobster.Fixtures.mkJrpcResponse
-import lobster.events.Event
-import lobster.events.EventBus
 import munit.CatsEffectSuite
 import scala.collection.immutable.HashSet
 
 class SwitchOnJrpcMethodTest extends CatsEffectSuite {
-
-  given (Event => IO[Unit]) = EventBus.noopPublish
 
   val remote1  = HttpRemoteMock(1, healthy = true)
   val remote2  = HttpRemoteMock(2, healthy = true)

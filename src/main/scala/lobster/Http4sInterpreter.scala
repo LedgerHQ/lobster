@@ -7,8 +7,6 @@ import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
-import lobster.events.Event
-import lobster.events.Tracer
 import lobster.remotes.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
@@ -16,7 +14,7 @@ import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
 
-class Http4sInterpreter(meter: Meter[IO], client: Client[IO], bus: Event => IO[Unit]) extends RemoteInterpreter {
+class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInterpreter {
   override def run(desc: RemoteDesc): Eff[Remote] =
     def fetch(desc: RemoteDesc): Eff[Remote] =
       for
@@ -95,7 +93,7 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO], bus: Event => IO[U
           headRemote     <- fetch(headDesc)
           fallbackRemote <- fetch(fallbackDesc)
 
-          remote = Fallback(headRemote, fallbackRemote)(using bus)
+          remote = Fallback(headRemote, fallbackRemote)
 
           _ <- store(desc, remote)
         yield remote
@@ -105,7 +103,7 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO], bus: Event => IO[U
           headRemote     <- fetch(headDesc)
           fallbackRemote <- fetch(fallbackDesc)
 
-          remote = JrpcFailover(headRemote, fallbackRemote, f.compile)(using bus)
+          remote = JrpcFailover(headRemote, fallbackRemote, f.compile)
 
           _ <- store(desc, remote)
         yield remote
@@ -115,17 +113,10 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO], bus: Event => IO[U
           remotes <- remotesDesc.traverse((name, desc) => fetch(desc).tupleLeft(name))
           default <- fetch(default)
 
-          switcher = Switch.method(remotes.toMap, default)(using bus)
+          switcher = Switch.method(remotes.toMap, default)
 
           _ <- store(desc, switcher)
         yield switcher
-
-      case RemoteDesc.Tracer(remoteDesc) =>
-        for
-          remote <- fetch(remoteDesc)
-          result = Tracer(remote)(using bus)
-          _ <- store(desc, result)
-        yield result
 
       case RemoteDesc.Rewrite(remoteDesc, mapping) =>
         for

@@ -39,7 +39,5 @@ extension (desc: RemoteDesc)
   def jrpcFailover(secondary: RemoteDesc, f: JrpcResponseFilter = JrpcResponseFilter.IsError): RemoteDesc =
     RemoteDesc.JrpcFailover(desc, secondary, f)
 
-  def trace: RemoteDesc = RemoteDesc.Tracer(desc)
-
   def rewrite(mapping: (String, String)*): RemoteDesc =
     RemoteDesc.Rewrite(desc, mapping.toMap)

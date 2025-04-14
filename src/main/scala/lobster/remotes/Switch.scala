@@ -1,62 +1,45 @@
 package lobster.remotes
 
 import cats.data.OptionT
-import cats.data.WriterT
 import cats.effect.IO
-import cats.kernel.Order
 import cats.syntax.all.*
+import fs2.Stream
 import lobster.*
-import lobster.events.*
 
-class Switch(pred: HttpRequest => WriterT[Option, List[Event], JrpcRequest => Remote])(using publish: Event => IO[Unit])
-    extends Remote:
+class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
-  given Order[Remote] = Order.by(_.hashCode())
+  def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+    val groups = Stream.emits(req.body.groupBy(_.method).toNel.toList).covary[IO]
 
+    val bodies = groups.map { (method, batch) =>
+      val remote = dispatch.getOrElse(method, default)
+      Stream
+        .eval(remote(req.copy(body = batch)).value)
+        .flatMap {
+          case Some(result) => result.body
+          case None         => Switch.onRemoteNotFound(batch)
+        }
+    }
+
+    HttpResponse(200, bodies.parJoinUnbounded).pure
+
+  def healthCheck: IO[Boolean] = true.pure
+
+class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remote) extends Remote:
+
+  def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+    if req.queryParams.exists(_ == param) then matched(req) else otherwise(req)
+
+  def healthCheck: IO[Boolean] = true.pure
+
+object Switch:
   def onRemoteNotFound(batch: Bag[JrpcRequest]): ResponseBody =
     val message = "switch predicate did not found an available remote"
     val error   = JrpcError(-32603, message, None)
     fs2.Stream.emits(batch.toList).map(req => JrpcResponse(req.id, None, Some(error)))
 
-  override def healthCheck: IO[Boolean] = true.pure
+  def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote): Remote =
+    QueryParamSwitch(param, whenMatch, otherwise)
 
-  override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-    val writer = pred(req)
-    val publishEvents = writer.written match
-      case None         => IO.unit
-      case Some(events) => events.traverse(publish).void
-
-    val applyRemote = OptionT.fromOption[IO](writer.value).map { predicate =>
-      val responses = fs2.Stream
-        .emits(req.body.groupBy(predicate).toNel.toList)
-        .map { (remote, batch) =>
-          val result = remote(req.copy(body = batch)).map(_.body).getOrElse(onRemoteNotFound(batch))
-          fs2.Stream.eval(result).flatten
-        }
-        .parJoinUnbounded
-
-      HttpResponse(200, responses)
-    }
-    OptionT.liftF(publishEvents) *> applyRemote
-
-// TODO generaliser avec une Map
-object Switch:
-  def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote)(using Event => IO[Unit]): Remote =
-    def predicate(req: HttpRequest): Remote = if req.queryParams.exists(_ == param) then whenMatch else otherwise
-    Switch(predicate.andThen(remote => WriterT.liftF(Some(_ => remote))))
-
-  case class MethodSwitch(methods: List[Method]) extends Event
-  def method(switch: Map[Method, Remote], default: Remote)(using Event => IO[Unit]): Remote =
-    def predicate(req: HttpRequest): WriterT[Option, List[Event], JrpcRequest => Remote] =
-      val methodToRemote = (method: Method) => switch.getOrElse(method, default)
-      val methodSwitchEvents = req.body.toList
-        .map(_.method)
-        .distinct
-        .groupBy(methodToRemote)
-        .toList
-        .collect:
-          case (remote, methods) if remote != default =>
-            MethodSwitch(methods)
-      WriterT.put((jrpc: JrpcRequest) => methodToRemote(jrpc.method))(methodSwitchEvents)
-
-    Switch(predicate)
+  def method(switch: Map[Method, Remote], default: Remote): Remote =
+    MethodSwitch(switch, default)

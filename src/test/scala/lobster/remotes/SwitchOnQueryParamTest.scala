@@ -1,19 +1,14 @@
 package lobster.remotes
 
-import cats.effect.IO
 import cats.syntax.all.*
 import lobster.*
 import lobster.Fixtures.*
-import lobster.events.Event
-import lobster.events.EventBus
 import lobster.remotes.SwitchOnQueryParamTest.*
 import munit.CatsEffectSuite
 
 class SwitchOnQueryParamTest extends CatsEffectSuite {
   val remote1 = HttpRemoteMock(1, false)
   val remote2 = HttpRemoteMock(2, false)
-
-  given (Event => IO[Unit]) = EventBus.noopPublish
 
   val remote = RemoteClient(
     Switch.queryParam(("mevProtected", "true"), remote1, remote2)
