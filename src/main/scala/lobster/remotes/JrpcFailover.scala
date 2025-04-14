@@ -5,32 +5,39 @@ import cats.data.NonEmptyList
 import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
+import fs2.Stream
+import fs2.concurrent.Channel
 import lobster.*
 
 class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
 
-  // streaming implenentation could be simplified when we inclde the jrpc request id in the response
+  // for now we accumulate all errors ans fetch the failover batch
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     primary.apply(req).flatMap {
       case response if response.statusCode == 200 =>
-        OptionT.liftF(response.body.compile.toVector).flatMap { values =>
-          val (failures, successes) = values.partition(isError)
-          NonEmptyList.fromList(failures.toList) match
-            case Some(failures) =>
-              val requestByID = req.body.toList.map(req => req.id -> req).toMap
-              val failover    = Bag.Multiple(failures.map(res => requestByID(res.id)))
+        val body = Stream.eval(Channel.bounded[IO, WireRequest](1)).flatMap { errors =>
 
-              OptionT.liftF(info("Using JRPC Failover")) *>
-                secondary(req.copy(body = failover)).flatMap {
-                  case recovered if recovered.statusCode == 200 =>
-                    response
-                      .copy(body = fs2.Stream.emits(successes) ++ recovered.body)
-                      .pure
-                  case r => r.pure
-                }
-            case None =>
-              response.pure
+          // The dispatch stream will send the errors to the channel
+          // and keep the successes
+          val dispatch = response.body.evalFilter { res =>
+            if isError(res.wire) then errors.send(res.request).as(false)
+            else true.pure[IO]
+          }
+
+          // The failover stream will read the errors from the channel,
+          // collects them into a Nel and send them to the secondary remote
+          // Batching behaviour could be optimized
+          val failover =
+            for
+              batch <- errors.stream.map(NonEmptyList.one).reduceSemigroup
+              _     <- Stream.eval(info("Using JRPC Failover"))
+              http  <- Stream.eval(secondary(req.copy(body = Bag.Multiple(batch))).value).unNone
+              resp  <- http.body
+            yield resp
+
+          dispatch.onFinalize(errors.close.void) merge failover
         }
+        HttpResponse(200, body).pure
 
       case r => r.pure
     }

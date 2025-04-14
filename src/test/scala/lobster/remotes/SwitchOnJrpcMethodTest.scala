@@ -46,10 +46,13 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
   test("batch of heterogeneous methods are dispatched") {
 
+    val r1 = mkJrpcRequest("method1", id = 1)
+    val r2 = mkJrpcRequest("method2", id = 2)
+
     val request =
       HttpRequest(
         uri = "/",
-        Bag.Multiple(NonEmptyList.of(mkJrpcRequest("method1", id = 1), mkJrpcRequest("method2", id = 2))),
+        Bag.Multiple(NonEmptyList.of(r1, r2)),
         Map.empty
       )
 
@@ -57,8 +60,8 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
       CompiledResponse(
         status = 200,
         body = HashSet(
-          mkJrpcResponse(RequestID.Num(1), 1),
-          mkJrpcResponse(RequestID.Num(2), 2)
+          mkJrpcResponse(r1, 1).wire,
+          mkJrpcResponse(r2, 2).wire
         )
       )
     )

@@ -15,10 +15,10 @@ import org.http4s.server.Server
 
 object LobsterServer {
 
-  def errorResponse(body: RequestBody, error: JrpcError): ResponseBody =
+  def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, WireResponse] =
     Stream.emits(body.toList).map(req => lobster.WireResponse(req.id, None, Some(error)))
 
-  def unavailable(body: RequestBody): ResponseBody =
+  def unavailable(body: RequestBody): Stream[IO, WireResponse] =
     errorResponse(body, JrpcError(-32603, "No remote available", None))
 
   def routes(remote: Remote): HttpRoutes[IO] =
@@ -28,11 +28,11 @@ object LobsterServer {
         remote(lobster.HttpRequest(uri, request, req.params)).value.map:
           case Some(lobster.HttpResponse(code, response)) =>
             val status = Status.fromInt(code).getOrElse(Status.Ok)
-            val body   = responseBodyToByteStream(request.shape)(response)
+            val body   = response.map(_.wire).through(responseBodyToByteStream(request.shape))
             Response[IO](status, body = body)
           case None =>
             val status = Status.ServiceUnavailable
-            val body   = responseBodyToByteStream(request.shape)(unavailable(request))
+            val body   = unavailable(request).through(responseBodyToByteStream(request.shape))
             Response[IO](status, body = body)
       }
     }
