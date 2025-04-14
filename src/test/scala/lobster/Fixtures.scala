@@ -22,12 +22,12 @@ object Fixtures {
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
-  def mkJrpcResponse(id: RequestID, i: Int): JrpcResponse =
-    JrpcResponse(id = id, result = i.asJson.some, error = None)
-  def resp200(rpc: JrpcResponse, rpcs: JrpcResponse*) =
+  def mkJrpcResponse(id: RequestID, i: Int): WireResponse =
+    WireResponse(id = id, result = i.asJson.some, error = None)
+  def resp200(rpc: WireResponse, rpcs: WireResponse*) =
     HttpResponse(200, Stream(rpc) ++ Stream(rpcs*))
   def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None) =
-    JrpcRequest(RequestID.Num(id), method, params)
+    WireRequest(RequestID.Num(id), method, params)
 
   case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
@@ -35,7 +35,7 @@ object Fixtures {
         OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r.id, i)).toList)))
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
-  val someJrpcRequest: JrpcRequest = JrpcRequest(id = RequestID.Num(1), method = "method", params = None)
+  val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = "method", params = None)
   val someRequest: HttpRequest = HttpRequest(
     uri = "uri",
     body = Bag.Single(someJrpcRequest),

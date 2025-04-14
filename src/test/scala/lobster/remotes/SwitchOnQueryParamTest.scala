@@ -35,7 +35,7 @@ class SwitchOnQueryParamTest extends CatsEffectSuite {
 
 object SwitchOnQueryParamTest {
 
-  val jrpcRequest = JrpcRequest(id = RequestID.Num(1), method = "metheod", params = None)
+  val jrpcRequest = WireRequest(id = RequestID.Num(1), method = "metheod", params = None)
 
   def mkRequest(params: (String, String)*) = {
     HttpRequest(

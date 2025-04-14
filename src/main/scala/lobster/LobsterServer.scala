@@ -16,7 +16,7 @@ import org.http4s.server.Server
 object LobsterServer {
 
   def errorResponse(body: RequestBody, error: JrpcError): ResponseBody =
-    Stream.emits(body.toList).map(req => lobster.JrpcResponse(req.id, None, Some(error)))
+    Stream.emits(body.toList).map(req => lobster.WireResponse(req.id, None, Some(error)))
 
   def unavailable(body: RequestBody): ResponseBody =
     errorResponse(body, JrpcError(-32603, "No remote available", None))

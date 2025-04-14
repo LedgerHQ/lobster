@@ -24,7 +24,7 @@ class JrpcResponseTest extends munit.FunSuite {
          |  "jsonrpc" : "2.0"
          |}""".stripMargin
     } {
-      JrpcResponse(
+      WireResponse(
         RequestID.Num(1),
         "My super result".asJson.some,
         None
@@ -43,7 +43,7 @@ class JrpcResponseTest extends munit.FunSuite {
          |  "jsonrpc" : "2.0"
          |}""".stripMargin
     } {
-      JrpcResponse(
+      WireResponse(
         RequestID.Num(1),
         None,
         Some(JrpcError(1, "Rpc call in error", None))
@@ -65,7 +65,7 @@ class JrpcResponseTest extends munit.FunSuite {
          |  "jsonrpc" : "2.0"
          |}""".stripMargin
     } {
-      JrpcResponse(
+      WireResponse(
         RequestID.Txt("ddd40d09-6d80-463e-b746-a95d8fca2fae"),
         Json
           .obj("context" -> Json.obj("slot" -> 330357014.asJson, "apiVersion" -> "2.1.9".asJson), "value" -> Json.Null)

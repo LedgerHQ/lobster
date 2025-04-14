@@ -7,7 +7,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import lobster.*
 
-class JrpcFailover(primary: Remote, secondary: Remote, isError: JrpcResponse => Boolean) extends Remote:
+class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
 
   // streaming implenentation could be simplified when we inclde the jrpc request id in the response
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =

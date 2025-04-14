@@ -48,8 +48,8 @@ class IntegrationTest extends munit.CatsEffectSuite {
       val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(Bag.Single(ok))
       for _ <- pillarsClient.run(r).use { response =>
           response
-            .attemptAs[Bag[JrpcResponse]]
-            .map(assertEquals(_, Bag.Single(JrpcResponse(RequestID.Num(1), resultOk, None))))
+            .attemptAs[Bag[WireResponse]]
+            .map(assertEquals(_, Bag.Single(WireResponse(RequestID.Num(1), resultOk, None))))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -62,8 +62,8 @@ class IntegrationTest extends munit.CatsEffectSuite {
       val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(Bag.Single(ok))
       for _ <- pillarsClient.run(r).use { response =>
           response
-            .attemptAs[Bag[JrpcResponse]]
-            .map(assertEquals(_, Bag.Single(JrpcResponse(RequestID.Num(1), None, resultKo))))
+            .attemptAs[Bag[WireResponse]]
+            .map(assertEquals(_, Bag.Single(WireResponse(RequestID.Num(1), None, resultKo))))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -76,8 +76,8 @@ class IntegrationTest extends munit.CatsEffectSuite {
       val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(Bag.Single(ok))
       for _ <- pillarsClient.run(r).use { response =>
           response
-            .attemptAs[Bag[JrpcResponse]]
-            .map(assertEquals(_, Bag.Single(JrpcResponse(RequestID.Num(1), None, resultKo))))
+            .attemptAs[Bag[WireResponse]]
+            .map(assertEquals(_, Bag.Single(WireResponse(RequestID.Num(1), None, resultKo))))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -86,7 +86,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
 
   private def fakeNode = {
     // the fake node returns a response with status taken from parameters
-    def logic(jrpcRequests: Bag[JrpcRequest]) =
+    def logic(jrpcRequests: Bag[WireRequest]) =
       IO.println(s"➡ $jrpcRequests") *>
         (jrpcRequests match
           case Bag.Single(jrpcRequest) =>
@@ -99,7 +99,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
                   .flatMap(i => Status.fromInt(i).toOption)
               )
               .getOrElse(Status.BadRequest)
-            val template = JrpcResponse(id, None, None)
+            val template = WireResponse(id, None, None)
             val response =
               if status.isSuccess then template.copy(result = resultOk) else template.copy(error = resultKo)
             Http4sResponse[IO](status = status).withEntity(Bag.Single(response)).pure
@@ -107,7 +107,7 @@ class IntegrationTest extends munit.CatsEffectSuite {
         )
     HttpRoutes.of[IO]:
       case r =>
-        r.decode[Bag[JrpcRequest]](logic)
+        r.decode[Bag[WireRequest]](logic)
           .flatTap(r =>
             val body: IO[List[Byte]] = r.body.compile.toList
             // convert list of bytes to string
