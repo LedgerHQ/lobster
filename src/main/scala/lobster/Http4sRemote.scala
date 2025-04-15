@@ -48,7 +48,8 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
       val run = client.run(request).allocated.map { case (response, release) =>
         HttpResponse(
           response.status.code,
-          byteStreamToResponseBody(response.body)
+          response.body
+            .through(byteStreamToResponseBody(req.body.shape))
             .map(wire => JrpcResponse(wire, requestByID(wire.id)))
             .evalTap(updateMetrics)
             .onFinalize(release)

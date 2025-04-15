@@ -1,31 +1,52 @@
 package lobster.streams
 import cats.effect.IO
-import fs2.Chunk
 import fs2.Pipe
-import fs2.Stream
-import io.circe.Encoder
-import io.circe.syntax.*
+import fs2.data.json.circe.*
+import fs2.data.json.jsonpath.literals.*
+import io.circe.Json
 import lobster.*
 import lobster.circe.given
 
-// Naive implementation, TODO use fs2-data
-def byteStreamToResponseBody: Pipe[IO, Byte, WireResponse] = stream =>
-  Stream.eval(stream.compile.toVector).flatMap { bytes =>
-    Stream.eval(IO.fromEither(io.circe.parser.parse(String(bytes.toArray)))).flatMap { json =>
-      if json.isArray //
-      then Stream.eval(IO.fromEither(json.as[List[WireResponse]])).flatMap(Stream.emits)
-      else Stream.eval(IO.fromEither(json.as[WireResponse])).flatMap(Stream.emit)
-    }
-  }
-
-def jsonBytes[A: Encoder](a: A): Stream[IO, Byte] =
-  val bytes = a.asJson.noSpaces.getBytes
-  Stream.chunk(Chunk.array(bytes))
-
-// Naive implementation, TODO use fs2-data
-def responseBodyToByteStream(shape: Shape): Pipe[IO, WireResponse, Byte] = responses =>
+def byteStreamToResponseBody(shape: Shape): Pipe[IO, Byte, WireResponse] =
   shape match
-    case Shape.Single =>
-      responses.head.flatMap(jsonBytes)
-    case Shape.Multiple(n) =>
-      responses.foldMap(rpc => Seq(rpc)).flatMap(jsonBytes)
+    case Shape.Single      => decodeSimple
+    case Shape.Multiple(n) => decodeMultiple
+
+def responseBodyToByteStream(shape: Shape): Pipe[IO, WireResponse, Byte] =
+  shape match
+    case Shape.Single      => encodeSimple
+    case Shape.Multiple(n) => encodeMultiple
+
+// fs2-data implem
+
+private def encodeSimple: Pipe[IO, WireResponse, Byte] =
+  items =>
+    items
+      .through(fs2.data.json.codec.serialize[IO, WireResponse])
+      .through(fs2.data.json.render.compact[IO])
+      .through(fs2.text.utf8.encode[IO])
+
+private def encodeMultiple: Pipe[IO, WireResponse, Byte] =
+  items =>
+    items
+      .through(fs2.data.json.codec.serialize[IO, WireResponse])
+      .through(fs2.data.json.wrap.asTopLevelArray[IO])
+      .through(fs2.data.json.render.compact[IO])
+      .through(fs2.text.utf8.encode[IO])
+
+private def decodeSimple: Pipe[IO, Byte, WireResponse] =
+  bytes =>
+    bytes
+      .through(fs2.text.utf8.decode[IO])
+      .through(fs2.data.json.tokens[IO, String])
+      .through(fs2.data.json.codec.deserialize[IO, WireResponse])
+
+private def decodeMultiple: Pipe[IO, Byte, WireResponse] =
+  val path = jsonpath"$$[*]"
+  bytes =>
+    bytes
+      .through(fs2.text.utf8.decode[IO])
+      .debug()
+      .through(fs2.data.json.tokens[IO, String])
+      .through(fs2.data.json.jsonpath.filter[IO].values[Json](path))
+      .through(jsons => jsons.map(json => json.as[WireResponse]).rethrow)

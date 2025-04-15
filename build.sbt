@@ -41,7 +41,8 @@ projectDependencies ++= List(
   "co.fs2"            %% "fs2-io"              % fs2Version,
   "org.slf4j"          % "slf4j-simple"        % "2.0.17",
   "io.funktional"     %% "pillars-core"        % pillarsVersion,
-  "io.funktional"     %% "pillars-http-client" % pillarsVersion
+  "io.funktional"     %% "pillars-http-client" % pillarsVersion,
+  "org.gnieh"         %% "fs2-data-json-circe" % "1.11.2"
 )
 
 lazy val root = (project in file("."))
