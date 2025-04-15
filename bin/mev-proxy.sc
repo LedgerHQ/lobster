@@ -13,9 +13,10 @@ if envMissing.nonEmpty then throw new Exception(errorMessage)
 val regularNodeUri = s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}"
 val mevNodeUri     = sys.env("MEV_NODE_URI")
 
-val regularNode = endpoint(regularNodeUri)
+val regularNode                        = endpoint(regularNodeUri)
 val ledger_sendMevProtectedTransaction = "ledger_sendMevProtectedTransaction"
-val mevNode = endpoint(mevNodeUri).healthCheck("eth_chainId", 1.seconds).trace
+val mevNode = endpoint(mevNodeUri)
+  .healthCheck("eth_chainId", 1.seconds)
   .fallback(regularNode)
   .rewrite(ledger_sendMevProtectedTransaction -> "eth_sendRawTransaction")
 

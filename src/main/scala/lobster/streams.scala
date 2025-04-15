@@ -46,7 +46,6 @@ private def decodeMultiple: Pipe[IO, Byte, WireResponse] =
   bytes =>
     bytes
       .through(fs2.text.utf8.decode[IO])
-      .debug()
       .through(fs2.data.json.tokens[IO, String])
       .through(fs2.data.json.jsonpath.filter[IO].values[Json](path))
       .through(jsons => jsons.map(json => json.as[WireResponse]).rethrow)
