@@ -62,7 +62,7 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
 object Http4sRemoteTest {
 
   def okJrpc: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
-    IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity("""[{"jsonrpc":"2.0","id":1,"result":42}]"""))
+    IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":42}"""))
   }
 
   def notFoundRoute: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>

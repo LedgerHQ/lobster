@@ -60,9 +60,13 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInte
               val base = Request[IO](Method.POST, uri).withEntity(request.asJson)
               Resource.pure {
                 authedClient.run(base).use { response =>
-                  val compiled = streams.byteStreamToResponseBody(response.body).compile.toList
+                  val compiled = response.body
+                    .through(streams.byteStreamToResponseBody(Shape.Single))
+                    .forall(_.error.isEmpty)
+                    .compile
+                    .lastOrError
                   val jrpcOK = compiled.attempt.map {
-                    case Right(body) => body.forall(_.error.isEmpty)
+                    case Right(flag) => flag
                     case Left(_)     => false
                   }
 
