@@ -1,4 +1,6 @@
 package lobster
+
+import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.*
@@ -16,11 +18,16 @@ final case class WireResponse(id: RequestID, result: Option[Json], error: Option
 
 final case class JrpcResponse(wire: WireResponse, request: WireRequest)
 
-type RequestBody  = Bag[WireRequest]
+type RequestBody  = NonEmptyList[WireRequest]
 type ResponseBody = fs2.Stream[IO, JrpcResponse]
+
+enum Shape:
+  case Single
+  case Multiple
 
 final case class HttpRequest(
     uri: String,
+    shape: Shape,
     body: RequestBody,
     queryParams: Map[String, String]
 )

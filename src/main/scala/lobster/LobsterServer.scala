@@ -23,16 +23,16 @@ object LobsterServer {
 
   def routes(remote: Remote): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case req =>
-      req.as[RequestBody].flatMap { request =>
+      req.as[(Shape, RequestBody)].flatMap { (shape, requests) =>
         val uri = req.uri.renderString
-        remote(lobster.HttpRequest(uri, request, req.params)).value.map:
+        remote(lobster.HttpRequest(uri, shape, requests, req.params)).value.map:
           case Some(lobster.HttpResponse(code, response)) =>
             val status = Status.fromInt(code).getOrElse(Status.Ok)
-            val body   = response.map(_.wire).through(responseBodyToByteStream(request.shape))
+            val body   = response.map(_.wire).through(responseBodyToByteStream(shape))
             Response[IO](status, body = body)
           case None =>
             val status = Status.ServiceUnavailable
-            val body   = unavailable(request).through(responseBodyToByteStream(request.shape))
+            val body   = unavailable(requests).through(responseBodyToByteStream(shape))
             Response[IO](status, body = body)
       }
     }

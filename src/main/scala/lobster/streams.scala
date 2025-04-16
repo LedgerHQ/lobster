@@ -9,13 +9,13 @@ import lobster.circe.given
 
 def byteStreamToResponseBody(shape: Shape): Pipe[IO, Byte, WireResponse] =
   shape match
-    case Shape.Single      => decodeSimple
-    case Shape.Multiple(n) => decodeMultiple
+    case Shape.Single   => decodeSimple
+    case Shape.Multiple => decodeMultiple
 
 def responseBodyToByteStream(shape: Shape): Pipe[IO, WireResponse, Byte] =
   shape match
-    case Shape.Single      => encodeSimple
-    case Shape.Multiple(n) => encodeMultiple
+    case Shape.Single   => encodeSimple
+    case Shape.Multiple => encodeMultiple
 
 // fs2-data implem
 

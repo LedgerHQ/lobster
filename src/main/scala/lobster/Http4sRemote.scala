@@ -49,7 +49,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean], instr: Http
         HttpResponse(
           response.status.code,
           response.body
-            .through(byteStreamToResponseBody(req.body.shape))
+            .through(byteStreamToResponseBody(req.shape))
             .map(wire => JrpcResponse(wire, requestByID(wire.id)))
             .evalTap(updateMetrics)
             .onFinalize(release)

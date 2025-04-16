@@ -2,11 +2,9 @@ package lobster.circe
 
 import cats.data.NonEmptyList
 import cats.syntax.all.*
-import io.circe.Codec
 import io.circe.Decoder
 import io.circe.Encoder
 import io.circe.Json
-import io.circe.generic.semiauto.deriveCodec
 import io.circe.generic.semiauto.deriveDecoder
 import io.circe.generic.semiauto.deriveEncoder
 import io.circe.syntax.*
@@ -21,13 +19,9 @@ given Decoder[RequestID] =
   val txt = Decoder[String].map(RequestID.Txt.apply)
   num or txt
 
-given [A: Encoder]: Encoder[Bag[A]] = Encoder.instance:
-  case Bag.Single(a)    => a.asJson
-  case Bag.Multiple(as) => as.asJson
-
-given [A: Decoder]: Decoder[Bag[A]] =
-  val multiple = Decoder[NonEmptyList[A]].map(Bag.Multiple.apply)
-  val single   = Decoder[A].map(Bag.Single.apply)
+given [A: Decoder]: Decoder[(Shape, NonEmptyList[A])] =
+  val multiple = Decoder[NonEmptyList[A]].map(values => Shape.Multiple -> values)
+  val single   = Decoder[A].map(value => (Shape.Single, NonEmptyList.one(value)))
   multiple or single
 
 given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.deepDropNullValues)
@@ -38,5 +32,3 @@ given Decoder[JrpcError] = deriveDecoder[JrpcError]
 
 given Encoder[WireResponse] = deriveEncoder[WireResponse].mapJson(_.dropNullValues)
 given Decoder[WireResponse] = deriveDecoder[WireResponse]
-
-given Codec[HttpRequest] = deriveCodec[HttpRequest]
