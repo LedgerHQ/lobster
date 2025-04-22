@@ -22,12 +22,12 @@ given Decoder[RequestID] =
   num or txt
 
 given [A: Encoder]: Encoder[Bag[A]] = Encoder.instance:
-  case Bag.Single(a)    => a.asJson
-  case Bag.Multiple(as) => as.asJson
+  case Bag(Shape.Single, values)      => values.head.asJson
+  case Bag(Shape.Multiple(_), values) => values.asJson
 
 given [A: Decoder]: Decoder[Bag[A]] =
-  val multiple = Decoder[NonEmptyList[A]].map(Bag.Multiple.apply)
-  val single   = Decoder[A].map(Bag.Single.apply)
+  val multiple = Decoder[NonEmptyList[A]].map(Bag.multiple)
+  val single   = Decoder[A].map(Bag.single)
   multiple or single
 
 given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.deepDropNullValues)

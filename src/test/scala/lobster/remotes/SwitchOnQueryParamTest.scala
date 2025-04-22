@@ -40,7 +40,7 @@ object SwitchOnQueryParamTest {
   def mkRequest(params: (String, String)*) = {
     HttpRequest(
       uri = "uri",
-      body = Bag.Single(jrpcRequest),
+      body = Bag.single(jrpcRequest),
       queryParams = Map(params*)
     )
   }

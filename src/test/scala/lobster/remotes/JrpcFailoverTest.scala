@@ -38,7 +38,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
     )
 
     val request = someRequest.copy(body =
-      Bag.Multiple(
+      Bag.multiple(
         NonEmptyList.of(
           mkJrpcRequest("method1", id = 1),
           mkJrpcRequest("method2", id = 2),
@@ -73,7 +73,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
     )
 
     val request = someRequest.copy(body =
-      Bag.Multiple(
+      Bag.multiple(
         NonEmptyList.of(
           mkJrpcRequest("method1", id = 1),
           mkJrpcRequest("method1", id = 2),
