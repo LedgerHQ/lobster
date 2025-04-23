@@ -136,10 +136,11 @@ object JrpcFailoverTest:
       val body = req.body.map { req =>
         WireResponse(
           req.id,
-          Some(i.asJson),
           req.id match
-            case RequestID.Num(id) if id % 2 == 0 => jrpcError(Json.Null)
+            case RequestID.Num(id) if id % 2 == 1 => Some(s"remote $i".asJson)
             case _ => None
+          ,
+          jrpcError(i.asJson)
         )
       }
       OptionT.pure(HttpResponse(200, Stream.emits(body.toList)))
