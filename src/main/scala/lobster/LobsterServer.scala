@@ -28,7 +28,7 @@ object LobsterServer {
         remote(lobster.HttpRequest(uri, request, req.params)).value.map:
           case Some(lobster.HttpResponse(code, response)) =>
             val status = Status.fromInt(code).getOrElse(Status.Ok)
-            val body   = response.map(_.wire).through(responseBodyToByteStream(request.shape))
+            val body   = response.through(responseBodyToByteStream(request.shape))
             Response[IO](status, body = body)
           case None =>
             val status = Status.ServiceUnavailable

@@ -23,9 +23,9 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
 
   }
 
-  val R1 = CompiledResponse.simpleMock(1).some
-  val R2 = CompiledResponse.simpleMock(2).some
-  val R3 = CompiledResponse.simpleMock(3).some
+  val R1 = CompletedResponse.simpleMock(1).some
+  val R2 = CompletedResponse.simpleMock(2).some
+  val R3 = CompletedResponse.simpleMock(3).some
 
   test("works with a single remote") {
     val r1 = RemoteMock(1, healthy = true)
@@ -81,7 +81,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
 }
 
 object LoadBalancerTest {
-  def statistics(responses: List[Option[HttpResponse]]): IO[Map[Option[CompiledResponse], Int]] =
-    val compiled = responses.traverse(opt => opt.traverse(CompiledResponse.fromHttpResponse))
+  def statistics(responses: List[Option[HttpResponse]]): IO[Map[Option[CompletedResponse], Int]] =
+    val compiled = responses.traverse(opt => opt.traverse(CompletedResponse.fromHttpResponse))
     compiled.map(_.groupBy(identity).view.mapValues(_.size).toMap)
 }

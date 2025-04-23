@@ -14,16 +14,15 @@ final case class JrpcError(code: Int, message: String, data: Option[Json])
 final case class WireRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
 final case class WireResponse(id: RequestID, result: Option[Json], error: Option[JrpcError], jsonrpc: "2.0" = "2.0")
 
-final case class JrpcResponse(wire: WireResponse, request: WireRequest)
-
 type RequestBody  = Bag[WireRequest]
-type ResponseBody = fs2.Stream[IO, JrpcResponse]
+type ResponseBody = fs2.Stream[IO, WireResponse]
 
 final case class HttpRequest(
     uri: String,
     body: RequestBody,
     queryParams: Map[String, String]
-)
+):
+  lazy val byID = body.values.iterator.map(req => req.id -> req).toMap
 
 final case class HttpResponse(
     statusCode: Int,
