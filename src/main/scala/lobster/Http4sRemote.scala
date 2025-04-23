@@ -23,19 +23,17 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Rem
       status.code,
       fs2.Stream
         .emits(req.body.toList)
-        .map(req => JrpcResponse(WireResponse(req.id, None, error = error.some), req))
+        .map(req => WireResponse(req.id, None, error = error.some))
     )
 
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
-    val request     = base.withEntity(req.body.asJson)
-    val requestByID = req.body.map(req => req.id -> req).toList.toMap
+    val request = base.withEntity(req.body.asJson)
 
     val run = client.run(request).allocated.map { case (response, release) =>
       HttpResponse(
         response.status.code,
         response.body
           .through(byteStreamToResponseBody(req.body.shape))
-          .map(wire => JrpcResponse(wire, requestByID(wire.id)))
           .onFinalize(release)
       )
     }

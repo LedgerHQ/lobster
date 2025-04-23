@@ -33,9 +33,9 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
   test("Switch the method to the correct remote") {
 
-    val R1  = CompiledResponse.simpleMock(1).some
-    val R2  = CompiledResponse.simpleMock(2).some
-    val R42 = CompiledResponse.simpleMock(42).some
+    val R1  = CompletedResponse.simpleMock(1).some
+    val R2  = CompletedResponse.simpleMock(2).some
+    val R42 = CompletedResponse.simpleMock(42).some
 
     for {
       _ <- assertIO(remote.process(mkRequest("method1")), R1)
@@ -57,11 +57,11 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
       )
 
     val expected = Some(
-      CompiledResponse(
+      CompletedResponse(
         status = 200,
         body = HashSet(
-          mkJrpcResponse(r1, 1).wire,
-          mkJrpcResponse(r2, 2).wire
+          mkJrpcResponse(r1, 1),
+          mkJrpcResponse(r2, 2)
         )
       )
     )

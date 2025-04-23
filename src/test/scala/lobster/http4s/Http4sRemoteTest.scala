@@ -33,8 +33,8 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
         body.compile.toList.flatMap { jrpcs =>
           IO {
             assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
-            assert(jrpcs.forall(_.wire.result.get.as[Int].isRight), body)
-            assertEquals(jrpcs.head.wire.id, RequestID.Num(1))
+            assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
+            assertEquals(jrpcs.head.id, RequestID.Num(1))
           }
         }
       case _ => fail("expected a 200 response")

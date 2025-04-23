@@ -11,7 +11,6 @@ import lobster.*
 
 class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
 
-  // for now we accumulate all errors ans fetch the failover batch
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     primary.apply(req).flatMap {
       case response if response.statusCode == 200 =>
@@ -20,7 +19,7 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => 
           // The dispatch stream will send the errors to the channel
           // and keep the successes
           val dispatch = response.body.evalFilter { res =>
-            if isError(res.wire) then errors.send(res.request).as(false)
+            if isError(res) then errors.send(req.byID(res.id)).as(false)
             else true.pure[IO]
           }
 

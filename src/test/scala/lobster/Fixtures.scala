@@ -22,8 +22,8 @@ object Fixtures {
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
-  def mkJrpcResponse(req: WireRequest, i: Int): JrpcResponse =
-    JrpcResponse(WireResponse(id = req.id, result = i.asJson.some, error = None), req)
+  def mkJrpcResponse(req: WireRequest, i: Int): WireResponse =
+    WireResponse(id = req.id, result = i.asJson.some, error = None)
 
   def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None) =
     WireRequest(RequestID.Num(id), method, params)

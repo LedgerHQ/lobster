@@ -6,16 +6,16 @@ import cats.effect.*
 import org.typelevel.otel4s.Attribute
 
 case class Instrumented(instruments: Instruments, downstream: Http4sRemote) extends Remote {
-  def updateMetrics(res: JrpcResponse): IO[Unit] =
+  def updateMetrics(req: HttpRequest)(res: WireResponse): IO[Unit] =
     val attributes = Vector.concat(
-      Instrumented.requestMetricsAttributes(res.request),
-      Instrumented.responseMetricsAttributes(res.wire)
+      Instrumented.requestMetricsAttributes(req.byID(res.id)),
+      Instrumented.responseMetricsAttributes(res)
     )
     instruments.requestCount.inc(attributes*)
 
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     downstream(req).map { res =>
-      val instrumented = fs2.Stream.resource(instruments.recordBatch) >> res.body.evalTap(updateMetrics)
+      val instrumented = fs2.Stream.resource(instruments.recordBatch) >> res.body.evalTap(updateMetrics(req))
       res.copy(body = instrumented)
     }
 

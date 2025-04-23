@@ -17,5 +17,5 @@ case class RemoteClient(remote: Remote):
     override def healthCheck: IO[Boolean] = IO.pure(true)
   }
 
-  def process(req: HttpRequest): IO[Option[CompiledResponse]] =
-    normalized(req).semiflatMap(CompiledResponse.fromHttpResponse).value
+  def process(req: HttpRequest): IO[Option[CompletedResponse]] =
+    normalized(req).semiflatMap(CompletedResponse.fromHttpResponse).value
