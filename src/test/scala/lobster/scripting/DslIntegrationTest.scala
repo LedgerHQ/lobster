@@ -38,7 +38,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
     yield ()
   }
 
-  val funkyRequest = validRequest.copy(body = Bag.Single(someJrpcRequest.copy(method = "funky method")))
+  val funkyRequest = validRequest.copy(body = Bag.single(someJrpcRequest.copy(method = "funky method")))
 
   test("method rewrite", simpleEndpoint.rewrite("funky method" -> "method")) { remote =>
     for
@@ -68,13 +68,13 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   }
 
   def fakeNode = {
-    val remoteResponse = Bag.Single(WireResponse(RequestID.Num(1), Some("42".asJson), None))
+    val remoteResponse = Bag.single(WireResponse(RequestID.Num(1), Some("42".asJson), None))
 
     // the fake node returns a 503 error if the method is not "method"
     def logic(jrpcRequests: Bag[WireRequest]) =
       IO.println(s"➡ $jrpcRequests") *>
         (jrpcRequests match
-          case Bag.Single(rpc) =>
+          case Bag.single(rpc) =>
             if rpc.method == "method" then
               IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity(remoteResponse.asJson))
             else IO.pure(Http4sResponse[IO](status = Status.ServiceUnavailable))

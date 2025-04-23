@@ -31,7 +31,7 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => 
             for
               batch <- errors.stream.map(NonEmptyList.one).reduceSemigroup
               _     <- Stream.eval(info("Using JRPC Failover"))
-              http  <- Stream.eval(secondary(req.copy(body = Bag.Multiple(batch))).value).unNone
+              http  <- Stream.eval(secondary(req.copy(body = Bag.multiple(batch))).value).unNone
               resp  <- http.body
             yield resp
 

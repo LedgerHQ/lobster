@@ -26,7 +26,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
   def mkRequest(method: String) = {
     HttpRequest(
       uri = "/",
-      body = Bag.Single(mkJrpcRequest(method)),
+      body = Bag.single(mkJrpcRequest(method)),
       queryParams = Map.empty
     )
   }
@@ -52,7 +52,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     val request =
       HttpRequest(
         uri = "/",
-        Bag.Multiple(NonEmptyList.of(r1, r2)),
+        Bag.multiple(NonEmptyList.of(r1, r2)),
         Map.empty
       )
 
