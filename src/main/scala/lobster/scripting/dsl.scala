@@ -1,7 +1,10 @@
 package lobster.scripting.dsl
 
+import cats.effect.IO
+import cats.effect.IOApp
 import lobster.HealthCheckDesc
 import lobster.JrpcResponseFilter
+import lobster.Lobster
 import lobster.RemoteDesc
 import lobster.WireRequest
 export scala.concurrent.duration.FiniteDuration
@@ -41,3 +44,8 @@ extension (desc: RemoteDesc)
 
   def rewrite(mapping: (String, String)*): RemoteDesc =
     RemoteDesc.Rewrite(desc, mapping.toMap)
+
+def startProxy(desc: RemoteDesc): Unit =
+  val app = new IOApp.Simple:
+    override def run: IO[Unit] = Lobster.of(desc)
+  app.main(Array.empty)
