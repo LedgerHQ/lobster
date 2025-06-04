@@ -1,6 +1,6 @@
 //> using jar "../target/lobster-uber.jar"
 import concurrent.duration.*
-import lobster.JrpcRequest
+import lobster.WireRequest
 import lobster.JrpcResponseFilter.*
 import lobster.RequestID
 import lobster.pillars.dsl.*
@@ -19,7 +19,7 @@ val archiveNodeUri = sys.env("ARCHIVE_NODE_URI")
 val fullNode = endpoint(
   "internalSolanaNode",
   fullNodeUri,
-  healthCheck = Checks.jrpc(JrpcRequest(RequestID.Txt("healthCheck"), "getHealth", params = None)).every(100.millis)
+  healthCheck = Checks.jrpc(WireRequest(RequestID.Txt("healthCheck"), "getHealth", params = None)).every(100.millis)
 )
 
 val archiveNode                     = endpoint("heliusBackend", archiveNodeUri)
