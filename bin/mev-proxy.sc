@@ -1,5 +1,8 @@
 //> using jar "../target/lobster-uber.jar"
 import concurrent.duration.*
+import lobster.HealthCheckDesc.CheckJrpc
+import lobster.RequestID
+import lobster.WireRequest
 import lobster.pillars.dsl.*
 import lobster.scripting.dsl.*
 
@@ -13,10 +16,14 @@ if envMissing.nonEmpty then throw new Exception(errorMessage)
 val regularNodeUri = s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}"
 val mevNodeUri     = sys.env("MEV_NODE_URI")
 
-val regularNode                        = endpoint(regularNodeUri)
+val regularNode                        = endpoint("internalNode", regularNodeUri)
 val ledger_sendMevProtectedTransaction = "ledger_sendMevProtectedTransaction"
-val mevNode = endpoint(mevNodeUri)
-  .healthCheck("eth_chainId", 1.seconds)
+val mevNode = endpoint(
+  "blink",
+  mevNodeUri,
+  healthCheck =
+    CheckJrpc(WireRequest(id = RequestID.Txt("healthCheck"), method = "eth_chainId", params = None)).every(1.seconds)
+)
   .fallback(regularNode)
   .rewrite(ledger_sendMevProtectedTransaction -> "eth_sendRawTransaction")
 
