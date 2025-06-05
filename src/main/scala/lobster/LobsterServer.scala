@@ -12,6 +12,7 @@ import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Server
+import org.typelevel.ci.CIString
 
 object LobsterServer {
 
@@ -26,10 +27,14 @@ object LobsterServer {
       req.as[RequestBody].flatMap { request =>
         val uri = req.uri.renderString
         remote(lobster.HttpRequest(uri, request, req.params)).value.map:
-          case Some(lobster.HttpResponse(code, response)) =>
+          case Some(lobster.HttpResponse(backendNames, code, response)) =>
             val status = Status.fromInt(code).getOrElse(Status.Ok)
             val body   = response.through(responseBodyToByteStream(request.shape))
-            Response[IO](status, body = body)
+            Response[IO](
+              status,
+              body = body,
+              headers = Headers(backendNames.map(server => Header.ToRaw.keyValuesToRaw("X-Backend-Server" -> server))*)
+            )
           case None =>
             val status = Status.ServiceUnavailable
             val body   = unavailable(request).through(responseBodyToByteStream(request.shape))

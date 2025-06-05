@@ -36,7 +36,11 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => 
 
           dispatch.onFinalize(errors.close.void) merge failover
         }
-        HttpResponse(200, body).pure
+        HttpResponse(
+          response.backendNames,
+          200,
+          body
+        ).pure // TODO It should contain only the backendNames header really used
 
       case r => r.pure
     }

@@ -78,7 +78,7 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInte
 
         Eff.fromResourceIO(compileHealthCheck(healthDesc)).flatMap { check =>
           Eff.fromIO(Instruments.init(meter, name)).flatMap { instr =>
-            val remote = Instrumented(instr, Http4sRemote(client, uri, check))
+            val remote = Instrumented(instr, Http4sRemote(client, uri, check, name))
             store(desc, remote).as(remote)
           }
         }

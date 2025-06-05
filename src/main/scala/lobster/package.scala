@@ -25,6 +25,7 @@ final case class HttpRequest(
   lazy val byID = body.values.iterator.map(req => req.id -> req).toMap
 
 final case class HttpResponse(
+    backendNames: List[String],
     statusCode: Int,
     body: ResponseBody
 )

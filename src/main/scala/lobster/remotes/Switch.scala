@@ -21,7 +21,7 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
         }
     }
 
-    HttpResponse(200, bodies.parJoinUnbounded).pure
+    HttpResponse(???, 200, bodies.parJoinUnbounded).pure
 
   def healthCheck: IO[Boolean] = true.pure
 
