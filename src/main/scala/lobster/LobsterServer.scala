@@ -51,12 +51,12 @@ object LobsterServer {
 
   def adminRoutes(remote: Remote): HttpRoutes[IO] = {
     HttpRoutes.of[IO] {
-      case GET -> Root / "alive" =>
+      case GET -> Root / "admin" / "probes" / "healthz" => Ok()
+      case GET -> Root / "admin" / "probes" / "health" =>
         remote.healthCheck.flatMap {
           case true  => Ok()
           case false => ServiceUnavailable()
         }
-      case GET -> Root / "ready" => Ok()
     }
   }
 
