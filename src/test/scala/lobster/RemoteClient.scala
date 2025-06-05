@@ -11,8 +11,8 @@ case class RemoteClient(remote: Remote):
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       remote(req).map { res =>
         req.body.shape match
-          case Shape.Single      => res.copy(body = res.body.head)
-          case Shape.Multiple(n) => res.copy(body = res.body)
+          case Shape.Single   => res.copy(body = res.body.head)
+          case Shape.Multiple => res.copy(body = res.body)
       }
     override def healthCheck: IO[Boolean] = IO.pure(true)
   }

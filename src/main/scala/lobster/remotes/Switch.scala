@@ -1,20 +1,21 @@
-package lobster.remotes
+package lobster
+package remotes
 
+import cats.data.NonEmptyList
 import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
 import fs2.Stream
-import lobster.*
 
 class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
   def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-    val groups = Stream.emits(req.body.groupBy(_.method).toNel.toList).covary[IO]
+    val groups = Stream.emits(req.body.values.groupBy(_.method).toList).covary[IO]
 
     val bodies = groups.map { (method, batch) =>
       val remote = dispatch.getOrElse(method, default)
       Stream
-        .eval(remote(req.copy(body = batch)).value)
+        .eval(remote(req.copy(body = RequestBody.multiple(batch))).value)
         .flatMap {
           case Some(result) => result.body
           case None         => Switch.onRemoteNotFound(batch)
@@ -33,7 +34,7 @@ class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remo
   def healthCheck: IO[Boolean] = true.pure
 
 object Switch:
-  def onRemoteNotFound(batch: Bag[WireRequest]): ResponseBody =
+  def onRemoteNotFound(batch: NonEmptyList[WireRequest]): ResponseBody =
     val message = "switch predicate did not found an available remote"
     val error   = JrpcError(-32603, message, None)
     fs2.Stream.emits(batch.toList).map(req => WireResponse(req.id, None, Some(error)))

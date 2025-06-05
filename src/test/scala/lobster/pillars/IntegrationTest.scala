@@ -45,11 +45,11 @@ class IntegrationTest extends munit.CatsEffectSuite {
   test("when the remote returns 200") {
     setup.use: pillarsClient =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(200).asJson.some)
-      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(Bag.single(ok))
+      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(RequestBody.single(ok))
       for _ <- pillarsClient.run(r).use { response =>
           response
-            .attemptAs[Bag[WireResponse]]
-            .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), resultOk, None))))
+            .attemptAs[WireResponse]
+            .map(assertEquals(_, WireResponse(RequestID.Num(1), resultOk, None)))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -59,11 +59,11 @@ class IntegrationTest extends munit.CatsEffectSuite {
   test("when the remote returns 400 (with a jrpc body)") {
     setup.use: pillarsClient =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson.some)
-      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(Bag.single(ok))
+      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(RequestBody.single(ok))
       for _ <- pillarsClient.run(r).use { response =>
           response
-            .attemptAs[Bag[WireResponse]]
-            .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), None, resultKo))))
+            .attemptAs[WireResponse]
+            .map(assertEquals(_, WireResponse(RequestID.Num(1), None, resultKo)))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -73,11 +73,11 @@ class IntegrationTest extends munit.CatsEffectSuite {
   test("when the remote returns 500 (with a jrpc body)") {
     setup.use: pillarsClient =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(500).asJson.some)
-      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(Bag.single(ok))
+      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(RequestBody.single(ok))
       for _ <- pillarsClient.run(r).use { response =>
           response
-            .attemptAs[Bag[WireResponse]]
-            .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), None, resultKo))))
+            .attemptAs[WireResponse]
+            .map(assertEquals(_, WireResponse(RequestID.Num(1), None, resultKo)))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -86,11 +86,12 @@ class IntegrationTest extends munit.CatsEffectSuite {
 
   private def fakeNode = {
     // the fake node returns a response with status taken from parameters
-    def logic(jrpcRequests: Bag[WireRequest]) =
+    def logic(jrpcRequests: RequestBody) =
       IO.println(s"➡ $jrpcRequests") *>
-        (jrpcRequests match
-          case Bag.single(jrpcRequest) =>
-            val id = jrpcRequest.id
+        (jrpcRequests.shape match
+          case Shape.Single =>
+            val jrpcRequest = jrpcRequests.values.head
+            val id          = jrpcRequest.id
             val status: Status = jrpcRequest.params
               .flatMap(
                 _.asArray
@@ -102,12 +103,12 @@ class IntegrationTest extends munit.CatsEffectSuite {
             val template = WireResponse(id, None, None)
             val response =
               if status.isSuccess then template.copy(result = resultOk) else template.copy(error = resultKo)
-            Http4sResponse[IO](status = status).withEntity(Bag.single(response)).pure
+            Http4sResponse[IO](status = status).withEntity(List(response)).pure
           case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
         )
     HttpRoutes.of[IO]:
       case r =>
-        r.decode[Bag[WireRequest]](logic)
+        r.decode[RequestBody](logic)
           .flatTap(r =>
             val body: IO[List[Byte]] = r.body.compile.toList
             // convert list of bytes to string

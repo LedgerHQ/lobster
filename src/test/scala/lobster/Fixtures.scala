@@ -18,7 +18,7 @@ object Fixtures {
 
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r, i)).toList)))
+      OptionT.pure(HttpResponse(200, Stream.emits(req.body.values.map(r => mkJrpcResponse(r, i)).toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -31,13 +31,13 @@ object Fixtures {
   case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       OptionT.liftF(IO.println(s"SuccessRemoteMock $req")) *>
-        OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r, i)).toList)))
+        OptionT.pure(HttpResponse(200, Stream.emits(req.body.values.map(r => mkJrpcResponse(r, i)).toList)))
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = "method", params = None)
   val someRequest: HttpRequest = HttpRequest(
     uri = "uri",
-    body = Bag.single(someJrpcRequest),
+    body = RequestBody.single(someJrpcRequest),
     queryParams = Map.empty
   )
 

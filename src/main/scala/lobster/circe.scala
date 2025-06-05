@@ -21,15 +21,6 @@ given Decoder[RequestID] =
   val txt = Decoder[String].map(RequestID.Txt.apply)
   num or txt
 
-given [A: Encoder]: Encoder[Bag[A]] = Encoder.instance:
-  case Bag(Shape.Single, values)      => values.head.asJson
-  case Bag(Shape.Multiple(_), values) => values.asJson
-
-given [A: Decoder]: Decoder[Bag[A]] =
-  val multiple = Decoder[NonEmptyList[A]].map(Bag.multiple)
-  val single   = Decoder[A].map(Bag.single)
-  multiple or single
-
 given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.deepDropNullValues)
 given Decoder[WireRequest] = deriveDecoder[WireRequest]
 
@@ -38,5 +29,18 @@ given Decoder[JrpcError] = deriveDecoder[JrpcError]
 
 given Encoder[WireResponse] = deriveEncoder[WireResponse].mapJson(_.dropNullValues)
 given Decoder[WireResponse] = deriveDecoder[WireResponse]
+
+given Encoder[RequestBody] = Encoder.instance: body =>
+  if body.shape == Shape.Single then body.values.head.asJson
+  else body.values.asJson
+
+given Decoder[RequestBody] =
+  val multiple = Decoder[NonEmptyList[WireRequest]].map: values =>
+    RequestBody(Shape.Multiple, values)
+
+  val single = Decoder[WireRequest].map: value =>
+    RequestBody(Shape.Single, NonEmptyList.one(value))
+
+  multiple or single
 
 given Codec[HttpRequest] = deriveCodec[HttpRequest]

@@ -22,7 +22,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Rem
     HttpResponse(
       status.code,
       fs2.Stream
-        .emits(req.body.toList)
+        .emits(req.body.values.toList)
         .map(req => WireResponse(req.id, None, error = error.some))
     )
 

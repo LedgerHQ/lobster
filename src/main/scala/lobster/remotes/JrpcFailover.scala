@@ -1,4 +1,5 @@
-package lobster.remotes
+package lobster
+package remotes
 
 import _root_.scribe.cats.io.*
 import cats.data.NonEmptyList
@@ -30,7 +31,7 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => 
             for
               batch <- errors.stream.map(NonEmptyList.one).reduceSemigroup
               _     <- Stream.eval(info("Using JRPC Failover"))
-              http  <- Stream.eval(secondary(req.copy(body = Bag.multiple(batch))).value).unNone
+              http  <- Stream.eval(secondary(req.copy(body = RequestBody.multiple(batch))).value).unNone
               resp  <- http.body
             yield resp
 
