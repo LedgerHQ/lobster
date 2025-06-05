@@ -1,4 +1,4 @@
-ThisBuild / scalaVersion  := "3.6.4"
+ThisBuild / scalaVersion  := "3.7.1"
 ThisBuild / versionScheme := Some("semver-spec")
 ThisBuild / organization  := "co.ledger"
 ThisBuild / version       := sys.env.getOrElse("VERSION", "HEAD")
