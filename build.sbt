@@ -21,8 +21,6 @@ val munitVersion    = "1.1.0"
 val circuitVersion  = "0.5.1"
 val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
-val pillarsVersion  = "0.5.0"
-val lsx4sVersion    = "1.0.0"
 
 projectDependencies ++= List(
   "org.http4s"        %% "http4s-core"         % http4sVersion,
@@ -43,12 +41,12 @@ projectDependencies ++= List(
   "co.fs2"            %% "fs2-core"            % fs2Version,
   "co.fs2"            %% "fs2-io"              % fs2Version,
   "org.slf4j"          % "slf4j-simple"        % "2.0.17",
-  "io.funktional"     %% "pillars-core"        % pillarsVersion,
-  "io.funktional"     %% "pillars-http-client" % pillarsVersion,
-  "org.gnieh"         %% "fs2-data-json-circe" % "1.11.2"
-  //"co.ledger"         %% "lsx4s-core"          % lsx4sVersion,
-  //"co.ledger"         %% "lsx4s-http"          % lsx4sVersion,
-  //"co.ledger"         %% "lsx4s-http4s"        % lsx4sVersion
+  "org.gnieh"         %% "fs2-data-json-circe" % "1.11.2",
+  "org.typelevel"     %% "otel4s-sdk"          % "0.12.0",
+  "org.typelevel"     %% "otel4s-sdk-exporter" % "0.12.0",
+  "com.outr"          %% "scribe"              % "3.16.1",
+  "com.outr"          %% "scribe-slf4j"        % "3.16.1",
+  "com.outr"          %% "scribe-cats"         % "3.16.1"
 )
 
 lazy val root = (project in file("."))
