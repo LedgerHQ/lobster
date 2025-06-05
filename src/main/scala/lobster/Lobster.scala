@@ -10,8 +10,8 @@ import org.typelevel.otel4s.sdk.exporter.otlp.autoconfigure.OtlpExportersAutoCon
 
 object Lobster:
 
-  private val name    = lobster.pillars.BuildInfo.name
-  private val version = lobster.pillars.BuildInfo.version
+  private val name    = BuildInfo.name
+  private val version = BuildInfo.version
 
   private val attributes = Attributes(
     Attribute("service.name", name),
