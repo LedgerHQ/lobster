@@ -2,6 +2,7 @@ package lobster.remotes
 
 import cats.data.OptionT
 import cats.effect.IO
+import cats.kernel.Order
 import cats.syntax.all.*
 import fs2.Stream
 import lobster.*
@@ -9,10 +10,10 @@ import lobster.*
 class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
   def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-    val groups = Stream.emits(req.body.groupBy(_.method).toNel.toList).covary[IO]
+    given Order[Remote] = Order.by(_.hashCode()) // TODO Is that a good idea?
+    val groups = Stream.emits(req.body.groupBy(req => dispatch.getOrElse(req.method, default)).toNel.toList).covary[IO]
 
-    val bodies = groups.map { (method, batch) =>
-      val remote = dispatch.getOrElse(method, default)
+    val bodies = groups.map { (remote, batch) =>
       Stream
         .eval(remote(req.copy(body = batch)).value)
         .flatMap {
