@@ -1,5 +1,4 @@
 package lobster
-import cats.data.NonEmptySet
 import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.*
