@@ -16,7 +16,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.implicits.uri
 import scala.concurrent.duration.*
 
-class IntegrationTest extends munit.CatsEffectSuite {
+class ProxyIntegrationTest extends munit.CatsEffectSuite {
   private val resultOk     = Some("ok".asJson)
   private val resultKo     = Some(JrpcError(-32603, "Internal error", None))
   private val fakeNodePort = 7777
