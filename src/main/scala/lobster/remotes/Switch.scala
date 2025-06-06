@@ -9,19 +9,21 @@ import lobster.*
 class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
   def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-    val groups = Stream.emits(req.body.groupBy(_.method).toNel.toList).covary[IO]
+    val groups = req.body.groupBy(_.method).toNel
 
-    val bodies = groups.map { (method, batch) =>
-      val remote = dispatch.getOrElse(method, default)
-      Stream
-        .eval(remote(req.copy(body = batch)).value)
-        .flatMap {
-          case Some(result) => result.body
-          case None         => Switch.onRemoteNotFound(batch)
+    val results = groups
+      .parTraverse: (method, batch) =>
+        val remote = dispatch.getOrElse(method, default)
+        remote(req.copy(body = batch)).value
+      .map: responses =>
+        val names = responses.foldMap(opt => opt.foldMap(_.backendNames))
+        val bodies = Stream.emits(responses.toList).map {
+          case Some(response) => response.body
+          case None           => Switch.onRemoteNotFound(req.body)
         }
-    }
+        HttpResponse(names, 200, bodies.parJoinUnbounded)
 
-    HttpResponse(???, 200, bodies.parJoinUnbounded).pure
+    OptionT.liftF(results)
 
   def healthCheck: IO[Boolean] = true.pure
 

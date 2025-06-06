@@ -12,7 +12,6 @@ import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Server
-import org.typelevel.ci.CIString
 
 object LobsterServer {
 
@@ -33,7 +32,9 @@ object LobsterServer {
             Response[IO](
               status,
               body = body,
-              headers = Headers(backendNames.map(server => Header.ToRaw.keyValuesToRaw("X-Backend-Server" -> server))*)
+              headers = Headers(
+                backendNames.map(server => Header.ToRaw.keyValuesToRaw("X-Backend-Server" -> server.renderString)).toSeq
+              )
             )
           case None =>
             val status = Status.ServiceUnavailable
