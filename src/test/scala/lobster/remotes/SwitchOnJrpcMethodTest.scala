@@ -4,7 +4,7 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.all.*
 import lobster.*
-import lobster.Fixtures.HttpRemoteMock
+import lobster.Fixtures.RemoteMock
 import lobster.Fixtures.mkJrpcRequest
 import lobster.Fixtures.mkJrpcResponse
 import munit.CatsEffectSuite
@@ -12,9 +12,9 @@ import scala.collection.immutable.HashSet
 
 class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
-  val remote1  = HttpRemoteMock(1, healthy = true)
-  val remote2  = HttpRemoteMock(2, healthy = true)
-  val remote42 = HttpRemoteMock(42, healthy = true)
+  val remote1  = RemoteMock(1, healthy = true)
+  val remote2  = RemoteMock(2, healthy = true)
+  val remote42 = RemoteMock(42, healthy = true)
 
   val remote = RemoteClient(
     Switch.method(

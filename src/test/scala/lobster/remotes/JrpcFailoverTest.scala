@@ -10,6 +10,7 @@ import io.circe.syntax.*
 import lobster.*
 import lobster.Fixtures.*
 import lobster.remotes.JrpcFailoverTest.*
+import org.http4s.*
 import scala.collection.immutable.HashSet
 
 class JrpcFailoverTest extends munit.CatsEffectSuite {
@@ -18,7 +19,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
     val remote = RemoteClient(
       JrpcFailover(
         primary = ErrorRemoteMock(1, healthy = true),
-        secondary = HttpRemoteMock(2, healthy = true),
+        secondary = RemoteMock(2, healthy = true),
         _.error.isDefined
       )
     )
@@ -32,7 +33,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
     val remote = RemoteClient(
       JrpcFailover(
         primary = SemiErrorRemoteMock(1, healthy = true),
-        secondary = HttpRemoteMock(2, healthy = true),
+        secondary = RemoteMock(2, healthy = true),
         _.error.isDefined
       )
     )
@@ -67,7 +68,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
     val remote = RemoteClient(
       JrpcFailover(
         primary = EmptyResultErrorRemoteMock(1, healthy = true),
-        secondary = HttpRemoteMock(2, healthy = true),
+        secondary = RemoteMock(2, healthy = true),
         _.result.isEmpty
       )
     )
@@ -106,9 +107,11 @@ object JrpcFailoverTest:
     JrpcError(1, "fake", data.some).some
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
+    val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       OptionT.pure(
         HttpResponse(
+          Set(uri),
           200,
           Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)))
         )
@@ -117,6 +120,8 @@ object JrpcFailoverTest:
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
+    val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
+
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       val body = req.body.map { req =>
         WireResponse(
@@ -127,11 +132,13 @@ object JrpcFailoverTest:
             case _ => None
         )
       }
-      OptionT.pure(HttpResponse(200, Stream.emits(body.toList)))
+      OptionT.pure(HttpResponse(Set(uri), 200, Stream.emits(body.toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class EmptyResultErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
+    val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
+
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       val body = req.body.map { req =>
         WireResponse(
@@ -143,6 +150,6 @@ object JrpcFailoverTest:
           jrpcError(i.asJson)
         )
       }
-      OptionT.pure(HttpResponse(200, Stream.emits(body.toList)))
+      OptionT.pure(HttpResponse(Set(uri), 200, Stream.emits(body.toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

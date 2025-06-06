@@ -29,7 +29,7 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
 
   test("when remote returns 200") {
     sut(Http4sRemoteTest.okJrpc).use:
-      case Some(HttpResponse(200, body)) =>
+      case Some(HttpResponse(_, 200, body)) =>
         body.compile.toList.flatMap { jrpcs =>
           IO {
             assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
@@ -42,7 +42,7 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
 
   test("when remote returns 404") {
     sut(Http4sRemoteTest.notFoundRoute).use:
-      case Some(HttpResponse(status, _)) =>
+      case Some(HttpResponse(_, status, _)) =>
         IO {
           assertEquals(Status.fromInt(status), Right(Status.NotFound))
         }
@@ -51,7 +51,7 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
 
   test("when remote returns 500") {
     sut(Http4sRemoteTest.internalServerErrorRoute).use:
-      case Some(HttpResponse(status, _)) =>
+      case Some(HttpResponse(_, status, _)) =>
         IO {
           assertEquals(Status.fromInt(status), Right(Status.InternalServerError))
         }

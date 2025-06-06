@@ -7,8 +7,8 @@ import lobster.remotes.SwitchOnQueryParamTest.*
 import munit.CatsEffectSuite
 
 class SwitchOnQueryParamTest extends CatsEffectSuite {
-  val remote1 = HttpRemoteMock(1, false)
-  val remote2 = HttpRemoteMock(2, false)
+  val remote1 = RemoteMock(1, false)
+  val remote2 = RemoteMock(2, false)
 
   val remote = RemoteClient(
     Switch.queryParam(("mevProtected", "true"), remote1, remote2)
