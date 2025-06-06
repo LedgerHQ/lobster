@@ -15,4 +15,4 @@ import lobster.scripting.dsl.*
     "ledger_sendMevProtectedTransaction" -> mevNode
   )
 
-  startApp(mevProxy)
+  startProxy(mevProxy)

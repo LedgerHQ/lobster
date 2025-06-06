@@ -5,7 +5,6 @@ import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
-import lobster.scripting.dsl.startProxy
 import org.http4s.HttpRoutes
 import org.http4s.Method
 import org.http4s.Request
@@ -31,7 +30,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
 
   private val setup = for {
     _   <- Fixtures.serve(fakeNode, fakeNodePort)
-    _   <- startProxy(proxy).background
+    _   <- Lobster.of(proxy).background
     cli <- EmberClientBuilder.default[IO].build
     check = cli.get(s"http://localhost:18082/admin/probes/health")(r =>
       if r.status.isSuccess then IO.println("Lobster ✅") else IO.raiseError(new Exception("not healthy"))
