@@ -1,6 +1,5 @@
 package lobster
 import cats.effect.IO
-import cats.syntax.all.*
 import io.circe.*
 
 type Method = String

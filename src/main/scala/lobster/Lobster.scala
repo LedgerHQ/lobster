@@ -23,7 +23,7 @@ object Lobster:
       .autoConfigured[IO]: builder =>
         builder
           .addExportersConfigurer(OtlpExportersAutoConfigure[IO])
-          .addResourceCustomizer: (resource, config) =>
+          .addResourceCustomizer: (resource, _) =>
             val custom = TelemetryResource(attributes)
             resource.mergeUnsafe(custom)
       .flatMap: base =>
