@@ -91,7 +91,6 @@ object Flowchart {
 
   }
 
-  private object Render
   private def node(label: String): Render = id => s"${id.show}[$label]"
 
   private def subgraph(state: Context, label: String, child: RemoteDesc): Render =
