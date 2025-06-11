@@ -3,7 +3,6 @@ import concurrent.duration.*
 import lobster.WireRequest
 import lobster.JrpcResponseFilter.*
 import lobster.RequestID
-import lobster.pillars.dsl.*
 import lobster.scripting.dsl.*
 
 val expectedEnv     = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "ARCHIVE_NODE_URI")
@@ -46,4 +45,4 @@ val proxy = switch(archiveNode)(
 // getSignatureForAddress sends empty array on full node, so let it on default archive node
 // getTokenAccountsByOwner send time out, so let it on default archive node
 
-quickPillarsApp(proxy)
+startProxy(proxy)
