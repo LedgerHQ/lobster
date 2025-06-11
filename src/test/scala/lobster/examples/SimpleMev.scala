@@ -1,6 +1,5 @@
 package lobster.examples
 
-import lobster.pillars.dsl.*
 import lobster.scripting.dsl.*
 
 @main def main(): Unit =
@@ -15,4 +14,5 @@ import lobster.scripting.dsl.*
   val mevProxy = switch(default = regularNode)(
     "ledger_sendMevProtectedTransaction" -> mevNode
   )
-  quickPillarsApp(mevProxy)
+
+  startProxy(mevProxy)

@@ -1,30 +1,28 @@
-package lobster.pillars
+package lobster.proxy
 
 import cats.effect.IO
 import cats.syntax.all.*
+import com.comcast.ip4s.Port
 import io.circe.syntax.*
+import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import lobster.circe.given
-import lobster.pillars.dsl.*
 import org.http4s.HttpRoutes
 import org.http4s.Method
 import org.http4s.Request
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
+import org.http4s.Uri
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.ember.client.EmberClientBuilder
-import org.http4s.implicits.uri
 import scala.concurrent.duration.*
 
-// They do run with sbt cli, but within intellij they fail with due to env variables in quickrun.yaml
-// One fix can be to add the env variables in the run configuration in intellij
-// Another fix can be to make a second configuration test without any environment variables
-class IntegrationTest extends munit.CatsEffectSuite {
-  private val resultOk     = Some("ok".asJson)
-  private val resultKo     = Some(JrpcError(-32603, "Internal error", None))
-  private val fakeNodePort = 7777
-  private val proxy =
-    RemoteDesc.Endpoint("localhost", s"http://localhost:$fakeNodePort", None, HealthCheckDesc.AlwaysEnabled)
+class ProxyIntegrationTest extends munit.CatsEffectSuite {
+  private val portNumber: AtomicInteger = AtomicInteger(10_100)
+  private val resultOk                  = Some("ok".asJson)
+  private val resultKo                  = Some(JrpcError(-32603, "Internal error", None))
+  private def proxy(portNumber: Int) =
+    RemoteDesc.Endpoint("localhost", s"http://localhost:$portNumber", None, HealthCheckDesc.AlwaysEnabled)
 
   def retry[A](io: IO[A], n: Int): IO[A] =
     io.handleErrorWith { e =>
@@ -32,21 +30,27 @@ class IntegrationTest extends munit.CatsEffectSuite {
       else IO.raiseError(e)
     }
 
-  private val setup = for {
-    _   <- Fixtures.serve(fakeNode, fakeNodePort)
-    h   <- quickPillarsAppIO(proxy).background
-    cli <- EmberClientBuilder.default[IO].build
-    check = cli.get(s"http://localhost:18082/admin/probes/health")(r =>
-      if r.status.isSuccess then IO.println("Pillars ✅") else IO.raiseError(new Exception("not healthy"))
-    )
-    _ <- retry(check, 10).toResource
-  } yield cli
+  private def setup = {
+    val fakeNodePort = portNumber.getAndIncrement()
+    val adminPort    = Port.fromInt(portNumber.getAndIncrement()).get
+    val lobsterPort  = Port.fromInt(portNumber.getAndIncrement()).get
+    for {
+      _   <- Fixtures.serve(fakeNode, fakeNodePort)
+      _   <- Lobster.of(proxy(fakeNodePort), port = lobsterPort, adminPort = adminPort).background
+      cli <- EmberClientBuilder.default[IO].build
+      check = cli.get(s"http://localhost:$adminPort/admin/probes/health")(r =>
+        if r.status.isSuccess then IO.println("Lobster ✅") else IO.raiseError(new Exception("not healthy"))
+      )
+      _ <- retry(check, 10).toResource
+    } yield (cli, lobsterPort)
+  }
 
   test("when the remote returns 200") {
-    setup.use: pillarsClient =>
+    setup.use: (client, lobsterPort) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(200).asJson.some)
-      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(Bag.single(ok))
-      for _ <- pillarsClient.run(r).use { response =>
+      val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
+        .withEntity(Bag.single(ok))
+      for _ <- client.run(r).use { response =>
           response
             .attemptAs[Bag[WireResponse]]
             .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), resultOk, None))))
@@ -57,10 +61,11 @@ class IntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("when the remote returns 400 (with a jrpc body)") {
-    setup.use: pillarsClient =>
+    setup.use: (client, lobsterPort) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson.some)
-      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(Bag.single(ok))
-      for _ <- pillarsClient.run(r).use { response =>
+      val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
+        .withEntity(Bag.single(ok))
+      for _ <- client.run(r).use { response =>
           response
             .attemptAs[Bag[WireResponse]]
             .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), None, resultKo))))
@@ -71,10 +76,11 @@ class IntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("when the remote returns 500 (with a jrpc body)") {
-    setup.use: pillarsClient =>
+    setup.use: (client, lobsterPort) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(500).asJson.some)
-      val r  = Request[IO](uri = uri"http://localhost:8082", method = Method.POST).withEntity(Bag.single(ok))
-      for _ <- pillarsClient.run(r).use { response =>
+      val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
+        .withEntity(Bag.single(ok))
+      for _ <- client.run(r).use { response =>
           response
             .attemptAs[Bag[WireResponse]]
             .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), None, resultKo))))

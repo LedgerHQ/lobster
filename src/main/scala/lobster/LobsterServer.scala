@@ -10,6 +10,7 @@ import lobster.circe.given
 import lobster.streams.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
+import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Server
 
@@ -40,11 +41,33 @@ object LobsterServer {
   def app(remote: Remote): HttpApp[IO] =
     routes(remote).orNotFound
 
-  def of(host: Host, port: Port, remote: Remote): Resource[IO, Server] =
+  def entrypoint(host: Host, port: Port, remote: Remote): Resource[IO, Server] =
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
       .withHttpApp(app(remote))
+      .build
+
+  def adminRoutes(remote: Remote): HttpRoutes[IO] = {
+    HttpRoutes.of[IO] {
+      case GET -> Root / "admin" / "probes" / "healthz" => Ok()
+      case GET -> Root / "admin" / "probes" / "health" =>
+        remote.healthCheck.flatMap {
+          case true  => Ok()
+          case false => ServiceUnavailable()
+        }
+    }
+  }
+
+  def adminApp(remote: Remote): HttpApp[IO] =
+    adminRoutes(remote).orNotFound
+
+  def admin(host: Host, port: Port, remote: Remote): Resource[IO, Server] =
+    EmberServerBuilder
+      .default[IO]
+      .withHost(host)
+      .withPort(port)
+      .withHttpApp(adminApp(remote))
       .build
 }

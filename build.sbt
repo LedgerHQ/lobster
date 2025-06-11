@@ -1,7 +1,7 @@
-ThisBuild / scalaVersion  := "3.7.1"
-ThisBuild / versionScheme := Some("semver-spec")
-ThisBuild / organization  := "co.ledger"
-ThisBuild / version       := sys.env.getOrElse("VERSION", "HEAD")
+ThisBuild / scalaVersion     := "3.7.1"
+ThisBuild / versionScheme    := Some("semver-spec")
+ThisBuild / organization     := "co.ledger"
+ThisBuild / version          := sys.env.getOrElse("VERSION", "HEAD")
 
 //turn warnings into errors
 lazy val scalacFromEnv =
@@ -19,7 +19,8 @@ val munitVersion    = "1.1.0"
 val circuitVersion  = "0.5.1"
 val fs2Version      = "3.11.0"
 val log4catsVersion = "2.7.0"
-val pillarsVersion  = "0.5.0"
+val otel4sVersion   = "0.12.0"
+val scribeVersion   = "3.16.1"
 
 projectDependencies ++= List(
   "org.http4s"        %% "http4s-core"         % http4sVersion,
@@ -40,9 +41,12 @@ projectDependencies ++= List(
   "co.fs2"            %% "fs2-core"            % fs2Version,
   "co.fs2"            %% "fs2-io"              % fs2Version,
   "org.slf4j"          % "slf4j-simple"        % "2.0.17",
-  "io.funktional"     %% "pillars-core"        % pillarsVersion,
-  "io.funktional"     %% "pillars-http-client" % pillarsVersion,
-  "org.gnieh"         %% "fs2-data-json-circe" % "1.11.2"
+  "org.gnieh"         %% "fs2-data-json-circe" % "1.11.2",
+  "org.typelevel"     %% "otel4s-sdk"          % otel4sVersion,
+  "org.typelevel"     %% "otel4s-sdk-exporter" % otel4sVersion,
+  "com.outr"          %% "scribe"              % scribeVersion,
+  "com.outr"          %% "scribe-slf4j"        % scribeVersion,
+  "com.outr"          %% "scribe-cats"         % scribeVersion
 )
 
 lazy val root = (project in file("."))
@@ -65,9 +69,8 @@ lazy val root = (project in file("."))
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
     },
-    buildInfoKeys    := Seq[BuildInfoKey](name, description, version),
-    buildInfoOptions := Seq(BuildInfoOption.Traits("pillars.BuildInfo")),
-    buildInfoPackage := "lobster.pillars",
+    buildInfoKeys    := Seq[BuildInfoKey](name, version),
+    buildInfoPackage := "lobster",
     Test / parallelExecution := false, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
     Test / fork    := true,
     Test / envVars := Map("RELEASE_NAME" -> name.value)
