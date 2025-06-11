@@ -10,33 +10,36 @@ import org.typelevel.otel4s.sdk.exporter.otlp.autoconfigure.OtlpExportersAutoCon
 
 object Lobster:
 
-  private val name    = lobster.pillars.BuildInfo.name
-  private val version = lobster.pillars.BuildInfo.version
+  private val name    = BuildInfo.name
+  private val version = BuildInfo.version
 
   private val attributes = Attributes(
     Attribute("service.name", name),
     Attribute("service.version", version)
   )
 
+  val getMeter =
+    OpenTelemetrySdk
+      .autoConfigured[IO]: builder =>
+        builder
+          .addExportersConfigurer(OtlpExportersAutoConfigure[IO])
+          .addResourceCustomizer: (resource, config) =>
+            val custom = TelemetryResource(attributes)
+            resource.mergeUnsafe(custom)
+      .flatMap: base =>
+        base.sdk.meterProvider.get(name).toResource
+
   def of(
       desc: RemoteDesc,
       host: Host = host"0.0.0.0",
-      port: Port = port"8082"
+      port: Port = port"8082",
+      adminHost: Host = host"0.0.0.0",
+      adminPort: Port = port"18082"
   ): IO[Unit] =
-    val meterR =
-      OpenTelemetrySdk
-        .autoConfigured[IO]: builder =>
-          builder
-            .addExportersConfigurer(OtlpExportersAutoConfigure[IO])
-            .addResourceCustomizer: (resource, config) =>
-              val custom = TelemetryResource(attributes)
-              resource.mergeUnsafe(custom)
-        .flatMap: base =>
-          base.sdk.meterProvider.get(name).toResource
-
-    meterR.use: meter =>
-      (for
-        client <- LobsterClient.of
-        remote <- Http4sInterpreter(meter, client).runA(desc)
-        _      <- LobsterServer.of(host, port, remote)
-      yield ()).useForever
+    (for {
+      meter  <- getMeter
+      client <- LobsterClient.of
+      remote <- Http4sInterpreter(meter, client).runA(desc)
+      _      <- LobsterServer.entrypoint(host, port, remote)
+      _      <- LobsterServer.admin(adminHost, adminPort, remote)
+    } yield ()).useForever
