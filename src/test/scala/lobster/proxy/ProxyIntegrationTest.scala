@@ -1,5 +1,6 @@
 package lobster.proxy
 
+import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.all.*
 import com.comcast.ip4s.Port
@@ -7,6 +8,7 @@ import io.circe.syntax.*
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import lobster.circe.given
+import org.http4s.Header
 import org.http4s.HttpRoutes
 import org.http4s.Method
 import org.http4s.Request
@@ -42,11 +44,11 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
         if r.status.isSuccess then IO.println("Lobster ✅") else IO.raiseError(new Exception("not healthy"))
       )
       _ <- retry(check, 10).toResource
-    } yield (cli, lobsterPort)
+    } yield (cli, lobsterPort, fakeNodePort)
   }
 
   test("when the remote returns 200") {
-    setup.use: (client, lobsterPort) =>
+    setup.use: (client, lobsterPort, _) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(200).asJson.some)
       val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(Bag.single(ok))
@@ -61,22 +63,30 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("when the remote returns 400 (with a jrpc body)") {
-    setup.use: (client, lobsterPort) =>
+    setup.use: (client, lobsterPort, nodePort) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson.some)
       val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(Bag.single(ok))
-      for _ <- client.run(r).use { response =>
-          response
-            .attemptAs[Bag[WireResponse]]
-            .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), None, resultKo))))
-            .leftMap(e => fail(e.toString))
-            .value
+      client.run(r).use { response =>
+        response.headers.get(LobsterServer.`X-Backend-Server`) match {
+          case Some(value) =>
+            assertEquals(
+              value,
+              NonEmptyList.of(Header.Raw(LobsterServer.`X-Backend-Server`, s"http://localhost:$nodePort"))
+            )
+          case None => fail(s"Expected ${LobsterServer.`X-Backend-Server`} header not found")
         }
-      yield ()
+
+        response
+          .attemptAs[Bag[WireResponse]]
+          .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), None, resultKo))))
+          .leftMap(e => fail(e.toString))
+          .value
+      }
   }
 
   test("when the remote returns 500 (with a jrpc body)") {
-    setup.use: (client, lobsterPort) =>
+    setup.use: (client, lobsterPort, _) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(500).asJson.some)
       val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(Bag.single(ok))

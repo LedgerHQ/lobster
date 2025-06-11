@@ -1,9 +1,11 @@
 package lobster
 
 import cats.effect.IO
+import cats.effect.kernel.Resource
 import com.comcast.ip4s.*
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
+import org.typelevel.otel4s.metrics.Meter
 import org.typelevel.otel4s.sdk.OpenTelemetrySdk
 import org.typelevel.otel4s.sdk.TelemetryResource
 import org.typelevel.otel4s.sdk.exporter.otlp.autoconfigure.OtlpExportersAutoConfigure
@@ -18,7 +20,7 @@ object Lobster:
     Attribute("service.version", version)
   )
 
-  val getMeter =
+  private val getMeter: Resource[IO, Meter[IO]] =
     OpenTelemetrySdk
       .autoConfigured[IO]: builder =>
         builder

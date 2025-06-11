@@ -13,8 +13,10 @@ import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Server
+import org.typelevel.ci.CIString
 
 object LobsterServer {
+  val `X-Backend-Server`: CIString = CIString("X-Backend-Server")
 
   def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, WireResponse] =
     Stream.emits(body.toList).map(req => lobster.WireResponse(req.id, None, Some(error)))
@@ -34,7 +36,7 @@ object LobsterServer {
               status,
               body = body,
               headers = Headers(
-                backendNames.map(server => Header.ToRaw.keyValuesToRaw("X-Backend-Server" -> server.renderString)).toSeq
+                backendNames.map(server => Header.Raw(`X-Backend-Server`, server.renderString)).toSeq
               )
             )
           case None =>
