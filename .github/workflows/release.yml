@@ -45,39 +45,35 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Extract tag name
-        id: version
+      - name: Extract variables
+        id: vars
         run: |
           tag=${{ github.ref_name }}
           echo "version=${tag#v}" >> $GITHUB_OUTPUT
+          echo "is_rc=$(echo $tag | grep -q -E 'rc[0-9]+' && echo true || echo false)" >> $GITHUB_OUTPUT
+          echo "previous_non_rc_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*rc*' --exclude '${{ github.ref_name }}')" >> $GITHUB_OUTPUT
+          echo "build_date=$(date --rfc-3339=seconds --utc)" >> $GITHUB_OUTPUT
 
-      - name: Get latest release tag
-        uses: cardinalby/git-get-release-action@v1
-        id: get-latest-release-tag
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Generate changelog between v${{ steps.vars.outputs.version }} && ${{ steps.vars.outputs.previous_non_rc_tag }}
+        id: changelog
+        uses: requarks/changelog-action@v1
         with:
-          latest: true
+          token: ${{ github.token }}
+          fromTag: ${{ github.ref_name }}
+          toTag: ${{ steps.vars.outputs.previous_non_rc_tag }}
+          writeToFile: false
+          restrictToTypes: 'feat,feature,fix,bugfix,perf,refactor,test,tests,chore,ci,style,build,other,doc'
+          reverseOrder: true
 
-      - name: Check tag is a release
-        id: check-tag
-        run: |
-          lastRelease=`git tag -l --sort=version:refname | grep -v - | tail -2 | head -1`
-          if [[ ${{ github.event.ref }} =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "tag=${lastRelease}" >> $GITHUB_OUTPUT
-          else
-            echo "tag=${{ steps.get-latest-release-tag.outputs.tag_name }}" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Generate CHANGELOG between ${{ steps.check-tag.outputs.tag }} and v${{ steps.version.outputs.version }}
-        run: .github/generate-changes.sh --output body.md --tag ${{ steps.check-tag.outputs.tag }}
-
-      - uses: actions/create-release@v1
-        id: create_release
+      - name: Create release note
+        uses: ncipollo/release-action@v1
         with:
-          release_name: v${{ steps.version.outputs.version }}
-          tag_name: ${{ github.ref }}
-          body_path: "body.md"
+          body: ${{ steps.changelog.outputs.changes }}
+          name: ${{ github.ref_name }}
+          tag: ${{ github.ref }}
+          makeLatest: true
+          token: ${{ github.token }}
+
     env:
       GITHUB_TOKEN: ${{ github.token }}
 
