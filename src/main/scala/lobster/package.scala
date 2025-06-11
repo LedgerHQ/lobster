@@ -1,6 +1,5 @@
 package lobster
 import cats.effect.IO
-import cats.syntax.all.*
 import io.circe.*
 import org.http4s.Uri
 

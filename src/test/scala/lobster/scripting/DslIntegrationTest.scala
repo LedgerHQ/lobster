@@ -3,6 +3,7 @@ import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.syntax.*
+import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import lobster.Fixtures.*
 import lobster.circe.given
@@ -17,38 +18,43 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.typelevel.otel4s.metrics.Meter
 
 class DslIntegrationTest extends munit.CatsEffectSuite {
-  val fakeNodePort = 7777
-  val fakeNodeUrl  = s"http://localhost:$fakeNodePort"
+  private val portNumber: AtomicInteger = AtomicInteger(10_000)
 
-  val interpreterIO: IO[RemoteInterpreter] =
+  private val interpreterIO: IO[RemoteInterpreter] =
     EmberClientBuilder.default[IO].build.use(cli => Http4sInterpreter(Meter.noop, cli).pure[IO])
 
-  val validRequest = someRequest
+  private val validRequest = someRequest
 
-  val simpleEndpoint = endpoint("faketh", fakeNodeUrl)
-  test("simple endpoint", simpleEndpoint) { remote =>
+  private def simpleEndpoint(portNumber: Int) = endpoint("faketh", s"http://localhost:$portNumber")
+  test("simple endpoint", simpleEndpoint(portNumber.get), portNumber.getAndIncrement) { remote =>
     for
       validResponse <- remote(validRequest)
       _             <- OptionT.liftF(validResponse.body.compile.drain.attempt.void)
-      _ = assertEquals(validResponse.asInstanceOf[HttpResponse].statusCode, 200)
+      _ = assertEquals(validResponse.statusCode, 200)
 
       invalidResponse <- remote(funkyRequest)
       _               <- OptionT.liftF(invalidResponse.body.compile.drain.attempt.void)
-      _ = assertEquals(invalidResponse.asInstanceOf[HttpResponse].statusCode, Status.ServiceUnavailable.code)
+      _ = assertEquals(invalidResponse.statusCode, Status.ServiceUnavailable.code)
     yield ()
   }
 
-  val funkyRequest = validRequest.copy(body = Bag.single(someJrpcRequest.copy(method = "funky method")))
+  private val funkyRequest = validRequest.copy(body = Bag.single(someJrpcRequest.copy(method = "funky method")))
 
-  test("method rewrite", simpleEndpoint.rewrite("funky method" -> "method")) { remote =>
+  test(
+    "method rewrite",
+    simpleEndpoint(portNumber.get).rewrite("funky method" -> "method"),
+    portNumber.getAndIncrement
+  ) { remote =>
     for
       response <- remote(funkyRequest)
       _        <- OptionT.liftF(response.body.compile.drain.attempt.void)
-      _ = assertEquals(response.asInstanceOf[HttpResponse].statusCode, 200)
+      _ = assertEquals(response.statusCode, 200)
     yield ()
   }
 
-  def test(name: String | TestOptions, desc: RemoteDesc)(testBody: Remote => OptionT[IO, Unit]): Unit = {
+  private def test(name: String | TestOptions, desc: RemoteDesc, fakeNodePort: Int)(
+      testBody: Remote => OptionT[IO, Unit]
+  ): Unit = {
     val testIO = (for {
       // start the fake node
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
@@ -67,7 +73,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       case name: TestOptions => test(name)(testIO)
   }
 
-  def fakeNode = {
+  private def fakeNode = {
     val remoteResponse = Bag.single(WireResponse(RequestID.Num(1), Some("42".asJson), None))
 
     // the fake node returns a 503 error if the method is not "method"

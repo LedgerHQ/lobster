@@ -1,11 +1,9 @@
 package lobster.circe
 
 import cats.data.NonEmptyList
-import cats.syntax.all.*
 import io.circe.Codec
 import io.circe.Decoder
 import io.circe.Encoder
-import io.circe.Json
 import io.circe.generic.semiauto.deriveCodec
 import io.circe.generic.semiauto.deriveDecoder
 import io.circe.generic.semiauto.deriveEncoder
