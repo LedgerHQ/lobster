@@ -1,9 +1,7 @@
 //> using jar "../target/lobster-uber.jar"
 import concurrent.duration.*
-import lobster.HealthCheckDesc.CheckJrpc
 import lobster.RequestID
 import lobster.WireRequest
-import lobster.pillars.dsl.*
 import lobster.scripting.dsl.*
 
 val expectedEnv     = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "MEV_NODE_URI")
@@ -22,7 +20,7 @@ val mevNode = endpoint(
   "blink",
   mevNodeUri,
   healthCheck =
-    CheckJrpc(WireRequest(id = RequestID.Txt("healthCheck"), method = "eth_chainId", params = None)).every(1.seconds)
+    Checks.jrpc(WireRequest(id = RequestID.Txt("healthCheck"), method = "eth_chainId", params = None)).every(1.seconds)
 )
   .fallback(regularNode)
   .rewrite(ledger_sendMevProtectedTransaction -> "eth_sendRawTransaction")
@@ -31,4 +29,4 @@ val mevProxy = switch(default = regularNode)(
   ledger_sendMevProtectedTransaction -> mevNode
 )
 
-quickPillarsApp(mevProxy)
+startProxy(mevProxy)
