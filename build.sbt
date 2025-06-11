@@ -1,6 +1,4 @@
 ThisBuild / scalaVersion     := "3.6.4"
-ThisBuild / githubOwner      := "LedgerHQ"
-ThisBuild / githubRepository := "lobster"
 ThisBuild / versionScheme    := Some("semver-spec")
 ThisBuild / organization     := "co.ledger"
 ThisBuild / version          := sys.env.getOrElse("VERSION", "HEAD")
