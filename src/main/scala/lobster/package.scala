@@ -1,6 +1,7 @@
 package lobster
 import cats.effect.IO
 import io.circe.*
+import org.http4s.Uri
 
 type Method = String
 
@@ -24,6 +25,7 @@ final case class HttpRequest(
   lazy val byID = body.values.iterator.map(req => req.id -> req).toMap
 
 final case class HttpResponse(
+    backendNames: Set[Uri],
     statusCode: Int,
     body: ResponseBody
 )

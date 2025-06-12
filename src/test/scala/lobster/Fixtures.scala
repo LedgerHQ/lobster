@@ -9,7 +9,7 @@ import com.comcast.ip4s.host
 import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
-import org.http4s.HttpRoutes
+import org.http4s.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Router
 import org.http4s.server.Server
@@ -17,8 +17,11 @@ import org.http4s.server.Server
 object Fixtures {
 
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
+    val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
+
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r, i)).toList)))
+      val responses = req.body.map(r => mkJrpcResponse(r, i)).toList
+      OptionT.pure(HttpResponse(Set(uri), 200, Stream.emits(responses)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -27,12 +30,6 @@ object Fixtures {
 
   def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None) =
     WireRequest(RequestID.Num(id), method, params)
-
-  case class HttpRemoteMock(i: Int, healthy: Boolean) extends Remote:
-    override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      OptionT.liftF(IO.println(s"SuccessRemoteMock $req")) *>
-        OptionT.pure(HttpResponse(200, Stream.emits(req.body.map(r => mkJrpcResponse(r, i)).toList)))
-    override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = "method", params = None)
   val someRequest: HttpRequest = HttpRequest(

@@ -6,38 +6,30 @@ import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
 import fs2.Stream
-import fs2.concurrent.Channel
 import lobster.*
 
 class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
 
+  private def errorLog(size: Int): String =
+    s"JRPC Failover: $size errors found, dispatching to secondary remote"
+
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-    primary.apply(req).flatMap {
+    primary(req).flatMap {
       case response if response.statusCode == 200 =>
-        val body = Stream.eval(Channel.bounded[IO, WireRequest](1)).flatMap { errors =>
+        OptionT.liftF(response.body.compile.toList).flatMap { batch =>
+          val (errors, successes) = batch.partition(isError)
 
-          // The dispatch stream will send the errors to the channel
-          // and keep the successes
-          val dispatch = response.body.evalFilter { res =>
-            if isError(res) then errors.send(req.byID(res.id)).as(false)
-            else true.pure[IO]
-          }
-
-          // The failover stream will read the errors from the channel,
-          // collects them into a Nel and send them to the secondary remote
-          // Batching behaviour could be optimized
-          val failover =
-            for
-              batch <- errors.stream.map(NonEmptyList.one).reduceSemigroup
-              _     <- Stream.eval(info("Using JRPC Failover"))
-              http  <- Stream.eval(secondary(req.copy(body = Bag.multiple(batch))).value).unNone
-              resp  <- http.body
-            yield resp
-
-          dispatch.onFinalize(errors.close.void) merge failover
+          NonEmptyList.fromList(errors) match
+            case None => response.copy(body = Stream.emits(successes)).pure
+            case Some(errors) =>
+              for
+                _        <- OptionT.liftF(info(errorLog(errors.size)))
+                failover <- secondary(req.copy(body = Bag.multiple(errors.map(res => req.byID(res.id)))))
+              yield response.copy(
+                backendNames = response.backendNames | failover.backendNames,
+                body = Stream.emits(successes) ++ failover.body
+              )
         }
-        HttpResponse(200, body).pure
-
       case r => r.pure
     }
 

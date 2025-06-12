@@ -10,29 +10,38 @@ import io.circe.syntax.*
 import lobster.*
 import lobster.Fixtures.*
 import lobster.remotes.JrpcFailoverTest.*
+import org.http4s.*
 import scala.collection.immutable.HashSet
 
 class JrpcFailoverTest extends munit.CatsEffectSuite {
+  private val secondaryRemote = RemoteMock(2, healthy = true)
 
   test("when primary is healthy but response is in error") {
+    val primaryRemote = ErrorRemoteMock(1, healthy = true)
     val remote = RemoteClient(
       JrpcFailover(
-        primary = ErrorRemoteMock(1, healthy = true),
-        secondary = HttpRemoteMock(2, healthy = true),
+        primary = primaryRemote,
+        secondary = secondaryRemote,
         _.error.isDefined
       )
     )
 
     remote.process(someRequest).flatMap { res =>
-      IO(assertEquals(res, Some(CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
+      IO(
+        assertEquals(
+          res,
+          Some(CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2, Set(primaryRemote.uri, secondaryRemote.uri)))
+        )
+      )
     }
   }
 
   test("batched requests when primary is healthy but some responses are in error") {
+    val primaryRemote = SemiErrorRemoteMock(1, healthy = true)
     val remote = RemoteClient(
       JrpcFailover(
-        primary = SemiErrorRemoteMock(1, healthy = true),
-        secondary = HttpRemoteMock(2, healthy = true),
+        primary = primaryRemote,
+        secondary = secondaryRemote,
         _.error.isDefined
       )
     )
@@ -56,7 +65,8 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
           WireResponse(RequestID.Num(2), Some(2.asJson), None),
           WireResponse(RequestID.Num(3), Some(1.asJson), None),
           WireResponse(RequestID.Num(4), Some(2.asJson), None)
-        )
+        ),
+        Set(primaryRemote.uri, secondaryRemote.uri)
       )
     )
 
@@ -64,10 +74,11 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
   }
 
   test("batched requests when primary is healthy but some responses are in error 2") {
+    val primaryRemote = EmptyResultErrorRemoteMock(1, healthy = true)
     val remote = RemoteClient(
       JrpcFailover(
-        primary = EmptyResultErrorRemoteMock(1, healthy = true),
-        secondary = HttpRemoteMock(2, healthy = true),
+        primary = primaryRemote,
+        secondary = secondaryRemote,
         _.result.isEmpty
       )
     )
@@ -91,7 +102,8 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
           WireResponse(RequestID.Num(2), Some(2.asJson), None),
           WireResponse(RequestID.Num(3), Some("remote 1".asJson), jrpcError(1.asJson)),
           WireResponse(RequestID.Num(4), Some(2.asJson), None)
-        )
+        ),
+        backendNames = Set(primaryRemote.uri, secondaryRemote.uri)
       )
     )
 
@@ -106,9 +118,11 @@ object JrpcFailoverTest:
     JrpcError(1, "fake", data.some).some
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
+    val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       OptionT.pure(
         HttpResponse(
+          Set(uri),
           200,
           Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)))
         )
@@ -117,6 +131,8 @@ object JrpcFailoverTest:
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
+    val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
+
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       val body = req.body.map { req =>
         WireResponse(
@@ -127,11 +143,13 @@ object JrpcFailoverTest:
             case _ => None
         )
       }
-      OptionT.pure(HttpResponse(200, Stream.emits(body.toList)))
+      OptionT.pure(HttpResponse(Set(uri), 200, Stream.emits(body.toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class EmptyResultErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
+    val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
+
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       val body = req.body.map { req =>
         WireResponse(
@@ -143,6 +161,6 @@ object JrpcFailoverTest:
           jrpcError(i.asJson)
         )
       }
-      OptionT.pure(HttpResponse(200, Stream.emits(body.toList)))
+      OptionT.pure(HttpResponse(Set(uri), 200, Stream.emits(body.toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

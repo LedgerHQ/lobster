@@ -15,11 +15,12 @@ import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
 class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Remote {
-  val base = Request[IO](method = Method.POST, uri = uri)
+  val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
   private def makeError(status: Status, req: HttpRequest, data: Json) =
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
+      Set(uri),
       status.code,
       fs2.Stream
         .emits(req.body.toList)
@@ -31,6 +32,7 @@ class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Rem
 
     val run = client.run(request).allocated.map { case (response, release) =>
       HttpResponse(
+        Set(uri),
         response.status.code,
         response.body
           .through(byteStreamToResponseBody(req.body.shape))

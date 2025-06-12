@@ -23,16 +23,16 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
 
   }
 
-  val R1 = CompletedResponse.simpleMock(1).some
-  val R2 = CompletedResponse.simpleMock(2).some
-  val R3 = CompletedResponse.simpleMock(3).some
+  private val R1 = CompletedResponse.simpleMock(1).some
+  private val R2 = CompletedResponse.simpleMock(2).some
+  private val R3 = CompletedResponse.simpleMock(3).some
 
   test("works with a single remote") {
     val r1 = RemoteMock(1, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 3))
       statistics <- weightedLB(someRequest).value.replicateA(60).flatMap(statistics)
-      _ = assertEquals(statistics, Map(R1 -> 60))
+      _ = assertEquals(statistics, Map(R1.map(_.copy(backendNames = Set(r1.uri))) -> 60))
     } yield ()
   }
 
@@ -43,7 +43,14 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
       statistics <- weightedLB(someRequest).value.replicateA(60).flatMap(statistics)
-      _ = assertEquals(statistics, Map(R1 -> 10, R2 -> 20, R3 -> 30))
+      _ = assertEquals(
+        statistics,
+        Map(
+          R1.map(_.copy(backendNames = Set(r1.uri))) -> 10,
+          R2.map(_.copy(backendNames = Set(r2.uri))) -> 20,
+          R3.map(_.copy(backendNames = Set(r3.uri))) -> 30
+        )
+      )
     } yield ()
   }
 
@@ -54,7 +61,10 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
       statistics <- weightedLB(someRequest).value.replicateA(40).flatMap(statistics)
-      _ = assertEquals(statistics, Map(R1 -> 10, R3 -> 30))
+      _ = assertEquals(
+        statistics,
+        Map(R1.map(_.copy(backendNames = Set(r1.uri))) -> 10, R3.map(_.copy(backendNames = Set(r3.uri))) -> 30)
+      )
     } yield ()
   }
 
@@ -75,7 +85,10 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     for {
       weightedLB <- LoadBalancer(Map(r1 -> Int.MaxValue, r2 -> Int.MaxValue))
       statistics <- weightedLB(someRequest).value.replicateA(60).flatMap(statistics)
-      _ = assertEquals(statistics, Map(R1 -> 30, R2 -> 30))
+      _ = assertEquals(
+        statistics,
+        Map(R1.map(_.copy(backendNames = Set(r1.uri))) -> 30, R2.map(_.copy(backendNames = Set(r2.uri))) -> 30)
+      )
     } yield ()
   }
 }

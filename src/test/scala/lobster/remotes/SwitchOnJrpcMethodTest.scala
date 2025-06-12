@@ -4,7 +4,7 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.all.*
 import lobster.*
-import lobster.Fixtures.HttpRemoteMock
+import lobster.Fixtures.RemoteMock
 import lobster.Fixtures.mkJrpcRequest
 import lobster.Fixtures.mkJrpcResponse
 import munit.CatsEffectSuite
@@ -12,18 +12,18 @@ import scala.collection.immutable.HashSet
 
 class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
-  val remote1  = HttpRemoteMock(1, healthy = true)
-  val remote2  = HttpRemoteMock(2, healthy = true)
-  val remote42 = HttpRemoteMock(42, healthy = true)
+  private val remote1  = RemoteMock(1, healthy = true)
+  private val remote2  = RemoteMock(2, healthy = true)
+  private val remote42 = RemoteMock(42, healthy = true)
 
-  val remote = RemoteClient(
+  private val remote = RemoteClient(
     Switch.method(
       Map("method1" -> remote1, "method2" -> remote2),
       remote42
     )
   )
 
-  def mkRequest(method: String) = {
+  private def mkRequest(method: String) = {
     HttpRequest(
       uri = "/",
       body = Bag.single(mkJrpcRequest(method)),
@@ -33,9 +33,9 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
   test("Switch the method to the correct remote") {
 
-    val R1  = CompletedResponse.simpleMock(1).some
-    val R2  = CompletedResponse.simpleMock(2).some
-    val R42 = CompletedResponse.simpleMock(42).some
+    val R1  = CompletedResponse.simpleMock(1, Set(remote1.uri)).some
+    val R2  = CompletedResponse.simpleMock(2, Set(remote2.uri)).some
+    val R42 = CompletedResponse.simpleMock(42, Set(remote42.uri)).some
 
     for {
       _ <- assertIO(remote.process(mkRequest("method1")), R1)
@@ -62,7 +62,8 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
         body = HashSet(
           mkJrpcResponse(r1, 1),
           mkJrpcResponse(r2, 2)
-        )
+        ),
+        backendNames = Set(remote1.uri, remote2.uri)
       )
     )
 
