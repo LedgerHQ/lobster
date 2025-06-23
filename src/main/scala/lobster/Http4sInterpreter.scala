@@ -4,13 +4,11 @@ import cats.data.StateT
 import cats.effect
 import cats.effect.*
 import cats.syntax.all.*
-import io.circe.Json
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
 import lobster.remotes.*
 import org.http4s.*
-import org.http4s.Uri.Path
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
