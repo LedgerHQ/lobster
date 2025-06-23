@@ -4,7 +4,7 @@ set -o nounset
 set -o errexit
 
 set -o allexport
-source /config/dynamic/script.env
+test -f /config/dynamic/script.env && source /config/dynamic/script.env || echo "No script.env found"
 set +o allexport
 
 echo "Running script: $1"
