@@ -23,10 +23,17 @@ extension (desc: HealthCheckDesc)
 def endpoint(
     name: String,
     uri: String,
+    path: String = "",
     authToken: String = "",
     healthCheck: HealthCheckDesc = Checks.enabled
 ): RemoteDesc =
-  RemoteDesc.Endpoint(name, uri, Option.when(authToken.nonEmpty)(authToken), healthCheck)
+  RemoteDesc.Endpoint(
+    name,
+    uri,
+    Option.when(path.nonEmpty)(path),
+    Option.when(authToken.nonEmpty)(authToken),
+    healthCheck
+  )
 
 def balance(remotes: (RemoteDesc, Int)*): RemoteDesc =
   RemoteDesc.LoadBalancer(remotes.toList)

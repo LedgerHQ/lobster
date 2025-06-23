@@ -7,7 +7,8 @@ import lobster.scripting.dsl.rewrite
 
 class FlowchartTest extends munit.CatsEffectSuite {
 
-  val endpoint = RemoteDesc.Endpoint("localhost:8080", "http://localhost:8080", None, HealthCheckDesc.AlwaysEnabled)
+  val endpoint =
+    RemoteDesc.Endpoint("localhost:8080", "http://localhost:8080", None, None, HealthCheckDesc.AlwaysEnabled)
 
   def sut(desc: RemoteDesc): String = Flowchart(desc)
   test("can represent an endpoint") {
@@ -96,7 +97,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val switch = RemoteDesc.Switch(
       List(
         "send_rawTransaction" -> RemoteDesc
-          .Endpoint("mevprotection.com", "http://mevprotection.com", None, HealthCheckDesc.AlwaysEnabled)
+          .Endpoint("mevprotection.com", "http://mevprotection.com", None, None, HealthCheckDesc.AlwaysEnabled)
       ),
       default = endpoint
     )

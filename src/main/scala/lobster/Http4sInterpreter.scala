@@ -28,8 +28,9 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInte
       StateT.modify[ResourceIO, Env](env => env + (desc -> remote))
 
     desc match
-      case RemoteDesc.Endpoint(name, uriString, authToken, healthDesc) =>
-        val uri = Uri.unsafeFromString(uriString)
+      case RemoteDesc.Endpoint(name, uriString, path, authToken, healthDesc) =>
+        val uri         = Uri.unsafeFromString(uriString)
+        val uriWithPath = path.fold(uri)(p => uri / p)
 
         val authedClient = authToken.flatMap(BasicCredentials.fromString) match
           case Some(token) =>
@@ -57,7 +58,7 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInte
               Resource.pure(authedClient.run(base).use(res => IO.pure(res.status == Status.Ok)))
 
             case HealthCheckDesc.CheckJrpc(request) =>
-              val base = Request[IO](Method.POST, uri).withEntity(request.asJson)
+              val base = Request[IO](Method.POST, uriWithPath).withEntity(request.asJson)
               Resource.pure {
                 authedClient.run(base).use { response =>
                   val compiled = response.body
@@ -78,14 +79,14 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInte
 
         Eff.fromResourceIO(compileHealthCheck(healthDesc)).flatMap { check =>
           Eff.fromIO(Instruments.init(meter, name)).flatMap { instr =>
-            val remote = Instrumented(instr, Http4sRemote(client, uri, check))
+            val remote = Instrumented(instr, Http4sRemote(client, uriWithPath, check))
             store(desc, remote).as(remote)
           }
         }
 
       case RemoteDesc.LoadBalancer(remotesDesc) =>
         for
-          weighted <- remotesDesc.traverse((desc, wieght) => fetch(desc).tupleRight(wieght))
+          weighted <- remotesDesc.traverse((desc, weight) => fetch(desc).tupleRight(weight))
 
           remote <- Eff.fromIO(LoadBalancer(weighted.toMap))
 
