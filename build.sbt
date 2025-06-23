@@ -71,7 +71,7 @@ lazy val root = (project in file("."))
     },
     buildInfoKeys    := Seq[BuildInfoKey](name, version),
     buildInfoPackage := "lobster",
-    Test / parallelExecution := false, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
+    Test / parallelExecution := true, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
     Test / fork    := true,
     Test / envVars := Map("RELEASE_NAME" -> name.value)
   )

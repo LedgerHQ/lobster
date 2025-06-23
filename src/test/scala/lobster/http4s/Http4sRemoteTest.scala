@@ -4,20 +4,23 @@ import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
+import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import org.http4s.HttpRoutes
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
+import org.http4s.Uri
 import org.http4s.ember.client.EmberClientBuilder
-import org.http4s.implicits.uri
 
 class Http4sRemoteTest extends munit.CatsEffectSuite {
+  private val portNumber: AtomicInteger = AtomicInteger(10_200)
 
   def sut(server: HttpRoutes[IO]): ResourceIO[Option[HttpResponse]] = {
+    val port = portNumber.getAndIncrement()
     for {
-      _            <- Fixtures.serve(server, 9999)
+      _            <- Fixtures.serve(server, port)
       remoteClient <- EmberClientBuilder.default[IO].build
-      remote = Http4sRemote(remoteClient, uri"http://localhost:9999", IO.pure(true))
+      remote = Http4sRemote(remoteClient, Uri.unsafeFromString(s"http://localhost:$port"), IO.pure(true))
       request = HttpRequest(
         "http://osef/node/btc",
         Bag.single(WireRequest(RequestID.Num(1), "getblockcount", None)),
