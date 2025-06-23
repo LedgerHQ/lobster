@@ -4,29 +4,41 @@ import lobster.RequestID
 import lobster.WireRequest
 import lobster.scripting.dsl.*
 
-val expectedEnv     = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "MEV_NODE_URI")
+val expectedEnv     = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "MEV_BLINK_NODE_URI", "MEV_MERKLE_NODE_URI", "MEV_MERKLE_NODE_PATH")
 lazy val envMissing = expectedEnv.diff(sys.env.keySet)
 lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin
 if envMissing.nonEmpty then throw new Exception(errorMessage)
 
-val regularNodeUri = s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}"
-val mevNodeUri     = sys.env("MEV_NODE_URI")
+val regularNodeUri   = s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}"
+val mevBlinkNodeUri  = sys.env("MEV_BLINK_NODE_URI")
+val mevMerkleNodeUri = sys.env("MEV_MERKLE_NODE_URI")
+val mevMerkleNodePath = sys.env("MEV_MERKLE_NODE_PATH")
 
 val regularNode                        = endpoint("internalNode", regularNodeUri)
 val ledger_sendMevProtectedTransaction = "ledger_sendMevProtectedTransaction"
-val mevNode = endpoint(
+
+val mevBlinkNode = endpoint(
   "blink",
-  mevNodeUri,
+  mevBlinkNodeUri,
   healthCheck =
     Checks.jrpc(WireRequest(id = RequestID.Txt("healthCheck"), method = "eth_chainId", params = None)).every(1.seconds)
 )
   .fallback(regularNode)
+
+val mevMerkleNode = endpoint(
+  "merkle",
+  mevMerkleNodeUri,
+  mevMerkleNodePath
+)
+  .fallback(regularNode)
+
+val mevPool = balance((mevBlinkNode, 99), (mevMerkleNode, 1))
   .rewrite(ledger_sendMevProtectedTransaction -> "eth_sendRawTransaction")
 
 val mevProxy = switch(default = regularNode)(
-  ledger_sendMevProtectedTransaction -> mevNode
+  ledger_sendMevProtectedTransaction -> mevPool
 )
 
 startProxy(mevProxy)

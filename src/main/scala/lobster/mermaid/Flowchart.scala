@@ -47,8 +47,8 @@ object Flowchart {
 
   private def run(desc: RemoteDesc): Context => Context = {
     desc match
-      case RemoteDesc.Endpoint(name, uri, _, _) =>
-        val label        = s"[🌏 $name]"
+      case remote: RemoteDesc.Endpoint =>
+        val label        = s"[🌏 ${remote.name}]"
         def repr(id: Id) = s"${id.show}$label"
 
         Context.define(desc, repr)
