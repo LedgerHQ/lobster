@@ -30,7 +30,7 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInte
     desc match
       case RemoteDesc.Endpoint(name, uriString, path, authToken, healthDesc) =>
         val uri         = Uri.unsafeFromString(uriString)
-        val uriWithPath = path.fold(uri)(p => uri / p)
+        val uriWithPath = path.fold(uri)(p => uri.addPath(p))
 
         val authedClient = authToken.flatMap(BasicCredentials.fromString) match
           case Some(token) =>
