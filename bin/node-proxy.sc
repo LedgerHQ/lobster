@@ -11,15 +11,16 @@ lazy val errorMessage = s"""Missing env vars:
                            | - missing $envMissing""".stripMargin
 if envMissing.nonEmpty then throw new Exception(errorMessage)
 
-val nodes = sys
-  .env("NODES_LIST")
-  .split(",")
-  .map { nodeName =>
+val nodesName = sys.env("NODES_LIST").split(",")
+
+if nodesName.isEmpty then throw new Exception("Nodes list is empty, please set NODES_LIST env variable")
+
+val nodes = nodesName.map { nodeName =>
     endpoint(
       nodeName,
       s"http://$nodeName:${sys.env("REGULAR_NODE_PORT")}",
       sys.env("NODE_AUTH"),
-      Checks.jrpc(WireRequest(RequestID.Txt("healthCheck"), "getnetworkinfo", params = None)).every(500.millis)
+      healthCheck = Checks.jrpc(WireRequest(RequestID.Txt("healthCheck"), "getnetworkinfo", params = None)).every(500.millis)
     )
   }.toList
 
