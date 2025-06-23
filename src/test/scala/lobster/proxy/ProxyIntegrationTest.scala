@@ -68,13 +68,13 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(Bag.single(ok))
       client.run(r).use { response =>
-        response.headers.get(LobsterServer.`X-Backend-Server`) match {
+        response.headers.get[XBackendServer] match {
           case Some(value) =>
             assertEquals(
               value,
-              NonEmptyList.of(Header.Raw(LobsterServer.`X-Backend-Server`, s"http://localhost:$nodePort"))
+              NonEmptyList.of(XBackendServer(Uri.unsafeFromString(s"http://localhost:$nodePort")))
             )
-          case None => fail(s"Expected ${LobsterServer.`X-Backend-Server`} header not found")
+          case None => fail(s"Expected ${XBackendServer.name} header not found")
         }
 
         response
