@@ -54,7 +54,7 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInte
               }
 
             case HealthCheckDesc.CheckHttp(path) =>
-              val base = Request[IO](Method.GET, uri / path)
+              val base = Request[IO](Method.GET, uri.addPath(path))
               Resource.pure(authedClient.run(base).use(res => IO.pure(res.status == Status.Ok)))
 
             case HealthCheckDesc.CheckJrpc(request) =>

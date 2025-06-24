@@ -30,7 +30,9 @@ val mevBlinkNode = endpoint(
 val mevMerkleNode = endpoint(
   "merkle",
   mevMerkleNodeUri,
-  mevMerkleNodePath
+  mevMerkleNodePath,
+  healthCheck =
+    Checks.http("health").every(1.seconds)
 )
   .fallback(regularNode)
 
