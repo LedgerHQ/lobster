@@ -41,7 +41,7 @@ object Lobster:
     (for {
       meter  <- getMeter
       client <- LobsterClient.of
-      remote <- Http4sInterpreter(meter, client).runA(desc)
+      remote <- Interpreter(meter, client).runA(desc)
       _      <- LobsterServer.entrypoint(host, port, remote)
       _      <- LobsterServer.admin(adminHost, adminPort, remote)
     } yield ()).useForever

@@ -14,7 +14,7 @@ import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
 
-class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInterpreter {
+class Interpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInterpreter {
   override def run(desc: RemoteDesc): Eff[Remote] =
     def fetch(desc: RemoteDesc): Eff[Remote] =
       for
@@ -88,7 +88,7 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInte
 
         Eff.fromIO(Instruments.init(meter, name)).flatMap { instr =>
           Eff.fromResourceIO(compileHealthCheck(healthDesc, instr)).flatMap { check =>
-            val remote = Instrumented(instr, Http4sRemote(client, uriWithPath, check))
+            val remote = Instrumented(instr, HttpRemote(client, uriWithPath, check))
             store(desc, remote).as(remote)
           }
         }

@@ -5,7 +5,7 @@ import cats.data.OptionT
 import cats.effect.*
 import org.typelevel.otel4s.Attribute
 
-case class Instrumented(instruments: Instruments, downstream: Http4sRemote) extends Remote {
+case class Instrumented(instruments: Instruments, downstream: HttpRemote) extends Remote {
   def updateMetrics(req: HttpRequest)(res: WireResponse): IO[Unit] =
     val attributes = Vector.concat(
       Instrumented.requestMetricsAttributes(req.byID(res.id)),

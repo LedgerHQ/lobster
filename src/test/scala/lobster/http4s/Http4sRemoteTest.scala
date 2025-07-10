@@ -12,7 +12,7 @@ import org.http4s.Status
 import org.http4s.Uri
 import org.http4s.ember.client.EmberClientBuilder
 
-class Http4sRemoteTest extends munit.CatsEffectSuite {
+class HttpRemoteTest extends munit.CatsEffectSuite {
   private val portNumber: AtomicInteger = AtomicInteger(10_200)
 
   def sut(server: HttpRoutes[IO]): ResourceIO[Option[HttpResponse]] = {
@@ -20,7 +20,7 @@ class Http4sRemoteTest extends munit.CatsEffectSuite {
     for {
       _            <- Fixtures.serve(server, port)
       remoteClient <- EmberClientBuilder.default[IO].build
-      remote = Http4sRemote(remoteClient, Uri.unsafeFromString(s"http://localhost:$port"), IO.pure(true))
+      remote = HttpRemote(remoteClient, Uri.unsafeFromString(s"http://localhost:$port"), IO.pure(true))
       request = HttpRequest(
         "http://osef/node/btc",
         Bag.single(WireRequest(RequestID.Num(1), "getblockcount", None)),
