@@ -3,7 +3,6 @@ import cats.effect.IO
 import fs2.Pipe
 import fs2.data.json.circe.*
 import fs2.data.json.jsonpath.literals.*
-import io.circe.Json
 import lobster.*
 import lobster.circe.given
 
@@ -47,5 +46,4 @@ private def decodeMultiple: Pipe[IO, Byte, WireResponse] =
     bytes
       .through(fs2.text.utf8.decode[IO])
       .through(fs2.data.json.tokens[IO, String])
-      .through(fs2.data.json.jsonpath.filter[IO].values[Json](path))
-      .through(jsons => jsons.map(json => json.as[WireResponse]).rethrow)
+      .through(fs2.data.json.jsonpath.filter[IO].deserialize[WireResponse](path))
