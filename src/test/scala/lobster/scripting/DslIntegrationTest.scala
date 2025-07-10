@@ -21,7 +21,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   private val portNumber: AtomicInteger = AtomicInteger(10_000)
 
   private val interpreterIO: IO[RemoteInterpreter] =
-    EmberClientBuilder.default[IO].build.use(cli => Http4sInterpreter(Meter.noop, cli).pure[IO])
+    EmberClientBuilder.default[IO].build.use(cli => Interpreter(Meter.noop, cli).pure[IO])
 
   private val validRequest = someRequest
 

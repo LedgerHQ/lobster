@@ -14,7 +14,7 @@ import org.http4s.client.Client
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
-class Http4sRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Remote {
+class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
   private def makeError(status: Status, req: HttpRequest, data: Json) =
