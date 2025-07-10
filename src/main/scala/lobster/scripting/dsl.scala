@@ -2,21 +2,17 @@ package lobster.scripting.dsl
 
 import cats.effect.IO
 import cats.effect.IOApp
-import lobster.HealthCheckDesc
-import lobster.JrpcResponseFilter
-import lobster.Lobster
-import lobster.RemoteDesc
-import lobster.WireRequest
+import lobster.*
 export scala.concurrent.duration.FiniteDuration
 export scala.concurrent.duration.FiniteDuration.*
 
 object Checks:
-  def enabled: HealthCheckDesc                    = HealthCheckDesc.AlwaysEnabled
-  def disabled: HealthCheckDesc                   = HealthCheckDesc.AlwaysDisabled
-  def http(path: String): HealthCheckDesc         = HealthCheckDesc.CheckHttp(path)
-  def jrpc(request: WireRequest): HealthCheckDesc = HealthCheckDesc.CheckJrpc(request)
+  def enabled: HealthCheckDesc                          = HealthCheckDesc.AlwaysEnabled
+  def disabled: HealthCheckDesc                         = HealthCheckDesc.AlwaysDisabled
+  def http(path: String): HealthCheckActionDesc         = HealthCheckActionDesc.CheckHttp(path)
+  def jrpc(request: WireRequest): HealthCheckActionDesc = HealthCheckActionDesc.CheckJrpc(request)
 
-extension (desc: HealthCheckDesc)
+extension (desc: HealthCheckActionDesc)
   def every(period: FiniteDuration): HealthCheckDesc =
     HealthCheckDesc.Periodic(desc, period)
 

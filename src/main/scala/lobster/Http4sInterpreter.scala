@@ -37,48 +37,57 @@ class Http4sInterpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInte
             Client.apply[IO](req => client.run(req.putHeaders(Authorization(token))))
           case None => client
 
-        def compileHealthCheck(desc: HealthCheckDesc): ResourceIO[IO[Boolean]] =
+        def compileHealthCheckAction(desc: HealthCheckActionDesc): IO[Boolean] =
           desc match
-            case HealthCheckDesc.AlwaysEnabled  => Resource.pure(IO.pure(true))
-            case HealthCheckDesc.AlwaysDisabled => Resource.pure(IO.pure(false))
-            case HealthCheckDesc.Periodic(check, period) =>
-              val inner = compileHealthCheck(check)
-              inner.flatMap { check =>
-                IO.ref(false).toResource.flatMap { ref =>
-                  val tick = check.attempt.flatMap {
+            case HealthCheckActionDesc.CheckHttp(path) =>
+              val base = Request[IO](Method.GET, uri.addPath(path))
+              authedClient.run(base).use(res => IO.pure(res.status == Status.Ok))
+
+            case HealthCheckActionDesc.CheckJrpc(request) =>
+              val base = Request[IO](Method.POST, uriWithPath).withEntity(request.asJson)
+              authedClient.run(base).use { response =>
+                val compiled = response.body
+                  .through(streams.byteStreamToResponseBody(Shape.Single))
+                  .forall(_.error.isEmpty)
+                  .compile
+                  .lastOrError
+                val jrpcOK = compiled.attempt.map {
+                  case Right(flag) => flag
+                  case Left(_)     => false
+                }
+
+                if response.status == Status.Ok
+                then jrpcOK
+                else false.pure
+              }
+
+        def compileHealthCheck(desc: HealthCheckDesc, instr: Instruments): ResourceIO[IO[Boolean]] =
+          desc match
+            case HealthCheckDesc.AlwaysEnabled =>
+              Resource.eval(instr.health.record(1L).as(true.pure))
+
+            case HealthCheckDesc.AlwaysDisabled =>
+              Resource.eval(instr.health.record(0L).as(false.pure))
+
+            case HealthCheckDesc.Periodic(action, period) =>
+              val check = compileHealthCheckAction(action)
+              IO.ref(false).toResource.flatMap { ref =>
+                val tick = check.attempt
+                  .flatMap {
                     case Right(bool) => ref.set(bool)
                     case Left(_)     => ref.set(false)
                   }
-                  tick.andWait(period).foreverM.background.as(ref.get)
+
+                val record = ref.get.flatMap {
+                  case true  => instr.health.record(1L)
+                  case false => instr.health.record(0L)
                 }
+
+                (tick *> record).andWait(period).foreverM.background.as(ref.get)
               }
 
-            case HealthCheckDesc.CheckHttp(path) =>
-              val base = Request[IO](Method.GET, uri.addPath(path))
-              Resource.pure(authedClient.run(base).use(res => IO.pure(res.status == Status.Ok)))
-
-            case HealthCheckDesc.CheckJrpc(request) =>
-              val base = Request[IO](Method.POST, uriWithPath).withEntity(request.asJson)
-              Resource.pure {
-                authedClient.run(base).use { response =>
-                  val compiled = response.body
-                    .through(streams.byteStreamToResponseBody(Shape.Single))
-                    .forall(_.error.isEmpty)
-                    .compile
-                    .lastOrError
-                  val jrpcOK = compiled.attempt.map {
-                    case Right(flag) => flag
-                    case Left(_)     => false
-                  }
-
-                  if response.status == Status.Ok
-                  then jrpcOK
-                  else false.pure
-                }
-              }
-
-        Eff.fromResourceIO(compileHealthCheck(healthDesc)).flatMap { check =>
-          Eff.fromIO(Instruments.init(meter, name)).flatMap { instr =>
+        Eff.fromIO(Instruments.init(meter, name)).flatMap { instr =>
+          Eff.fromResourceIO(compileHealthCheck(healthDesc, instr)).flatMap { check =>
             val remote = Instrumented(instr, Http4sRemote(client, uriWithPath, check))
             store(desc, remote).as(remote)
           }

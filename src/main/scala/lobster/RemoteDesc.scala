@@ -17,7 +17,9 @@ enum RemoteDesc:
 enum HealthCheckDesc:
   case AlwaysEnabled
   case AlwaysDisabled
-  case Periodic(check: HealthCheckDesc, period: FiniteDuration)
+  case Periodic(action: HealthCheckActionDesc, period: FiniteDuration)
+
+enum HealthCheckActionDesc:
   case CheckHttp(path: String)
   case CheckJrpc(request: WireRequest)
 
