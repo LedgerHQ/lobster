@@ -30,11 +30,11 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
     for
       validResponse <- remote(validRequest)
       _             <- OptionT.liftF(validResponse.body.compile.drain.attempt.void)
-      _ = assertEquals(validResponse.statusCode, 200)
+      _ = assertEquals(validResponse.status, Status.Ok)
 
       invalidResponse <- remote(funkyRequest)
       _               <- OptionT.liftF(invalidResponse.body.compile.drain.attempt.void)
-      _ = assertEquals(invalidResponse.statusCode, Status.ServiceUnavailable.code)
+      _ = assertEquals(invalidResponse.status, Status.ServiceUnavailable)
     yield ()
   }
 
@@ -48,7 +48,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
     for
       response <- remote(funkyRequest)
       _        <- OptionT.liftF(response.body.compile.drain.attempt.void)
-      _ = assertEquals(response.statusCode, 200)
+      _ = assertEquals(response.status, Status.Ok)
     yield ()
   }
 

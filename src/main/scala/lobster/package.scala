@@ -1,6 +1,7 @@
 package lobster
 import cats.effect.IO
 import io.circe.*
+import org.http4s.Status
 import org.http4s.Uri
 
 type Method = String
@@ -26,7 +27,7 @@ final case class HttpRequest(
 
 final case class HttpResponse(
     backendNames: Set[Uri],
-    statusCode: Int,
+    status: Status,
     body: ResponseBody
 )
 

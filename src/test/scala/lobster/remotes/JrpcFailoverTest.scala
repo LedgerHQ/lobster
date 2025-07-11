@@ -59,7 +59,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
 
     val expected = Some(
       CompletedResponse(
-        200,
+        Status.Ok,
         HashSet(
           WireResponse(RequestID.Num(1), Some(1.asJson), None),
           WireResponse(RequestID.Num(2), Some(2.asJson), None),
@@ -96,7 +96,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
 
     val expected = Some(
       CompletedResponse(
-        200,
+        Status.Ok,
         HashSet(
           WireResponse(RequestID.Num(1), Some("remote 1".asJson), jrpcError(1.asJson)),
           WireResponse(RequestID.Num(2), Some(2.asJson), None),
@@ -123,7 +123,7 @@ object JrpcFailoverTest:
       OptionT.pure(
         HttpResponse(
           Set(uri),
-          200,
+          Status.Ok,
           Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)))
         )
       )
@@ -143,7 +143,7 @@ object JrpcFailoverTest:
             case _ => None
         )
       }
-      OptionT.pure(HttpResponse(Set(uri), 200, Stream.emits(body.toList)))
+      OptionT.pure(HttpResponse(Set(uri), Status.Ok, Stream.emits(body.toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -161,6 +161,6 @@ object JrpcFailoverTest:
           jrpcError(i.asJson)
         )
       }
-      OptionT.pure(HttpResponse(Set(uri), 200, Stream.emits(body.toList)))
+      OptionT.pure(HttpResponse(Set(uri), Status.Ok, Stream.emits(body.toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

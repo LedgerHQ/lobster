@@ -5,6 +5,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import fs2.Stream
 import lobster.*
+import org.http4s.Status
 
 class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
@@ -21,7 +22,7 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
           case Some(response) => response.body
           case None           => Switch.onRemoteNotFound(req.body)
         }
-        HttpResponse(names, 200, bodies.parJoinUnbounded)
+        HttpResponse(names, Status.Ok, bodies.parJoinUnbounded)
 
     OptionT.liftF(results)
 

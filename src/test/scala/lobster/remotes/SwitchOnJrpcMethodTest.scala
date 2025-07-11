@@ -8,6 +8,7 @@ import lobster.Fixtures.RemoteMock
 import lobster.Fixtures.mkJrpcRequest
 import lobster.Fixtures.mkJrpcResponse
 import munit.CatsEffectSuite
+import org.http4s.Status
 import scala.collection.immutable.HashSet
 
 class SwitchOnJrpcMethodTest extends CatsEffectSuite {
@@ -58,7 +59,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
     val expected = Some(
       CompletedResponse(
-        status = 200,
+        status = Status.Ok,
         body = HashSet(
           mkJrpcResponse(r1, 1),
           mkJrpcResponse(r2, 2)

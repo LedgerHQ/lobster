@@ -28,9 +28,8 @@ object LobsterServer {
       req.as[RequestBody].flatMap { request =>
         val uri = req.uri.renderString
         remote(lobster.HttpRequest(uri, request, req.params)).value.map:
-          case Some(lobster.HttpResponse(backendNames, code, response)) =>
-            val status = Status.fromInt(code).getOrElse(Status.Ok)
-            val body   = response.through(responseBodyToByteStream(request.shape))
+          case Some(lobster.HttpResponse(backendNames, status, response)) =>
+            val body = response.through(responseBodyToByteStream(request.shape))
             Response[IO](
               status,
               body = body,
