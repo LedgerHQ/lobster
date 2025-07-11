@@ -1,4 +1,5 @@
-package lobster.http4s
+package lobster
+package remotes
 
 import cats.effect.IO
 import cats.effect.ResourceIO
@@ -32,7 +33,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
 
   test("when remote returns 200") {
     sut(Http4sRemoteTest.okJrpc).use:
-      case Some(HttpResponse(_, 200, body)) =>
+      case Some(HttpResponse(_, Status.Ok, body)) =>
         body.compile.toList.flatMap { jrpcs =>
           IO {
             assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
@@ -45,20 +46,14 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
 
   test("when remote returns 404") {
     sut(Http4sRemoteTest.notFoundRoute).use:
-      case Some(HttpResponse(_, status, _)) =>
-        IO {
-          assertEquals(Status.fromInt(status), Right(Status.NotFound))
-        }
-      case _ => fail("expected a 404 response")
+      case Some(HttpResponse(_, Status.NotFound, _)) => IO.unit
+      case _                                         => fail("expected a 404 response")
   }
 
   test("when remote returns 500") {
     sut(Http4sRemoteTest.internalServerErrorRoute).use:
-      case Some(HttpResponse(_, status, _)) =>
-        IO {
-          assertEquals(Status.fromInt(status), Right(Status.InternalServerError))
-        }
-      case _ => fail("expected a 500 response")
+      case Some(HttpResponse(_, Status.InternalServerError, _)) => IO.unit
+      case _                                                    => fail("expected a 500 response")
   }
 }
 

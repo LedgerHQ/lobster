@@ -15,7 +15,7 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => 
 
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     primary(req).flatMap {
-      case response if response.statusCode == 200 =>
+      case response if response.status.isSuccess =>
         OptionT.liftF(response.body.compile.toList).flatMap { batch =>
           val (errors, successes) = batch.partition(isError)
 

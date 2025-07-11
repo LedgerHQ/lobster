@@ -1,4 +1,5 @@
 package lobster
+package remotes
 
 import _root_.scribe.cats.io.*
 import cats.data.OptionT
@@ -21,7 +22,7 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Remot
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
       Set(uri),
-      status.code,
+      status,
       fs2.Stream
         .emits(req.body.toList)
         .map(req => WireResponse(req.id, None, error = error.some))
@@ -33,21 +34,22 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Remot
     val run = client.run(request).allocated.map { case (response, release) =>
       HttpResponse(
         Set(uri),
-        response.status.code,
+        response.status,
         response.body
           .through(byteStreamToResponseBody(req.body.shape))
           .onFinalize(release)
       )
     }
-    run.handleErrorWith:
-      // here we retry a maximum of 5 times with a small delay for the dust to settle
-      // This could be greatly improved using a proper `Retry` remote
-      // Also this could be a Client[IO] middleware
-      case NonFatal(e) =>
-        def msg = s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)"
-        if retries > 0
-        then warn(msg).andWait(50.millis) *> call(req, retries - 1)
-        else error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
+    run
+      .handleErrorWith:
+        // here we retry a maximum of 5 times with a small delay for the dust to settle
+        // This could be greatly improved using a proper `Retry` remote
+        // Also this could be a Client[IO] middleware
+        case NonFatal(e) =>
+          def msg = s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)"
+          if retries > 0
+          then warn(msg).andWait(50.millis) *> call(req, retries - 1)
+          else error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
 
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     OptionT.liftF(call(req, 5))

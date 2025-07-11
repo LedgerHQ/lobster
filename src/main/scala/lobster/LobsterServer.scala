@@ -2,6 +2,7 @@ package lobster
 
 import cats.effect.IO
 import cats.effect.kernel.Resource
+import cats.syntax.all.*
 import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
 import fs2.Stream
@@ -17,20 +18,40 @@ import org.http4s.server.Server
 
 object LobsterServer {
 
-  def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, WireResponse] =
+  private def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, WireResponse] =
     Stream.emits(body.toList).map(req => lobster.WireResponse(req.id, None, Some(error)))
 
-  def unavailable(body: RequestBody): Stream[IO, WireResponse] =
+  private def unavailable(body: RequestBody): Stream[IO, WireResponse] =
     errorResponse(body, JrpcError(-32603, "No remote available", None))
+
+  private def logRequestBody(uri: String, body: RequestBody): IO[Unit] =
+    body.toNel.traverse_ : request =>
+      import request.*
+      val line = s"[${body.fingerprint}] --> $uri $method id=$id params=${params.fold("")(_.noSpaces)})"
+      scribe.cats.io.debug(line)
+
+  private def logWireResponse(uri: String, body: RequestBody): WireResponse => IO[Unit] = response =>
+    import response.*
+    error match
+      case Some(e) =>
+        val errorString = s"code=${e.code} message=${e.message} data=${e.data.fold("")(_.noSpaces)}"
+        scribe.cats.io.warn(s"[${body.fingerprint}] <-- $uri $id $errorString")
+      case None =>
+        scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri $id ${result.fold("")(_.noSpaces)}")
+
+  private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
+    scribe.cats.io.warn(s"[${body.fingerprint}] xxx $uri No remote available")
 
   def routes(remote: Remote): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case req =>
       req.as[RequestBody].flatMap { request =>
         val uri = req.uri.renderString
-        remote(lobster.HttpRequest(uri, request, req.params)).value.map:
-          case Some(lobster.HttpResponse(backendNames, code, response)) =>
-            val status = Status.fromInt(code).getOrElse(Status.Ok)
-            val body   = response.through(responseBodyToByteStream(request.shape))
+
+        logRequestBody(uri, request) *> remote(lobster.HttpRequest(uri, request, req.params)).value.map:
+          case Some(lobster.HttpResponse(backendNames, status, response)) =>
+            val body = response
+              .evalTap(logWireResponse(uri, request))
+              .through(responseBodyToByteStream(request.shape))
             Response[IO](
               status,
               body = body,
@@ -39,9 +60,10 @@ object LobsterServer {
                 .put(`Content-Type`(MediaType.application.json))
             )
           case None =>
-            val status = Status.ServiceUnavailable
-            val body   = unavailable(request).through(responseBodyToByteStream(request.shape))
-            Response[IO](status, body = body)
+            val body = Stream.eval(logUnavailable(uri, request)) >>
+              unavailable(request)
+                .through(responseBodyToByteStream(request.shape))
+            Response[IO](Status.ServiceUnavailable, body = body)
       }
     }
 
