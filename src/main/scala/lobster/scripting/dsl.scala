@@ -50,7 +50,7 @@ extension (desc: RemoteDesc)
 
 export scribe.Level
 
-def startProxy(desc: RemoteDesc, logLevel: Level): Unit =
+def startProxy(desc: RemoteDesc, logLevel: Level = Level.Info): Unit =
   val app = new IOApp.Simple:
     override def run: IO[Unit] = Lobster.of(desc, minimumLogLevel = logLevel)
   app.main(Array.empty)
