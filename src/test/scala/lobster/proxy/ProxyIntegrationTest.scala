@@ -51,11 +51,11 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
     setup.use: (client, lobsterPort, _) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(200).asJson.some)
       val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
-        .withEntity(Bag.single(ok))
+        .withEntity(RequestBody.single(ok))
       for _ <- client.run(r).use { response =>
           response
-            .attemptAs[Bag[WireResponse]]
-            .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), resultOk, None))))
+            .attemptAs[WireResponse]
+            .map(assertEquals(_, WireResponse(RequestID.Num(1), resultOk, None)))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -66,7 +66,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
     setup.use: (client, lobsterPort, nodePort) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson.some)
       val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
-        .withEntity(Bag.single(ok))
+        .withEntity(RequestBody.single(ok))
       client.run(r).use { response =>
         response.headers.get[XBackendServer] match {
           case Some(value) =>
@@ -78,8 +78,8 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
         }
 
         response
-          .attemptAs[Bag[WireResponse]]
-          .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), None, resultKo))))
+          .attemptAs[WireResponse]
+          .map(assertEquals(_, WireResponse(RequestID.Num(1), None, resultKo)))
           .leftMap(e => fail(e.toString))
           .value
       }
@@ -89,11 +89,11 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
     setup.use: (client, lobsterPort, _) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(500).asJson.some)
       val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
-        .withEntity(Bag.single(ok))
+        .withEntity(RequestBody.single(ok))
       for _ <- client.run(r).use { response =>
           response
-            .attemptAs[Bag[WireResponse]]
-            .map(assertEquals(_, Bag.single(WireResponse(RequestID.Num(1), None, resultKo))))
+            .attemptAs[WireResponse]
+            .map(assertEquals(_, WireResponse(RequestID.Num(1), None, resultKo)))
             .leftMap(e => fail(e.toString))
             .value
         }
@@ -102,12 +102,12 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
 
   private def fakeNode = {
     // the fake node returns a response with status taken from parameters
-    def logic(jrpcRequests: Bag[WireRequest]) =
+    def logic(jrpcRequests: RequestBody) =
       IO.println(s"➡ $jrpcRequests") *>
-        (jrpcRequests match
-          case Bag.single(jrpcRequest) =>
-            val id = jrpcRequest.id
-            val status: Status = jrpcRequest.params
+        (jrpcRequests.shape match
+          case Shape.Single =>
+            val id = jrpcRequests.values.head.id
+            val status: Status = jrpcRequests.values.head.params
               .flatMap(
                 _.asArray
                   .flatMap(_.head.asNumber)
@@ -118,12 +118,12 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
             val template = WireResponse(id, None, None)
             val response =
               if status.isSuccess then template.copy(result = resultOk) else template.copy(error = resultKo)
-            Http4sResponse[IO](status = status).withEntity(Bag.single(response)).pure
+            Http4sResponse[IO](status = status).withEntity(response).pure
           case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
         )
     HttpRoutes.of[IO]:
       case r =>
-        r.decode[Bag[WireRequest]](logic)
+        r.decode[RequestBody](logic)
           .flatTap(r =>
             val body: IO[List[Byte]] = r.body.compile.toList
             // convert list of bytes to string

@@ -74,20 +74,18 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   }
 
   private def fakeNode = {
-    val remoteResponse = Bag.single(WireResponse(RequestID.Num(1), Some("42".asJson), None))
+    val remoteResponse = List(WireResponse(RequestID.Num(1), Some("42".asJson), None))
 
     // the fake node returns a 503 error if the method is not "method"
-    def logic(jrpcRequests: Bag[WireRequest]) =
-      IO.println(s"➡ $jrpcRequests") *>
-        (jrpcRequests match
-          case Bag.single(rpc) =>
-            if rpc.method == "method" then
-              IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity(remoteResponse.asJson))
-            else IO.pure(Http4sResponse[IO](status = Status.ServiceUnavailable))
-          case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
-        )
+    def logic(body: RequestBody) =
+      IO.println(s"➡ $body") *>
+        (if body.values.size == 1 then
+           if body.values.head.method == "method" then
+             IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity(remoteResponse.asJson))
+           else IO.pure(Http4sResponse[IO](status = Status.ServiceUnavailable))
+         else IO.pure(Http4sResponse[IO](status = Status.BadRequest)))
 
     HttpRoutes.of[IO]:
-      case r => r.decode[Bag[WireRequest]](logic).flatTap(r => IO(println(s"⬅ $r")))
+      case r => r.decode[RequestBody](logic).flatTap(r => IO(println(s"⬅ $r")))
   }
 }
