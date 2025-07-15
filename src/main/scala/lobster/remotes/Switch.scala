@@ -10,11 +10,15 @@ import org.http4s.Status
 class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
   def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-    val groups = req.body.groupBy(_.method).toNel
 
-    val results = groups
-      .parTraverse: (method, batch) =>
-        val remote = dispatch.getOrElse(method, default)
+    val groups: Map[Remote, Bag[WireRequest]] = req.body.values.foldl(Map.empty): (acc, req) =>
+      val remote = dispatch.getOrElse(req.method, default)
+      acc.updatedWith(remote):
+        case None      => Some(Bag.single(req))
+        case Some(bag) => Some(bag.copy(values = bag.values.prepend(req)))
+
+    val results = groups.toList
+      .parTraverse: (remote, batch) =>
         remote(req.copy(body = batch)).value
       .map: responses =>
         val names = responses.foldMap(opt => opt.foldMap(_.backendNames))
