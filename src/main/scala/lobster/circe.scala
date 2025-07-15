@@ -1,4 +1,5 @@
-package lobster.circe
+package lobster
+package circe
 
 import cats.data.NonEmptyList
 import io.circe.Decoder
@@ -6,7 +7,6 @@ import io.circe.Encoder
 import io.circe.generic.semiauto.deriveDecoder
 import io.circe.generic.semiauto.deriveEncoder
 import io.circe.syntax.*
-import lobster.*
 
 given Encoder[RequestID] = Encoder.instance:
   case RequestID.Num(value) => value.asJson

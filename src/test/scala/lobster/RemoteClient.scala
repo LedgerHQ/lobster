@@ -10,9 +10,10 @@ case class RemoteClient(remote: Remote):
   val normalized = new Remote {
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       remote(req).map { res =>
-        req.body.shape match
-          case Shape.Single      => res.copy(body = res.body.head)
-          case Shape.Multiple(n) => res.copy(body = res.body)
+        val body = req.body.shape match
+          case Shape.Single   => res.body.head
+          case Shape.Multiple => res.body
+        res.copy(body = body)
       }
     override def healthCheck: IO[Boolean] = IO.pure(true)
   }

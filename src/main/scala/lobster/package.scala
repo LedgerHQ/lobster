@@ -16,6 +16,10 @@ final case class JrpcError(code: Int, message: String, data: Option[Json])
 final case class WireRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
 final case class WireResponse(id: RequestID, result: Option[Json], error: Option[JrpcError], jsonrpc: "2.0" = "2.0")
 
+enum Shape:
+  case Single
+  case Multiple
+
 final case class RequestBody(shape: Shape, values: NonEmptyList[WireRequest]):
   def fingerprint: String = hashCode.toHexString
 
@@ -26,7 +30,7 @@ final case class RequestBody(shape: Shape, values: NonEmptyList[WireRequest]):
 
 object RequestBody:
   def single(req: WireRequest): RequestBody                  = RequestBody(Shape.Single, NonEmptyList.one(req))
-  def multiple(reqs: NonEmptyList[WireRequest]): RequestBody = RequestBody(Shape.Multiple(reqs.size), reqs)
+  def multiple(reqs: NonEmptyList[WireRequest]): RequestBody = RequestBody(Shape.Multiple, reqs)
 
 type ResponseBody = fs2.Stream[IO, WireResponse]
 
