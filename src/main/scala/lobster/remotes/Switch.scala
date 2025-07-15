@@ -11,12 +11,11 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
 
   def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
 
-    val groups = req.body.values.foldl(Map.empty[Remote, Bag[WireRequest]]): (acc, req) =>
+    val groups: Map[Remote, Bag[WireRequest]] = req.body.values.foldl(Map.empty): (acc, req) =>
       val remote = dispatch.getOrElse(req.method, default)
-      acc.updatedWith(remote) {
+      acc.updatedWith(remote):
         case None      => Some(Bag.single(req))
         case Some(bag) => Some(bag.copy(values = bag.values.prepend(req)))
-      }
 
     val results = groups.toList
       .parTraverse: (remote, batch) =>
