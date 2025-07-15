@@ -1,4 +1,5 @@
-package lobster.remotes
+package lobster
+package remotes
 
 import _root_.scribe.cats.io.*
 import cats.data.NonEmptyList
@@ -6,7 +7,6 @@ import cats.data.OptionT
 import cats.effect.IO
 import cats.syntax.all.*
 import fs2.Stream
-import lobster.*
 
 class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
 
@@ -24,7 +24,7 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => 
             case Some(errors) =>
               for
                 _        <- OptionT.liftF(info(errorLog(errors.size)))
-                failover <- secondary(req.copy(body = Bag.multiple(errors.map(res => req.byID(res.id)))))
+                failover <- secondary(req.copy(body = RequestBody.multiple(errors.map(res => req.byID(res.id)))))
               yield response.copy(
                 backendNames = response.backendNames | failover.backendNames,
                 body = Stream.emits(successes) ++ failover.body

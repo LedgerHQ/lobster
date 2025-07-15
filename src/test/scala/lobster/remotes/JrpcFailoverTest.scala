@@ -47,7 +47,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
     )
 
     val request = someRequest.copy(body =
-      Bag.multiple(
+      RequestBody.multiple(
         NonEmptyList.of(
           mkJrpcRequest("method1", id = 1),
           mkJrpcRequest("method2", id = 2),
@@ -84,7 +84,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
     )
 
     val request = someRequest.copy(body =
-      Bag.multiple(
+      RequestBody.multiple(
         NonEmptyList.of(
           mkJrpcRequest("method1", id = 1),
           mkJrpcRequest("method1", id = 2),
@@ -134,7 +134,7 @@ object JrpcFailoverTest:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      val body = req.body.map { req =>
+      val body = req.body.toList.map { req =>
         WireResponse(
           req.id,
           Some(i.asJson),
@@ -151,7 +151,7 @@ object JrpcFailoverTest:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      val body = req.body.map { req =>
+      val body = req.body.toList.map { req =>
         WireResponse(
           req.id,
           req.id match

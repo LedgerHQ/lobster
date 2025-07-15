@@ -25,7 +25,7 @@ object LobsterServer {
     errorResponse(body, JrpcError(-32603, "No remote available", None))
 
   private def logRequestBody(uri: String, body: RequestBody): IO[Unit] =
-    body.toNel.traverse_ : request =>
+    body.values.traverse_ : request =>
       import request.*
       val line = s"[${body.fingerprint}] --> $uri $method id=$id params=${params.fold("")(_.noSpaces)})"
       scribe.cats.io.debug(line)

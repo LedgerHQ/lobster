@@ -38,7 +38,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
     yield ()
   }
 
-  private val funkyRequest = validRequest.copy(body = Bag.single(someJrpcRequest.copy(method = "funky method")))
+  private val funkyRequest = validRequest.copy(body = RequestBody.single(someJrpcRequest.copy(method = "funky method")))
 
   test(
     "method rewrite",

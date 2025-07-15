@@ -38,5 +38,5 @@ object SwitchOnQueryParamTest {
   private val jrpcRequest = WireRequest(id = RequestID.Num(1), method = "metheod", params = None)
 
   private def mkRequest(params: (String, String)*) =
-    HttpRequest(uri = "uri", body = Bag.single(jrpcRequest), queryParams = Map(params*))
+    HttpRequest(uri = "uri", body = RequestBody.single(jrpcRequest), queryParams = Map(params*))
 }

@@ -1,4 +1,5 @@
 package lobster
+import cats.data.NonEmptyList
 import cats.effect.IO
 import io.circe.*
 import org.http4s.Status
@@ -15,9 +16,17 @@ final case class JrpcError(code: Int, message: String, data: Option[Json])
 final case class WireRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
 final case class WireResponse(id: RequestID, result: Option[Json], error: Option[JrpcError], jsonrpc: "2.0" = "2.0")
 
-type RequestBody = Bag[WireRequest]
+final case class RequestBody(shape: Shape, values: NonEmptyList[WireRequest]):
+  def fingerprint: String = hashCode.toHexString
 
-extension (body: RequestBody) def fingerprint: String = body.hashCode.toHexString
+  def toList: List[WireRequest] = values.toList
+
+  def prepend(req: WireRequest): RequestBody =
+    RequestBody(shape, values.prepend(req))
+
+object RequestBody:
+  def single(req: WireRequest): RequestBody                  = RequestBody(Shape.Single, NonEmptyList.one(req))
+  def multiple(reqs: NonEmptyList[WireRequest]): RequestBody = RequestBody(Shape.Multiple(reqs.size), reqs)
 
 type ResponseBody = fs2.Stream[IO, WireResponse]
 

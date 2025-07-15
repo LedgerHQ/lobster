@@ -38,3 +38,13 @@ given Encoder[WireResponse] = deriveEncoder[WireResponse].mapJson(_.dropNullValu
 given Decoder[WireResponse] = deriveDecoder[WireResponse]
 
 given Codec[HttpRequest] = deriveCodec[HttpRequest]
+
+given Encoder[RequestBody] = Encoder.instance: body =>
+  if body.shape == Shape.Single
+  then body.values.head.asJson
+  else body.values.asJson
+
+given Decoder[RequestBody] =
+  val single   = Decoder[WireRequest].map(RequestBody.single)
+  val multiple = Decoder[NonEmptyList[WireRequest]].map(RequestBody.multiple)
+  multiple or single

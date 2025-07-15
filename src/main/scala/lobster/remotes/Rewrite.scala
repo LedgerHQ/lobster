@@ -12,8 +12,8 @@ object Rewrite {
 
     new Remote {
       override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-        val rewritten = req.copy(body = req.body.map(req => req.copy(method = rewriteOrKeep(req.method))))
-        parent(rewritten)
+        val rewritten = req.body.copy(values = req.body.values.map(req => req.copy(method = rewriteOrKeep(req.method))))
+        parent(req.copy(body = rewritten))
 
       override def healthCheck: IO[Boolean] = parent.healthCheck
 

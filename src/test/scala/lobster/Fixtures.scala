@@ -20,7 +20,7 @@ object Fixtures {
     val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      val responses = req.body.map(r => mkJrpcResponse(r, i)).toList
+      val responses = req.body.toList.map(r => mkJrpcResponse(r, i))
       OptionT.pure(HttpResponse(Set(uri), Status.Ok, Stream.emits(responses)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
@@ -34,7 +34,7 @@ object Fixtures {
   val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = "method", params = None)
   val someRequest: HttpRequest = HttpRequest(
     uri = "uri",
-    body = Bag.single(someJrpcRequest),
+    body = RequestBody.single(someJrpcRequest),
     queryParams = Map.empty
   )
 

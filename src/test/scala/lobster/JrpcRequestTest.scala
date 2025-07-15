@@ -48,7 +48,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}]""".stripMargin
-    val expected = Bag.multiple(NonEmptyList.one(WireRequest(RequestID.Num(1), "getblockchaininfo", None)))
+    val expected = RequestBody.multiple(NonEmptyList.one(WireRequest(RequestID.Num(1), "getblockchaininfo", None)))
     assertEquals(decode[RequestBody](json), Right(expected))
   }
 
@@ -58,7 +58,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}""".stripMargin
-    val expected = Bag.single(WireRequest(RequestID.Num(1), "getblockchaininfo", None))
+    val expected = RequestBody.single(WireRequest(RequestID.Num(1), "getblockchaininfo", None))
     assertEquals(decode[RequestBody](json), Right(expected))
   }
 }
