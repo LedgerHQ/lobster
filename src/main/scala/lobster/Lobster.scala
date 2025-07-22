@@ -1,6 +1,7 @@
 package lobster
 
 import cats.effect.IO
+import cats.effect.IOApp
 import cats.effect.kernel.Resource
 import com.comcast.ip4s.*
 import org.typelevel.otel4s.Attribute
@@ -35,6 +36,7 @@ object Lobster:
     IO.delay {
       scribe.Logger.root
         .clearHandlers()
+        .clearModifiers()
         .withHandler(
           formatter = scribe.format.Formatter.compact,
           minimumLevel = Some(minimumLogLevel)
@@ -58,3 +60,11 @@ object Lobster:
       _      <- LobsterServer.entrypoint(host, port, remote)
       _      <- LobsterServer.admin(adminHost, adminPort, remote)
     } yield ()).useForever
+
+object LobsterExample extends IOApp.Simple:
+
+  def run: IO[Unit] =
+    Lobster.of(
+      RemoteDesc.Endpoint("example", "https://westend-rpc.polkadot.io", None, None, HealthCheckDesc.AlwaysEnabled),
+      minimumLogLevel = scribe.Level.Debug
+    )
