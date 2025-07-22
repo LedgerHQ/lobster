@@ -36,16 +36,14 @@ projectDependencies ++= List(
   "org.http4s"    %% "http4s-circe"        % http4sVersion,
   "org.scalameta" %% "munit"               % munitVersion % Test,
   "org.typelevel" %% "munit-cats-effect"   % "2.0.0"      % Test,
-  "org.typelevel" %% "log4cats-core"       % log4catsVersion,
-  "org.typelevel" %% "log4cats-slf4j"      % log4catsVersion,
   "co.fs2"        %% "fs2-core"            % fs2Version,
   "co.fs2"        %% "fs2-io"              % fs2Version,
-  "org.slf4j"      % "slf4j-simple"        % "2.0.17",
   "org.gnieh"     %% "fs2-data-json-circe" % "1.12.0",
   "org.typelevel" %% "otel4s-sdk"          % otel4sVersion,
   "org.typelevel" %% "otel4s-sdk-exporter" % otel4sVersion,
   "com.outr"      %% "scribe"              % scribeVersion,
   "com.outr"      %% "scribe-slf4j"        % scribeVersion,
+  "com.outr"      %% "scribe-slf4j2"       % scribeVersion,
   "com.outr"      %% "scribe-cats"         % scribeVersion
 )
 

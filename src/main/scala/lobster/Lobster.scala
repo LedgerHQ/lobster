@@ -35,6 +35,7 @@ object Lobster:
     IO.delay {
       scribe.Logger.root
         .clearHandlers()
+        .clearModifiers()
         .withHandler(
           formatter = scribe.format.Formatter.compact,
           minimumLevel = Some(minimumLogLevel)
