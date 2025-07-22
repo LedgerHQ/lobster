@@ -67,7 +67,6 @@ lazy val root = (project in file("."))
       "org.typelevel" %% "otel4s-sdk"          % otel4sVersion,
       "org.typelevel" %% "otel4s-sdk-exporter" % otel4sVersion,
       "com.outr"      %% "scribe"              % scribeVersion,
-      "com.outr"      %% "scribe-slf4j"        % scribeVersion,
       "com.outr"      %% "scribe-slf4j2"       % scribeVersion,
       "com.outr"      %% "scribe-cats"         % scribeVersion
     )
