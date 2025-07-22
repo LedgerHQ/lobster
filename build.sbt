@@ -60,7 +60,7 @@ lazy val root = (project in file("."))
       "io.circe"      %% "circe-parser"        % circeVersion % Test,
       "org.http4s"    %% "http4s-circe"        % http4sVersion,
       "org.scalameta" %% "munit"               % munitVersion % Test,
-      "org.typelevel" %% "munit-cats-effect"   % "2.0.0"      % Test,
+      "org.typelevel" %% "munit-cats-effect"   % "2.1.0"      % Test,
       "co.fs2"        %% "fs2-core"            % fs2Version,
       "co.fs2"        %% "fs2-io"              % fs2Version,
       "org.gnieh"     %% "fs2-data-json-circe" % "1.12.0",
