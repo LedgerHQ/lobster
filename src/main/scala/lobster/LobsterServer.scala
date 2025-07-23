@@ -14,6 +14,7 @@ import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
+import org.http4s.headers.`Transfer-Encoding`
 import org.http4s.server.Server
 
 object LobsterServer {
@@ -42,6 +43,11 @@ object LobsterServer {
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     scribe.cats.io.warn(s"[${body.fingerprint}] xxx $uri No remote available")
 
+  private val payloadHeaders = Headers(
+    `Content-Type`(MediaType.application.json),
+    `Transfer-Encoding`(TransferCoding.chunked)
+  )
+
   def routes(remote: Remote): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case req =>
       req.as[RequestBody].flatMap { request =>
@@ -52,13 +58,15 @@ object LobsterServer {
             val body = response
               .evalTap(logWireResponse(uri, request))
               .through(responseBodyToByteStream(request.shape))
+
+            val backendHeaders = Headers(backendNames.toSeq.map(XBackendServer.apply)*)
+
             Response[IO](
               status,
               body = body,
-              headers = Headers.empty
-                .put(backendNames.toList.map(XBackendServer.apply))
-                .put(`Content-Type`(MediaType.application.json))
+              headers = payloadHeaders ++ backendHeaders
             )
+
           case None =>
             val body = Stream.eval(logUnavailable(uri, request)) >>
               unavailable(request)
