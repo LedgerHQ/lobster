@@ -49,5 +49,4 @@ private def decodeMultiple: Pipe[IO, Byte, WireResponse] =
         .through(fs2.data.json.tokens[IO, String])
         .through(arrayValues)
         .through(fs2.data.json.codec.deserialize[IO, WireResponse])
-        .debug()
     }
