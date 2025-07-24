@@ -1,35 +1,9 @@
 package lobster
 
 import cats.effect.IO
-import cats.effect.kernel.Resource
 import com.comcast.ip4s.*
-import org.typelevel.otel4s.Attribute
-import org.typelevel.otel4s.Attributes
-import org.typelevel.otel4s.metrics.Meter
-import org.typelevel.otel4s.sdk.OpenTelemetrySdk
-import org.typelevel.otel4s.sdk.TelemetryResource
-import org.typelevel.otel4s.sdk.exporter.otlp.autoconfigure.OtlpExportersAutoConfigure
 
 object Lobster:
-
-  private val name    = BuildInfo.name
-  private val version = BuildInfo.version
-
-  private val attributes = Attributes(
-    Attribute("service.name", name),
-    Attribute("service.version", version)
-  )
-
-  private val getMeter: Resource[IO, Meter[IO]] =
-    OpenTelemetrySdk
-      .autoConfigured[IO]: builder =>
-        builder
-          .addExportersConfigurer(OtlpExportersAutoConfigure[IO])
-          .addResourceCustomizer: (resource, _) =>
-            val custom = TelemetryResource(attributes)
-            resource.mergeUnsafe(custom)
-      .flatMap: base =>
-        base.sdk.meterProvider.get(name).toResource
 
   def initializeLogging(minimumLogLevel: scribe.Level): IO[Unit] =
     IO.delay {
@@ -49,11 +23,12 @@ object Lobster:
       port: Port = port"8082",
       adminHost: Host = host"0.0.0.0",
       adminPort: Port = port"18082",
-      minimumLogLevel: scribe.Level = scribe.Level.Info
+      minimumLogLevel: scribe.Level = scribe.Level.Info,
+      telemetryEnabled: Telemetry.Enabled = Telemetry.Enabled.Yes
   ): IO[Unit] =
     (for {
       _      <- initializeLogging(minimumLogLevel).toResource
-      meter  <- getMeter
+      meter  <- Telemetry.initialize(telemetryEnabled)
       client <- LobsterClient.of
       remote <- Interpreter(meter, client).runA(desc)
       _      <- LobsterServer.entrypoint(host, port, remote)

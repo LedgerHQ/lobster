@@ -5,6 +5,7 @@ import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
+import fs2.Chunk
 import fs2.Stream
 import lobster.*
 import lobster.circe.given
@@ -14,7 +15,6 @@ import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
-import org.http4s.headers.`Transfer-Encoding`
 import org.http4s.server.Server
 
 object LobsterServer {
@@ -38,15 +38,18 @@ object LobsterServer {
         val errorString = s"code=${e.code} message=${e.message} data=${e.data.fold("")(_.noSpaces)}"
         scribe.cats.io.warn(s"[${body.fingerprint}] <-- $uri $id $errorString")
       case None =>
-        scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri $id ${result.fold("")(_.noSpaces)}")
+        scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri $id")
+          *> scribe.cats.io.trace(s"[${body.fingerprint}] <-- $uri $id ${result.fold("")(_.noSpaces)}")
+
+  private def logBodyCompleted(uri: String, body: RequestBody): Resource.ExitCase => IO[Unit] =
+    exit => scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri Done: $exit")
 
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     scribe.cats.io.warn(s"[${body.fingerprint}] xxx $uri No remote available")
 
-  private val payloadHeaders = Headers(
-    `Content-Type`(MediaType.application.json),
-    `Transfer-Encoding`(TransferCoding.chunked)
-  )
+  private val jsonBytesEncoder = EntityEncoder
+    .streamEncoder[IO, Chunk[Byte]]
+    .withContentType(`Content-Type`(MediaType.application.json))
 
   def routes(remote: Remote): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case req =>
@@ -58,14 +61,12 @@ object LobsterServer {
             val body = response
               .evalTap(logWireResponse(uri, request))
               .through(responseBodyToByteStream(request.shape))
+              .onFinalizeCase(logBodyCompleted(uri, request))
 
             val backendHeaders = Headers(backendNames.toSeq.map(XBackendServer.apply)*)
 
-            Response[IO](
-              status,
-              body = body,
-              headers = payloadHeaders ++ backendHeaders
-            )
+            Response[IO](status, headers = backendHeaders)
+              .withEntity(body.chunks)(using jsonBytesEncoder)
 
           case None =>
             val body = Stream.eval(logUnavailable(uri, request)) >>

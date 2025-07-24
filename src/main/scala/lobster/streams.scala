@@ -1,8 +1,9 @@
 package lobster.streams
 import cats.effect.IO
 import fs2.Pipe
+import fs2.Stream
 import fs2.data.json.circe.*
-import fs2.data.json.jsonpath.literals.*
+import fs2.data.json.jq.literals.*
 import lobster.*
 import lobster.circe.given
 
@@ -41,9 +42,12 @@ private def decodeSimple: Pipe[IO, Byte, WireResponse] =
       .through(fs2.data.json.codec.deserialize[IO, WireResponse])
 
 private def decodeMultiple: Pipe[IO, Byte, WireResponse] =
-  val path = jsonpath"$$[*]"
   bytes =>
-    bytes
-      .through(fs2.text.utf8.decode[IO])
-      .through(fs2.data.json.tokens[IO, String])
-      .through(fs2.data.json.jsonpath.filter[IO].deserialize[WireResponse](path))
+    Stream.eval(fs2.data.json.jq.Compiler[IO].compile(jq".[]")).flatMap { arrayValues =>
+      bytes
+        .through(fs2.text.utf8.decode[IO])
+        .through(fs2.data.json.tokens[IO, String])
+        .through(arrayValues)
+        .through(fs2.data.json.codec.deserialize[IO, WireResponse])
+        .debug()
+    }
