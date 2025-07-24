@@ -88,7 +88,7 @@ class Interpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInterprete
 
         Eff.fromIO(Instruments.init(meter, name)).flatMap { instr =>
           Eff.fromResourceIO(compileHealthCheck(healthDesc, instr)).flatMap { check =>
-            val remote = Instrumented(instr, HttpRemote(client, uriWithPath, check))
+            val remote = Instrumented(instr, HttpRemote(authedClient, uriWithPath, check))
             store(desc, remote).as(remote)
           }
         }
