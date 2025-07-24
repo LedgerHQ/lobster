@@ -19,7 +19,7 @@ val nodes = nodesName.map { nodeName =>
     endpoint(
       nodeName,
       s"http://$nodeName:${sys.env("REGULAR_NODE_PORT")}",
-      sys.env("NODE_AUTH"),
+      authToken = sys.env("NODE_AUTH"),
       healthCheck = Checks.jrpc(WireRequest(RequestID.Txt("healthCheck"), "getnetworkinfo", params = None)).every(500.millis)
     )
   }.toList
