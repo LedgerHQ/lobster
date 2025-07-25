@@ -25,6 +25,7 @@ jobs:
     secrets: inherit
 
   pr-title-check:
+    name: Check PR title matches Conventional Commits
     runs-on: ubuntu-latest
     steps:
       - name: Check PR title matches Conventional Commits
