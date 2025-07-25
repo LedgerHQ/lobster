@@ -53,6 +53,7 @@ jobs:
           echo "is_rc=$(echo $tag | grep -q -E 'rc[0-9]+' && echo true || echo false)" >> $GITHUB_OUTPUT
           echo "previous_non_rc_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*rc*' --exclude '${{ github.ref_name }}')" >> $GITHUB_OUTPUT
           echo "build_date=$(date --rfc-3339=seconds --utc)" >> $GITHUB_OUTPUT
+          echo "restrictToTypes=$(jq -r 'join(",")' conventional-types.json)" >> $GITHUB_OUTPUT
 
       - name: Generate changelog between v${{ steps.vars.outputs.version }} && ${{ steps.vars.outputs.previous_non_rc_tag }}
         id: changelog
@@ -62,7 +63,7 @@ jobs:
           fromTag: ${{ github.ref_name }}
           toTag: ${{ steps.vars.outputs.previous_non_rc_tag }}
           writeToFile: false
-          restrictToTypes: 'build,chore,ci,docs,feat,fix,perf,refactor,revert,style,test'
+          restrictToTypes: ${{ steps.vars.outputs.restrictToTypes }}
           reverseOrder: true
 
       - name: Create release note
