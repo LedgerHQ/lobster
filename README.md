@@ -376,6 +376,6 @@ src/
 3. Make your changes and add tests
 4. Run the test suite: `sbt test`
 5. Format your code: `sbt scalafmt`
-6. Commit your changes: `git commit -m 'Add amazing feature'`
+6. Commit your changes (with conventional commit): `git commit -m 'feat: add amazing feature'`
 7. Push to the branch: `git push origin feature/amazing-feature`
 8. Open a Pull Request
