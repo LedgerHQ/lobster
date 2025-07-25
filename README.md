@@ -12,6 +12,7 @@
 - **📊 Observability**: OpenTelemetry metrics integration for monitoring and alerting
 - **🐳 Container Ready**: Docker support with script-based configuration
 - **🎨 Visual Configuration**: Generate Mermaid flowcharts of your proxy configuration
+- **JSON-RPC Version Compatibility**: translate from jsonrpc 2.0 to 1.0 for legacy endpoints 
 - **⚡ High Performance**: Built on Cats Effect 3, fs2-data-json and HTTP4s
 
 ## 🏗️ Architecture
@@ -145,6 +146,35 @@ val backend = endpoint(
 startProxy(backend)
 ```
 
+## JSON-RPC Version Compatibility
+
+Lobster is designed to work seamlessly with different JSON-RPC versions:
+
+- **Client Interface**: Accepts only **JSON-RPC 2.0** requests from clients
+- **Backend Support**: Can proxy to backends using either **JSON-RPC 1.0** or **JSON-RPC 2.0**
+- **Automatic Translation**: When configured with `version: Version.V1`, Lobster automatically adds the required `"jsonrpc": "2.0"` field to responses from JSON-RPC 1.0 backends
+
+### Example: Mixing JSON-RPC Versions
+
+```scala
+import lobster.scripting.dsl.*
+
+// JSON-RPC 2.0 backend (default)
+val modernNode = endpoint("modern", "http://modern-node:8545")
+
+// JSON-RPC 1.0 backend (legacy)
+val legacyNode = endpoint(
+  "legacy", 
+  "http://legacy-node:8545", 
+  version = Version.V1  // Automatically handles version translation
+)
+
+val proxy = balance((modernNode, 1), (legacyNode, 1))
+startProxy(proxy)
+```
+
+This allows you to modernize your infrastructure gradually while maintaining compatibility with legacy JSON-RPC 1.0 services.
+
 ## 🔧 Built-in Proxy Scripts
 
 Lobster comes with several pre-built proxy configurations:
@@ -203,6 +233,26 @@ docker run --network=host \
 | `/` | POST | Main JSON-RPC proxy endpoint |
 | `/admin/probes/health` | GET | Health check (returns 200 if all backends healthy) |
 | `/admin/probes/healthz` | GET | Liveness probe (always returns 200) |
+
+### Configuration DSL
+
+#### `endpoint()` Function
+
+```scala
+def endpoint(
+  name: String,                              // Unique identifier for this endpoint
+  uri: String,                               // Base URI of the backend service
+  path: String = "",                         // Optional path to append to URI
+  authToken: String = "",                    // Optional HTTP Basic Auth token
+  healthCheck: HealthCheckDesc = Checks.enabled,  // Health check configuration
+  version: Version = Version.V2              // JSON-RPC version (V1 or V2)
+): RemoteDesc
+```
+
+**Parameters:**
+- `version`: Set to `Version.V1` for legacy JSON-RPC 1.0 backends, `Version.V2` (default) for modern backends
+- `authToken`: Format as `"username:password"` for HTTP Basic Authentication
+- `healthCheck`: Use `Checks.http()`, `Checks.jrpc()`, `Checks.enabled`, or `Checks.disabled`
 
 ### Response Headers
 

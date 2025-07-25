@@ -3,8 +3,11 @@ package lobster.scripting.dsl
 import cats.effect.IO
 import cats.effect.IOApp
 import lobster.*
+// Exports to have a smooth experience when using the DSL
+export lobster.Version
 export scala.concurrent.duration.FiniteDuration
 export scala.concurrent.duration.FiniteDuration.*
+export scribe.Level
 
 object Checks:
   def enabled: HealthCheckDesc                          = HealthCheckDesc.AlwaysEnabled
@@ -21,14 +24,16 @@ def endpoint(
     uri: String,
     path: String = "",
     authToken: String = "",
-    healthCheck: HealthCheckDesc = Checks.enabled
+    healthCheck: HealthCheckDesc = Checks.enabled,
+    version: Version = Version.V2
 ): RemoteDesc =
   RemoteDesc.Endpoint(
     name,
     uri,
     Option.when(path.nonEmpty)(path),
     Option.when(authToken.nonEmpty)(authToken),
-    healthCheck
+    healthCheck,
+    version
   )
 
 def balance(remotes: (RemoteDesc, Int)*): RemoteDesc =
@@ -47,8 +52,6 @@ extension (desc: RemoteDesc)
 
   def rewrite(mapping: (String, String)*): RemoteDesc =
     RemoteDesc.Rewrite(desc, mapping.toMap)
-
-export scribe.Level
 
 def startProxy(desc: RemoteDesc, logLevel: Level = Level.Info): Unit =
   val app = new IOApp.Simple:

@@ -28,7 +28,7 @@ class Interpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInterprete
       StateT.modify[ResourceIO, Env](env => env + (desc -> remote))
 
     desc match
-      case RemoteDesc.Endpoint(name, uriString, path, authToken, healthDesc) =>
+      case RemoteDesc.Endpoint(name, uriString, path, authToken, healthDesc, version) =>
         val uri         = Uri.unsafeFromString(uriString)
         val uriWithPath = path.fold(uri)(p => uri.addPath(p))
 
@@ -88,7 +88,7 @@ class Interpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInterprete
 
         Eff.fromIO(Instruments.init(meter, name)).flatMap { instr =>
           Eff.fromResourceIO(compileHealthCheck(healthDesc, instr)).flatMap { check =>
-            val remote = Instrumented(instr, HttpRemote(authedClient, uriWithPath, check))
+            val remote = Instrumented(instr, HttpRemote(authedClient, uriWithPath, check, version))
             store(desc, remote).as(remote)
           }
         }
