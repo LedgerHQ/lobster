@@ -21,14 +21,16 @@ def endpoint(
     uri: String,
     path: String = "",
     authToken: String = "",
-    healthCheck: HealthCheckDesc = Checks.enabled
+    healthCheck: HealthCheckDesc = Checks.enabled,
+    ignoreInvalidCert: Boolean = false
 ): RemoteDesc =
   RemoteDesc.Endpoint(
     name,
     uri,
     Option.when(path.nonEmpty)(path),
     Option.when(authToken.nonEmpty)(authToken),
-    healthCheck
+    healthCheck,
+    ignoreInvalidCert
   )
 
 def balance(remotes: (RemoteDesc, Int)*): RemoteDesc =
