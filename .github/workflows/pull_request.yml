@@ -28,6 +28,7 @@ jobs:
     name: Check PR title matches Conventional Commits
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Lint squash commit message
         uses: ./.github/actions/lint-commit-message
         with:
