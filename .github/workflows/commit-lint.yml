@@ -1,0 +1,22 @@
+name: Lint Squash Commit Message
+
+on:
+  pull_request:
+    types: [closed]
+
+jobs:
+  lint-commit-message:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install commitlint
+        run: npm install --save-dev @commitlint/{config-conventional,cli}
+      - name: Lint squash commit message
+        run: |
+          echo "${{ github.event.pull_request.merge_commit_message }}" | npx commitlint

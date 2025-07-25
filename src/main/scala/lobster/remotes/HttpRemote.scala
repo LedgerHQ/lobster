@@ -15,7 +15,7 @@ import org.http4s.client.Client
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
-class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Remote {
+class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Version) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
   private def makeError(status: Status, req: HttpRequest, data: Json) =
@@ -28,6 +28,11 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Remot
         .map(req => WireResponse(req.id, None, error = error.some))
     )
 
+  private val patchRPCVersion: fs2.Pipe[IO, WireResponse, WireResponse] =
+    if version == Version.V1
+    then r => r.map(_.copy(jsonrpc = Some("2.0")))
+    else identity
+
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
     val request = base.withEntity(req.body.asJson)
 
@@ -37,6 +42,7 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean]) extends Remot
         response.status,
         response.body
           .through(byteStreamToResponseBody(req.body.shape))
+          .through(patchRPCVersion)
           .onFinalize(release)
       )
     }

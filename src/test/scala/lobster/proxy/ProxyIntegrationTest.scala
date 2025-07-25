@@ -24,7 +24,14 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   private val resultOk                  = Some("ok".asJson)
   private val resultKo                  = Some(JrpcError(-32603, "Internal error", None))
   private def proxy(portNumber: Int) =
-    RemoteDesc.Endpoint("localhost", s"http://localhost:$portNumber", None, None, HealthCheckDesc.AlwaysEnabled)
+    RemoteDesc.Endpoint(
+      "localhost",
+      s"http://localhost:$portNumber",
+      None,
+      None,
+      HealthCheckDesc.AlwaysEnabled,
+      Version.V2
+    )
 
   def retry[A](io: IO[A], n: Int): IO[A] =
     io.handleErrorWith { e =>

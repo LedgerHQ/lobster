@@ -30,7 +30,6 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
     desc match
       case endpoint: RemoteDesc.Endpoint =>
         Eff.fromResourceIO(LobsterClient.of(endpoint.ignoreInvalidCert)).flatMap { client =>
-
           val uri         = Uri.unsafeFromString(endpoint.uri)
           val uriWithPath = endpoint.path.fold(uri)(p => uri.addPath(p))
 
@@ -90,7 +89,7 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
 
           Eff.fromIO(Instruments.init(meter, endpoint.name)).flatMap { instr =>
             Eff.fromResourceIO(compileHealthCheck(endpoint.healthDesc, instr)).flatMap { check =>
-              val remote = Instrumented(instr, HttpRemote(authedClient, uriWithPath, check))
+              val remote = Instrumented(instr, HttpRemote(authedClient, uriWithPath, check, endpoint.version))
               store(desc, remote).as(remote)
             }
           }
