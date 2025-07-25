@@ -57,7 +57,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
 
       // create the proxy
-      remote      <- interpreter.runA(desc)
+      remote <- interpreter.runA(desc)
 
       // actual testing
       _ <- testBody(remote).value.toResource

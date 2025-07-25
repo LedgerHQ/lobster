@@ -10,10 +10,9 @@ object LobsterClient {
   def of(ignoreInvalidCert: Boolean = false): Resource[IO, Client[IO]] = {
     for
       tlsContext <- TLSContext.Builder.forAsync[IO].insecureResource
-      builder = if ignoreInvalidCert then
-        EmberClientBuilder.default[IO].withTLSContext(tlsContext)
-      else
-        EmberClientBuilder.default[IO]
+      builder =
+        if ignoreInvalidCert then EmberClientBuilder.default[IO].withTLSContext(tlsContext)
+        else EmberClientBuilder.default[IO]
       client <- builder.build
     yield client
   }
