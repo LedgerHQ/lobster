@@ -16,12 +16,12 @@ import org.http4s.ember.client.EmberClientBuilder
 class HttpRemoteTest extends munit.CatsEffectSuite {
   private val portNumber: AtomicInteger = AtomicInteger(10_200)
 
-  def sut(server: HttpRoutes[IO]): ResourceIO[Option[HttpResponse]] = {
+  def sut(server: HttpRoutes[IO], version: Version = Version.V2): ResourceIO[Option[HttpResponse]] = {
     val port = portNumber.getAndIncrement()
     for {
       _            <- Fixtures.serve(server, port)
       remoteClient <- EmberClientBuilder.default[IO].build
-      remote = HttpRemote(remoteClient, Uri.unsafeFromString(s"http://localhost:$port"), IO.pure(true))
+      remote = HttpRemote(remoteClient, Uri.unsafeFromString(s"http://localhost:$port"), IO.pure(true), version)
       request = HttpRequest(
         "http://osef/node/btc",
         RequestBody.single(WireRequest(RequestID.Num(1), "getblockcount", None)),
@@ -55,12 +55,32 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
       case Some(HttpResponse(_, Status.InternalServerError, _)) => IO.unit
       case _                                                    => fail("expected a 500 response")
   }
+
+  test("when remote returns a JsonRPC V1 response") {
+    sut(Http4sRemoteTest.okJrpcV1, Version.V1).use:
+      case Some(HttpResponse(_, Status.Ok, body)) =>
+        body.compile.toList.flatMap { jrpcs =>
+          IO {
+            assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
+            assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
+            // V1 does not have a jsonrpc field but we patch it to "2.0" for compatibility
+            assert(jrpcs.forall(_.jsonrpc.contains("2.0")), body)
+            assertEquals(jrpcs.head.id, RequestID.Num(1))
+          }
+        }
+      case _ => fail("expected a 200 response with V1 format")
+  }
+
 }
 
 object Http4sRemoteTest {
 
   def okJrpc: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
     IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":42}"""))
+  }
+
+  def okJrpcV1: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
+    IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity("""{"id":1,"result":42}"""))
   }
 
   def notFoundRoute: HttpRoutes[IO] = HttpRoutes.of[IO] { case _ =>
