@@ -62,7 +62,7 @@ jobs:
           fromTag: ${{ github.ref_name }}
           toTag: ${{ steps.vars.outputs.previous_non_rc_tag }}
           writeToFile: false
-          restrictToTypes: 'feat,feature,fix,bugfix,perf,refactor,test,tests,chore,ci,style,build,other,doc'
+          restrictToTypes: 'feat,feature,fix,bugfix,perf,refactor,test,tests,chore,ci,style,build,other,doc,docs,revert'
           reverseOrder: true
 
       - name: Create release note

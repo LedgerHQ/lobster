@@ -24,6 +24,32 @@ jobs:
     uses: ./.github/workflows/test.yml
     secrets: inherit
 
+  pr-title-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PR title matches Conventional Commits
+        uses: amannn/action-semantic-pull-request@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            feature
+            fix
+            bugfix
+            perf
+            refactor
+            test
+            tests
+            chore
+            ci
+            style
+            build
+            other
+            doc
+            docs
+            revert
+
   auto-approve:
     name: Auto approve update PRs
     needs: [ check-formatting, test ]
