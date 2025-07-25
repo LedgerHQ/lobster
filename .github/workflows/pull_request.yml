@@ -28,28 +28,11 @@ jobs:
     name: Check PR title matches Conventional Commits
     runs-on: ubuntu-latest
     steps:
-      - name: Check PR title matches Conventional Commits
-        uses: amannn/action-semantic-pull-request@v5
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v4
+      - name: Lint squash commit message
+        uses: ./.github/actions/lint-commit-message
         with:
-          types: |
-            feat
-            feature
-            fix
-            bugfix
-            perf
-            refactor
-            test
-            tests
-            chore
-            ci
-            style
-            build
-            other
-            doc
-            docs
-            revert
+          commit-title: ${{ github.event.pull_request.title }}
 
   auto-approve:
     name: Auto approve update PRs
