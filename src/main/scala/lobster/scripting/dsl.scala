@@ -25,7 +25,8 @@ def endpoint(
     path: String = "",
     authToken: String = "",
     healthCheck: HealthCheckDesc = Checks.enabled,
-    version: Version = Version.V2
+    version: Version = Version.V2,
+    ignoreInvalidCert: Boolean = false
 ): RemoteDesc =
   RemoteDesc.Endpoint(
     name,
@@ -33,7 +34,8 @@ def endpoint(
     Option.when(path.nonEmpty)(path),
     Option.when(authToken.nonEmpty)(authToken),
     healthCheck,
-    version
+    version,
+    ignoreInvalidCert
   )
 
 def balance(remotes: (RemoteDesc, Int)*): RemoteDesc =

@@ -1,7 +1,6 @@
 package lobster.scripting
 import cats.data.OptionT
 import cats.effect.IO
-import cats.syntax.all.*
 import io.circe.syntax.*
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
@@ -14,14 +13,12 @@ import org.http4s.Response as Http4sResponse
 import org.http4s.Status
 import org.http4s.circe.*
 import org.http4s.circe.CirceEntityCodec.circeEntityDecoder
-import org.http4s.ember.client.EmberClientBuilder
 import org.typelevel.otel4s.metrics.Meter
 
 class DslIntegrationTest extends munit.CatsEffectSuite {
   private val portNumber: AtomicInteger = AtomicInteger(10_000)
 
-  private val interpreterIO: IO[RemoteInterpreter] =
-    EmberClientBuilder.default[IO].build.use(cli => Interpreter(Meter.noop, cli).pure[IO])
+  private val interpreter: RemoteInterpreter = Interpreter(Meter.noop)
 
   private val validRequest = someRequest
 
@@ -60,8 +57,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
 
       // create the proxy
-      interpreter <- interpreterIO.toResource
-      remote      <- interpreter.runA(desc)
+      remote <- interpreter.runA(desc)
 
       // actual testing
       _ <- testBody(remote).value.toResource

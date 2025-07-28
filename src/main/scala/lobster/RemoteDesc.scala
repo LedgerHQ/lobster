@@ -13,7 +13,8 @@ enum RemoteDesc:
       path: Option[String],
       authToken: Option[String],
       healthDesc: HealthCheckDesc,
-      version: Version
+      version: Version,
+      ignoreInvalidCert: Boolean = false
   )
   case LoadBalancer(remotes: List[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)

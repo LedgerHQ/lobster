@@ -29,8 +29,7 @@ object Lobster:
     (for {
       _      <- initializeLogging(minimumLogLevel).toResource
       meter  <- Telemetry.initialize(telemetryEnabled)
-      client <- LobsterClient.of
-      remote <- Interpreter(meter, client).runA(desc)
+      remote <- Interpreter(meter).runA(desc)
       _      <- LobsterServer.entrypoint(host, port, remote)
       _      <- LobsterServer.admin(adminHost, adminPort, remote)
     } yield ()).useForever
