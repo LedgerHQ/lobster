@@ -5,6 +5,8 @@ import cats.effect.IOApp
 import lobster.*
 // Exports to have a smooth experience when using the DSL
 export lobster.Version
+import org.http4s.BasicCredentials
+import org.http4s.Uri
 export scala.concurrent.duration.FiniteDuration
 export scala.concurrent.duration.FiniteDuration.*
 export scribe.Level
@@ -53,7 +55,16 @@ extension (desc: RemoteDesc)
   def rewrite(mapping: (String, String)*): RemoteDesc =
     RemoteDesc.Rewrite(desc, mapping.toMap)
 
-def startProxy(desc: RemoteDesc, logLevel: Level = Level.Info): Unit =
+def defaultRedirect(
+    uri: String,
+    authToken: String = ""
+): DefaultRedirect =
+  DefaultRedirect(
+    Uri.unsafeFromString(uri),
+    Option.when(authToken.nonEmpty)(BasicCredentials.fromString(authToken).get)
+  )
+
+def startProxy(desc: RemoteDesc, logLevel: Level = Level.Info, defaultRedirect: Option[DefaultRedirect] = None): Unit =
   val app = new IOApp.Simple:
-    override def run: IO[Unit] = Lobster.of(desc, minimumLogLevel = logLevel)
+    override def run: IO[Unit] = Lobster.of(desc, minimumLogLevel = logLevel, defaultRedirect = defaultRedirect)
   app.main(Array.empty)
