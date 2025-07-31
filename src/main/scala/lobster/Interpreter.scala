@@ -11,7 +11,6 @@ import lobster.remotes.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
-import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
 
 class Interpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInterpreter {
@@ -33,9 +32,8 @@ class Interpreter(meter: Meter[IO], client: Client[IO]) extends RemoteInterprete
         val uriWithPath = path.fold(uri)(p => uri.addPath(p))
 
         val authedClient = authToken.flatMap(BasicCredentials.fromString) match
-          case Some(token) =>
-            Client.apply[IO](req => client.run(req.putHeaders(Authorization(token))))
-          case None => client
+          case Some(token) => LobsterClient.authed(client, token)
+          case None        => client
 
         def compileHealthCheckAction(desc: HealthCheckActionDesc): IO[Boolean] =
           desc match

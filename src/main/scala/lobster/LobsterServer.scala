@@ -1,5 +1,6 @@
 package lobster
 
+import cats.data.Kleisli
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
@@ -52,39 +53,41 @@ object LobsterServer {
     .withContentType(`Content-Type`(MediaType.application.json))
 
   def routes(remote: Remote): HttpRoutes[IO] =
-    HttpRoutes.of[IO] { case req =>
-      req.as[RequestBody].flatMap { request =>
-        val uri = req.uri.renderString
+    HttpRoutes.of[IO] {
+      case req if req.method == Method.POST =>
+        req.as[RequestBody].flatMap { request =>
+          val uri = req.uri.renderString
 
-        logRequestBody(uri, request) *> remote(lobster.HttpRequest(uri, request, req.params)).value.map:
-          case Some(lobster.HttpResponse(backendNames, status, response)) =>
-            val body = response
-              .evalTap(logWireResponse(uri, request))
-              .through(responseBodyToByteStream(request.shape))
-              .onFinalizeCase(logBodyCompleted(uri, request))
-
-            val backendHeaders = Headers(backendNames.toSeq.map(XBackendServer.apply)*)
-
-            Response[IO](status, headers = backendHeaders)
-              .withEntity(body.chunks)(using jsonBytesEncoder)
-
-          case None =>
-            val body = Stream.eval(logUnavailable(uri, request)) >>
-              unavailable(request)
+          logRequestBody(uri, request) *> remote(lobster.HttpRequest(uri, request, req.params)).value.map:
+            case Some(lobster.HttpResponse(backendNames, status, response)) =>
+              val body = response
+                .evalTap(logWireResponse(uri, request))
                 .through(responseBodyToByteStream(request.shape))
-            Response[IO](Status.ServiceUnavailable, body = body)
-      }
+                .onFinalizeCase(logBodyCompleted(uri, request))
+
+              val backendHeaders = Headers(backendNames.toSeq.map(XBackendServer.apply)*)
+
+              Response[IO](status, headers = backendHeaders)
+                .withEntity(body.chunks)(using jsonBytesEncoder)
+
+            case None =>
+              val body = Stream.eval(logUnavailable(uri, request)) >>
+                unavailable(request)
+                  .through(responseBodyToByteStream(request.shape))
+              Response[IO](Status.ServiceUnavailable, body = body)
+        }
     }
 
-  def app(remote: Remote): HttpApp[IO] =
-    routes(remote).orNotFound
+  def app(remote: Remote, default: HttpApp[IO]): HttpApp[IO] =
+    val topology = routes(remote)
+    Kleisli(req => topology(req).getOrElseF(default(req)))
 
-  def entrypoint(host: Host, port: Port, remote: Remote): Resource[IO, Server] =
+  def entrypoint(host: Host, port: Port, remote: Remote, default: HttpApp[IO]): Resource[IO, Server] =
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
-      .withHttpApp(app(remote))
+      .withHttpApp(app(remote, default))
       .build
 
   def adminRoutes(remote: Remote): HttpRoutes[IO] = {
