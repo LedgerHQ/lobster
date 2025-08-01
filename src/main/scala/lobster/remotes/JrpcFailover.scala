@@ -35,4 +35,4 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => 
 
   override def healthCheck: IO[Boolean] =
     (primary.healthCheck, secondary.healthCheck)
-      .mapN((first, second) => second || (first && second))
+      .mapN((first, second) => first && second)
