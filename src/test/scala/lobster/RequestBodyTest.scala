@@ -22,7 +22,7 @@ class RequestBodyTest extends FunSuite {
     val newBody = body.prepend(req1)
     assertEquals(newBody.shape, Shape.Multiple)
     assertEquals(newBody.values.head, req1)
-    assertEquals(newBody.values.tail.toList, List(req2, req3))
+    assertEquals(newBody.values.tail, List(req2, req3))
   }
 }
 
