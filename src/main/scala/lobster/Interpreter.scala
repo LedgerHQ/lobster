@@ -92,7 +92,7 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
             case None => client
 
           instr <- Eff.fromIO(Instruments.init(meter, endpoint.name))
-          check <- Eff.fromResourceIO(compileHealthCheck(client, endpoint, endpoint.healthDesc, instr))
+          check <- Eff.fromResourceIO(compileHealthCheck(authedClient, endpoint, endpoint.healthDesc, instr))
         yield Instrumented(instr, HttpRemote(authedClient, uriWithPath, check, endpoint.version))
 
       case RemoteDesc.LoadBalancer(remotesDesc) =>
