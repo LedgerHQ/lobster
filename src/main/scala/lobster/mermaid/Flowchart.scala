@@ -3,6 +3,7 @@ package lobster.mermaid
 import cats.Show
 import cats.syntax.all.*
 import lobster.*
+import lobster.desc.*
 
 object Flowchart {
 

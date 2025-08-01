@@ -8,6 +8,7 @@ import io.circe.syntax.*
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import lobster.circe.given
+import lobster.desc.*
 import org.http4s.Header
 import org.http4s.HttpRoutes
 import org.http4s.Method

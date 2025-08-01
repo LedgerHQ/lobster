@@ -3,11 +3,15 @@ package lobster.scripting.dsl
 import cats.effect.IO
 import cats.effect.IOApp
 import lobster.*
+import lobster.desc.*
+
 // Exports to have a smooth experience when using the DSL
+// format: off
 export lobster.Version
 export scala.concurrent.duration.FiniteDuration
 export scala.concurrent.duration.FiniteDuration.*
 export scribe.Level
+// format: on
 
 object Checks:
   def enabled: HealthCheckDesc                          = HealthCheckDesc.AlwaysEnabled

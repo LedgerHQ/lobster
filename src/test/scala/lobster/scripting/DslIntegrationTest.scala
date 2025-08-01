@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import lobster.Fixtures.*
 import lobster.circe.given
+import lobster.desc.*
 import lobster.scripting.dsl.*
 import munit.TestOptions
 import org.http4s.HttpRoutes
