@@ -35,7 +35,7 @@ final case class RequestBody(shape: Shape, values: NonEmptyList[WireRequest]):
   def toList: List[WireRequest] = values.toList
 
   def prepend(req: WireRequest): RequestBody =
-    RequestBody(shape, values.prepend(req))
+    RequestBody(Shape.Multiple, values.prepend(req))
 
 object RequestBody:
   def single(req: WireRequest): RequestBody                  = RequestBody(Shape.Single, NonEmptyList.one(req))
