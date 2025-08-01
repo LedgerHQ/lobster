@@ -8,6 +8,7 @@ import io.circe.syntax.*
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import lobster.circe.given
+import lobster.desc.*
 import org.http4s.Header
 import org.http4s.HttpRoutes
 import org.http4s.Method
@@ -46,7 +47,14 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
     for {
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
       _ <- Lobster
-        .of(proxy(fakeNodePort), port = lobsterPort, adminPort = adminPort, telemetryEnabled = Telemetry.Enabled.No)
+        .of(
+          LobsterDesc(
+            remoteDesc = proxy(fakeNodePort),
+            port = lobsterPort,
+            adminPort = adminPort,
+            telemetryEnabled = Telemetry.Enabled.No
+          )
+        )
         .background
       cli <- EmberClientBuilder.default[IO].build
       check = cli.get(s"http://localhost:$adminPort/admin/probes/health")(r =>

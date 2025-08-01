@@ -1,9 +1,8 @@
 package lobster.mermaid
 
-import lobster.HealthCheckDesc
 import lobster.JrpcResponseFilter
-import lobster.RemoteDesc
 import lobster.Version
+import lobster.desc.*
 import lobster.scripting.dsl.rewrite
 
 class FlowchartTest extends munit.CatsEffectSuite {
