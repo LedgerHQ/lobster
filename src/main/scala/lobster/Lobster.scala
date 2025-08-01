@@ -3,6 +3,16 @@ package lobster
 import cats.effect.IO
 import com.comcast.ip4s.*
 
+final case class LobsterDesc(
+    remoteDesc: RemoteDesc,
+    host: Host = host"0.0.0.0",
+    port: Port = port"8082",
+    adminHost: Host = host"0.0.0.0",
+    adminPort: Port = port"18082",
+    minimumLogLevel: scribe.Level = scribe.Level.Info,
+    telemetryEnabled: Telemetry.Enabled = Telemetry.Enabled.Yes
+)
+
 object Lobster:
 
   def initializeLogging(minimumLogLevel: scribe.Level): IO[Unit] =
@@ -17,19 +27,11 @@ object Lobster:
         .replace()
     }
 
-  def of(
-      desc: RemoteDesc,
-      host: Host = host"0.0.0.0",
-      port: Port = port"8082",
-      adminHost: Host = host"0.0.0.0",
-      adminPort: Port = port"18082",
-      minimumLogLevel: scribe.Level = scribe.Level.Info,
-      telemetryEnabled: Telemetry.Enabled = Telemetry.Enabled.Yes
-  ): IO[Unit] =
+  def of(desc: LobsterDesc): IO[Unit] =
     (for {
-      _      <- initializeLogging(minimumLogLevel).toResource
-      meter  <- Telemetry.initialize(telemetryEnabled)
-      remote <- Interpreter(meter).runA(desc)
-      _      <- LobsterServer.entrypoint(host, port, remote)
-      _      <- LobsterServer.admin(adminHost, adminPort, remote)
+      _      <- initializeLogging(desc.minimumLogLevel).toResource
+      meter  <- Telemetry.initialize(desc.telemetryEnabled)
+      remote <- Interpreter(meter).runA(desc.remoteDesc)
+      _      <- LobsterServer.entrypoint(desc.host, desc.port, remote)
+      _      <- LobsterServer.admin(desc.adminHost, desc.adminPort, remote)
     } yield ()).useForever

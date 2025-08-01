@@ -46,7 +46,14 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
     for {
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
       _ <- Lobster
-        .of(proxy(fakeNodePort), port = lobsterPort, adminPort = adminPort, telemetryEnabled = Telemetry.Enabled.No)
+        .of(
+          LobsterDesc(
+            remoteDesc = proxy(fakeNodePort),
+            port = lobsterPort,
+            adminPort = adminPort,
+            telemetryEnabled = Telemetry.Enabled.No
+          )
+        )
         .background
       cli <- EmberClientBuilder.default[IO].build
       check = cli.get(s"http://localhost:$adminPort/admin/probes/health")(r =>

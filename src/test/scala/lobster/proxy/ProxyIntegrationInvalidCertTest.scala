@@ -14,6 +14,7 @@ import javax.net.ssl.SSLContext
 import lobster.Fixtures
 import lobster.HealthCheckDesc
 import lobster.Lobster
+import lobster.LobsterDesc
 import lobster.RemoteDesc
 import lobster.RequestBody
 import lobster.Telemetry
@@ -62,10 +63,12 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     for {
       _ <- Lobster
         .of(
-          remote,
-          port = lobsterPort,
-          adminPort = Port.fromInt(portNumber.getAndIncrement()).get,
-          telemetryEnabled = Telemetry.Enabled.No
+          LobsterDesc(
+            remoteDesc = remote,
+            port = lobsterPort,
+            adminPort = Port.fromInt(portNumber.getAndIncrement()).get,
+            telemetryEnabled = Telemetry.Enabled.No
+          )
         )
         .background
       client <- clientR
