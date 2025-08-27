@@ -102,11 +102,8 @@ object TopologyCompiler:
 
       Right(compiled)
 
-    println("topology: " + topology.toString)
-
     scope:
       topology.refs.foreach: (name, desc) =>
         env(name) = go(desc).?
-        println("env: " + env.toString)
 
       go(topology.root)
