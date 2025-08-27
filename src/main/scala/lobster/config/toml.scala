@@ -7,6 +7,7 @@ import com.comcast.ip4s.Port
 import io.circe.Json
 import lobster.desc.*
 import scala.concurrent.duration.FiniteDuration
+import scala.util.Try
 import scribe.Level
 import toml.*
 import toml.Value.*
@@ -18,6 +19,9 @@ extension [A](codec: Codec[A])
         case Right(b)  => Right(b)
         case Left(err) => Left(Nil -> s"Error at index $index: $err")
     }
+
+  def emapTry[B](f: A => Try[B]): Codec[B] =
+    emap(a => f(a).toEither.left.map(err => s"Error during decoding: $err"))
 
   def orElse(other: Codec[A]): Codec[A] = Codec: (value, defaults, index) =>
     codec(value, defaults, index) orElse other(value, defaults, index)
@@ -41,7 +45,7 @@ extension (dummy: Codec.type)
             case _ => Left(Nil -> s"Missing discriminator field '$discriminator'")
         case _ => Left(Nil -> s"Expected a table")
 
-given Codec[WireRequest] = Codec: (value, defaults, index) =>
+given Codec[WireRequest] = Codec: (value, _, index) =>
   value match
     case table: Tbl =>
       val id = table.values.get("id") match
@@ -70,12 +74,9 @@ given Codec[HealthCheckActionDesc] = Codec.discriminated("type"):
   case "CheckHttp" => Codec.summon[HealthCheckActionDesc.CheckHttp].widen
   case "CheckJrpc" => Codec.summon[HealthCheckActionDesc.CheckJrpc].widen
 
-given Codec[FiniteDuration] = Codec: (value, defaults, index) =>
-  value match
-    case Str(s) =>
-      try Right(scala.concurrent.duration.Duration(s).asInstanceOf[FiniteDuration])
-      catch case _: Exception => Left(Nil -> s"Invalid duration format at index $index: $s")
-    case _ => Left(Nil -> s"Expected a string for FiniteDuration at index $index")
+given Codec[FiniteDuration] =
+  Codec.stringCodec.emapTry: str =>
+    Try(scala.concurrent.duration.Duration(str).asInstanceOf[FiniteDuration])
 
 given Codec[HealthCheckDesc.Periodic] = Codec.derived
 
