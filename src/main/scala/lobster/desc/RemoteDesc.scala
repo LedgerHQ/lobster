@@ -2,6 +2,7 @@ package lobster.desc
 
 import lobster.JrpcResponseFilter
 import lobster.Version
+import scala.util.boundary
 
 enum RemoteDesc:
   case Endpoint(
@@ -18,3 +19,94 @@ enum RemoteDesc:
   case JrpcFailover(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
   case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
   case Rewrite(remote: RemoteDesc, mapping: Map[String, String])
+
+case class WeightedRemote(remote: FlatRemoteDesc, weight: Int)
+case class SwitchBranch(name: String, remote: FlatRemoteDesc)
+
+enum FlatRemoteDesc:
+  case Ref(name: String)
+  case Endpoint(
+      name: String,
+      uri: String,
+      path: String = "",
+      authToken: String = "",
+      healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
+      version: Version = Version.V2,
+      ignoreInvalidCert: Boolean = false
+  )
+  case LoadBalancer(remotes: List[WeightedRemote])
+  case FallBack(primary: FlatRemoteDesc, fallback: FlatRemoteDesc)
+  case Failover(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
+  case Switch(remotes: List[SwitchBranch], default: FlatRemoteDesc)
+  case Rewrite(remote: FlatRemoteDesc, mapping: Map[String, String])
+
+case class TopologyDesc(refs: Map[String, FlatRemoteDesc], root: FlatRemoteDesc)
+
+object TopologyCompiler:
+
+  enum CompileError:
+    case UndefinedReference(name: String)
+
+  type Result = Either[CompileError, RemoteDesc]
+
+  // Introduce a compile scope
+  inline def scope(inline thunk: boundary.Label[Result] ?=> Result): Result =
+    boundary[Result](thunk)
+
+  // helper to break a compile error
+  extension (inline either: Result)
+    inline def ?(using inline label: boundary.Label[Result]): RemoteDesc =
+      either match
+        case Right(value) => value
+        case Left(err)    => boundary.break(Left(err))
+
+  def compile(topology: TopologyDesc): Result =
+
+    val env = scala.collection.mutable.Map.empty[String, RemoteDesc]
+
+    def go(desc: FlatRemoteDesc): Result = scope:
+      val compiled = desc match
+        case remote: FlatRemoteDesc.Ref =>
+          env.get(remote.name) match
+            case Some(value) => value
+            case None =>
+              topology.refs.get(remote.name) match
+                case Some(desc) => go(desc).?
+                case None       => Left(CompileError.UndefinedReference(remote.name)).?
+
+        case remote: FlatRemoteDesc.Endpoint =>
+          RemoteDesc.Endpoint(
+            name = remote.name,
+            uri = remote.uri,
+            path = Option.when(remote.path.nonEmpty)(remote.path),
+            authToken = Option.when(remote.authToken.nonEmpty)(remote.authToken),
+            healthDesc = remote.healthDesc,
+            version = remote.version,
+            ignoreInvalidCert = remote.ignoreInvalidCert
+          )
+
+        case remote: FlatRemoteDesc.LoadBalancer =>
+          RemoteDesc.LoadBalancer(remote.remotes.map(weighted => (go(weighted.remote).?, weighted.weight)))
+
+        case remote: FlatRemoteDesc.FallBack =>
+          RemoteDesc.FallBack(go(remote.primary).?, go(remote.fallback).?)
+
+        case remote: FlatRemoteDesc.Failover =>
+          RemoteDesc.JrpcFailover(go(remote.primary).?, go(remote.fallback).?, remote.filter)
+
+        case remote: FlatRemoteDesc.Switch =>
+          RemoteDesc.Switch(remote.remotes.map(branch => (branch.name, go(branch.remote).?)), go(remote.default).?)
+
+        case remote: FlatRemoteDesc.Rewrite =>
+          RemoteDesc.Rewrite(go(remote.remote).?, remote.mapping)
+
+      Right(compiled)
+
+    println("topology: " + topology.toString)
+
+    scope:
+      topology.refs.foreach: (name, desc) =>
+        env(name) = go(desc).?
+        println("env: " + env.toString)
+
+      go(topology.root)
