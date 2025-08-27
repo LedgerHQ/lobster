@@ -20,21 +20,24 @@ enum RemoteDesc:
   case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
   case Rewrite(remote: RemoteDesc, mapping: Map[String, String])
 
+case class WeightedRemote(remote: FlatRemoteDesc, weight: Int)
+case class SwitchBranch(name: String, remote: FlatRemoteDesc)
+
 enum FlatRemoteDesc:
   case Ref(name: String)
   case Endpoint(
       name: String,
       uri: String,
-      path: Option[String],
-      authToken: Option[String],
-      healthDesc: HealthCheckDesc,
-      version: Version,
+      path: String = "",
+      authToken: String = "",
+      healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
+      version: Version = Version.V2,
       ignoreInvalidCert: Boolean = false
   )
-  case LoadBalancer(remotes: List[(FlatRemoteDesc, Int)])
+  case LoadBalancer(remotes: List[WeightedRemote])
   case FallBack(primary: FlatRemoteDesc, fallback: FlatRemoteDesc)
-  case JrpcFailover(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
-  case Switch(remotes: List[(String, FlatRemoteDesc)], default: FlatRemoteDesc)
+  case Failover(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
+  case Switch(remotes: List[SwitchBranch], default: FlatRemoteDesc)
   case Rewrite(remote: FlatRemoteDesc, mapping: Map[String, String])
 
 case class TopologyDesc(refs: Map[String, FlatRemoteDesc], root: FlatRemoteDesc)
@@ -69,19 +72,27 @@ object TopologyCompiler:
             case None        => Left(CompileError.UndefinedReference(remote.name)).?
 
         case remote: FlatRemoteDesc.Endpoint =>
-          RemoteDesc.Endpoint.apply.tupled(Tuple.fromProductTyped(remote))
+          RemoteDesc.Endpoint(
+            name = remote.name,
+            uri = remote.uri,
+            path = Option.when(remote.path.nonEmpty)(remote.path),
+            authToken = Option.when(remote.authToken.nonEmpty)(remote.authToken),
+            healthDesc = remote.healthDesc,
+            version = remote.version,
+            ignoreInvalidCert = remote.ignoreInvalidCert
+          )
 
         case remote: FlatRemoteDesc.LoadBalancer =>
-          RemoteDesc.LoadBalancer(remote.remotes.map((r, w) => (go(r).?, w)))
+          RemoteDesc.LoadBalancer(remote.remotes.map(weighted => (go(weighted.remote).?, weighted.weight)))
 
         case remote: FlatRemoteDesc.FallBack =>
           RemoteDesc.FallBack(go(remote.primary).?, go(remote.fallback).?)
 
-        case remote: FlatRemoteDesc.JrpcFailover =>
+        case remote: FlatRemoteDesc.Failover =>
           RemoteDesc.JrpcFailover(go(remote.primary).?, go(remote.fallback).?, remote.filter)
 
         case remote: FlatRemoteDesc.Switch =>
-          RemoteDesc.Switch(remote.remotes.map((n, r) => (n, go(r).?)), go(remote.default).?)
+          RemoteDesc.Switch(remote.remotes.map(branch => (branch.name, go(branch.remote).?)), go(remote.default).?)
 
         case remote: FlatRemoteDesc.Rewrite =>
           RemoteDesc.Rewrite(go(remote.remote).?, remote.mapping)
