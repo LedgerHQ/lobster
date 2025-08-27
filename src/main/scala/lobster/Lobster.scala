@@ -1,9 +1,13 @@
 package lobster
 
+import cats.effect.ExitCode
 import cats.effect.IO
+import cats.effect.IOApp
+import fs2.io.file.Files
+import fs2.io.file.Path
 import lobster.desc.LobsterDesc
 
-object Lobster:
+object Lobster extends IOApp:
 
   def initializeLogging(minimumLogLevel: scribe.Level): IO[Unit] =
     IO.delay {
@@ -25,3 +29,16 @@ object Lobster:
       _      <- LobsterServer.entrypoint(desc.host, desc.port, remote)
       _      <- LobsterServer.admin(desc.adminHost, desc.adminPort, remote)
     } yield ()).useForever
+
+  override def run(args: List[String]): IO[ExitCode] =
+    args.headOption match
+      case Some(path) =>
+        Files[IO].readUtf8(Path(path)).compile.string.flatMap { data =>
+          config.parse(data) match
+            case Left(value) =>
+              IO.println(s"Failed to parse configuration file: $value").as(ExitCode.Error)
+            case Right(value) => Lobster.of(value).as(ExitCode.Error)
+        }
+
+      case None =>
+        IO.println("Please provide a path to a configuration file.").as(ExitCode.Error)
