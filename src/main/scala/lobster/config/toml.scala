@@ -19,6 +19,19 @@ extension [A](codec: Codec[A])
         case Left(err) => Left(Nil -> s"Error at index $index: $err")
     }
 
+  def orElse(other: Codec[A]): Codec[A] = Codec: (value, defaults, index) =>
+    codec(value, defaults, index) orElse other(value, defaults, index)
+
+extension (dummy: Codec.type)
+  def discriminated[A](discriminator: String)(cases: String => Tbl => Either[Parse.Error, A]): Codec[A] =
+    Codec: (value, _, _) =>
+      value match
+        case table: Tbl =>
+          table.values.get(discriminator) match
+            case Some(Str(value)) => cases(value)(table.copy(values = table.values - discriminator))
+            case _                => Left(Nil -> s"Missing discriminator field '$discriminator'")
+        case _ => Left(Nil -> s"Expected a table")
+
 given Codec[WireRequest] = Codec: (value, defaults, index) =>
   value match
     case table: Tbl =>
@@ -44,21 +57,9 @@ given Codec[WireRequest] = Codec: (value, defaults, index) =>
 given Codec[HealthCheckActionDesc.CheckHttp] = Codec.derived
 given Codec[HealthCheckActionDesc.CheckJrpc] = Codec.derived
 
-given Codec[HealthCheckActionDesc] = Codec: (value, defaults, index) =>
-  value match
-    case table: Tbl =>
-      table.values.get("type") match
-        case Some(value) =>
-          value match
-            case Str("CheckHttp") =>
-              Toml.parseAs[HealthCheckActionDesc.CheckHttp](table)
-            case Str("CheckJrpc") =>
-              Toml.parseAs[HealthCheckActionDesc.CheckJrpc](table)
-            case _ =>
-              Left(Nil -> s"Unknown 'type' field for HealthCheckActionDesc at index $index")
-
-        case None => Left(Nil -> s"Missing 'type' field for HealthCheckActionDesc at index $index")
-    case _ => Left(Nil -> s"Expected a table for HealthCheckActionDesc at index $index")
+given Codec[HealthCheckActionDesc] = Codec.discriminated("type"):
+  case "CheckHttp" => Toml.parseAs[HealthCheckActionDesc.CheckHttp].apply
+  case "CheckJrpc" => Toml.parseAs[HealthCheckActionDesc.CheckJrpc].apply
 
 given Codec[FiniteDuration] = Codec: (value, defaults, index) =>
   value match
@@ -69,19 +70,11 @@ given Codec[FiniteDuration] = Codec: (value, defaults, index) =>
 
 given Codec[HealthCheckDesc.Periodic] = Codec.derived
 
-given Codec[HealthCheckDesc] = Codec: (value, defaults, index) =>
-  value match
-    case table: Tbl =>
-      table.values.get("type") match
-        case Some(value) =>
-          value match
-            case Str("AlwaysEnabled")  => Right(HealthCheckDesc.AlwaysEnabled)
-            case Str("AlwaysDisabled") => Right(HealthCheckDesc.AlwaysDisabled)
-            case Str("Periodic")       => Toml.parseAs[HealthCheckDesc.Periodic](table)
-            case _                     => Left(Nil -> s"Unknown 'type' field for HealthCheckDesc at index $index")
-
-        case None => Left(Nil -> s"Missing 'type' field for HealthCheckDesc at index $index")
-    case _ => Left(Nil -> s"Expected a table for HealthCheckDesc at index $index")
+given Codec[HealthCheckDesc] =
+  Codec.discriminated("type"):
+    case "AlwaysEnabled"  => _ => Right(HealthCheckDesc.AlwaysEnabled)
+    case "AlwaysDisabled" => _ => Right(HealthCheckDesc.AlwaysDisabled)
+    case "Periodic"       => Toml.parseAs[HealthCheckDesc.Periodic].apply
 
 given Codec[WeightedRemote] = Codec.derived
 given Codec[SwitchBranch]   = Codec.derived
@@ -116,23 +109,21 @@ given Codec[FlatRemoteDesc.Failover]     = Codec.derived
 given Codec[FlatRemoteDesc.Switch]       = Codec.derived
 given Codec[FlatRemoteDesc.Rewrite]      = Codec.derived
 
-given Codec[FlatRemoteDesc] = Codec: (value, defaults, index) =>
-  value match
-    case table: Tbl =>
-      table.values.get("type") match
-        case Some(value) =>
-          value match
-            case Str("Ref")          => Toml.parseAs[FlatRemoteDesc.Ref](table)
-            case Str("Endpoint")     => Toml.parseAs[FlatRemoteDesc.Endpoint](table)
-            case Str("LoadBalancer") => Toml.parseAs[FlatRemoteDesc.LoadBalancer](table)
-            case Str("FallBack")     => Toml.parseAs[FlatRemoteDesc.FallBack](table)
-            case Str("JrpcFailover") => Toml.parseAs[FlatRemoteDesc.Failover](table)
-            case Str("Switch")       => Toml.parseAs[FlatRemoteDesc.Switch](table)
-            case Str("Rewrite")      => Toml.parseAs[FlatRemoteDesc.Rewrite](table)
-            case _                   => Left(Nil -> s"Unknown 'type' field for FlatRemoteDesc at index $index")
+given Codec[FlatRemoteDesc] =
+  val discriminated = Codec.discriminated("type"):
+    case "Ref"          => Toml.parseAs[FlatRemoteDesc.Ref].apply
+    case "Endpoint"     => Toml.parseAs[FlatRemoteDesc.Endpoint].apply
+    case "LoadBalancer" => Toml.parseAs[FlatRemoteDesc.LoadBalancer].apply
+    case "FallBack"     => Toml.parseAs[FlatRemoteDesc.FallBack].apply
+    case "JrpcFailover" => Toml.parseAs[FlatRemoteDesc.Failover].apply
+    case "Switch"       => Toml.parseAs[FlatRemoteDesc.Switch].apply
+    case "Rewrite"      => Toml.parseAs[FlatRemoteDesc.Rewrite].apply
 
-        case None => Left(Nil -> s"Missing 'type' field for FlatRemoteDesc at index $index")
-    case _ => Left(Nil -> s"Expected a table for FlatRemoteDesc at index $index")
+  val shortRef = Codec.stringCodec.emap: str =>
+    if str.startsWith("&") then Right(FlatRemoteDesc.Ref(str.drop(1)))
+    else Left(s"Expected a reference starting with '&', got: $str")
+
+  shortRef `orElse` discriminated
 
 given Codec[TopologyDesc] = Codec.derived
 
@@ -163,14 +154,16 @@ enum ConfigError:
   case TomlParseError(error: Parse.Error)
   case CompileError(err: TopologyCompiler.CompileError)
 
+val extensions: Set[Extension] = Set(Extension.MultiLineInlineTables)
+
 def parseTopology(toml: String): Either[ConfigError, RemoteDesc] =
   for
-    topology <- Toml.parseAs[TopologyDesc](toml).leftMap(ConfigError.TomlParseError.apply)
+    topology <- Toml.parseAs[TopologyDesc](toml, extensions).leftMap(ConfigError.TomlParseError.apply)
     desc     <- TopologyCompiler.compile(topology).leftMap(ConfigError.CompileError.apply)
   yield desc
 
 def parse(toml: String): Either[ConfigError, LobsterDesc] =
   for
-    flatDesc <- Toml.parseAs[FlatLobsterDesc](toml).leftMap(ConfigError.TomlParseError.apply)
+    flatDesc <- Toml.parseAs[FlatLobsterDesc](toml, extensions).leftMap(ConfigError.TomlParseError.apply)
     desc     <- flatDesc.toLobsterDesc.leftMap(ConfigError.CompileError.apply)
   yield desc

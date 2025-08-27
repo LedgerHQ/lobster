@@ -8,7 +8,15 @@ class RemoteDescTest extends munit.FunSuite:
   val ep2: RemoteDesc.Endpoint = endpoint("ep2", "http://localhost:8333").asInstanceOf
 
   def flattenify(ep: RemoteDesc.Endpoint): FlatRemoteDesc.Endpoint =
-    FlatRemoteDesc.Endpoint.apply.tupled(Tuple.fromProductTyped(ep)).asInstanceOf
+    FlatRemoteDesc.Endpoint(
+      name = ep.name,
+      uri = ep.uri,
+      path = ep.path.getOrElse(""),
+      authToken = ep.authToken.getOrElse(""),
+      healthDesc = ep.healthDesc,
+      version = ep.version,
+      ignoreInvalidCert = ep.ignoreInvalidCert
+    )
 
   val flat1 = flattenify(ep1)
   val flat2 = flattenify(ep2)

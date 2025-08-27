@@ -69,7 +69,10 @@ object TopologyCompiler:
         case remote: FlatRemoteDesc.Ref =>
           env.get(remote.name) match
             case Some(value) => value
-            case None        => Left(CompileError.UndefinedReference(remote.name)).?
+            case None =>
+              topology.refs.get(remote.name) match
+                case Some(desc) => go(desc).?
+                case None       => Left(CompileError.UndefinedReference(remote.name)).?
 
         case remote: FlatRemoteDesc.Endpoint =>
           RemoteDesc.Endpoint(
@@ -99,8 +102,11 @@ object TopologyCompiler:
 
       Right(compiled)
 
+    println("topology: " + topology.toString)
+
     scope:
       topology.refs.foreach: (name, desc) =>
         env(name) = go(desc).?
+        println("env: " + env.toString)
 
       go(topology.root)
