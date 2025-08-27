@@ -7,6 +7,7 @@ import com.comcast.ip4s.Port
 import io.circe.Json
 import lobster.desc.*
 import scala.concurrent.duration.FiniteDuration
+import scala.util.Try
 import scribe.Level
 import toml.*
 import toml.Value.*
@@ -19,20 +20,32 @@ extension [A](codec: Codec[A])
         case Left(err) => Left(Nil -> s"Error at index $index: $err")
     }
 
+  def emapTry[B](f: A => Try[B]): Codec[B] =
+    emap(a => f(a).toEither.left.map(err => s"Error during decoding: $err"))
+
   def orElse(other: Codec[A]): Codec[A] = Codec: (value, defaults, index) =>
     codec(value, defaults, index) orElse other(value, defaults, index)
 
+  def widen[B >: A]: Codec[B] = codec.asInstanceOf[Codec[B]]
+
 extension (dummy: Codec.type)
-  def discriminated[A](discriminator: String)(cases: String => Tbl => Either[Parse.Error, A]): Codec[A] =
+  def constant[A](a: A): Codec[A] = Codec((_, _, _) => Right(a))
+
+  def summon[A](using codec: Codec[A]): Codec[A] = codec
+
+  def discriminated[A](discriminator: String)(cases: PartialFunction[String, Codec[A]]): Codec[A] =
     Codec: (value, _, _) =>
       value match
         case table: Tbl =>
           table.values.get(discriminator) match
-            case Some(Str(value)) => cases(value)(table.copy(values = table.values - discriminator))
-            case _                => Left(Nil -> s"Missing discriminator field '$discriminator'")
+            case Some(Str(value)) =>
+              cases.lift(value) match
+                case Some(codec) => codec(table.copy(values = table.values - discriminator), Map.empty, 0)
+                case None        => Left(Nil -> s"Unknown discriminator value '$value' for field '$discriminator'")
+            case _ => Left(Nil -> s"Missing discriminator field '$discriminator'")
         case _ => Left(Nil -> s"Expected a table")
 
-given Codec[WireRequest] = Codec: (value, defaults, index) =>
+given Codec[WireRequest] = Codec: (value, _, index) =>
   value match
     case table: Tbl =>
       val id = table.values.get("id") match
@@ -58,23 +71,20 @@ given Codec[HealthCheckActionDesc.CheckHttp] = Codec.derived
 given Codec[HealthCheckActionDesc.CheckJrpc] = Codec.derived
 
 given Codec[HealthCheckActionDesc] = Codec.discriminated("type"):
-  case "CheckHttp" => Toml.parseAs[HealthCheckActionDesc.CheckHttp].apply
-  case "CheckJrpc" => Toml.parseAs[HealthCheckActionDesc.CheckJrpc].apply
+  case "CheckHttp" => Codec.summon[HealthCheckActionDesc.CheckHttp].widen
+  case "CheckJrpc" => Codec.summon[HealthCheckActionDesc.CheckJrpc].widen
 
-given Codec[FiniteDuration] = Codec: (value, defaults, index) =>
-  value match
-    case Str(s) =>
-      try Right(scala.concurrent.duration.Duration(s).asInstanceOf[FiniteDuration])
-      catch case _: Exception => Left(Nil -> s"Invalid duration format at index $index: $s")
-    case _ => Left(Nil -> s"Expected a string for FiniteDuration at index $index")
+given Codec[FiniteDuration] =
+  Codec.stringCodec.emapTry: str =>
+    Try(scala.concurrent.duration.Duration(str).asInstanceOf[FiniteDuration])
 
 given Codec[HealthCheckDesc.Periodic] = Codec.derived
 
 given Codec[HealthCheckDesc] =
   Codec.discriminated("type"):
-    case "AlwaysEnabled"  => _ => Right(HealthCheckDesc.AlwaysEnabled)
-    case "AlwaysDisabled" => _ => Right(HealthCheckDesc.AlwaysDisabled)
-    case "Periodic"       => Toml.parseAs[HealthCheckDesc.Periodic].apply
+    case "AlwaysEnabled"  => Codec.constant(HealthCheckDesc.AlwaysEnabled)
+    case "AlwaysDisabled" => Codec.constant(HealthCheckDesc.AlwaysDisabled)
+    case "Periodic"       => Codec.summon[HealthCheckDesc.Periodic].widen
 
 given Codec[WeightedRemote] = Codec.derived
 given Codec[SwitchBranch]   = Codec.derived
@@ -87,19 +97,10 @@ given Codec[Version] =
 
 given Codec[JrpcResponseFilter.Not] = Codec.derived
 
-given Codec[JrpcResponseFilter] = Codec: (value, defaults, index) =>
-  value match
-    case table: Tbl =>
-      table.values.get("type") match
-        case Some(value) =>
-          value match
-            case Str("IsError")   => Right(JrpcResponseFilter.IsError)
-            case Str("IsSuccess") => Right(JrpcResponseFilter.IsSuccess)
-            case Str("Not")       => Toml.parseAs[JrpcResponseFilter.Not](table)
-            case _                => Left(Nil -> s"Unknown 'type' field for JrpcResponseFilter at index $index")
-
-        case None => Left(Nil -> s"Missing 'type' field for JrpcResponseFilter at index $index")
-    case _ => Left(Nil -> s"Expected a table for JrpcResponseFilter at index $index")
+given Codec[JrpcResponseFilter] = Codec.discriminated("type"):
+  case "IsError"   => Codec.constant(JrpcResponseFilter.IsError)
+  case "IsSuccess" => Codec.constant(JrpcResponseFilter.IsSuccess)
+  case "Not"       => Codec.summon[JrpcResponseFilter.Not].widen
 
 given Codec[FlatRemoteDesc.Ref]          = Codec.derived
 given Codec[FlatRemoteDesc.Endpoint]     = Codec.derived
@@ -111,13 +112,13 @@ given Codec[FlatRemoteDesc.Rewrite]      = Codec.derived
 
 given Codec[FlatRemoteDesc] =
   val discriminated = Codec.discriminated("type"):
-    case "Ref"          => Toml.parseAs[FlatRemoteDesc.Ref].apply
-    case "Endpoint"     => Toml.parseAs[FlatRemoteDesc.Endpoint].apply
-    case "LoadBalancer" => Toml.parseAs[FlatRemoteDesc.LoadBalancer].apply
-    case "FallBack"     => Toml.parseAs[FlatRemoteDesc.FallBack].apply
-    case "JrpcFailover" => Toml.parseAs[FlatRemoteDesc.Failover].apply
-    case "Switch"       => Toml.parseAs[FlatRemoteDesc.Switch].apply
-    case "Rewrite"      => Toml.parseAs[FlatRemoteDesc.Rewrite].apply
+    case "Ref"          => Codec.summon[FlatRemoteDesc.Ref].widen
+    case "Endpoint"     => Codec.summon[FlatRemoteDesc.Endpoint].widen
+    case "LoadBalancer" => Codec.summon[FlatRemoteDesc.LoadBalancer].widen
+    case "FallBack"     => Codec.summon[FlatRemoteDesc.FallBack].widen
+    case "JrpcFailover" => Codec.summon[FlatRemoteDesc.Failover].widen
+    case "Switch"       => Codec.summon[FlatRemoteDesc.Switch].widen
+    case "Rewrite"      => Codec.summon[FlatRemoteDesc.Rewrite].widen
 
   val shortRef = Codec.stringCodec.emap: str =>
     if str.startsWith("&") then Right(FlatRemoteDesc.Ref(str.drop(1)))
