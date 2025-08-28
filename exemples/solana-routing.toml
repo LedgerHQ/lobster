@@ -1,0 +1,15 @@
+log = "INFO"
+telemetry = "Yes"
+
+[remote.refs]
+regular = { type = "Endpoint", name = "regular", uri = "http://localhost:8899" }
+archive = { type = "Endpoint", name = "archive", uri = "http://archive:8899" }
+
+[remote.root]
+type = "Switch"
+remotes = [
+  { name = "getAccountInfo", remote = "archive" },
+  { name = "getProgramAccounts", remote = "archive" },
+  { name = "getConfirmedSignaturesForAddress2", remote = "archive" }
+]
+default = "regular"

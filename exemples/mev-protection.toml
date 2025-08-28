@@ -1,0 +1,45 @@
+# MEV Protection Proxy Configuration
+# Routes MEV-protected transactions to specialized providers with fallback
+log = "INFO"
+telemetry = "Yes"
+
+[remote.refs]
+regular = { type = "Endpoint", name = "regular", uri = "http://localhost:8545" }
+mev_blink = { type = "Endpoint", name = "mev_blink", uri = "http://mev-blink:8545" }
+mev_merkle = { type = "Endpoint", name = "mev_merkle", uri = "http://mev-merkle:8545", path = "/v1/jsonrpc" }
+
+# Rewrite MEV methods to standard eth_sendRawTransaction
+[remote.refs.mev_blink_rewrite]
+type = "Rewrite"
+remote = "mev_blink"
+
+[remote.refs.mev_blink_rewrite.mapping]
+"ledger_sendMevProtectedTransaction" = "eth_sendRawTransaction"
+
+[remote.refs.mev_merkle_rewrite]
+type = "Rewrite"
+remote = "mev_merkle"
+
+[remote.refs.mev_merkle_rewrite.mapping]
+"ledger_sendMevProtectedTransaction" = "eth_sendRawTransaction"
+
+# Load balance between MEV providers
+[remote.refs.mev_pool]
+type = "LoadBalancer"
+remotes = [
+  { remote = "mev_blink_rewrite", weight = 1 },
+  { remote = "mev_merkle_rewrite", weight = 1 }
+]
+
+# Fallback to regular node if MEV providers fail
+[remote.refs.mev_with_fallback]
+type = "FallBack"
+primary = "mev_pool"
+fallback = "regular"
+
+[remote.root]
+type = "Switch"
+remotes = [
+  { name = "ledger_sendMevProtectedTransaction", remote = "mev_with_fallback" }
+]
+default = "regular"

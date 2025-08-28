@@ -1,0 +1,33 @@
+host = "0.0.0.0"
+port = 8082
+log = "DEBUG"
+telemetry = "Yes"
+
+[remote.refs.primary]
+type = "Endpoint"
+name = "primary"
+uri = "http://primary:8545"
+
+[remote.refs.primary.healthDesc]
+type = "Periodic"
+period = "30s"
+
+[remote.refs.primary.healthDesc.action]
+type = "CheckJrpc"
+
+[remote.refs.primary.healthDesc.action.request]
+id = 1
+method = "eth_chainId"
+
+[remote.refs.secondary]
+type = "Endpoint"
+name = "secondary"
+uri = "http://secondary:8545"
+
+[remote.refs.secondary.healthDesc]
+type = "AlwaysEnabled"
+
+[remote.root]
+type = "FallBack"
+primary = "primary"
+fallback = "secondary"
