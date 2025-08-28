@@ -13,11 +13,13 @@ import toml.*
 import toml.Value.*
 
 extension [A](codec: Codec[A])
+
+  def map[B](f: A => B): Codec[B] = Codec: (value, defaults, index) =>
+    codec(value, defaults, index).map(f)
+
   def emap[B](f: A => Either[String, B]): Codec[B] = Codec: (value, defaults, index) =>
     codec(value, defaults, index).flatMap { a =>
-      f(a) match
-        case Right(b)  => Right(b)
-        case Left(err) => Left(Nil -> s"Error at index $index: $err")
+      f(a).left.map(err => Nil -> s"Error at index $index: $err")
     }
 
   def emapTry[B](f: A => Try[B]): Codec[B] =
@@ -120,9 +122,8 @@ given Codec[FlatRemoteDesc] =
     case "Switch"       => Codec.summon[FlatRemoteDesc.Switch].widen
     case "Rewrite"      => Codec.summon[FlatRemoteDesc.Rewrite].widen
 
-  val shortRef = Codec.stringCodec.emap: str =>
-    if str.startsWith("&") then Right(FlatRemoteDesc.Ref(str.drop(1)))
-    else Left(s"Expected a reference starting with '&', got: $str")
+  val shortRef = Codec.stringCodec.map: str =>
+    FlatRemoteDesc.Ref(str)
 
   shortRef `orElse` discriminated
 

@@ -1,0 +1,9 @@
+log = "DEBUG"
+telemetry = "No"
+
+[remote.refs]
+
+[remote.root]
+type = "Endpoint"
+name = "simple"
+uri = "http://localhost:8545"
