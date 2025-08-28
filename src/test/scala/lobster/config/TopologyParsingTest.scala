@@ -71,8 +71,8 @@ class TopologyParsingTest extends munit.FunSuite:
         |[root]
         |type = "LoadBalancer"
         |remotes = [
-        |  { remote = "&node1", weight = 3 },
-        |  { remote = "&node2", weight = 1 }
+        |  { remote = "node1", weight = 3 },
+        |  { remote = "node2", weight = 1 }
         |]
       """.stripMargin
 
@@ -316,23 +316,23 @@ class TopologyParsingTest extends munit.FunSuite:
         |loadBalanced = {
         |  type = "LoadBalancer",
         |  remotes = [
-        |    { remote = "&node1", weight = 2 },
-        |    { remote = "&node2", weight = 1 }
+        |    { remote = "node1", weight = 2 },
+        |    { remote = "node2", weight = 1 }
         |  ]
         |}
         |
         |withFallback = {
         |  type = "FallBack",
-        |  primary = "&loadBalanced",
-        |  fallback = "&archive"
+        |  primary = "loadBalanced",
+        |  fallback = "archive"
         |}
         |
         |[root]
         |type = "Switch"
         |remotes = [
-        |  { name = "eth_getLogs", remote = "&archive" }
+        |  { name = "eth_getLogs", remote = "archive" }
         |]
-        |default = "&withFallback"
+        |default = "withFallback"
       """.stripMargin
 
     val node1 = RemoteDesc.Endpoint(
