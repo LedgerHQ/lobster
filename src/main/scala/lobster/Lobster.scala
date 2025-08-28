@@ -35,8 +35,8 @@ object Lobster extends IOApp:
       case Some(path) =>
         Files[IO].readUtf8(Path(path)).compile.string.flatMap { data =>
           config.parse(data) match
-            case Left(value) =>
-              IO.println(s"Failed to parse configuration file: $value").as(ExitCode.Error)
+            case Left(error) =>
+              IO.println(s"Failed to parse configuration file : $error").as(ExitCode.Error)
             case Right(value) => Lobster.of(value).as(ExitCode.Error)
         }
 
