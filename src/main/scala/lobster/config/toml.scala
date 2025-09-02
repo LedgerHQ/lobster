@@ -8,9 +8,11 @@ import io.circe.Json
 import lobster.desc.*
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Try
+import scala.util.matching.Regex
 import scribe.Level
 import toml.*
 import toml.Value.*
+import toml.derivation.DefaultParams
 
 extension [A](codec: Codec[A])
 
@@ -154,18 +156,40 @@ given Codec[FlatLobsterDesc] = Codec.derived
 
 enum ConfigError:
   case TomlParseError(error: Parse.Error)
+  case MissingVariables(vars: List[String])
   case CompileError(err: TopologyCompiler.CompileError)
 
-val extensions: Set[Extension] = Set(Extension.MultiLineInlineTables)
+private val extensions: Set[Extension] = Set(Extension.MultiLineInlineTables)
 
-def parseTopology(toml: String): Either[ConfigError, RemoteDesc] =
+private val environmentVariable = Regex(raw"\$$\{([A-Z0-9_]+)(:-([^}]*))?\}")
+
+private def resolve(text: String, env: Map[String, String]): Either[ConfigError, String] =
+  val variables = environmentVariable.findAllMatchIn(text).toList
+
+  val (missing, resolved) = variables.partitionEither: m =>
+    val key = m.group(1)
+    env.get(key).fold(Left(key))(value => Right(key -> value))
+
+  if missing.nonEmpty
+  then Left(ConfigError.MissingVariables(missing.distinct))
+  else
+    val completions = resolved.toMap
+
+    Right(environmentVariable.replaceAllIn(text, m => completions(m.group(1))))
+
+private def parseAs[A: Codec: DefaultParams](toml: String): Either[ConfigError, A] =
+  Toml.parseAs[A](toml, extensions).leftMap(ConfigError.TomlParseError.apply)
+
+def parseTopology(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, RemoteDesc] =
   for
-    topology <- Toml.parseAs[TopologyDesc](toml, extensions).leftMap(ConfigError.TomlParseError.apply)
+    resolved <- resolve(toml, env)
+    topology <- parseAs[TopologyDesc](resolved)
     desc     <- TopologyCompiler.compile(topology).leftMap(ConfigError.CompileError.apply)
   yield desc
 
-def parse(toml: String): Either[ConfigError, LobsterDesc] =
+def parse(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, LobsterDesc] =
   for
-    flatDesc <- Toml.parseAs[FlatLobsterDesc](toml, extensions).leftMap(ConfigError.TomlParseError.apply)
+    resolved <- resolve(toml, env)
+    flatDesc <- parseAs[FlatLobsterDesc](resolved)
     desc     <- flatDesc.toLobsterDesc.leftMap(ConfigError.CompileError.apply)
   yield desc
