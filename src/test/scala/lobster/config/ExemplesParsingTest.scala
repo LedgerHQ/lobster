@@ -5,12 +5,23 @@ import java.nio.file.Path
 
 class ExemplesParsingTest extends munit.FunSuite {
 
+  def parseEnvFile(path: Path): Map[String, String] =
+    def parseLine(line: String): (String, String) =
+      val Array(key, value) = line.split("=", 2)
+      key.trim -> value.trim
+
+    Files.readString(path).linesIterator.map(parseLine).toMap
+
   Files
     .walk(Path.of("./exemples"))
     .forEach: path =>
       if path.toString.endsWith(".toml") then
         test(s"Parsing exemple file: $path"):
-          val conf = parse(Files.readString(path))
+          val envPath = path.resolveSibling(path.getFileName.toString.replace(".toml", ".env"))
+          val env     = if Files.exists(envPath) then parseEnvFile(envPath) else Map.empty
+
+          val conf = parse(Files.readString(path), env)
+
           assert:
             clue(path)
             clue(conf)
