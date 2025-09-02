@@ -138,8 +138,13 @@ given Codec[Host] =
       case None       => Left(s"Invalid host: $str")
 
 given Codec[Port] =
-  Codec.intCodec.emap: port =>
+  val portFromInt = Codec.intCodec.emap: port =>
     Port.fromInt(port).toRight(s"Port number out of range: $port")
+
+  val portFromString = Codec.stringCodec.emap: port =>
+    Port.fromString(port).toRight(s"Invalid port: $port")
+
+  portFromInt `orElse` portFromString
 
 given Codec[Level] =
   Codec.stringCodec.emap: str =>
