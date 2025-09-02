@@ -1,7 +1,6 @@
 ThisBuild / scalaVersion  := "3.7.2"
 ThisBuild / versionScheme := Some("semver-spec")
 ThisBuild / organization  := "co.ledger"
-ThisBuild / version       := sys.env.getOrElse("VERSION", "HEAD")
 
 //turn warnings into errors
 lazy val scalacFromEnv = Seq.concat(
@@ -25,6 +24,7 @@ val scribeVersion   = "3.17.0"
 
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
+  .enablePlugins(JavaServerAppPackaging, DockerPlugin)
   .settings(
     name                          := "lobster",
     description                   := "Lobster is a jrpc proxy",
@@ -46,8 +46,10 @@ lazy val root = (project in file("."))
     buildInfoKeys    := Seq[BuildInfoKey](name, version),
     buildInfoPackage := "lobster",
     Test / parallelExecution := true, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
-    Test / fork    := true,
-    Test / envVars := Map("RELEASE_NAME" -> name.value),
+    Test / fork     := true,
+    Test / envVars  := Map("RELEASE_NAME" -> name.value),
+    dockerBaseImage := "amazoncorretto:21-alpine",
+    dockerUsername  := Some("lobster"),
     libraryDependencies ++= Seq(
       "org.http4s"        %% "http4s-core"         % http4sVersion,
       "org.http4s"        %% "http4s-client"       % http4sVersion,
