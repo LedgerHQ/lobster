@@ -6,7 +6,6 @@
 .DS_Store
 .ensime
 .ensime_cache
-*.env
 .history
 .idea/
 *.iml
