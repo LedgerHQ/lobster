@@ -26,7 +26,6 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => 
                 _        <- OptionT.liftF(info(errorLog(errors.size)))
                 failover <- secondary(req.copy(body = RequestBody.multiple(errors.map(res => req.byID(res.id)))))
               yield response.copy(
-                backendNames = response.backendNames | failover.backendNames,
                 body = Stream.emits(successes) ++ failover.body
               )
         }

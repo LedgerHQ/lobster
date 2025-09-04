@@ -21,7 +21,6 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
   private def makeError(status: Status, req: HttpRequest, data: Json) =
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
-      Set(uri),
       status,
       fs2.Stream
         .emits(req.body.toList)
@@ -38,7 +37,6 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
 
     val run = client.run(request).allocated.map { case (response, release) =>
       HttpResponse(
-        Set(uri),
         response.status,
         response.body
           .through(byteStreamToResponseBody(req.body.shape))

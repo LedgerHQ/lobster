@@ -57,15 +57,13 @@ object LobsterServer {
         val uri = req.uri.renderString
 
         logRequestBody(uri, request) *> remote(lobster.HttpRequest(uri, request, req.params)).value.map:
-          case Some(lobster.HttpResponse(backendNames, status, response)) =>
+          case Some(lobster.HttpResponse(status, response)) =>
             val body = response
               .evalTap(logWireResponse(uri, request))
               .through(responseBodyToByteStream(request.shape))
               .onFinalizeCase(logBodyCompleted(uri, request))
 
-            val backendHeaders = Headers(backendNames.toSeq.map(XBackendServer.apply)*)
-
-            Response[IO](status, headers = backendHeaders)
+            Response[IO](status)
               .withEntity(body.chunks)(using jsonBytesEncoder)
 
           case None =>
