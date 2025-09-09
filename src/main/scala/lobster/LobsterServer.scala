@@ -57,7 +57,7 @@ object LobsterServer {
 
     case Resource.ExitCase.Errored(error) =>
       logRequestBodyWarn(uri, body) *>
-        scribe.cats.io.error(s"[${body.fingerprint}] <-- $uri Done: Errored", error)
+        scribe.cats.io.warn(s"[${body.fingerprint}] <-- $uri Done: Errored", error)
 
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     scribe.cats.io.warn(s"[${body.fingerprint}] xxx $uri No remote available")

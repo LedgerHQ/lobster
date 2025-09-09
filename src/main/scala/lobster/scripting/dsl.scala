@@ -59,9 +59,11 @@ extension (desc: RemoteDesc)
   def rewrite(mapping: (String, String)*): RemoteDesc =
     RemoteDesc.Rewrite(desc, mapping.toMap)
 
-def startProxy(remote: RemoteDesc, logLevel: Level = Level.Info): Unit =
-  val desc = LobsterDesc(remote, minimumLogLevel = logLevel)
-
+def startProxy(desc: LobsterDesc): Unit =
   val app = new IOApp.Simple:
     override def run: IO[Unit] = Lobster.of(desc)
   app.main(Array.empty)
+
+def startProxy(remote: RemoteDesc, logLevel: Level = Level.Info): Unit =
+  val desc = LobsterDesc(remote, minimumLogLevel = logLevel)
+  startProxy(desc)
