@@ -54,6 +54,9 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
           if retries > 0
           then warn(msg).andWait(50.millis) *> call(req, retries - 1)
           else error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
+        case fatal: Throwable =>
+          error(s"[remote $uri] Unrecoverable error", fatal)
+            .as(makeError(Status.InternalServerError, req, fatal.toString.asJson))
 
   override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
     OptionT.liftF(call(req, 5))
