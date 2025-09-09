@@ -21,12 +21,11 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
       .parTraverse: (remote, batch) =>
         remote(req.copy(body = batch)).value
       .map: responses =>
-        val names = responses.foldMap(opt => opt.foldMap(_.backendNames))
         val bodies = Stream.emits(responses.toList).map {
           case Some(response) => response.body
           case None           => Switch.onRemoteNotFound(req.body)
         }
-        HttpResponse(names, Status.Ok, bodies.parJoinUnbounded)
+        HttpResponse(Status.Ok, bodies.parJoinUnbounded)
 
     OptionT.liftF(results)
 

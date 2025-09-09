@@ -18,15 +18,15 @@ class SwitchOnQueryParamTest extends CatsEffectSuite {
     for {
       _ <- assertIO(
         remote.process(mkRequest("mevProtected" -> "true")),
-        CompletedResponse.simpleMock(1, Set(remote1.uri)).some
+        CompletedResponse.simpleMock(1).some
       )
       _ <- assertIO(
         remote.process(mkRequest("mevProtected" -> "false")),
-        CompletedResponse.simpleMock(2, Set(remote2.uri)).some
+        CompletedResponse.simpleMock(2).some
       )
       _ <- assertIO(
         remote.process(mkRequest("raclette" -> "true")),
-        CompletedResponse.simpleMock(2, Set(remote2.uri)).some
+        CompletedResponse.simpleMock(2).some
       )
     } yield ()
   }

@@ -21,7 +21,7 @@ object Fixtures {
 
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       val responses = req.body.toList.map(r => mkJrpcResponse(r, i))
-      OptionT.pure(HttpResponse(Set(uri), Status.Ok, Stream.emits(responses)))
+      OptionT.pure(HttpResponse(Status.Ok, Stream.emits(responses)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 

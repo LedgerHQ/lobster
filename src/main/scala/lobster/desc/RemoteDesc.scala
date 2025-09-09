@@ -16,7 +16,8 @@ enum RemoteDesc:
   )
   case LoadBalancer(remotes: List[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
-  case JrpcFailover(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
+  case Failover(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
+  case Failover2(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
   case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
   case Rewrite(remote: RemoteDesc, mapping: Map[String, String])
 
@@ -37,6 +38,7 @@ enum FlatRemoteDesc:
   case LoadBalancer(remotes: List[WeightedRemote])
   case FallBack(primary: FlatRemoteDesc, fallback: FlatRemoteDesc)
   case Failover(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
+  case Failover2(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
   case Switch(remotes: List[SwitchBranch], default: FlatRemoteDesc)
   case Rewrite(remote: FlatRemoteDesc, mapping: Map[String, String])
 
@@ -92,7 +94,10 @@ object TopologyCompiler:
           RemoteDesc.FallBack(go(remote.primary).?, go(remote.fallback).?)
 
         case remote: FlatRemoteDesc.Failover =>
-          RemoteDesc.JrpcFailover(go(remote.primary).?, go(remote.fallback).?, remote.filter)
+          RemoteDesc.Failover(go(remote.primary).?, go(remote.fallback).?, remote.filter)
+
+        case remote: FlatRemoteDesc.Failover2 =>
+          RemoteDesc.Failover2(go(remote.primary).?, go(remote.fallback).?, remote.filter)
 
         case remote: FlatRemoteDesc.Switch =>
           RemoteDesc.Switch(remote.remotes.map(branch => (branch.name, go(branch.remote).?)), go(remote.default).?)

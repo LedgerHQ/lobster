@@ -19,7 +19,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
   test("when primary is healthy but response is in error") {
     val primaryRemote = ErrorRemoteMock(1, healthy = true)
     val remote = RemoteClient(
-      JrpcFailover(
+      Failover(
         primary = primaryRemote,
         secondary = secondaryRemote,
         _.error.isDefined
@@ -30,7 +30,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
       IO(
         assertEquals(
           res,
-          Some(CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2, Set(primaryRemote.uri, secondaryRemote.uri)))
+          Some(CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))
         )
       )
     }
@@ -39,7 +39,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
   test("batched requests when primary is healthy but some responses are in error") {
     val primaryRemote = SemiErrorRemoteMock(1, healthy = true)
     val remote = RemoteClient(
-      JrpcFailover(
+      Failover(
         primary = primaryRemote,
         secondary = secondaryRemote,
         _.error.isDefined
@@ -65,8 +65,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
           WireResponse(RequestID.Num(2), Some(2.asJson), None),
           WireResponse(RequestID.Num(3), Some(1.asJson), None),
           WireResponse(RequestID.Num(4), Some(2.asJson), None)
-        ),
-        Set(primaryRemote.uri, secondaryRemote.uri)
+        )
       )
     )
 
@@ -76,7 +75,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
   test("batched requests when primary is healthy but some responses are in error 2") {
     val primaryRemote = EmptyResultErrorRemoteMock(1, healthy = true)
     val remote = RemoteClient(
-      JrpcFailover(
+      Failover(
         primary = primaryRemote,
         secondary = secondaryRemote,
         _.result.isEmpty
@@ -102,8 +101,7 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
           WireResponse(RequestID.Num(2), Some(2.asJson), None),
           WireResponse(RequestID.Num(3), Some("remote 1".asJson), jrpcError(1.asJson)),
           WireResponse(RequestID.Num(4), Some(2.asJson), None)
-        ),
-        backendNames = Set(primaryRemote.uri, secondaryRemote.uri)
+        )
       )
     )
 
@@ -122,7 +120,6 @@ object JrpcFailoverTest:
     override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
       OptionT.pure(
         HttpResponse(
-          Set(uri),
           Status.Ok,
           Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)))
         )
@@ -143,7 +140,7 @@ object JrpcFailoverTest:
             case _ => None
         )
       }
-      OptionT.pure(HttpResponse(Set(uri), Status.Ok, Stream.emits(body.toList)))
+      OptionT.pure(HttpResponse(Status.Ok, Stream.emits(body.toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -161,6 +158,6 @@ object JrpcFailoverTest:
           jrpcError(i.asJson)
         )
       }
-      OptionT.pure(HttpResponse(Set(uri), Status.Ok, Stream.emits(body.toList)))
+      OptionT.pure(HttpResponse(Status.Ok, Stream.emits(body.toList)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

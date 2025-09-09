@@ -8,7 +8,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import fs2.Stream
 
-class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
+class Failover(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
@@ -26,7 +26,6 @@ class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => 
                 _        <- OptionT.liftF(info(errorLog(errors.size)))
                 failover <- secondary(req.copy(body = RequestBody.multiple(errors.map(res => req.byID(res.id)))))
               yield response.copy(
-                backendNames = response.backendNames | failover.backendNames,
                 body = Stream.emits(successes) ++ failover.body
               )
         }

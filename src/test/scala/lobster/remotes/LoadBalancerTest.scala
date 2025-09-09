@@ -32,7 +32,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 3))
       statistics <- weightedLB(someRequest).value.replicateA(60).flatMap(statistics)
-      _ = assertEquals(statistics, Map(R1.map(_.copy(backendNames = Set(r1.uri))) -> 60))
+      _ = assertEquals(statistics, Map(R1 -> 60))
     } yield ()
   }
 
@@ -46,9 +46,9 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
       _ = assertEquals(
         statistics,
         Map(
-          R1.map(_.copy(backendNames = Set(r1.uri))) -> 10,
-          R2.map(_.copy(backendNames = Set(r2.uri))) -> 20,
-          R3.map(_.copy(backendNames = Set(r3.uri))) -> 30
+          R1 -> 10,
+          R2 -> 20,
+          R3 -> 30
         )
       )
     } yield ()
@@ -63,7 +63,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
       statistics <- weightedLB(someRequest).value.replicateA(40).flatMap(statistics)
       _ = assertEquals(
         statistics,
-        Map(R1.map(_.copy(backendNames = Set(r1.uri))) -> 10, R3.map(_.copy(backendNames = Set(r3.uri))) -> 30)
+        Map(R1 -> 10, R3 -> 30)
       )
     } yield ()
   }
@@ -87,7 +87,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
       statistics <- weightedLB(someRequest).value.replicateA(60).flatMap(statistics)
       _ = assertEquals(
         statistics,
-        Map(R1.map(_.copy(backendNames = Set(r1.uri))) -> 30, R2.map(_.copy(backendNames = Set(r2.uri))) -> 30)
+        Map(R1 -> 30, R2 -> 30)
       )
     } yield ()
   }

@@ -68,7 +68,15 @@ object Flowchart {
           .andThen(run(fallbackDesc))
           .andThen(Context.addRelation(desc, fallbackDesc, "Fallback ⚠"))
 
-      case RemoteDesc.JrpcFailover(primaryDesc, secondaryDesc, _) =>
+      case RemoteDesc.Failover(primaryDesc, secondaryDesc, _) =>
+        Context
+          .define(desc, node("JrpcFailover 🔁"))
+          .andThen(run(primaryDesc))
+          .andThen(Context.addRelation(desc, primaryDesc, "Primary ✅"))
+          .andThen(run(secondaryDesc))
+          .andThen(Context.addRelation(desc, secondaryDesc, "Secondary ⚠"))
+
+      case RemoteDesc.Failover2(primaryDesc, secondaryDesc, _) =>
         Context
           .define(desc, node("JrpcFailover 🔁"))
           .andThen(run(primaryDesc))

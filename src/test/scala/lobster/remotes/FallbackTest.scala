@@ -18,14 +18,14 @@ class FallbackTest extends munit.CatsEffectSuite {
     val remote        = Fallback(primary = primaryRemote, secondary = secondaryHealthyRemote)
     RemoteClient(remote)
       .process(someRequest)
-      .flatMap(res => IO(assertEquals(res, R1.map(_.copy(backendNames = Set(primaryRemote.uri))))))
+      .flatMap(res => IO(assertEquals(res, R1)))
   }
 
   test("fallback on secondary when primary is not healthy") {
     val remote = Fallback(primary = primaryUnhealthyRemote, secondary = secondaryHealthyRemote)
     RemoteClient(remote)
       .process(someRequest)
-      .flatMap(res => IO(assertEquals(res, R2.map(_.copy(backendNames = Set(secondaryHealthyRemote.uri))))))
+      .flatMap(res => IO(assertEquals(res, R2)))
   }
 
   test("error if both primary and secondary are not healthy") {
