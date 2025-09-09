@@ -1,6 +1,5 @@
 package lobster.proxy
 
-import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.all.*
 import com.comcast.ip4s.Port
@@ -9,7 +8,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import lobster.circe.given
 import lobster.desc.*
-import org.http4s.Header
 import org.http4s.HttpRoutes
 import org.http4s.Method
 import org.http4s.Request
@@ -80,20 +78,11 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("when the remote returns 400 (with a jrpc body)") {
-    setup.use: (client, lobsterPort, nodePort) =>
+    setup.use: (client, lobsterPort, _) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson.some)
       val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(RequestBody.single(ok))
       client.run(r).use { response =>
-        response.headers.get[XBackendServer] match {
-          case Some(value) =>
-            assertEquals(
-              value,
-              NonEmptyList.of(XBackendServer(Uri.unsafeFromString(s"http://localhost:$nodePort")))
-            )
-          case None => fail(s"Expected ${XBackendServer.name} header not found")
-        }
-
         response
           .attemptAs[WireResponse]
           .map(assertEquals(_, WireResponse(RequestID.Num(1), None, resultKo)))

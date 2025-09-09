@@ -215,7 +215,7 @@ class TopologyParsingTest extends munit.FunSuite:
       ignoreInvalidCert = false
     )
 
-    val expected = RemoteDesc.JrpcFailover(primaryEndpoint, fallbackEndpoint, JrpcResponseFilter.IsError)
+    val expected = RemoteDesc.Failover(primaryEndpoint, fallbackEndpoint, JrpcResponseFilter.IsError)
 
     val obtained = parseTopology(toml)
 
@@ -487,7 +487,7 @@ class TopologyParsingTest extends munit.FunSuite:
       ignoreInvalidCert = false
     )
 
-    val expected = RemoteDesc.JrpcFailover(
+    val expected = RemoteDesc.Failover(
       primaryEndpoint,
       fallbackEndpoint,
       JrpcResponseFilter.IsError

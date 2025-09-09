@@ -8,7 +8,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import fs2.Stream
 
-class JrpcFailover(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
+class Failover(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"

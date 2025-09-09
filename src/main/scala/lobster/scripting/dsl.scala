@@ -54,7 +54,7 @@ extension (desc: RemoteDesc)
     RemoteDesc.FallBack(desc, fallback)
 
   def jrpcFailover(secondary: RemoteDesc, f: JrpcResponseFilter = JrpcResponseFilter.IsError): RemoteDesc =
-    RemoteDesc.JrpcFailover(desc, secondary, f)
+    RemoteDesc.Failover(desc, secondary, f)
 
   def rewrite(mapping: (String, String)*): RemoteDesc =
     RemoteDesc.Rewrite(desc, mapping.toMap)
