@@ -25,11 +25,17 @@ object LobsterServer {
   private def unavailable(body: RequestBody): Stream[IO, WireResponse] =
     errorResponse(body, JrpcError(-32603, "No remote available", None))
 
-  private def logRequestBody(uri: String, body: RequestBody): IO[Unit] =
+  private inline def logRequestBody(inline log: String => IO[Unit])(uri: String, body: RequestBody): IO[Unit] =
     body.values.traverse_ : request =>
       import request.*
       val line = s"[${body.fingerprint}] --> $uri $method id=$id params=${params.fold("")(_.noSpaces)})"
-      scribe.cats.io.debug(line)
+      log(line)
+
+  private def logRequestBodyDebug(uri: String, body: RequestBody): IO[Unit] =
+    logRequestBody(scribe.cats.io.debug)(uri, body)
+
+  private def logRequestBodyWarn(uri: String, body: RequestBody): IO[Unit] =
+    logRequestBody(scribe.cats.io.warn)(uri, body)
 
   private def logWireResponse(uri: String, body: RequestBody): WireResponse => IO[Unit] = response =>
     import response.*
@@ -42,7 +48,16 @@ object LobsterServer {
           *> scribe.cats.io.trace(s"[${body.fingerprint}] <-- $uri $id ${result.fold("")(_.noSpaces)}")
 
   private def logBodyCompleted(uri: String, body: RequestBody): Resource.ExitCase => IO[Unit] =
-    exit => scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri Done: $exit")
+    case Resource.ExitCase.Succeeded =>
+      scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri Done: Succeeded")
+
+    case Resource.ExitCase.Canceled =>
+      logRequestBodyWarn(uri, body) *>
+        scribe.cats.io.warn(s"[${body.fingerprint}] <-- $uri Done: Canceled")
+
+    case Resource.ExitCase.Errored(error) =>
+      logRequestBodyWarn(uri, body) *>
+        scribe.cats.io.error(s"[${body.fingerprint}] <-- $uri Done: Errored", error)
 
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     scribe.cats.io.warn(s"[${body.fingerprint}] xxx $uri No remote available")
@@ -56,21 +71,22 @@ object LobsterServer {
       req.as[RequestBody].flatMap { request =>
         val uri = req.uri.renderString
 
-        logRequestBody(uri, request) *> remote(lobster.HttpRequest(uri, request, req.params)).value.map:
-          case Some(lobster.HttpResponse(status, response)) =>
-            val body = response
-              .evalTap(logWireResponse(uri, request))
-              .through(responseBodyToByteStream(request.shape))
-              .onFinalizeCase(logBodyCompleted(uri, request))
-
-            Response[IO](status)
-              .withEntity(body.chunks)(using jsonBytesEncoder)
-
-          case None =>
-            val body = Stream.eval(logUnavailable(uri, request)) >>
-              unavailable(request)
+        logRequestBodyDebug(uri, request) *>
+          remote(lobster.HttpRequest(uri, request, req.params)).value.map:
+            case Some(lobster.HttpResponse(status, response)) =>
+              val body = response
+                .evalTap(logWireResponse(uri, request))
                 .through(responseBodyToByteStream(request.shape))
-            Response[IO](Status.ServiceUnavailable, body = body)
+                .onFinalizeCase(logBodyCompleted(uri, request))
+
+              Response[IO](status)
+                .withEntity(body.chunks)(using jsonBytesEncoder)
+
+            case None =>
+              val body = Stream.eval(logUnavailable(uri, request)) >>
+                unavailable(request)
+                  .through(responseBodyToByteStream(request.shape))
+              Response[IO](Status.ServiceUnavailable, body = body)
       }
     }
 
