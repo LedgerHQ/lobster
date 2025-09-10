@@ -13,6 +13,7 @@ import scribe.Level
 import toml.*
 import toml.Value.*
 import toml.derivation.DefaultParams
+import toml.derivation.auto.op
 
 extension [A](codec: Codec[A])
 

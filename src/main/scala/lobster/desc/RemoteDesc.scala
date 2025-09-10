@@ -2,7 +2,6 @@ package lobster.desc
 
 import lobster.JrpcResponseFilter
 import lobster.Version
-import scala.concurrent.duration.DurationInt
 import scala.concurrent.duration.FiniteDuration
 import scala.util.boundary
 
@@ -37,7 +36,7 @@ enum FlatRemoteDesc:
       healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
       version: Version = Version.V2,
       ignoreInvalidCert: Boolean = false,
-      timeout: FiniteDuration = 45.seconds
+      timeout: Option[FiniteDuration] = None
   )
   case LoadBalancer(remotes: List[WeightedRemote])
   case FallBack(primary: FlatRemoteDesc, fallback: FlatRemoteDesc)
@@ -89,7 +88,7 @@ object TopologyCompiler:
             healthDesc = remote.healthDesc,
             version = remote.version,
             ignoreInvalidCert = remote.ignoreInvalidCert,
-            timeout = Some(remote.timeout)
+            timeout = remote.timeout
           )
 
         case remote: FlatRemoteDesc.LoadBalancer =>

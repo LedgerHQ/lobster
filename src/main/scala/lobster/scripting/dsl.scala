@@ -30,7 +30,8 @@ def endpoint(
     authToken: String = "",
     healthCheck: HealthCheckDesc = Checks.enabled,
     version: Version = Version.V2,
-    ignoreInvalidCert: Boolean = false
+    ignoreInvalidCert: Boolean = false,
+    timeout: Option[FiniteDuration] = None
 ): RemoteDesc =
   RemoteDesc.Endpoint(
     name,
@@ -39,7 +40,8 @@ def endpoint(
     Option.when(authToken.nonEmpty)(authToken),
     healthCheck,
     version,
-    ignoreInvalidCert
+    ignoreInvalidCert,
+    timeout
   )
 
 def balance(remotes: (RemoteDesc, Int)*): RemoteDesc =

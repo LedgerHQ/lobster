@@ -8,7 +8,7 @@ inputs:
   java-version:
     description: 'Java version'
     required: true
-    default: 19
+    default: 21
   java-distribution:
     description: 'Java distribution'
     required: true
