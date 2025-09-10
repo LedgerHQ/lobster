@@ -2,7 +2,6 @@ package lobster.desc
 
 import lobster.JrpcResponseFilter
 import lobster.Version
-
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.DurationInt
 import scala.concurrent.duration.FiniteDuration
