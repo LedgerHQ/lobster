@@ -2,6 +2,10 @@ package lobster.desc
 
 import lobster.JrpcResponseFilter
 import lobster.Version
+
+import scala.concurrent.duration.Duration
+import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.FiniteDuration
 import scala.util.boundary
 
 enum RemoteDesc:
@@ -12,7 +16,8 @@ enum RemoteDesc:
       authToken: Option[String],
       healthDesc: HealthCheckDesc,
       version: Version,
-      ignoreInvalidCert: Boolean = false
+      ignoreInvalidCert: Boolean = false,
+      timeout: Option[FiniteDuration] = None
   )
   case LoadBalancer(remotes: List[(RemoteDesc, Int)])
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
@@ -33,7 +38,8 @@ enum FlatRemoteDesc:
       authToken: String = "",
       healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
       version: Version = Version.V2,
-      ignoreInvalidCert: Boolean = false
+      ignoreInvalidCert: Boolean = false,
+      timeout: FiniteDuration = 45.seconds
   )
   case LoadBalancer(remotes: List[WeightedRemote])
   case FallBack(primary: FlatRemoteDesc, fallback: FlatRemoteDesc)
@@ -84,7 +90,8 @@ object TopologyCompiler:
             authToken = Option.when(remote.authToken.nonEmpty)(remote.authToken),
             healthDesc = remote.healthDesc,
             version = remote.version,
-            ignoreInvalidCert = remote.ignoreInvalidCert
+            ignoreInvalidCert = remote.ignoreInvalidCert,
+            timeout = Some(remote.timeout)
           )
 
         case remote: FlatRemoteDesc.LoadBalancer =>
