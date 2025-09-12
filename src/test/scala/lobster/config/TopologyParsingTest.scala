@@ -2,6 +2,7 @@ package lobster.config
 
 import lobster.*
 import lobster.desc.*
+import scala.concurrent.duration.DurationInt
 
 class TopologyParsingTest extends munit.FunSuite:
 
@@ -108,7 +109,7 @@ class TopologyParsingTest extends munit.FunSuite:
       """
         |[refs]
         |node1 = { type = "Endpoint", name = "node1", uri = "http://node1:8545" }
-        |node2 = { type = "Endpoint", name = "node2", uri = "http://node2:8545" }
+        |node2 = { type = "Endpoint", name = "node2", uri = "http://node2:8545", timeout = "5s" }
         |
         |[root]
         |type = "LoadBalancer"
@@ -135,7 +136,8 @@ class TopologyParsingTest extends munit.FunSuite:
       authToken = None,
       healthDesc = HealthCheckDesc.AlwaysEnabled,
       version = Version.V2,
-      ignoreInvalidCert = false
+      ignoreInvalidCert = false,
+      timeout = Some(5.seconds)
     )
 
     val expected = RemoteDesc.LoadBalancer(List((node1, 3), (node2, 1)))

@@ -82,7 +82,9 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
     desc match
       case endpoint: RemoteDesc.Endpoint =>
         for
-          client <- Eff.fromResourceIO(LobsterClient.of(ignoreInvalidCert = endpoint.ignoreInvalidCert))
+          client <- Eff.fromResourceIO(
+            LobsterClient.of(ignoreInvalidCert = endpoint.ignoreInvalidCert, timeoutOpt = endpoint.timeout)
+          )
           uri         = Uri.unsafeFromString(endpoint.uri)
           uriWithPath = endpoint.path.fold(uri)(p => uri.addPath(p))
 
