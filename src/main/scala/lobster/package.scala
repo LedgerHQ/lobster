@@ -55,7 +55,8 @@ final case class HttpRequest(
 
 final case class HttpResponse(
     status: Status,
-    body: ResponseBody
+    body: ResponseBody,
+    finalizer: IO[Unit]
 )
 
 enum JrpcResponseFilter:

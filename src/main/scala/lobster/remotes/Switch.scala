@@ -25,7 +25,11 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
           case Some(response) => response.body
           case None           => Switch.onRemoteNotFound(req.body)
         }
-        HttpResponse(Status.Ok, bodies.parJoinUnbounded)
+        val finalizers = responses.traverse_ :
+          case Some(response) => response.finalizer
+          case None           => IO.unit
+
+        HttpResponse(Status.Ok, bodies.parJoinUnbounded, finalizers.uncancelable)
 
     OptionT.liftF(results)
 

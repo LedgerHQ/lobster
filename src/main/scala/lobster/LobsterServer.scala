@@ -73,14 +73,14 @@ object LobsterServer {
 
         logRequestBodyDebug(uri, request) *>
           remote(lobster.HttpRequest(uri, request, req.params)).value.map:
-            case Some(lobster.HttpResponse(status, response)) =>
+            case Some(lobster.HttpResponse(status, response, finalizer)) =>
               val body = response
                 .evalTap(logWireResponse(uri, request))
                 .through(responseBodyToByteStream(request.shape))
                 .onFinalizeCase(logBodyCompleted(uri, request))
 
               Response[IO](status)
-                .withEntity(body.chunks)(using jsonBytesEncoder)
+                .withEntity(body.chunks.onFinalize(finalizer))(using jsonBytesEncoder)
 
             case None =>
               val body = Stream.eval(logUnavailable(uri, request)) >>

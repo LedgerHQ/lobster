@@ -24,7 +24,8 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
       status,
       fs2.Stream
         .emits(req.body.toList)
-        .map(req => WireResponse(req.id, None, error = error.some))
+        .map(req => WireResponse(req.id, None, error = error.some)),
+      IO.unit
     )
 
   private val patchRPCVersion: fs2.Pipe[IO, WireResponse, WireResponse] =
@@ -40,8 +41,8 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
         response.status,
         response.body
           .through(byteStreamToResponseBody(req.body.shape))
-          .through(patchRPCVersion)
-          .onFinalizeWeak(release)
+          .through(patchRPCVersion),
+        release
       )
     }
     run
