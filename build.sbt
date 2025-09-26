@@ -26,23 +26,8 @@ lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
   .enablePlugins(JavaServerAppPackaging, DockerPlugin)
   .settings(
-    name                          := "lobster",
-    description                   := "Lobster is a jrpc proxy",
-    assembly / assemblyOutputPath := file("target/lobster-uber.jar"),
-    // The module-info.class file is present in slf4j libraries.
-    assembly / assemblyMergeStrategy := {
-      case PathList("META-INF", "maven", "org.webjars", "swagger-ui", "pom.properties") =>
-        MergeStrategy.singleOrError
-      case PathList("META-INF", "resources", "webjars", "swagger-ui", _*) =>
-        MergeStrategy.singleOrError
-      case PathList("module-info.class")                    => MergeStrategy.discard
-      case x if x.endsWith("/module-info.class")            => MergeStrategy.discard
-      case x if x.endsWith("/io.netty.versions.properties") => MergeStrategy.discard
-      case PathList("io.netty.versions.properties")         => MergeStrategy.discard
-      case x =>
-        val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
-        oldStrategy(x)
-    },
+    name             := "lobster",
+    description      := "Lobster is a jrpc proxy",
     buildInfoKeys    := Seq[BuildInfoKey](name, version),
     buildInfoPackage := "lobster",
     Test / parallelExecution := true, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
