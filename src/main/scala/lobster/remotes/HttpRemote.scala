@@ -41,7 +41,7 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
         response.body
           .through(byteStreamToResponseBody(req.body.shape))
           .through(patchRPCVersion)
-          .onFinalize(release)
+          .onFinalizeWeak(release)
       )
     }
     run
