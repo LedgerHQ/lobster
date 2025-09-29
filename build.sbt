@@ -1,3 +1,5 @@
+import com.typesafe.sbt.packager.docker.ExecCmd
+
 ThisBuild / scalaVersion  := "3.7.3"
 ThisBuild / versionScheme := Some("semver-spec")
 ThisBuild / organization  := "co.ledger"
@@ -49,7 +51,17 @@ lazy val root = (project in file("."))
     Test / fork     := true,
     Test / envVars  := Map("RELEASE_NAME" -> name.value),
     dockerBaseImage := "amazoncorretto:21-alpine",
-    dockerUsername  := Some("lobster"),
+    Docker / daemonUserUid               := None,
+    Docker / daemonUser                  := "lobster",
+    Docker / daemonGroup                 := "lobster",
+    Docker / defaultLinuxInstallLocation := "/app",
+    dockerExposedPorts                   := Seq(8082),
+    dockerCmd                            := Seq(s"/app/bin/lobster"),
+    // Remove current value for entrypoint
+    dockerCommands := dockerCommands.value.filterNot {
+      case ExecCmd("ENTRYPOINT", _*) => true
+      case _                         => false
+    },
     libraryDependencies ++= Seq(
       "org.http4s"        %% "http4s-core"         % http4sVersion,
       "org.http4s"        %% "http4s-client"       % http4sVersion,
