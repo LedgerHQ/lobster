@@ -1,15 +1,15 @@
 package lobster
 package remotes
 
-import cats.data.OptionT
 import cats.effect.IO
+import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import fs2.Stream
 import org.http4s.Status
 
 class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
-  def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+  def apply(req: HttpRequest): Resource[IO, RouteResult] =
 
     val groups: Map[Remote, RequestBody] = req.body.values.foldl(Map.empty): (acc, req) =>
       val remote = dispatch.getOrElse(req.method, default)
@@ -17,23 +17,21 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
         case None       => Some(RequestBody.single(req))
         case Some(body) => Some(body.prepend(req))
 
-    val results = groups.toList
+    groups.toList
       .parTraverse: (remote, batch) =>
-        remote(req.copy(body = batch)).value
+        remote(req.copy(body = batch))
       .map: responses =>
-        val bodies = Stream.emits(responses.toList).map {
-          case Some(response) => response.body
-          case None           => Switch.onRemoteNotFound(req.body)
+        val bodies = Stream.emits(responses).map {
+          case RouteResult.Found(response) => response.body
+          case RouteResult.NotFound        => Switch.onRemoteNotFound(req.body)
         }
-        HttpResponse(Status.Ok, bodies.parJoinUnbounded)
-
-    OptionT.liftF(results)
+        RouteResult.Found(HttpResponse(Status.Ok, bodies.parJoinUnbounded))
 
   def healthCheck: IO[Boolean] = true.pure
 
 class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remote) extends Remote:
 
-  def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+  def apply(req: HttpRequest): Resource[IO, RouteResult] =
     if req.queryParams.exists(_ == param) then matched(req) else otherwise(req)
 
   def healthCheck: IO[Boolean] = true.pure

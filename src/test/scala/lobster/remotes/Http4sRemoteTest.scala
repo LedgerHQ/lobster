@@ -4,7 +4,6 @@ package remotes
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.effect.kernel.Resource
-import cats.syntax.all.*
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import org.http4s.HttpRoutes
@@ -27,7 +26,9 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
         RequestBody.single(WireRequest(RequestID.Num(1), "getblockcount", None)),
         Map.empty
       )
-      response <- Resource.make(remote(request).value)(_.traverse_(_.body.compile.drain.attempt.void))
+      response <- remote(request).flatMap:
+        case RouteResult.Found(res) => Resource.pure(Some(res)).onFinalize(res.body.compile.drain.attempt.void)
+        case RouteResult.NotFound   => Resource.pure(None)
     } yield response
   }
 
