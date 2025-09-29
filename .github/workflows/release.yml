@@ -145,7 +145,7 @@ jobs:
           digest: ${{ steps.build_and_push_image.outputs.digest }}
 
   build-lobster-standalone-image:
-    name: Build ledger-standalone container image
+    name: Build lobster-standalone container image
     runs-on: ledgerhq-shared-medium
     needs: create-release-note
     steps:
