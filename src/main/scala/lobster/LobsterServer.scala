@@ -72,21 +72,28 @@ object LobsterServer {
         val uri = req.uri.renderString
 
         logRequestBodyDebug(uri, request) *>
-          remote(lobster.HttpRequest(uri, request, req.params)).value.map:
-            case Some(lobster.HttpResponse(status, response)) =>
-              val body = response
-                .evalTap(logWireResponse(uri, request))
-                .through(responseBodyToByteStream(request.shape))
-                .onFinalizeCase(logBodyCompleted(uri, request))
-
-              Response[IO](status)
-                .withEntity(body.chunks)(using jsonBytesEncoder)
-
-            case None =>
-              val body = Stream.eval(logUnavailable(uri, request)) >>
-                unavailable(request)
+          remote(lobster.HttpRequest(uri, request, req.params)).allocated.flatMap: (result, release) =>
+            result match
+              case RouteResult.Found(lobster.HttpResponse(status, response)) =>
+                val body = response
+                  .evalTap(logWireResponse(uri, request))
                   .through(responseBodyToByteStream(request.shape))
-              Response[IO](Status.ServiceUnavailable, body = body)
+                  .onFinalizeCase(logBodyCompleted(uri, request))
+                  .onFinalize(release)
+
+                Response[IO](status)
+                  .withEntity(body.chunks)(using jsonBytesEncoder)
+                  .pure
+
+              case RouteResult.NotFound =>
+                val body = Stream.eval(logUnavailable(uri, request)) >>
+                  unavailable(request)
+                    .through(responseBodyToByteStream(request.shape))
+                    .onFinalize(release)
+
+                Response[IO](Status.ServiceUnavailable)
+                  .withEntity(body.chunks)(using jsonBytesEncoder)
+                  .pure
       }
     }
 
