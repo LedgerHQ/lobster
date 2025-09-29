@@ -37,9 +37,10 @@ jobs:
   create-release-note:
     name: Create release note
     runs-on: ubuntu-latest
-    needs: [ check-formatting, test]
+    needs: [ check-formatting, test ]
     outputs:
       version: ${{ steps.vars.outputs.version }}
+      build_date: ${{ steps.vars.outputs.build_date }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -85,25 +86,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Setup workflow Variables
-        id: vars
-        shell: bash
-        # todo remettre le bon echo
-        run: |-
-               echo "build_date=$(date --rfc-3339=seconds --utc)" >> $GITHUB_OUTPUT
-               echo "version=${{ needs.create-release-note.outputs.version }}" >> $GITHUB_OUTPUT
-
       - name: Setup GHCR
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-          
+
       - name: Login to JFrog Ledger
         id: jfrog-login
         uses: LedgerHQ/actions-security/actions/jfrog-login@actions/jfrog-login-1
-  
+
       - name: Login to JFrog OCI Registry
         uses: docker/login-action@v3
         with:
@@ -111,28 +104,30 @@ jobs:
           username: ${{ steps.jfrog-login.outputs.oidc-user }}
           password: ${{ steps.jfrog-login.outputs.oidc-token }}
 
-      - name: Build and push container image v${{ steps.vars.outputs.version }}
+      - name: Build and push container image v${{ needs.create-release-note.outputs.version }}
         id: build_and_push_image
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6
         with:
           context: .
           file: Dockerfile-script-runner
           build-args: |-
-            VERSION=${{ steps.vars.outputs.version }}
+            VERSION=${{ needs.create-release-note.outputs.version }}
           tags: |-
             ghcr.io/ledgerhq/lobster:rolling
-            ghcr.io/ledgerhq/lobster:${{ steps.vars.outputs.version }}
+            ghcr.io/ledgerhq/lobster:${{ needs.create-release-note.outputs.version }}
             jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:rolling
-            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:${{ steps.vars.outputs.version }}
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:${{ needs.create-release-note.outputs.version }}
           labels: |-
-            ${{ steps.vars.outputs.chan_label_type }}.created="${{ steps.vars.outputs.build_date }}"
-            ${{ steps.vars.outputs.chan_label_type }}.title="lobster"
-            ${{ steps.vars.outputs.chan_label_type }}.version="${{ github.ref_name }}"
-            ${{ steps.vars.outputs.chan_label_type }}.authors="bes-explorer <bes-explorer@ledger.com>"
-            ${{ steps.vars.outputs.chan_label_type }}.url="https://github.com/ledgerhq/lobster"
-            ${{ steps.vars.outputs.chan_label_type }}.build.url="https://github.com/ledgerhq/lobster/actions/runs/${{ github.run_id }}"
-            ${{ steps.vars.outputs.chan_label_type }}.documentation="https://github.com/ledgerhq/lobster/README.md"
-            ${{ steps.vars.outputs.chan_label_type }}.revision="${{ github.sha }}"
+            org.opencontainers.image.created=${{ needs.create-release-note.outputs.build_date }}
+            org.opencontainers.image.title=lobster
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.authors=bes-explorer <bes-explorer@ledger.com>
+            org.opencontainers.image.url=https://github.com/ledgerhq/lobster
+            org.opencontainers.image.source=https://github.com/ledgerhq/lobster
+            org.opencontainers.image.build.url=https://github.com/ledgerhq/lobster/actions/runs/${{ github.run_id }}
+            org.opencontainers.image.documentation=https://github.com/ledgerhq/lobster/README.md
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.description=Lobster is a high-performance, highly configurable JSON-RPC proxy server written in Scala 3. It provides intelligent routing, load balancing, health checking, failover mechanisms, and method rewriting for JSON-RPC requests, making it ideal for blockchain node management, API aggregation, and service reliability.
           push: true
 
       - name: Attest
@@ -146,5 +141,70 @@ jobs:
         with:
           tags: |-
             jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:rolling
-            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:${{ steps.vars.outputs.version }}
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster:${{ needs.create-release-note.outputs.version }}
+          digest: ${{ steps.build_and_push_image.outputs.digest }}
+
+  build-lobster-standalone-image:
+    name: Build lobster-standalone container image
+    runs-on: ledgerhq-shared-medium
+    needs: create-release-note
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/sbt
+        with:
+          command: Docker/stage
+
+      - name: Setup GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to JFrog Ledger
+        id: jfrog-login
+        uses: LedgerHQ/actions-security/actions/jfrog-login@actions/jfrog-login-1
+
+      - name: Login to JFrog OCI Registry
+        uses: docker/login-action@v3
+        with:
+          registry: jfrog.ledgerlabs.net/bbs-oci-prod-green
+          username: ${{ steps.jfrog-login.outputs.oidc-user }}
+          password: ${{ steps.jfrog-login.outputs.oidc-token }}
+
+      - name: Build and push container image v${{ needs.create-release-note.outputs.version }}
+        id: build_and_push_image
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6
+        with:
+          context: ./target/docker/stage
+          tags: |-
+            ghcr.io/ledgerhq/lobster-standalone:rolling
+            ghcr.io/ledgerhq/lobster-standalone:${{ needs.create-release-note.outputs.version }}
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster-standalone:rolling
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster-standalone:${{ needs.create-release-note.outputs.version }}
+          labels: |-
+            org.opencontainers.image.created=${{ needs.create-release-note.outputs.build_date }}
+            org.opencontainers.image.title=lobster
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.authors=bes-explorer <bes-explorer@ledger.com>
+            org.opencontainers.image.url=https://github.com/ledgerhq/lobster
+            org.opencontainers.image.source=https://github.com/ledgerhq/lobster
+            org.opencontainers.image.build.url=https://github.com/ledgerhq/lobster/actions/runs/${{ github.run_id }}
+            org.opencontainers.image.documentation=https://github.com/ledgerhq/lobster/README.md
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.description=Lobster is a high-performance, highly configurable JSON-RPC proxy server written in Scala 3. It provides intelligent routing, load balancing, health checking, failover mechanisms, and method rewriting for JSON-RPC requests, making it ideal for blockchain node management, API aggregation, and service reliability.
+          push: true
+
+      - name: Attest
+        uses: LedgerHQ/actions-security/actions/attest@actions/attest-1
+        with:
+          subject-name: jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster-standalone
+          subject-digest: ${{ steps.build_and_push_image.outputs.digest }}
+
+      - name: Sign
+        uses: LedgerHQ/actions-security/actions/sign-container@actions/sign-container-1
+        with:
+          tags: |-
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster-standalone:rolling
+            jfrog.ledgerlabs.net/bbs-oci-prod-green/lobster-standalone:${{ needs.create-release-note.outputs.version }}
           digest: ${{ steps.build_and_push_image.outputs.digest }}
