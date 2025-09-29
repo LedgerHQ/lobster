@@ -1,8 +1,8 @@
 package lobster.remotes
 
 import cats.data.NonEmptyList
-import cats.data.OptionT
 import cats.effect.IO
+import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import fs2.Stream
 import io.circe.Json
@@ -117,11 +117,13 @@ object JrpcFailoverTest:
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
-    override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-      OptionT.pure(
-        HttpResponse(
-          Status.Ok,
-          Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)))
+    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+      Resource.pure(
+        RouteResult.Found(
+          HttpResponse(
+            Status.Ok,
+            Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)))
+          )
         )
       )
 
@@ -130,7 +132,7 @@ object JrpcFailoverTest:
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
       val body = req.body.toList.map { req =>
         WireResponse(
           req.id,
@@ -140,14 +142,14 @@ object JrpcFailoverTest:
             case _ => None
         )
       }
-      OptionT.pure(HttpResponse(Status.Ok, Stream.emits(body.toList)))
+      Resource.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(body.toList))))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class EmptyResultErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
       val body = req.body.toList.map { req =>
         WireResponse(
           req.id,
@@ -158,6 +160,6 @@ object JrpcFailoverTest:
           jrpcError(i.asJson)
         )
       }
-      OptionT.pure(HttpResponse(Status.Ok, Stream.emits(body.toList)))
+      Resource.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(body.toList))))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

@@ -1,6 +1,6 @@
 package lobster.scripting
-import cats.data.OptionT
 import cats.effect.IO
+import cats.effect.kernel.Resource
 import io.circe.syntax.*
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
@@ -23,16 +23,19 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
 
   private val validRequest = someRequest
 
+  private def assertStatus(result: RouteResult, status: Status) =
+    result match
+      case RouteResult.Found(res) => assertEquals(res.status, status)
+      case RouteResult.NotFound   => fail(s"expected a $status response, got 404 Not Found")
+
   private def simpleEndpoint(portNumber: Int) = endpoint("faketh", s"http://localhost:$portNumber")
   test("simple endpoint", simpleEndpoint(portNumber.get), portNumber.getAndIncrement) { remote =>
     for
       validResponse <- remote(validRequest)
-      _             <- OptionT.liftF(validResponse.body.compile.drain.attempt.void)
-      _ = assertEquals(validResponse.status, Status.Ok)
+      _ = assertStatus(validResponse, Status.Ok)
 
       invalidResponse <- remote(funkyRequest)
-      _               <- OptionT.liftF(invalidResponse.body.compile.drain.attempt.void)
-      _ = assertEquals(invalidResponse.status, Status.ServiceUnavailable)
+      _ = assertStatus(invalidResponse, Status.ServiceUnavailable)
     yield ()
   }
 
@@ -45,15 +48,14 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   ) { remote =>
     for
       response <- remote(funkyRequest)
-      _        <- OptionT.liftF(response.body.compile.drain.attempt.void)
-      _ = assertEquals(response.status, Status.Ok)
+      _ = assertStatus(response, Status.Ok)
     yield ()
   }
 
   private def test(name: String | TestOptions, desc: RemoteDesc, fakeNodePort: Int)(
-      testBody: Remote => OptionT[IO, Unit]
+      testBody: Remote => Resource[IO, Unit]
   ): Unit = {
-    val testIO = (for {
+    val body = for {
       // start the fake node
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
 
@@ -61,13 +63,13 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       remote <- interpreter.runA(desc)
 
       // actual testing
-      _ <- testBody(remote).value.toResource
+      _ <- testBody(remote)
 
-    } yield ()).use_
+    } yield ()
 
     name match
-      case name: String      => test(name)(testIO)
-      case name: TestOptions => test(name)(testIO)
+      case name: String      => test(name)(body)
+      case name: TestOptions => test(name)(body)
   }
 
   private def fakeNode = {

@@ -1,7 +1,6 @@
 package lobster
 package remotes
 
-import cats.data.OptionT
 import cats.effect.*
 import org.typelevel.otel4s.Attribute
 
@@ -13,10 +12,12 @@ case class Instrumented(instruments: Instruments, downstream: HttpRemote) extend
     )
     instruments.requestCount.inc(attributes*)
 
-  override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-    downstream(req).map { res =>
-      val instrumented = fs2.Stream.resource(instruments.recordBatch) >> res.body.evalTap(updateMetrics(req))
-      res.copy(body = instrumented)
+  override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    downstream(req).map {
+      case RouteResult.Found(res) =>
+        val instrumented = fs2.Stream.resource(instruments.recordBatch) >> res.body.evalTap(updateMetrics(req))
+        RouteResult.Found(res.copy(body = instrumented))
+      case RouteResult.NotFound => RouteResult.NotFound
     }
 
   override def healthCheck: IO[Boolean] = downstream.healthCheck

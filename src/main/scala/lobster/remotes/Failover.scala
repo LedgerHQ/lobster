@@ -3,8 +3,8 @@ package remotes
 
 import _root_.scribe.cats.io.*
 import cats.data.NonEmptyList
-import cats.data.OptionT
 import cats.effect.IO
+import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import fs2.Stream
 
@@ -13,21 +13,29 @@ class Failover(primary: Remote, secondary: Remote, isError: WireResponse => Bool
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
 
-  override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
+  override def apply(req: HttpRequest): Resource[IO, RouteResult] =
     primary(req).flatMap {
-      case response if response.status.isSuccess =>
-        OptionT.liftF(response.body.compile.toList).flatMap { batch =>
+      case RouteResult.Found(response) if response.status.isSuccess =>
+        response.body.compile.resource.toList.flatMap { batch =>
           val (errors, successes) = batch.partition(isError)
 
           NonEmptyList.fromList(errors) match
-            case None => response.copy(body = Stream.emits(successes)).pure
+            case None => RouteResult.Found(response.copy(body = Stream.emits(successes))).pure
             case Some(errors) =>
-              for
-                _        <- OptionT.liftF(info(errorLog(errors.size)))
-                failover <- secondary(req.copy(body = RequestBody.multiple(errors.map(res => req.byID(res.id)))))
-              yield response.copy(
-                body = Stream.emits(successes) ++ failover.body
-              )
+              info(errorLog(errors.size)).toResource.flatMap: _ =>
+                val batch = RequestBody.multiple(errors.map(res => req.byID(res.id)))
+
+                val failovers = Stream
+                  .resource(secondary(req.copy(body = batch)))
+                  .flatMap:
+                    case RouteResult.Found(resp) => resp.body
+                    case RouteResult.NotFound    => Stream.empty
+
+                val modified = response.copy(
+                  body = Stream.emits(successes) ++ failovers
+                )
+
+                RouteResult.Found(modified).pure
         }
       case r => r.pure
     }
