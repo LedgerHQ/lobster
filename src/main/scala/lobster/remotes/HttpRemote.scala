@@ -2,8 +2,8 @@ package lobster
 package remotes
 
 import _root_.scribe.cats.io.*
-import cats.data.OptionT
 import cats.effect.IO
+import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
@@ -32,16 +32,15 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     then r => r.map(_.copy(jsonrpc = Some("2.0")))
     else identity
 
-  def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
+  def call(req: HttpRequest, retries: Int): Resource[IO, HttpResponse] =
     val request = base.withEntity(req.body.asJson)
 
-    val run = client.run(request).allocated.map { case (response, release) =>
+    val run = client.run(request).map { (response) =>
       HttpResponse(
         response.status,
         response.body
           .through(byteStreamToResponseBody(req.body.shape))
           .through(patchRPCVersion)
-          .onFinalizeWeak(release)
       )
     }
     run
@@ -52,14 +51,18 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
         case NonFatal(e) =>
           def msg = s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)"
           if retries > 0
-          then warn(msg).andWait(50.millis) *> call(req, retries - 1)
-          else error(msg).as(makeError(Status.InternalServerError, req, e.toString.asJson))
+          then warn(msg).andWait(50.millis).toResource *> call(req, retries - 1)
+          else
+            error(msg)
+              .as(makeError(Status.InternalServerError, req, e.toString.asJson))
+              .toResource
         case fatal: Throwable =>
           error(s"[remote $uri] Unrecoverable error", fatal)
             .as(makeError(Status.InternalServerError, req, fatal.toString.asJson))
+            .toResource
 
-  override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-    OptionT.liftF(call(req, 5))
+  override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    call(req, retries = 5).map(RouteResult.Found.apply)
 
   override def healthCheck: IO[Boolean] = check
 }

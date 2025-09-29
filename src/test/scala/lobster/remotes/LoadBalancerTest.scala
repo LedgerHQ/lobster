@@ -31,7 +31,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r1 = RemoteMock(1, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 3))
-      statistics <- weightedLB(someRequest).value.replicateA(60).flatMap(statistics)
+      statistics <- weightedLB(someRequest).replicateA(60).use(statistics)
       _ = assertEquals(statistics, Map(R1 -> 60))
     } yield ()
   }
@@ -42,7 +42,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r3 = RemoteMock(3, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
-      statistics <- weightedLB(someRequest).value.replicateA(60).flatMap(statistics)
+      statistics <- weightedLB(someRequest).replicateA(60).use(statistics)
       _ = assertEquals(
         statistics,
         Map(
@@ -60,7 +60,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r3 = RemoteMock(3, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
-      statistics <- weightedLB(someRequest).value.replicateA(40).flatMap(statistics)
+      statistics <- weightedLB(someRequest).replicateA(40).use(statistics)
       _ = assertEquals(
         statistics,
         Map(R1 -> 10, R3 -> 30)
@@ -74,7 +74,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r3 = RemoteMock(3, healthy = false)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
-      _          <- assertIO(weightedLB(someRequest).value.replicateA(60), List.fill(60)(None))
+      _          <- assertIO(weightedLB(someRequest).use(_.toOption.pure).replicateA(60), List.fill(60)(None))
     } yield ()
 
   }
@@ -84,7 +84,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r2 = RemoteMock(2, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> Int.MaxValue, r2 -> Int.MaxValue))
-      statistics <- weightedLB(someRequest).value.replicateA(60).flatMap(statistics)
+      statistics <- weightedLB(someRequest).replicateA(60).use(statistics)
       _ = assertEquals(
         statistics,
         Map(R1 -> 30, R2 -> 30)
@@ -94,7 +94,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
 }
 
 object LoadBalancerTest {
-  def statistics(responses: List[Option[HttpResponse]]): IO[Map[Option[CompletedResponse], Int]] =
-    val compiled = responses.traverse(opt => opt.traverse(CompletedResponse.fromHttpResponse))
+  def statistics(responses: List[RouteResult]): IO[Map[Option[CompletedResponse], Int]] =
+    val compiled = responses.traverse(res => res.toOption.traverse(CompletedResponse.fromHttpResponse))
     compiled.map(_.groupBy(identity).view.mapValues(_.size).toMap)
 }
