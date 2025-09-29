@@ -1,15 +1,18 @@
-package lobster.remotes
+package lobster
+package remotes
 
-import cats.data.OptionT
 import cats.effect.IO
 import cats.effect.Ref
+import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import lobster.*
 import scala.annotation.tailrec
 
 class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends Remote:
-  override def apply(req: HttpRequest): OptionT[IO, HttpResponse] =
-    OptionT(select).flatMap(remote => remote(req))
+  override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    select.toResource.flatMap:
+      case Some(remote) => remote(req)
+      case None         => RouteResult.NotFound.pure
 
   override def healthCheck: IO[Boolean] = healthyRemotes.map(_.nonEmpty)
 
