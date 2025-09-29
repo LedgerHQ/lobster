@@ -82,8 +82,6 @@ jobs:
     name: Build container image
     runs-on: ledgerhq-shared-medium
     needs: create-release-note
-    strategy:
-      fail-fast: false
     steps:
       - uses: actions/checkout@v5
 
