@@ -62,6 +62,10 @@ object LobsterServer {
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     scribe.cats.io.warn(s"[${body.fingerprint}] xxx $uri No remote available")
 
+  private def bytesFromError(error: Throwable): Stream[IO, Byte] =
+    val msg = s"### Error ${error.getClass.getName()} while processing response body:  ${error.getMessage}"
+    Stream.chunk(Chunk.array(msg.getBytes))
+
   private val jsonBytesEncoder = EntityEncoder
     .streamEncoder[IO, Chunk[Byte]]
     .withContentType(`Content-Type`(MediaType.application.json))
@@ -72,7 +76,7 @@ object LobsterServer {
         val uri = req.uri.renderString
 
         logRequestBodyDebug(uri, request) *>
-          remote(lobster.HttpRequest(uri, request, req.params)).allocated.flatMap: (result, release) =>
+          remote(lobster.HttpRequest(uri, request, req.params)).allocated.map: (result, release) =>
             result match
               case RouteResult.Found(lobster.HttpResponse(status, response)) =>
                 val body = response
@@ -80,10 +84,10 @@ object LobsterServer {
                   .through(responseBodyToByteStream(request.shape))
                   .onFinalizeCase(logBodyCompleted(uri, request))
                   .onFinalize(release)
+                  .handleErrorWith(bytesFromError)
 
                 Response[IO](status)
                   .withEntity(body.chunks)(using jsonBytesEncoder)
-                  .pure
 
               case RouteResult.NotFound =>
                 val body = Stream.eval(logUnavailable(uri, request)) >>
@@ -93,7 +97,6 @@ object LobsterServer {
 
                 Response[IO](Status.ServiceUnavailable)
                   .withEntity(body.chunks)(using jsonBytesEncoder)
-                  .pure
       }
     }
 
