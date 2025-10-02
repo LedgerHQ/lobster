@@ -7,6 +7,7 @@ import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
 import fs2.Chunk
 import fs2.Stream
+import io.circe.Json
 import lobster.*
 import lobster.circe.given
 import lobster.streams.*
@@ -60,11 +61,27 @@ object LobsterServer {
         scribe.cats.io.warn(s"[${body.fingerprint}] <-- $uri Done: Errored", error)
 
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
-    scribe.cats.io.warn(s"[${body.fingerprint}] xxx $uri No remote available")
+    scribe.cats.io.warn(s"[${body.fingerprint}] [?] $uri No remote available")
 
-  private def bytesFromError(error: Throwable): Stream[IO, Byte] =
-    val msg = s"### Error ${error.getClass.getName()} while processing response body:  ${error.getMessage}"
-    Stream.chunk(Chunk.array(msg.getBytes))
+  private def onErrorEmitFailure(body: RequestBody)(error: Throwable): Stream[IO, WireResponse] =
+    val errorName         = error.getClass.getName
+    val errorMessage      = error.getMessage
+    val errorStackTrimmed = error.getStackTrace.take(10).map(ste => ste.toString())
+
+    val details = Json.obj(
+      "fingerprint" -> Json.fromString(body.fingerprint),
+      "message"     -> Json.fromString(errorMessage),
+      "stack"       -> Json.fromValues(errorStackTrimmed.map(Json.fromString))
+    )
+
+    val failure = WireResponse(
+      id = RequestID.Txt("__lobster_internal_error__"),
+      result = None,
+      error = Some(JrpcError(-32603, errorName, Some(details)))
+    )
+
+    Stream.eval(scribe.cats.io.warn(s"[${body.fingerprint}] [!] Stream failed", error)) >>
+      Stream.emit(failure)
 
   private val jsonBytesEncoder = EntityEncoder
     .streamEncoder[IO, Chunk[Byte]]
@@ -80,11 +97,12 @@ object LobsterServer {
             result match
               case RouteResult.Found(lobster.HttpResponse(status, response)) =>
                 val body = response
+                  .handleErrorWith(onErrorEmitFailure(request))
+                  .prefetch
                   .evalTap(logWireResponse(uri, request))
                   .through(responseBodyToByteStream(request.shape))
                   .onFinalizeCase(logBodyCompleted(uri, request))
                   .onFinalize(release)
-                  .handleErrorWith(bytesFromError)
 
                 Response[IO](status)
                   .withEntity(body.chunks)(using jsonBytesEncoder)
