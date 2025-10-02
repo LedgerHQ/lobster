@@ -21,7 +21,7 @@ val circeVersion    = "0.14.15"
 val munitVersion    = "1.2.0"
 val fs2Version      = "3.12.2"
 val log4catsVersion = "2.7.0"
-val otel4sVersion   = "0.13.1"
+val otel4sVersion   = "0.13.2"
 val scribeVersion   = "3.17.0"
 
 lazy val root = (project in file("."))
