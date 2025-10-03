@@ -6,6 +6,8 @@ import cats.effect.IOApp
 import fs2.io.file.Files
 import fs2.io.file.Path
 import lobster.desc.LobsterDesc
+import scribe.json.ScribeCirceJsonSupport
+import scribe.writer.ConsoleWriter
 
 object Lobster extends IOApp:
 
@@ -16,6 +18,7 @@ object Lobster extends IOApp:
         .clearModifiers()
         .withHandler(
           formatter = scribe.format.Formatter.compact,
+          writer = ScribeCirceJsonSupport.writer(ConsoleWriter),
           minimumLevel = Some(minimumLogLevel)
         )
         .replace()
