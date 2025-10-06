@@ -44,7 +44,17 @@ object RequestBody:
     val values = NonEmptyList.fromListUnsafe(chunk.toList)
     RequestBody(Shape.Multiple, values)
 
-type ResponseBody = fs2.Stream[IO, WireResponse]
+enum ResponseBody:
+  case Bytes(shape: Shape, stream: fs2.Stream[IO, Byte])
+  case Items(shape: Shape, stream: fs2.Stream[IO, WireResponse])
+
+  def items: fs2.Stream[IO, WireResponse] = this match
+    case body: Bytes => body.stream.through(streams.byteStreamToResponseBody(body.shape))
+    case body: Items => body.stream
+
+  def bytes: fs2.Stream[IO, Byte] = this match
+    case body: Bytes => body.stream
+    case body: Items => body.stream.through(streams.responseBodyToByteStream(body.shape))
 
 final case class HttpRequest(
     uri: String,

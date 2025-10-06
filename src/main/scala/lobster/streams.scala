@@ -19,14 +19,14 @@ def responseBodyToByteStream(shape: Shape): Pipe[IO, WireResponse, Byte] =
 
 // fs2-data implem
 
-private def encodeSimple: Pipe[IO, WireResponse, Byte] =
+def encodeSimple: Pipe[IO, WireResponse, Byte] =
   items =>
     items
       .through(fs2.data.json.codec.serialize[IO, WireResponse])
       .through(fs2.data.json.render.compact[IO])
       .through(fs2.text.utf8.encode[IO])
 
-private def encodeMultiple: Pipe[IO, WireResponse, Byte] =
+def encodeMultiple: Pipe[IO, WireResponse, Byte] =
   items =>
     items
       .through(fs2.data.json.codec.serialize[IO, WireResponse])
@@ -34,14 +34,14 @@ private def encodeMultiple: Pipe[IO, WireResponse, Byte] =
       .through(fs2.data.json.render.compact[IO])
       .through(fs2.text.utf8.encode[IO])
 
-private def decodeSimple: Pipe[IO, Byte, WireResponse] =
+def decodeSimple: Pipe[IO, Byte, WireResponse] =
   bytes =>
     bytes
       .through(fs2.text.utf8.decode[IO])
       .through(fs2.data.json.tokens[IO, String])
       .through(fs2.data.json.codec.deserialize[IO, WireResponse])
 
-private def decodeMultiple: Pipe[IO, Byte, WireResponse] =
+def decodeMultiple: Pipe[IO, Byte, WireResponse] =
   bytes =>
     Stream.eval(fs2.data.json.jq.Compiler[IO].compile(jq".[]")).flatMap { arrayValues =>
       bytes

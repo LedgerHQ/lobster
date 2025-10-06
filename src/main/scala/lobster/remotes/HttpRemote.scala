@@ -22,9 +22,12 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
       status,
-      fs2.Stream
-        .emits(req.body.toList)
-        .map(req => WireResponse(req.id, None, error = error.some))
+      ResponseBody.Items(
+        req.body.shape,
+        fs2.Stream
+          .emits(req.body.toList)
+          .map(req => WireResponse(req.id, None, error = error.some))
+      )
     )
 
   private val patchRPCVersion: fs2.Pipe[IO, WireResponse, WireResponse] =
@@ -38,9 +41,8 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     val run = client.run(request).map { (response) =>
       HttpResponse(
         response.status,
-        response.body
-          .through(byteStreamToResponseBody(req.body.shape))
-          .through(patchRPCVersion)
+        ResponseBody.Bytes(req.body.shape, response.body)
+        // .through(patchRPCVersion)
       )
     }
     run

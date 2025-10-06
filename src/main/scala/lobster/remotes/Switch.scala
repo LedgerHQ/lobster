@@ -21,11 +21,12 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
       .parTraverse: (remote, batch) =>
         remote(req.copy(body = batch))
       .map: responses =>
+
         val bodies = Stream.emits(responses).map {
-          case RouteResult.Found(response) => response.body
+          case RouteResult.Found(response) => response.body.items
           case RouteResult.NotFound        => Switch.onRemoteNotFound(req.body)
         }
-        RouteResult.Found(HttpResponse(Status.Ok, bodies.parJoinUnbounded))
+        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(req.body.shape, bodies.parJoinUnbounded)))
 
   def healthCheck: IO[Boolean] = true.pure
 
@@ -37,7 +38,7 @@ class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remo
   def healthCheck: IO[Boolean] = true.pure
 
 object Switch:
-  def onRemoteNotFound(batch: RequestBody): ResponseBody =
+  def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, WireResponse] =
     val message = "switch predicate did not found an available remote"
     val error   = JrpcError(-32603, message, None)
     fs2.Stream.emits(batch.toList).map(req => WireResponse(req.id, None, Some(error)))
