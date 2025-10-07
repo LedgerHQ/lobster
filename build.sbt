@@ -16,12 +16,12 @@ lazy val scalacFromEnv = Seq.concat(
 )
 ThisBuild / scalacOptions ++= scalacFromEnv
 
-val http4sVersion   = "0.23.32"
-val circeVersion    = "0.14.15"
-val munitVersion    = "1.2.0"
-val fs2Version      = "3.12.2"
-val otel4sVersion   = "0.13.2"
-val scribeVersion   = "3.17.0"
+val http4sVersion = "0.23.32"
+val circeVersion  = "0.14.15"
+val munitVersion  = "1.2.0"
+val fs2Version    = "3.12.2"
+val otel4sVersion = "0.13.2"
+val scribeVersion = "3.17.0"
 
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
@@ -49,10 +49,10 @@ lazy val root = (project in file("."))
     Test / parallelExecution := true, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
     Test / fork                          := true,
     Test / envVars                       := Map("RELEASE_NAME" -> name.value),
-    dockerBaseImage                      := "amazoncorretto:21-alpine",
-//    Docker / daemonUserUid               := None,
-//    Docker / daemonUser                  := "lobster",
-//    Docker / daemonGroup                 := "lobster",
+    dockerBaseImage                      := "ghcr.io/ledgerhq/debian-jdk:21",
+    Docker / daemonUserUid               := None,
+    Docker / daemonUser                  := "ledger",
+    Docker / daemonGroup                 := "ledger",
     Docker / defaultLinuxInstallLocation := "/app",
     dockerExposedPorts                   := Seq(8082),
     dockerCmd                            := Seq(s"/app/bin/lobster"),
