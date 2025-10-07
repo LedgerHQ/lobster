@@ -16,7 +16,7 @@ case class Instrumented(instruments: Instruments, downstream: HttpRemote) extend
     downstream(req).map {
       case RouteResult.Found(res) =>
         res.body match
-          case body: ResponseBody.Bytes =>
+          case body: ResponseBody.Tokens =>
             val instrumented = fs2.Stream.resource(instruments.recordBatch) >> body.stream
             RouteResult.Found(res.copy(body = body.copy(stream = instrumented)))
           case body: ResponseBody.Items =>

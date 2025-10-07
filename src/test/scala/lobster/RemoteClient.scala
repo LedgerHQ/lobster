@@ -11,9 +11,7 @@ case class RemoteClient(remote: Remote):
     override def apply(req: HttpRequest): Resource[IO, RouteResult] =
       remote(req).map:
         case RouteResult.Found(res) =>
-          val body = req.body.shape match
-            case Shape.Single   => res.body.head
-            case Shape.Multiple => res.body
+          val body = ResponseBody.Items(req.body.shape, res.body.items)
           RouteResult.Found(res.copy(body = body))
         case RouteResult.NotFound => RouteResult.NotFound
 

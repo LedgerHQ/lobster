@@ -8,7 +8,6 @@ import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
-import lobster.streams.*
 import org.http4s.*
 import org.http4s.circe.*
 import org.http4s.client.Client
@@ -39,9 +38,10 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     val request = base.withEntity(req.body.asJson)
 
     val run = client.run(request).map { (response) =>
+      val tokens = response.body.through(fs2.text.utf8.decode).through(fs2.data.json.tokens)
       HttpResponse(
         response.status,
-        ResponseBody.Bytes(req.body.shape, response.body)
+        ResponseBody.Tokens(req.body.shape, tokens)
         // .through(patchRPCVersion)
       )
     }

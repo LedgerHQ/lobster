@@ -100,8 +100,10 @@ object LobsterServer {
             result match
               case RouteResult.Found(lobster.HttpResponse(status, response)) =>
                 val body = response match
-                  case ResponseBody.Bytes(shape, bytes) =>
+                  case ResponseBody.Tokens(shape, bytes) =>
                     bytes
+                      .through(fs2.data.json.render.compact)
+                      .through(fs2.text.utf8.encode)
                       .handleErrorWith(onErrorEmitBytes(request))
                       .prefetch
                       .onFinalize(release)

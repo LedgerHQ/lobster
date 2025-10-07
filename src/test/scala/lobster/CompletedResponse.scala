@@ -10,7 +10,7 @@ case class CompletedResponse(status: Status, body: HashSet[WireResponse])
 object CompletedResponse:
 
   def fromHttpResponse(response: HttpResponse): IO[CompletedResponse] =
-    response.body.compile.to(HashSet).map { body =>
+    response.body.items.compile.to(HashSet).map { body =>
       CompletedResponse(response.status, body)
     }
 
