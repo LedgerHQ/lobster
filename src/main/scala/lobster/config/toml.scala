@@ -67,6 +67,12 @@ given Codec[WireRequest] = Codec: (value, _, index) =>
       val params: Either[Parse.Error, Option[Json]] = table.values.get("params") match
         case Some(_) => ???
         case None    => Right(None)
+        
+//      val jsonrpc: Either[Parse.Error, String] = table.values.get("jsonrpc") match
+//        case Some(Str(s)) if s == "2.0" => Right(s)
+//        case Some(Str(s))               => Left(Nil -> s"Invalid 'jsonrpc' field for WireRequest at index $index, expected '2.0', got '$s'")
+//        case Some(_)                    => Left(Nil -> s"Invalid 'jsonrpc' field for WireRequest at index $index, expected string '2.0'")
+//        case None                       => Right("2.0") // Default to "2.0" if missing
 
       (id, method, params).mapN(WireRequest(_, _, _))
 

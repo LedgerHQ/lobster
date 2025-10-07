@@ -6,13 +6,17 @@ import org.http4s.Status
 
 type Method = String
 
+enum ParsingRequest:
+  case Lenient
+  case Strict
+
 enum RequestID:
   case Num(value: Int)
   case Txt(value: String)
 
 final case class JrpcError(code: Int, message: String, data: Option[Json])
 
-final case class WireRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: "2.0" = "2.0")
+final case class WireRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: String = "2.0")
 
 final case class WireResponse(
     id: RequestID,

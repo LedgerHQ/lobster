@@ -66,6 +66,6 @@ def startProxy(desc: LobsterDesc): Unit =
     override def run: IO[Unit] = Lobster.of(desc)
   app.main(Array.empty)
 
-def startProxy(remote: RemoteDesc, logLevel: Level = Level.Info): Unit =
-  val desc = LobsterDesc(remote, minimumLogLevel = logLevel)
+def startProxy(remote: RemoteDesc, logLevel: Level = Level.Info, parsingRequest: ParsingRequest): Unit =
+  val desc = LobsterDesc(remote, minimumLogLevel = logLevel, parsingRequest = parsingRequest)
   startProxy(desc)
