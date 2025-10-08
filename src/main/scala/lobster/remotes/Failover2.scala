@@ -37,7 +37,7 @@ class Failover2(primary: Remote, secondary: Remote, isError: WireResponse => Boo
             }
             .parJoinUnbounded
 
-          RouteResult.Found(response.copy(body = ResponseBody.Items(req.body.shape, body)))
+          RouteResult.Found(response.copy(body = ResponseBody.Items(body)))
         else RouteResult.Found(response)
       case RouteResult.NotFound => RouteResult.NotFound
     }

@@ -22,26 +22,26 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     HttpResponse(
       status,
       ResponseBody.Items(
-        req.body.shape,
         fs2.Stream
           .emits(req.body.toList)
           .map(req => WireResponse(req.id, None, error = error.some))
       )
     )
 
-  private val patchRPCVersion: fs2.Pipe[IO, WireResponse, WireResponse] =
-    if version == Version.V1
-    then r => r.map(_.copy(jsonrpc = Some("2.0")))
-    else identity
-
   def call(req: HttpRequest, retries: Int): Resource[IO, HttpResponse] =
     val request = base.withEntity(req.body.asJson)
 
     val run = client.run(request).map { (response) =>
-      val tokens = response.body.through(fs2.text.utf8.decode).through(fs2.data.json.tokens)
+
+      val tokens = response.body
+        .through(fs2.text.utf8.decode)
+        .through(fs2.data.json.tokens)
+        //  .through(streams.unpack(req.body.shape))
+        .through(streams.patchRPCVersion(version))
+
       HttpResponse(
         response.status,
-        ResponseBody.Tokens(req.body.shape, tokens)
+        ResponseBody.Tokens(tokens)
         // .through(patchRPCVersion)
       )
     }

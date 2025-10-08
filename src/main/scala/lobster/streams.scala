@@ -1,13 +1,15 @@
 package lobster.streams
 import cats.effect.IO
+import diffson.circe.*
+import diffson.jsonmergepatch.JsonMergePatch
 import fs2.Chunk
 import fs2.Pipe
-import fs2.Pull
 import fs2.RaiseThrowable
 import fs2.Stream
 import fs2.data.json.Token
 import fs2.data.json.circe.*
 import fs2.data.json.jq.literals.*
+import io.circe.Json
 import lobster.*
 import lobster.circe.given
 
@@ -58,56 +60,39 @@ def decodeMultiple: Pipe[IO, Byte, WireResponse] =
 enum ExtractArrayError extends Throwable:
   case NotAnArray
   case IncompleteArray
-  case EndOfStream
 
   override def getMessage(): String = this match
     case NotAnArray      => "Expected JSON array"
     case IncompleteArray => "Expected JSON array to end"
-    case EndOfStream     => "Expected end of stream"
 
 def stripTopLevelArray[F[_]: RaiseThrowable]: Pipe[F, Token, Token] =
-  def delta(chunk: Chunk[Token], current: Int): Int =
-    var level = current
-    var idx   = 0
-    while idx < chunk.size do
-      if chunk(idx) == Token.StartArray then level += 1
-      if chunk(idx) == Token.EndArray then level -= 1
-      idx += 1
-    level
+  def trimPrefix(chunk: Chunk[Token]): Chunk[Token] =
+    if chunk.head == Some(Token.StartArray) then chunk.drop(1) else chunk
 
-  def init(stream: Stream[F, Token]): Pull[F, Token, Unit] =
-    stream.pull.uncons.flatMap {
-      case Some((chunk, rest)) =>
-        if chunk(0) == Token.StartArray
-        then
-          val next = delta(chunk, 0)
-          if next == 0 then
-            if chunk(chunk.size - 1) == Token.EndArray
-            then Pull.output(chunk.drop(1).dropRight(1)) >> last(rest)
-            else Pull.raiseError(ExtractArrayError.IncompleteArray)
-          else Pull.output(chunk.drop(1)) >> loop(rest, next)
-        else Pull.raiseError(ExtractArrayError.NotAnArray)
+  def trimSuffix(chunk: Chunk[Token]): Chunk[Token] =
+    if chunk.last == Some(Token.EndArray) then chunk.dropRight(1) else chunk
 
-      case None => Pull.done
+  tokens =>
+    tokens.chunks.zipWithPreviousAndNext.flatMap {
+      case (None, chunk, None)       => Stream.chunk(trimPrefix(trimSuffix(chunk)))
+      case (None, chunk, Some(_))    => Stream.chunk(trimPrefix(chunk))
+      case (Some(_), chunk, Some(_)) => Stream.chunk(chunk)
+      case (Some(_), chunk, None)    => Stream.chunk(trimSuffix(chunk))
     }
 
-  def loop(stream: Stream[F, Token], level: Int): Pull[F, Token, Unit] =
-    stream.pull.uncons.flatMap {
-      case Some((chunk, rest)) =>
-        val next = delta(chunk, level)
-        if next == 0
-        then
-          if chunk(chunk.size - 1) == Token.EndArray
-          then Pull.output(chunk.dropRight(1)) >> last(rest)
-          else Pull.raiseError(ExtractArrayError.IncompleteArray)
-        else Pull.output(chunk) >> loop(rest, next)
-      case None => Pull.raiseError(ExtractArrayError.IncompleteArray)
-    }
+def unpack(shape: Shape): Pipe[IO, Token, Token] =
+  shape match
+    case Shape.Multiple => stripTopLevelArray
+    case Shape.Single   => identity
 
-  def last(stream: Stream[F, Token]): Pull[F, Token, Unit] =
-    stream.pull.uncons.flatMap {
-      case Some(_) => Pull.raiseError(ExtractArrayError.EndOfStream)
-      case None    => Pull.done
-    }
+def repack(shape: Shape): Pipe[IO, Token, Token] =
+  shape match
+    case Shape.Multiple => fs2.data.json.wrap.asTopLevelArray
+    case Shape.Single   => identity
 
-  in => init(in).stream
+val patchV1toV2 = JsonMergePatch.Object(Map("jsonrpc" -> Json.fromString("2.0")))
+
+def patchRPCVersion(version: Version): Pipe[IO, Token, Token] =
+  version match
+    case Version.V1 => fs2.data.json.mergepatch.patch(patchV1toV2)
+    case Version.V2 => identity

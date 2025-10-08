@@ -26,7 +26,7 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
           case RouteResult.Found(response) => response.body.items
           case RouteResult.NotFound        => Switch.onRemoteNotFound(req.body)
         }
-        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(req.body.shape, bodies.parJoinUnbounded)))
+        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(bodies.parJoinUnbounded)))
 
   def healthCheck: IO[Boolean] = true.pure
 

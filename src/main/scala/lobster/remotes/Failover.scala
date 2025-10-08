@@ -21,7 +21,7 @@ class Failover(primary: Remote, secondary: Remote, isError: WireResponse => Bool
 
           NonEmptyList.fromList(errors) match
             case None =>
-              RouteResult.Found(response.copy(body = ResponseBody.Items(req.body.shape, Stream.emits(successes)))).pure
+              RouteResult.Found(response.copy(body = ResponseBody.Items(Stream.emits(successes)))).pure
             case Some(errors) =>
               info(errorLog(errors.size)).toResource.flatMap: _ =>
                 val batch = RequestBody.multiple(errors.map(res => req.byID(res.id)))
@@ -35,7 +35,7 @@ class Failover(primary: Remote, secondary: Remote, isError: WireResponse => Bool
                     case RouteResult.NotFound    => Stream.empty
 
                 val modified = response.copy(
-                  body = ResponseBody.Items(req.body.shape, Stream.emits(successes) ++ failovers)
+                  body = ResponseBody.Items(Stream.emits(successes) ++ failovers)
                 )
 
                 RouteResult.Found(modified).pure
