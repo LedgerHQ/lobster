@@ -84,6 +84,7 @@ lazy val root = (project in file("."))
       "com.outr"          %% "scribe"                % scribeVersion,
       "com.outr"          %% "scribe-slf4j2"         % scribeVersion,
       "com.outr"          %% "scribe-cats"           % scribeVersion,
+      "com.outr"          %% "scribe-json-circe"     % scribeVersion,
       "com.indoorvivants" %% "toml"                  % "0.3.0"
     )
   )
