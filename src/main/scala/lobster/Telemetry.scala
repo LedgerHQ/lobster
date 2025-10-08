@@ -7,6 +7,7 @@ import org.typelevel.otel4s.metrics.Meter
 import org.typelevel.otel4s.sdk.OpenTelemetrySdk
 import org.typelevel.otel4s.sdk.TelemetryResource
 import org.typelevel.otel4s.sdk.exporter.otlp.autoconfigure.OtlpExportersAutoConfigure
+import scribe.writer.ConsoleWriter
 
 object Telemetry:
 
@@ -47,6 +48,7 @@ def initializeLogging(minimumLogLevel: scribe.Level): IO[Unit] =
       .clearModifiers()
       .withHandler(
         formatter = scribe.format.Formatter.compact,
+        writer = JsonLogTransformer.writer(ConsoleWriter),
         minimumLevel = Some(minimumLogLevel)
       )
       .replace()
