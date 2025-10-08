@@ -57,14 +57,6 @@ def decodeMultiple: Pipe[IO, Byte, WireResponse] =
         .through(fs2.data.json.codec.deserialize[IO, WireResponse])
     }
 
-enum ExtractArrayError extends Throwable:
-  case NotAnArray
-  case IncompleteArray
-
-  override def getMessage(): String = this match
-    case NotAnArray      => "Expected JSON array"
-    case IncompleteArray => "Expected JSON array to end"
-
 def stripTopLevelArray[F[_]: RaiseThrowable]: Pipe[F, Token, Token] =
   def trimPrefix(chunk: Chunk[Token]): Chunk[Token] =
     if chunk.head == Some(Token.StartArray) then chunk.drop(1) else chunk
