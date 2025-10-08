@@ -22,7 +22,7 @@ object Fixtures {
     override def apply(req: HttpRequest): Resource[IO, RouteResult] =
       val responses = req.body.toList.map(r => mkJrpcResponse(r, i))
       Resource.pure(
-        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(req.body.shape, Stream.emits(responses))))
+        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(responses))))
       )
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

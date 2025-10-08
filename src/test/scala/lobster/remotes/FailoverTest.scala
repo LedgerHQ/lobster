@@ -112,7 +112,7 @@ class FailoverTest extends munit.CatsEffectSuite {
 
 object FailoverTest:
   private def ok(shape: Shape, items: Seq[WireResponse]) =
-    HttpResponse(Status.Ok, ResponseBody.Items(shape, Stream.emits(items)))
+    HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(items)))
 
   def jrpcError(data: Json): Option[JrpcError] =
     JrpcError(1, "fake", data.some).some

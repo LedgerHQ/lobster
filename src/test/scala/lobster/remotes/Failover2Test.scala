@@ -122,7 +122,7 @@ object Failover2Test:
         RouteResult.Found(
           HttpResponse(
             Status.Ok,
-            ResponseBody.Items(req.body.shape, Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null))))
+            ResponseBody.Items(Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null))))
           )
         )
       )
@@ -143,7 +143,7 @@ object Failover2Test:
         )
       }
       Resource.pure(
-        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(req.body.shape, Stream.emits(body.toList))))
+        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(body.toList))))
       )
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
@@ -163,7 +163,7 @@ object Failover2Test:
         )
       }
       Resource.pure(
-        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(req.body.shape, Stream.emits(body.toList))))
+        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(body.toList))))
       )
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

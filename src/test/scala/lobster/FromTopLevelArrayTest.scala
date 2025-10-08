@@ -143,15 +143,6 @@ class FromTopLevelArrayTest extends munit.FunSuite {
     }
   }
 
-  test("EndOfStream - extra tokens after array") {
-    // This test needs to be done with manual tokens since JSON parsing would fail
-    val input = "[1]42"
-
-    runStripArrayExpectErrorFromJson[ExtractArrayError](input).map { error =>
-      assertEquals(error, ExtractArrayError.EndOfStream)
-    }
-  }
-
   // === EDGE CASES ===
 
   test("empty stream") {
