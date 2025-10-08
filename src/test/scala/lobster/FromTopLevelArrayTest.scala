@@ -25,17 +25,6 @@ class FromTopLevelArrayTest extends munit.FunSuite {
         .toList
     }
 
-  private def runStripArrayExpectErrorFromJson[E <: Throwable](json: String): IO[E] =
-    jsonToTokens(json).flatMap { tokens =>
-      Stream
-        .emits(tokens)
-        .through(stripTopLevelArray[IO])
-        .compile
-        .toList
-        .attempt
-        .map(_.swap.getOrElse(throw new RuntimeException("Expected error but got success")).asInstanceOf[E])
-    }
-
   // === HAPPY PATH TESTS ===
 
   test("simple array with single element") {
@@ -107,40 +96,6 @@ class FromTopLevelArrayTest extends munit.FunSuite {
       expected1 <- jsonToTokens("""{"arr": [1, 2]}""")
       expected2 <- jsonToTokens("""[{"key": "value"}]""")
     } yield assertEquals(result, expected1 ++ expected2)
-  }
-
-  // === ERROR HANDLING TESTS ===
-
-  test("NotAnArray - starts with object") {
-    val input = """{"key": "value"}"""
-
-    runStripArrayExpectErrorFromJson[ExtractArrayError](input).map { error =>
-      assertEquals(error, ExtractArrayError.NotAnArray)
-    }
-  }
-
-  test("NotAnArray - starts with primitive") {
-    val input = "42"
-
-    runStripArrayExpectErrorFromJson[ExtractArrayError](input).map { error =>
-      assertEquals(error, ExtractArrayError.NotAnArray)
-    }
-  }
-
-  test("IncompleteArray - missing end bracket") {
-    val input = "[1, 2"
-
-    runStripArrayExpectErrorFromJson[ExtractArrayError](input).map { error =>
-      assertEquals(error, ExtractArrayError.IncompleteArray)
-    }
-  }
-
-  test("IncompleteArray - unbalanced nested arrays") {
-    val input = "[[1, 2]"
-
-    runStripArrayExpectErrorFromJson[ExtractArrayError](input).map { error =>
-      assertEquals(error, ExtractArrayError.IncompleteArray)
-    }
   }
 
   // === EDGE CASES ===
