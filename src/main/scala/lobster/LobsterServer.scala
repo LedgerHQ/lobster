@@ -7,10 +7,11 @@ import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
 import fs2.Chunk
 import fs2.Stream
+import fs2.data.json.Token
+import fs2.data.json.circe.*
 import io.circe.Json
 import lobster.*
 import lobster.circe.given
-import lobster.streams.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
@@ -83,8 +84,8 @@ object LobsterServer {
     Stream.eval(scribe.cats.io.warn(s"[${body.fingerprint}] [!] Stream failed", error)) >>
       Stream.emit(failure)
 
-  private def onErrorEmitBytes(body: RequestBody)(error: Throwable): Stream[IO, Byte] =
-    onErrorEmitFailure(body)(error).through(streams.encodeSimple)
+  private def onErrorEmitTokens(body: RequestBody)(error: Throwable): Stream[IO, Token] =
+    onErrorEmitFailure(body)(error).through(fs2.data.json.codec.serialize)
 
   private val jsonBytesEncoder = EntityEncoder
     .streamEncoder[IO, Chunk[Byte]]
@@ -102,19 +103,18 @@ object LobsterServer {
                 val body = response match
                   case ResponseBody.Tokens(token) =>
                     token
-                      .through(streams.repack(request.shape))
-                      .through(fs2.data.json.render.compact)
-                      .through(fs2.text.utf8.encode)
-                      .handleErrorWith(onErrorEmitBytes(request))
+                      .handleErrorWith(onErrorEmitTokens(request))
+                      .through(streams.encode(request.shape))
                       .prefetch
                       .onFinalize(release)
 
                   case ResponseBody.Items(wires) =>
                     wires
                       .handleErrorWith(onErrorEmitFailure(request))
-                      .prefetch
                       .evalTap(logWireResponse(uri, request))
-                      .through(responseBodyToByteStream(request.shape))
+                      .through(fs2.data.json.codec.serialize)
+                      .through(streams.encode(request.shape))
+                      .prefetch
                       .onFinalizeCase(logBodyCompleted(uri, request))
                       .onFinalize(release)
 
@@ -124,7 +124,8 @@ object LobsterServer {
               case RouteResult.NotFound =>
                 val body = Stream.eval(logUnavailable(uri, request)) >>
                   unavailable(request)
-                    .through(responseBodyToByteStream(request.shape))
+                    .through(fs2.data.json.codec.serialize)
+                    .through(streams.encode(request.shape))
                     .onFinalize(release)
 
                 Response[IO](Status.ServiceUnavailable)
