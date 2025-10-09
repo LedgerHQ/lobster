@@ -83,6 +83,9 @@ object LobsterServer {
     Stream.eval(scribe.cats.io.warn(s"[${body.fingerprint}] [!] Stream failed", error)) >>
       Stream.emit(failure)
 
+  private def onErrorEmitBytes(body: RequestBody)(error: Throwable): Stream[IO, Byte] =
+    onErrorEmitFailure(body)(error).through(streams.encodeSimple)
+
   private val jsonBytesEncoder = EntityEncoder
     .streamEncoder[IO, Chunk[Byte]]
     .withContentType(`Content-Type`(MediaType.application.json))
@@ -96,13 +99,24 @@ object LobsterServer {
           remote(lobster.HttpRequest(uri, request, req.params)).allocated.map: (result, release) =>
             result match
               case RouteResult.Found(lobster.HttpResponse(status, response)) =>
-                val body = response
-                  .handleErrorWith(onErrorEmitFailure(request))
-                  .prefetch
-                  .evalTap(logWireResponse(uri, request))
-                  .through(responseBodyToByteStream(request.shape))
-                  .onFinalizeCase(logBodyCompleted(uri, request))
-                  .onFinalize(release)
+                val body = response match
+                  case ResponseBody.Tokens(token) =>
+                    token
+                      .through(streams.repack(request.shape))
+                      .through(fs2.data.json.render.compact)
+                      .through(fs2.text.utf8.encode)
+                      .handleErrorWith(onErrorEmitBytes(request))
+                      .prefetch
+                      .onFinalize(release)
+
+                  case ResponseBody.Items(wires) =>
+                    wires
+                      .handleErrorWith(onErrorEmitFailure(request))
+                      .prefetch
+                      .evalTap(logWireResponse(uri, request))
+                      .through(responseBodyToByteStream(request.shape))
+                      .onFinalizeCase(logBodyCompleted(uri, request))
+                      .onFinalize(release)
 
                 Response[IO](status)
                   .withEntity(body.chunks)(using jsonBytesEncoder)

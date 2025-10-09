@@ -17,7 +17,7 @@ class Failover2(primary: Remote, secondary: Remote, isError: WireResponse => Boo
 
       case RouteResult.Found(response) =>
         if response.status.isSuccess then
-          val body = response.body
+          val body = response.body.items
             .groupAdjacentBy(isError)
             .map {
               case (false, chunk) =>
@@ -27,16 +27,17 @@ class Failover2(primary: Remote, secondary: Remote, isError: WireResponse => Boo
                 Stream
                   .eval(info(errorLog(retries.size)))
                   .flatMap: _ =>
-                    val failover = Stream.resource(secondary(req.copy(body = RequestBody.fromChunk(retries))))
+                    val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
+                    val failover    = Stream.resource(secondary(failoverReq))
 
                     failover.flatMap:
-                      case RouteResult.Found(resp) => resp.body
+                      case RouteResult.Found(resp) => resp.body.items
                       case RouteResult.NotFound    => Stream.empty
 
             }
             .parJoinUnbounded
 
-          RouteResult.Found(response.copy(body = body))
+          RouteResult.Found(response.copy(body = ResponseBody.Items(body)))
         else RouteResult.Found(response)
       case RouteResult.NotFound => RouteResult.NotFound
     }
