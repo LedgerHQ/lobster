@@ -111,7 +111,7 @@ class FailoverTest extends munit.CatsEffectSuite {
 }
 
 object FailoverTest:
-  private def ok(shape: Shape, items: Seq[WireResponse]) =
+  private def ok(items: Seq[WireResponse]) =
     HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(items)))
 
   def jrpcError(data: Json): Option[JrpcError] =
@@ -121,7 +121,7 @@ object FailoverTest:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
     override def apply(req: HttpRequest): Resource[IO, RouteResult] =
       val res = WireResponse(RequestID.Num(i), None, jrpcError(Json.Null))
-      Resource.pure(RouteResult.Found(ok(req.body.shape, List(res))))
+      Resource.pure(RouteResult.Found(ok(List(res))))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -138,7 +138,7 @@ object FailoverTest:
             case _ => None
         )
       }
-      Resource.pure(RouteResult.Found(ok(req.body.shape, body)))
+      Resource.pure(RouteResult.Found(ok(body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -156,6 +156,6 @@ object FailoverTest:
           jrpcError(i.asJson)
         )
       }
-      Resource.pure(RouteResult.Found(ok(req.body.shape, body)))
+      Resource.pure(RouteResult.Found(ok(body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
