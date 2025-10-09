@@ -33,6 +33,33 @@ class TopologyParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
+  test("Parsing topology: endpoint with auth & ignoreInvalidCert config") {
+    val toml =
+      """
+        |[refs]
+        |[root]
+        |type = "Endpoint"
+        |name = "minimal"
+        |uri = "http://localhost:8333"
+        |authToken = "secret"
+        |ignoreInvalidCert = true
+      """.stripMargin
+
+    val expected = RemoteDesc.Endpoint(
+      name = "minimal",
+      uri = "http://localhost:8333",
+      path = None,
+      authToken = Some("secret"),
+      healthDesc = HealthCheckDesc.AlwaysEnabled,
+      version = Version.V2,
+      ignoreInvalidCert = true
+    )
+
+    val obtained = parseTopology(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
   test("Parsing topology: endpoint with periodic health check") {
     val toml =
       """

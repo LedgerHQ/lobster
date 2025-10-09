@@ -15,8 +15,13 @@ case class Instrumented(instruments: Instruments, downstream: HttpRemote) extend
   override def apply(req: HttpRequest): Resource[IO, RouteResult] =
     downstream(req).map {
       case RouteResult.Found(res) =>
-        val instrumented = fs2.Stream.resource(instruments.recordBatch) >> res.body.evalTap(updateMetrics(req))
-        RouteResult.Found(res.copy(body = instrumented))
+        res.body match
+          case body: ResponseBody.Tokens =>
+            val instrumented = fs2.Stream.resource(instruments.recordBatch) >> body.stream
+            RouteResult.Found(res.copy(body = body.copy(stream = instrumented)))
+          case body: ResponseBody.Items =>
+            val instrumented = fs2.Stream.resource(instruments.recordBatch) >> body.stream.evalTap(updateMetrics(req))
+            RouteResult.Found(res.copy(body = body.copy(stream = instrumented)))
       case RouteResult.NotFound => RouteResult.NotFound
     }
 
