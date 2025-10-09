@@ -34,16 +34,10 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     val run = client.run(request).map { (response) =>
 
       val tokens = response.body
-        .through(fs2.text.utf8.decode)
-        .through(fs2.data.json.tokens)
-        //  .through(streams.unpack(req.body.shape))
+        .through(streams.decode(req.body.shape))
         .through(streams.patchRPCVersion(version))
 
-      HttpResponse(
-        response.status,
-        ResponseBody.Tokens(tokens)
-        // .through(patchRPCVersion)
-      )
+      HttpResponse(response.status, ResponseBody.Tokens(tokens))
     }
     run
       .handleErrorWith:
