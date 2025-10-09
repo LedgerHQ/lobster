@@ -33,14 +33,8 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
       case HealthCheckActionDesc.CheckJrpc(request) =>
         val base = Request[IO](Method.POST, uriWithPath).withEntity(request.asJson)
         client.run(base).use { response =>
-          val compiled = response.body
-            .through(streams.byteStreamToResponseBody(Shape.Single))
-            .forall(_.error.isEmpty)
-            .compile
-            .lastOrError
-          val jrpcOK = compiled.attempt.map {
-            case Right(flag) => flag
-            case Left(_)     => false
+          val jrpcOK = response.as[WireResponse].attempt.map {
+            _.map(_.error.isEmpty).getOrElse(false)
           }
 
           if response.status == Status.Ok
