@@ -27,7 +27,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
         Map.empty
       )
       response <- remote(request).flatMap:
-        case RouteResult.Found(res) => Resource.pure(Some(res)).onFinalize(res.body.compile.drain.attempt.void)
+        case RouteResult.Found(res) => Resource.pure(Some(res)).onFinalize(res.body.items.compile.drain.attempt.void)
         case RouteResult.NotFound   => Resource.pure(None)
     } yield response
   }
@@ -35,7 +35,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   test("when remote returns 200") {
     sut(Http4sRemoteTest.okJrpc).use:
       case Some(HttpResponse(Status.Ok, body)) =>
-        body.compile.toList.flatMap { jrpcs =>
+        body.items.compile.toList.flatMap { jrpcs =>
           IO {
             assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
             assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
@@ -60,7 +60,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   test("when remote returns a JsonRPC V1 response") {
     sut(Http4sRemoteTest.okJrpcV1, Version.V1).use:
       case Some(HttpResponse(Status.Ok, body)) =>
-        body.compile.toList.flatMap { jrpcs =>
+        body.items.compile.toList.flatMap { jrpcs =>
           IO {
             assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
             assert(jrpcs.forall(_.result.get.as[Int].isRight), body)

@@ -8,7 +8,6 @@ import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
-import lobster.streams.*
 import org.http4s.*
 import org.http4s.circe.*
 import org.http4s.client.Client
@@ -22,25 +21,28 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
       status,
-      fs2.Stream
-        .emits(req.body.toList)
-        .map(req => WireResponse(req.id, None, error = error.some))
+      ResponseBody.Items(
+        fs2.Stream
+          .emits(req.body.toList)
+          .map(req => WireResponse(req.id, None, error = error.some))
+      )
     )
-
-  private val patchRPCVersion: fs2.Pipe[IO, WireResponse, WireResponse] =
-    if version == Version.V1
-    then r => r.map(_.copy(jsonrpc = Some("2.0")))
-    else identity
 
   def call(req: HttpRequest, retries: Int): Resource[IO, HttpResponse] =
     val request = base.withEntity(req.body.asJson)
 
     val run = client.run(request).map { (response) =>
+
+      val tokens = response.body
+        .through(fs2.text.utf8.decode)
+        .through(fs2.data.json.tokens)
+        //  .through(streams.unpack(req.body.shape))
+        .through(streams.patchRPCVersion(version))
+
       HttpResponse(
         response.status,
-        response.body
-          .through(byteStreamToResponseBody(req.body.shape))
-          .through(patchRPCVersion)
+        ResponseBody.Tokens(tokens)
+        // .through(patchRPCVersion)
       )
     }
     run

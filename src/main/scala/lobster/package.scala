@@ -1,6 +1,5 @@
 package lobster
 import cats.data.NonEmptyList
-import cats.effect.IO
 import io.circe.*
 import org.http4s.Status
 
@@ -43,8 +42,6 @@ object RequestBody:
     require(chunk.nonEmpty, "Cannot create RequestBody from empty chunk")
     val values = NonEmptyList.fromListUnsafe(chunk.toList)
     RequestBody(Shape.Multiple, values)
-
-type ResponseBody = fs2.Stream[IO, WireResponse]
 
 final case class HttpRequest(
     uri: String,

@@ -9,11 +9,11 @@ import io.circe.Json
 import io.circe.syntax.*
 import lobster.*
 import lobster.Fixtures.*
-import lobster.remotes.JrpcFailoverTest.*
+import lobster.remotes.FailoverTest.*
 import org.http4s.*
 import scala.collection.immutable.HashSet
 
-class JrpcFailoverTest extends munit.CatsEffectSuite {
+class FailoverTest extends munit.CatsEffectSuite {
   private val secondaryRemote = RemoteMock(2, healthy = true)
 
   test("when primary is healthy but response is in error") {
@@ -110,7 +110,9 @@ class JrpcFailoverTest extends munit.CatsEffectSuite {
 
 }
 
-object JrpcFailoverTest:
+object FailoverTest:
+  private def ok(items: Seq[WireResponse]) =
+    HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(items)))
 
   def jrpcError(data: Json): Option[JrpcError] =
     JrpcError(1, "fake", data.some).some
@@ -118,14 +120,8 @@ object JrpcFailoverTest:
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
     override def apply(req: HttpRequest): Resource[IO, RouteResult] =
-      Resource.pure(
-        RouteResult.Found(
-          HttpResponse(
-            Status.Ok,
-            Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null)))
-          )
-        )
-      )
+      val res = WireResponse(RequestID.Num(i), None, jrpcError(Json.Null))
+      Resource.pure(RouteResult.Found(ok(List(res))))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -142,7 +138,7 @@ object JrpcFailoverTest:
             case _ => None
         )
       }
-      Resource.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(body.toList))))
+      Resource.pure(RouteResult.Found(ok(body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -160,6 +156,6 @@ object JrpcFailoverTest:
           jrpcError(i.asJson)
         )
       }
-      Resource.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(body.toList))))
+      Resource.pure(RouteResult.Found(ok(body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
