@@ -9,11 +9,20 @@ import lobster.circe.given
 enum ResponseBody:
   case Tokens(stream: Stream[IO, Token])
   case Items(stream: Stream[IO, WireResponse])
+  case Merged(bodies: List[ResponseBody])
 
   def items: Stream[IO, WireResponse] = this match
-    case Tokens(stream) => stream.through(fs2.data.json.codec.deserialize[IO, WireResponse])
+    case Tokens(stream) => stream.through(fs2.data.json.codec.deserialize)
     case Items(stream)  => stream
+    case Merged(bodies) => Stream.emits(bodies.map(_.items)).parJoinUnbounded
 
-  def token: Stream[IO, Token] = this match
-    case Tokens(stream) => stream
-    case Items(stream)  => stream.through(fs2.data.json.codec.serialize[IO, WireResponse])
+  def tokens(chunking: Chunking): Stream[IO, Token] = this match
+    case Tokens(stream) =>
+      chunking match
+        case Chunking.Arbitrary => stream
+        case Chunking.Objects   => stream.through(streams.rechunkObjects)
+    case Items(stream)  => stream.through(fs2.data.json.codec.serialize)
+    case Merged(bodies) => Stream.emits(bodies.map(_.tokens(Chunking.Objects))).parJoinUnbounded
+
+enum Chunking:
+  case Arbitrary, Objects

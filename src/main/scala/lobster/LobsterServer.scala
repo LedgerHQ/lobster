@@ -104,13 +104,6 @@ object LobsterServer {
               result match
                 case RouteResult.Found(lobster.HttpResponse(status, response)) =>
                   val body = response match
-                    case ResponseBody.Tokens(token) =>
-                      token
-                        .handleErrorWith(onErrorEmitTokens(request))
-                        .through(streams.encode(request.shape))
-                        .prefetch
-                        .onFinalize(release)
-
                     case ResponseBody.Items(wires) =>
                       wires
                         .handleErrorWith(onErrorEmitFailure(request))
@@ -119,6 +112,14 @@ object LobsterServer {
                         .through(streams.encode(request.shape))
                         .prefetch
                         .onFinalizeCase(logBodyCompleted(uri, request))
+                        .onFinalize(release)
+
+                    case body =>
+                      body
+                        .tokens(Chunking.Arbitrary)
+                        .handleErrorWith(onErrorEmitTokens(request))
+                        .through(streams.encode(request.shape))
+                        .prefetch
                         .onFinalize(release)
 
                   Response[IO](status)

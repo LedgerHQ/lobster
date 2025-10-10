@@ -6,6 +6,7 @@ import diffson.circe.*
 import diffson.jsonmergepatch.JsonMergePatch
 import fs2.Chunk
 import fs2.Pipe
+import fs2.Pull
 import fs2.RaiseThrowable
 import fs2.Stream
 import fs2.data.json.Token
@@ -49,3 +50,29 @@ def patchRPCVersion(version: Version): Pipe[IO, Token, Token] =
   version match
     case Version.V1 => fs2.data.json.mergepatch.patch(patchV1toV2)
     case Version.V2 => identity
+
+def objectChunks(previousDepth: Int, tokens: Chunk[Token]): ((Int, Chunk[Token]), Option[Chunk[Token]]) =
+  var depth = previousDepth
+  var mark  = 0
+  var idx   = 0
+  while idx < tokens.size do
+    val e = tokens(idx)
+    if e == Token.StartObject then depth += 1
+    if e == Token.EndObject then depth -= 1
+    if depth == 0 then mark = idx
+    idx += 1
+
+  if depth == 0
+  then ((depth, tokens.take(mark + 1)), None)
+  else ((depth, tokens.drop(mark)), Some(tokens.take(mark)))
+
+def rechunkObjects: Pipe[IO, Token, Token] =
+  def go(depth: Int, tokens: Chunk[Token], stream: Stream[IO, Token]): Pull[IO, Token, Unit] =
+    stream.pull.uncons.flatMap {
+      case Some((head, tail)) =>
+        objectChunks(depth, tokens ++ head) match
+          case ((nextDepth, remaining), Some(out)) => Pull.output(out) >> go(nextDepth, remaining, tail)
+          case ((nextDepth, remaining), None)      => go(nextDepth, remaining, tail)
+      case None => Pull.output(tokens) >> Pull.done
+    }
+  tokens => go(0, Chunk.empty, tokens).stream
