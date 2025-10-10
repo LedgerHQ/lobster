@@ -12,6 +12,7 @@ import fs2.Stream
 import fs2.data.json.Token
 import fs2.data.json.circe.*
 import io.circe.Json
+import scala.annotation.tailrec
 
 def stripTopLevelArray[F[_]: RaiseThrowable]: Pipe[F, Token, Token] =
   def trimPrefix(chunk: Chunk[Token]): Chunk[Token] =
@@ -51,28 +52,33 @@ def patchRPCVersion(version: Version): Pipe[IO, Token, Token] =
     case Version.V1 => fs2.data.json.mergepatch.patch(patchV1toV2)
     case Version.V2 => identity
 
-def objectChunks(previousDepth: Int, tokens: Chunk[Token]): ((Int, Chunk[Token]), Option[Chunk[Token]]) =
-  var depth = previousDepth
-  var mark  = 0
-  var idx   = 0
-  while idx < tokens.size do
-    val e = tokens(idx)
-    if e == Token.StartObject then depth += 1
-    if e == Token.EndObject then depth -= 1
-    if depth == 0 then mark = idx
-    idx += 1
+def rechunkObjects[F[_]]: Pipe[F, Token, Token] =
+  def process(previousDepth: Int, tokens: Chunk[Token]): ((Int, Chunk[Token]), Option[Chunk[Token]]) =
+    val size = tokens.size
 
-  if depth == 0
-  then ((depth, tokens.take(mark + 1)), None)
-  else ((depth, tokens.drop(mark)), Some(tokens.take(mark)))
+    @tailrec
+    def loop(depth: Int, mark: Int, i: Int): (Int, Int) =
+      if i < size then
+        tokens(i) match
+          case Token.StartObject             => loop(depth + 1, mark, i + 1)
+          case Token.EndObject if depth == 1 => loop(depth - 1, i + 1, i + 1)
+          case Token.EndObject               => loop(depth - 1, mark, i + 1)
+          case _                             => loop(depth, mark, i + 1)
+      else (depth, mark)
 
-def rechunkObjects: Pipe[IO, Token, Token] =
-  def go(depth: Int, tokens: Chunk[Token], stream: Stream[IO, Token]): Pull[IO, Token, Unit] =
+    val (depth, mark) = loop(previousDepth, 0, 0)
+
+    if depth == 0
+    then ((depth, tokens.take(mark)), None)
+    else ((depth, tokens.drop(mark)), Some(tokens.take(mark)))
+
+  def go(depth: Int, tokens: Chunk[Token], stream: Stream[F, Token]): Pull[F, Token, Unit] =
     stream.pull.uncons.flatMap {
       case Some((head, tail)) =>
-        objectChunks(depth, tokens ++ head) match
+        process(depth, tokens ++ head) match
           case ((nextDepth, remaining), Some(out)) => Pull.output(out) >> go(nextDepth, remaining, tail)
           case ((nextDepth, remaining), None)      => go(nextDepth, remaining, tail)
       case None => Pull.output(tokens) >> Pull.done
     }
+
   tokens => go(0, Chunk.empty, tokens).stream
