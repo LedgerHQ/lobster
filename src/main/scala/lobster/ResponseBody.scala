@@ -21,8 +21,12 @@ enum ResponseBody:
       chunking match
         case Chunking.Arbitrary => stream
         case Chunking.Objects   => stream.through(streams.rechunkObjects)
-    case Items(stream)  => stream.through(fs2.data.json.codec.serialize)
-    case Merged(bodies) => Stream.emits(bodies.map(_.tokens(Chunking.Objects))).parJoinUnbounded
+
+    case Items(stream) =>
+      stream.through(fs2.data.json.codec.serialize)
+
+    case Merged(bodies) =>
+      Stream.emits(bodies.map(_.tokens(Chunking.Objects))).parJoinUnbounded
 
 enum Chunking:
   case Arbitrary, Objects
