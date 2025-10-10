@@ -9,8 +9,11 @@ import org.http4s.Status
 
 class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
-  def apply(req: HttpRequest): Resource[IO, RouteResult] =
+  def onSingleRequest(req: HttpRequest): Resource[IO, RouteResult] =
+    val remote = dispatch.getOrElse(req.body.values.head.method, default)
+    remote(req)
 
+  def onBatchRequest(req: HttpRequest): Resource[IO, RouteResult] =
     val groups: Map[Remote, RequestBody] = req.body.values.foldl(Map.empty): (acc, req) =>
       val remote = dispatch.getOrElse(req.method, default)
       acc.updatedWith(remote):
@@ -27,6 +30,9 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
           case RouteResult.NotFound        => Switch.onRemoteNotFound(req.body)
         }
         RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(bodies.parJoinUnbounded)))
+
+  def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
 
   def healthCheck: IO[Boolean] = true.pure
 
