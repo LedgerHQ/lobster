@@ -1,4 +1,4 @@
-package lobster
+package lobster.streams
 
 import cats.effect.IO
 import fs2.Stream

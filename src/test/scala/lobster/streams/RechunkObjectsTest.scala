@@ -1,4 +1,4 @@
-package lobster
+package lobster.streams
 
 import fs2.Fallible
 import fs2.Stream
@@ -9,7 +9,7 @@ class RechunkObjectsTest extends munit.FunSuite:
     Stream
       .emits(string)
       .through(fs2.data.json.tokens[Fallible, String])
-      .through(streams.rechunkObjects)
+      .through(rechunkObjects)
       .chunks
       .flatMap(chunk => Stream.chunk(chunk).through(fs2.data.json.render.compact[Fallible]))
       .compile
