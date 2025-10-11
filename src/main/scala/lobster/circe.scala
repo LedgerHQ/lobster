@@ -3,8 +3,7 @@ package circe
 
 import cats.data.NonEmptyList
 import io.circe.{Decoder, DecodingFailure, Encoder}
-import io.circe.generic.semiauto.deriveDecoder
-import io.circe.generic.semiauto.deriveEncoder
+import io.circe.generic.semiauto.{deriveCodec, deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 
 given Encoder[RequestID] = Encoder.instance:
@@ -19,18 +18,11 @@ given Decoder[RequestID] =
 given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.deepDropNullValues)
 
 val lenientDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
-val strictDecoderWireRequest: Decoder[WireRequest] = Decoder.instance: cursor =>
-  for
-    id     <- cursor.get[RequestID]("id")
-    method <- cursor.get[String]("method")
-    params <- cursor.get[Option[io.circe.Json]]("params")
-    jsonrpc <- cursor.get[String]("jsonrpc")
-    result <- 
-      if (jsonrpc == "2.0") 
-        Right(WireRequest(id, method, params))
-      else
-        Left(DecodingFailure(s"Invalid jsonrpc version: $jsonrpc (expected 2.0)", cursor.history))
-  yield result
+val strictDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
+    .validate(
+      _.get[String]("jsonrpc").map(_ == "2.0").getOrElse(false), 
+      "Invalid jsonrpc version (expected 2.0)"
+    )
 
 given (using parsingRequest: ParsingRequest): Decoder[WireRequest] = parsingRequest match
   case ParsingRequest.Lenient => lenientDecoderWireRequest
