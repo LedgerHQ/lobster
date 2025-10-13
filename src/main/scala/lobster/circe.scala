@@ -26,7 +26,7 @@ val strictDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
     "Invalid jsonrpc version (expected 2.0)"
   )
 
-given (using parsingRequest: ParserMode): Decoder[WireRequest] = parsingRequest match
+given (using parserMode: ParserMode): Decoder[WireRequest] = parserMode match
   case ParserMode.Lenient => lenientDecoderWireRequest
   case ParserMode.Strict  => strictDecoderWireRequest
 
@@ -41,7 +41,7 @@ given Encoder[RequestBody] = Encoder.instance: body =>
   then body.values.head.asJson
   else body.values.asJson
 
-given (using parsingRequest: ParserMode): Decoder[RequestBody] =
+given (using parserMode: ParserMode): Decoder[RequestBody] =
   val single   = Decoder[WireRequest].map(RequestBody.single)
   val multiple = Decoder[NonEmptyList[WireRequest]].map(RequestBody.multiple)
   multiple or single
