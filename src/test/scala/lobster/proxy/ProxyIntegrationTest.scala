@@ -129,6 +129,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
         )
     HttpRoutes.of[IO]:
       case r =>
+        given ParserMode = ParserMode.Strict
         r.decode[RequestBody](logic)
           .flatTap(r =>
             val body: IO[List[Byte]] = r.body.compile.toList
