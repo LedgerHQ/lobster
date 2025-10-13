@@ -84,6 +84,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
            else IO.pure(Http4sResponse[IO](status = Status.ServiceUnavailable))
          else IO.pure(Http4sResponse[IO](status = Status.BadRequest)))
 
+    given ParserMode = ParserMode.Strict
     HttpRoutes.of[IO]:
       case r => r.decode[RequestBody](logic).flatTap(r => IO(println(s"⬅ $r")))
   }

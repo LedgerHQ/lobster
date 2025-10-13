@@ -160,9 +160,9 @@ given Codec[Telemetry.Enabled] =
 
 given Codec[ParserMode] =
   Codec.stringCodec.emap {
-    case "Strict" => Right(ParserMode.Strict)
+    case "Strict"  => Right(ParserMode.Strict)
     case "Lenient" => Right(ParserMode.Lenient)
-    case str => Left(s"Expected 'Strict' or 'Lenient' for ParsingRequest, got: $str")
+    case str       => Left(s"Expected 'Strict' or 'Lenient' for ParsingRequest, got: $str")
   }
 
 given Codec[FlatLobsterDesc] = Codec.derived

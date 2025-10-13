@@ -21,10 +21,10 @@ given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.deepDropNullVa
 
 val lenientDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
 val strictDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
-    .validate(
-      _.get[String]("jsonrpc").map(_ == "2.0").getOrElse(false), 
-      "Invalid jsonrpc version (expected 2.0)"
-    )
+  .validate(
+    _.get[String]("jsonrpc").map(_ == "2.0").getOrElse(false),
+    "Invalid jsonrpc version (expected 2.0)"
+  )
 
 given (using parsingRequest: ParserMode): Decoder[WireRequest] = parsingRequest match
   case ParserMode.Lenient => lenientDecoderWireRequest

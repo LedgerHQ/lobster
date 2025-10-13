@@ -2,6 +2,7 @@ package lobster.config
 
 import com.comcast.ip4s.*
 import lobster.*
+import lobster.ParserMode.Lenient
 import lobster.desc.*
 
 class LobsterDescParsingTest extends munit.FunSuite:
@@ -46,6 +47,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
         |adminPort = 19090
         |log = "DEBUG"
         |telemetry = "No"
+        |parsing = "Lenient"
         |
         |[remote]
         |refs = {}
@@ -74,7 +76,8 @@ class LobsterDescParsingTest extends munit.FunSuite:
       adminHost = Host.fromString("127.0.0.1").get,
       adminPort = port"19090",
       minimumLogLevel = scribe.Level.Debug,
-      telemetryEnabled = Telemetry.Enabled.No
+      telemetryEnabled = Telemetry.Enabled.No,
+      parsing = Lenient
     )
 
     val obtained = parse(toml)

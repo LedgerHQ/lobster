@@ -1,7 +1,8 @@
 package lobster.desc
 
 import com.comcast.ip4s.*
-import lobster.{ParserMode, Telemetry}
+import lobster.ParserMode
+import lobster.Telemetry
 
 final case class LobsterDesc(
     remoteDesc: RemoteDesc,

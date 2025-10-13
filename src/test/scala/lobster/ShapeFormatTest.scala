@@ -4,6 +4,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.literal.*
+import lobster.ParserMode.Strict
 import lobster.remotes.HttpRemote
 import munit.CatsEffectSuite
 import org.http4s.*
@@ -32,7 +33,7 @@ class ShapeFormatTest extends CatsEffectSuite {
 
   val echoRemote = HttpRemote(echoClient, uri = uri"http://zob.foo", true.pure, Version.V2)
 
-  val echoServerRoutes = LobsterServer.routes(echoRemote)
+  val echoServerRoutes = LobsterServer.routes(echoRemote, Strict)
 
   val echoServerClient = Client.fromHttpApp(echoServerRoutes.orNotFound)
 
