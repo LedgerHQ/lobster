@@ -91,8 +91,9 @@ object LobsterServer {
     .streamEncoder[IO, Chunk[Byte]]
     .withContentType(`Content-Type`(MediaType.application.json))
 
-  def routes(remote: Remote)(using ParsingRequest): HttpRoutes[IO] =
+  def routes(remote: Remote, parserMode: ParserMode): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case req =>
+      given ParserMode = parserMode
       req.as[RequestBody].flatMap { request =>
         val uri = req.uri.renderString
 
@@ -133,15 +134,15 @@ object LobsterServer {
       }
     }
 
-  def app(remote: Remote)(using ParsingRequest): HttpApp[IO] =
-    routes(remote).orNotFound
+  def app(remote: Remote, parserMode: ParserMode): HttpApp[IO] =
+    routes(remote, parserMode).orNotFound
 
-  def entrypoint(host: Host, port: Port, remote: Remote)(using ParsingRequest): Resource[IO, Server] =
+  def entrypoint(host: Host, port: Port, remote: Remote, parserMode: ParserMode): Resource[IO, Server] =
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
-      .withHttpApp(app(remote))
+      .withHttpApp(app(remote, parserMode))
       .build
 
   def adminRoutes(remote: Remote): HttpRoutes[IO] = {

@@ -2,8 +2,8 @@ package lobster
 package circe
 
 import cats.data.NonEmptyList
-import io.circe.{Decoder, DecodingFailure, Encoder}
-import io.circe.generic.semiauto.{deriveCodec, deriveDecoder, deriveEncoder}
+import io.circe.{Decoder, Encoder}
+import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 
 given Encoder[RequestID] = Encoder.instance:
@@ -24,9 +24,9 @@ val strictDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
       "Invalid jsonrpc version (expected 2.0)"
     )
 
-given (using parsingRequest: ParsingRequest): Decoder[WireRequest] = parsingRequest match
-  case ParsingRequest.Lenient => lenientDecoderWireRequest
-  case ParsingRequest.Strict  => strictDecoderWireRequest
+given (using parsingRequest: ParserMode): Decoder[WireRequest] = parsingRequest match
+  case ParserMode.Lenient => lenientDecoderWireRequest
+  case ParserMode.Strict  => strictDecoderWireRequest
 
 given Encoder[JrpcError] = deriveEncoder[JrpcError].mapJson(_.dropNullValues)
 given Decoder[JrpcError] = deriveDecoder[JrpcError]
@@ -39,7 +39,7 @@ given Encoder[RequestBody] = Encoder.instance: body =>
   then body.values.head.asJson
   else body.values.asJson
 
-given (using parsingRequest: ParsingRequest): Decoder[RequestBody] =
+given (using parsingRequest: ParserMode): Decoder[RequestBody] =
   val single   = Decoder[WireRequest].map(RequestBody.single)
   val multiple = Decoder[NonEmptyList[WireRequest]].map(RequestBody.multiple)
   multiple or single

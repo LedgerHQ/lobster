@@ -5,7 +5,7 @@ import org.http4s.Status
 
 type Method = String
 
-enum ParsingRequest:
+enum ParserMode:
   case Lenient
   case Strict
 
