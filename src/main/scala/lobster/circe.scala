@@ -2,8 +2,10 @@ package lobster
 package circe
 
 import cats.data.NonEmptyList
-import io.circe.{Decoder, Encoder}
-import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
+import io.circe.Decoder
+import io.circe.Encoder
+import io.circe.generic.semiauto.deriveDecoder
+import io.circe.generic.semiauto.deriveEncoder
 import io.circe.syntax.*
 
 given Encoder[RequestID] = Encoder.instance:

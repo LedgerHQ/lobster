@@ -1,0 +1,19 @@
+# Server configuration
+host = "0.0.0.0"
+port = 8082
+adminHost = "0.0.0.0"
+adminPort = 18082
+log = "INFO"
+telemetry = "No"
+parsing = "Strict"
+
+# Remote configuration
+[remote.refs]
+node1 = { type = "Endpoint", name = "node1", uri = "http://localhost:9996" }
+node2 = { type = "Endpoint", name = "node2", uri = "http://node2:8545" }
+
+[remote.root]
+type = "Endpoint"
+name = "root"
+uri = "http://localhost:9996"
+authToken = "ekxBLWNOTkNQdnhRR3p5eTJEQmo6eDMuQVlzb0pVLk4hd2FMTkpqcmY="
