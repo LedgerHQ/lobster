@@ -1,6 +1,7 @@
 package lobster.desc
 
 import com.comcast.ip4s.*
+import lobster.ParserMode
 import lobster.Telemetry
 
 final case class LobsterDesc(
@@ -10,7 +11,8 @@ final case class LobsterDesc(
     adminHost: Host = host"0.0.0.0",
     adminPort: Port = port"18082",
     minimumLogLevel: scribe.Level = scribe.Level.Info,
-    telemetryEnabled: Telemetry.Enabled = Telemetry.Enabled.Yes
+    telemetryEnabled: Telemetry.Enabled = Telemetry.Enabled.Yes,
+    parsing: ParserMode = ParserMode.Strict
 )
 
 final case class FlatLobsterDesc(
@@ -20,7 +22,8 @@ final case class FlatLobsterDesc(
     adminHost: Host = host"0.0.0.0",
     adminPort: Port = port"18082",
     log: scribe.Level = scribe.Level.Info,
-    telemetry: Telemetry.Enabled = Telemetry.Enabled.Yes
+    telemetry: Telemetry.Enabled = Telemetry.Enabled.Yes,
+    parsing: ParserMode = ParserMode.Strict
 ):
   def toLobsterDesc: Either[TopologyCompiler.CompileError, LobsterDesc] =
     TopologyCompiler.compile(remote).map { desc =>
@@ -31,6 +34,7 @@ final case class FlatLobsterDesc(
         adminHost = adminHost,
         adminPort = adminPort,
         minimumLogLevel = log,
-        telemetryEnabled = telemetry
+        telemetryEnabled = telemetry,
+        parsing = parsing
       )
     }

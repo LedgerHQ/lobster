@@ -18,7 +18,17 @@ given Decoder[RequestID] =
   num or txt
 
 given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.deepDropNullValues)
-given Decoder[WireRequest] = deriveDecoder[WireRequest]
+
+val lenientDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
+val strictDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
+  .validate(
+    _.get[String]("jsonrpc").forall(_ == "2.0"),
+    "Invalid jsonrpc version (expected 2.0)"
+  )
+
+given (using parserMode: ParserMode): Decoder[WireRequest] = parserMode match
+  case ParserMode.Lenient => lenientDecoderWireRequest
+  case ParserMode.Strict  => strictDecoderWireRequest
 
 given Encoder[JrpcError] = deriveEncoder[JrpcError].mapJson(_.dropNullValues)
 given Decoder[JrpcError] = deriveDecoder[JrpcError]
@@ -31,7 +41,7 @@ given Encoder[RequestBody] = Encoder.instance: body =>
   then body.values.head.asJson
   else body.values.asJson
 
-given Decoder[RequestBody] =
+given (using parserMode: ParserMode): Decoder[RequestBody] =
   val single   = Decoder[WireRequest].map(RequestBody.single)
   val multiple = Decoder[NonEmptyList[WireRequest]].map(RequestBody.multiple)
   multiple or single

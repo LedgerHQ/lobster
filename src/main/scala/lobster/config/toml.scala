@@ -158,6 +158,13 @@ given Codec[Telemetry.Enabled] =
       case "No"  => Right(Telemetry.Enabled.No)
       case _     => Left(s"Expected 'Yes' or 'No' for Telemetry.Enabled, got: $str")
 
+given Codec[ParserMode] =
+  Codec.stringCodec.emap {
+    case "Strict"  => Right(ParserMode.Strict)
+    case "Lenient" => Right(ParserMode.Lenient)
+    case str       => Left(s"Expected 'Strict' or 'Lenient' for ParsingRequest, got: $str")
+  }
+
 given Codec[FlatLobsterDesc] = Codec.derived
 
 enum ConfigError:

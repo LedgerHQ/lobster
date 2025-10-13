@@ -7,6 +7,7 @@ import io.circe.parser.decode
 import lobster.circe.given
 
 class JrpcRequestTest extends munit.FunSuite {
+  given ParserMode = ParserMode.Strict
   test("can be deserialized from json") {
     val json = """{
                  |  "jsonrpc" : "2.0",

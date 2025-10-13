@@ -3,6 +3,7 @@ package lobster.scripting.dsl
 import cats.effect.IO
 import cats.effect.IOApp
 import lobster.*
+import lobster.ParserMode.Strict
 import lobster.desc.*
 
 // Exports to have a smooth experience when using the DSL
@@ -66,6 +67,6 @@ def startProxy(desc: LobsterDesc): Unit =
     override def run: IO[Unit] = Lobster.of(desc)
   app.main(Array.empty)
 
-def startProxy(remote: RemoteDesc, logLevel: Level = Level.Info): Unit =
-  val desc = LobsterDesc(remote, minimumLogLevel = logLevel)
+def startProxy(remote: RemoteDesc, logLevel: Level = Level.Info, parsing: ParserMode = Strict): Unit =
+  val desc = LobsterDesc(remote, minimumLogLevel = logLevel, parsing = parsing)
   startProxy(desc)

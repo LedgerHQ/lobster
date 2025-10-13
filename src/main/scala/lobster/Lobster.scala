@@ -28,7 +28,7 @@ object Lobster extends IOApp:
       _      <- initializeLogging(desc.minimumLogLevel).toResource
       meter  <- Telemetry.initialize(desc.telemetryEnabled)
       remote <- Interpreter(meter).runA(desc.remoteDesc)
-      _      <- LobsterServer.entrypoint(desc.host, desc.port, remote)
+      _      <- LobsterServer.entrypoint(desc.host, desc.port, remote, desc.parsing)
       _      <- LobsterServer.admin(desc.adminHost, desc.adminPort, remote)
     } yield ()).useForever
 
