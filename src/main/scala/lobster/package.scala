@@ -15,7 +15,7 @@ enum RequestID:
 
 final case class JrpcError(code: Int, message: String, data: Option[Json])
 
-final case class WireRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: String = "2.0")
+final case class WireRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: Option[String] = Some("2.0"))
 
 final case class WireResponse(
     id: RequestID,
