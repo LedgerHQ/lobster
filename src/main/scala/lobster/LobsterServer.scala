@@ -134,7 +134,8 @@ object LobsterServer {
                   Response[IO](Status.ServiceUnavailable)
                     .withEntity(body.chunks)(using jsonBytesEncoder)
         }
-        .handleErrorWith(e => scribe.cats.io.error(e.getMessage) *> Response[IO](Status.BadRequest).withEmptyBody.pure)
+        // Catch decoding errors for RequestBody and return a Bad Request empty response
+        .handleErrorWith(e => scribe.cats.io.info(e.getMessage) *> Response[IO](Status.BadRequest).withEmptyBody.pure)
     }
 
   def app(remote: Remote, parserMode: ParserMode): HttpApp[IO] =
