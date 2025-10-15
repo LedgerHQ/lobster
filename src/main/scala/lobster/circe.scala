@@ -22,7 +22,7 @@ given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.deepDropNullVa
 val lenientDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
 val strictDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
   .validate(
-    _.get[String]("jsonrpc").forall(_ == "2.0"),
+    _.get[String]("jsonrpc").exists(_ == "2.0"),
     "Invalid jsonrpc version (expected 2.0)"
   )
 
