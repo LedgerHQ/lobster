@@ -4,7 +4,6 @@ package remotes
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
-import fs2.Stream
 import org.http4s.Status
 
 class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
@@ -24,12 +23,11 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
       .parTraverse: (remote, batch) =>
         remote(req.copy(body = batch))
       .map: responses =>
-
-        val bodies = Stream.emits(responses).map {
-          case RouteResult.Found(response) => response.body.items
-          case RouteResult.NotFound        => Switch.onRemoteNotFound(req.body)
+        val bodies = responses.map {
+          case RouteResult.Found(response) => response.body
+          case RouteResult.NotFound        => ResponseBody.Items(Switch.onRemoteNotFound(req.body))
         }
-        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(bodies.parJoinUnbounded)))
+        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Merged(bodies)))
 
   def apply(req: HttpRequest): Resource[IO, RouteResult] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
