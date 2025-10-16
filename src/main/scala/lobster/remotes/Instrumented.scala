@@ -3,12 +3,31 @@ package remotes
 
 import cats.effect.*
 import org.typelevel.otel4s.Attribute
+import org.typelevel.otel4s.metrics.Meter
 
-case class Instrumented(instruments: Instruments, downstream: HttpRemote) extends Remote {
+case class Instrumented(instruments: Instruments, downstream: Remote) extends Remote {
+
+  private def requestMetricsAttributes(req: WireRequest): Vector[Attribute[?]] =
+    Vector(
+      Attribute("method", req.method)
+    )
+
+  private def responseMetricsAttributes(res: WireResponse): Vector[Attribute[?]] =
+    res.error match
+      case Some(error) =>
+        Vector(
+          Attribute("success", false),
+          Attribute("error.code", error.code.toLong)
+        )
+      case None =>
+        Vector(
+          Attribute("success", true)
+        )
+
   def updateMetrics(req: HttpRequest)(res: WireResponse): IO[Unit] =
     val attributes = Vector.concat(
-      Instrumented.requestMetricsAttributes(req.byID(res.id)),
-      Instrumented.responseMetricsAttributes(res)
+      requestMetricsAttributes(req.byID(res.id)),
+      responseMetricsAttributes(res)
     )
     instruments.requestCount.inc(attributes*)
 
@@ -27,26 +46,12 @@ case class Instrumented(instruments: Instruments, downstream: HttpRemote) extend
       case RouteResult.NotFound => RouteResult.NotFound
     }
 
-  override def healthCheck: IO[Boolean] = downstream.healthCheck
+  override def healthCheck: IO[Boolean] = downstream.healthCheck.flatTap(instruments.recordHealth)
 }
 
 object Instrumented {
 
-  def requestMetricsAttributes(req: WireRequest): Vector[Attribute[?]] =
-    Vector(
-      Attribute("method", req.method)
-    )
-
-  def responseMetricsAttributes(res: WireResponse): Vector[Attribute[?]] =
-    res.error match
-      case Some(error) =>
-        Vector(
-          Attribute("success", false),
-          Attribute("error.code", error.code.toLong)
-        )
-      case None =>
-        Vector(
-          Attribute("success", true)
-        )
+  def init(meter: Meter[IO], name: String, remote: Remote): IO[Remote] =
+    Instruments.init(meter, name).map(instruments => Instrumented(instruments, remote))
 
 }

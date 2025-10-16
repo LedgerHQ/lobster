@@ -16,6 +16,9 @@ case class Instruments(
     batchDuration: Histogram[IO, Long],
     requestCount: Counter[IO, Long]
 ):
+  def recordHealth(check: Boolean): IO[Unit] =
+    if check then health.record(1L) else health.record(0L)
+
   def recordBatch: Resource[IO, Unit] =
     batchDuration
       .recordDuration(TimeUnit.MILLISECONDS)
@@ -32,25 +35,25 @@ object Instruments {
     // for units conventions, see https://opentelemetry.io/docs/specs/semconv/general/metrics/#instrument-units
 
     val health = meter
-      .gauge[Long](s"lobster.remote.$name.health")
+      .gauge[Long](s"lobster_remote_${name}_health")
       .withDescription("Health of the remote service")
       .withUnit("{health}")
       .create
 
     val batchNumber = meter
-      .counter[Long](s"lobster.remote.$name.batch.number")
+      .counter[Long](s"lobster_remote_${name}_batch_number")
       .withDescription("Number of network round trips (batches made by the http remote)")
       .withUnit("{batch}")
       .create
 
     val batchDuration = meter
-      .histogram[Long](s"lobster.remote.$name.batch.duration")
+      .histogram[Long](s"lobster_remote_${name}_batch_duration")
       .withDescription("Histogram of network round trips")
       .withUnit("ms")
       .create
 
     val requestNumber = meter
-      .counter[Long](s"lobster.remote.$name.request.number")
+      .counter[Long](s"lobster_remote_${name}_request_number")
       .withDescription("Number of requests made by the http remote across all batches")
       .withUnit("{request}")
       .create

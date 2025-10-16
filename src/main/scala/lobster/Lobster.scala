@@ -6,6 +6,7 @@ import cats.effect.IOApp
 import fs2.io.file.Files
 import fs2.io.file.Path
 import lobster.desc.LobsterDesc
+import lobster.remotes.Instrumented
 import scribe.writer.ConsoleWriter
 
 object Lobster extends IOApp:
@@ -28,8 +29,11 @@ object Lobster extends IOApp:
       _      <- initializeLogging(desc.minimumLogLevel).toResource
       meter  <- Telemetry.initialize(desc.telemetryEnabled)
       remote <- Interpreter(meter).runA(desc.remoteDesc)
-      _      <- LobsterServer.entrypoint(desc.host, desc.port, remote, desc.parsing)
-      _      <- LobsterServer.admin(desc.adminHost, desc.adminPort, remote)
+
+      instrumented <- Instrumented.init(meter, "entrypoint", remote).toResource
+
+      _ <- LobsterServer.entrypoint(desc.host, desc.port, remote, desc.parsing)
+      _ <- LobsterServer.admin(desc.adminHost, desc.adminPort, instrumented)
     } yield ()).useForever
 
   override def run(args: List[String]): IO[ExitCode] =
