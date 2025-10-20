@@ -120,6 +120,12 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
         for remote <- run(remoteDesc)
         yield Rewrite.create(remote, mapping)
 
+      case RemoteDesc.Instrumented(childDesc, name) =>
+        for
+          child <- run(childDesc)
+          instr <- Eff.fromIO(Instrumented.init(meter, name, child))
+        yield instr
+
   override def run(desc: RemoteDesc): Eff[Remote] =
     StateT.get[ResourceIO, Env].map(env => env.get(desc)).flatMap {
       case Some(remote) => remote.pure[Eff]

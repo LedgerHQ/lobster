@@ -1,4 +1,4 @@
-package lobster.remotes
+package lobster
 
 import cats.effect.*
 import cats.effect.Resource.ExitCase
@@ -31,29 +31,29 @@ case class Instruments(
           batchCount.inc(Attribute("status", "canceled"))
 
 object Instruments {
-  def init(meter: Meter[IO], name: String): IO[Instruments] =
+  def init(meter: Meter[IO]): IO[Instruments] =
     // for units conventions, see https://opentelemetry.io/docs/specs/semconv/general/metrics/#instrument-units
 
     val health = meter
-      .gauge[Long](s"lobster_remote_${name}_health")
+      .gauge[Long](s"lobster_remote_health")
       .withDescription("Health of the remote service")
       .withUnit("{health}")
       .create
 
     val batchNumber = meter
-      .counter[Long](s"lobster_remote_${name}_batch_number")
+      .counter[Long](s"lobster_remote_batch_number")
       .withDescription("Number of network round trips (batches made by the http remote)")
       .withUnit("{batch}")
       .create
 
     val batchDuration = meter
-      .histogram[Long](s"lobster_remote_${name}_batch_duration")
+      .histogram[Long](s"lobster_remote_batch_duration")
       .withDescription("Histogram of network round trips")
       .withUnit("ms")
       .create
 
     val requestNumber = meter
-      .counter[Long](s"lobster_remote_${name}_request_number")
+      .counter[Long](s"lobster_remote_request_number")
       .withDescription("Number of requests made by the http remote across all batches")
       .withUnit("{request}")
       .create
