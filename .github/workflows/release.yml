@@ -73,7 +73,8 @@ jobs:
           body: ${{ steps.changelog.outputs.changes }}
           name: ${{ github.ref_name }}
           tag: ${{ github.ref }}
-          makeLatest: true
+          makeLatest: ${{ steps.vars.outputs.is_rc == 'true' && 'false' || 'true' }}
+          prerelease: ${{ steps.vars.outputs.is_rc }}
           token: ${{ github.token }}
 
     env:
