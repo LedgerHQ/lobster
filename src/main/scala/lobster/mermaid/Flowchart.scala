@@ -98,6 +98,11 @@ object Flowchart {
           .andThen(Context.define(desc, node("Rewrite 📝")))
           .andThen(Context.addRelation(desc, childDesc, mapping.map((from, to) => s"$from = $to").mkString(", ")))
 
+      case RemoteDesc.Instrumented(childDesc, name) =>
+        run(childDesc)
+          .andThen(Context.define(desc, node(s"Instrumented 📊 ($name)")))
+          .andThen(Context.addRelation(desc, childDesc, "instruments"))
+
   }
 
   private def node(label: String): Render = id => s"${id.show}[$label]"
