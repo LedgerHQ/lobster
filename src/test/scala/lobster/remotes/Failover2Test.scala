@@ -2,7 +2,6 @@ package lobster.remotes
 
 import cats.data.NonEmptyList
 import cats.effect.IO
-import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import fs2.Stream
 import io.circe.Json
@@ -117,8 +116,8 @@ object Failover2Test:
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
-    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
-      Resource.pure(
+    override def apply(req: HttpRequest): IO[RouteResult] =
+      IO.pure(
         RouteResult.Found(
           HttpResponse(
             Status.Ok,
@@ -132,7 +131,7 @@ object Failover2Test:
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    override def apply(req: HttpRequest): IO[RouteResult] =
       val body = req.body.toList.map { req =>
         WireResponse(
           req.id,
@@ -142,7 +141,7 @@ object Failover2Test:
             case _ => None
         )
       }
-      Resource.pure(
+      IO.pure(
         RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(body.toList))))
       )
 
@@ -151,7 +150,7 @@ object Failover2Test:
   case class EmptyResultErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    override def apply(req: HttpRequest): IO[RouteResult] =
       val body = req.body.toList.map { req =>
         WireResponse(
           req.id,
@@ -162,7 +161,7 @@ object Failover2Test:
           jrpcError(i.asJson)
         )
       }
-      Resource.pure(
+      IO.pure(
         RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(body.toList))))
       )
 

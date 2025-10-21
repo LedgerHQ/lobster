@@ -3,14 +3,13 @@ package remotes
 
 import cats.effect.IO
 import cats.effect.Ref
-import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import lobster.*
 import scala.annotation.tailrec
 
 class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends Remote:
-  override def apply(req: HttpRequest): Resource[IO, RouteResult] =
-    select.toResource.flatMap:
+  override def apply(req: HttpRequest): IO[RouteResult] =
+    select.flatMap:
       case Some(remote) => remote(req)
       case None         => RouteResult.NotFound.pure
 
