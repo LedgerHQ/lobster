@@ -2,7 +2,6 @@ package lobster.remotes
 
 import cats.data.NonEmptyList
 import cats.effect.IO
-import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import fs2.Stream
 import io.circe.Json
@@ -119,16 +118,16 @@ object FailoverTest:
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
-    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    override def apply(req: HttpRequest): IO[RouteResult] =
       val res = WireResponse(RequestID.Num(i), None, jrpcError(Json.Null))
-      Resource.pure(RouteResult.Found(ok(List(res))))
+      IO.pure(RouteResult.Found(ok(List(res))))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    override def apply(req: HttpRequest): IO[RouteResult] =
       val body = req.body.toList.map { req =>
         WireResponse(
           req.id,
@@ -138,14 +137,14 @@ object FailoverTest:
             case _ => None
         )
       }
-      Resource.pure(RouteResult.Found(ok(body)))
+      IO.pure(RouteResult.Found(ok(body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
   case class EmptyResultErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    override def apply(req: HttpRequest): IO[RouteResult] =
       val body = req.body.toList.map { req =>
         WireResponse(
           req.id,
@@ -156,6 +155,6 @@ object FailoverTest:
           jrpcError(i.asJson)
         )
       }
-      Resource.pure(RouteResult.Found(ok(body)))
+      IO.pure(RouteResult.Found(ok(body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

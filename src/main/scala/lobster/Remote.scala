@@ -1,10 +1,9 @@
 package lobster
 
 import cats.effect.IO
-import cats.effect.kernel.Resource
 
 trait Remote:
-  def apply(req: HttpRequest): Resource[IO, RouteResult]
+  def apply(req: HttpRequest): IO[RouteResult]
   def healthCheck: IO[Boolean]
 
 enum RouteResult:

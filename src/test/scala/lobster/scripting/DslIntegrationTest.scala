@@ -1,6 +1,5 @@
 package lobster.scripting
 import cats.effect.IO
-import cats.effect.kernel.Resource
 import io.circe.syntax.*
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
@@ -53,7 +52,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
   }
 
   private def test(name: String | TestOptions, desc: RemoteDesc, fakeNodePort: Int)(
-      testBody: Remote => Resource[IO, Unit]
+      testBody: Remote => IO[Unit]
   ): Unit = {
     val body = for {
       // start the fake node
@@ -63,7 +62,7 @@ class DslIntegrationTest extends munit.CatsEffectSuite {
       remote <- interpreter.runA(desc)
 
       // actual testing
-      _ <- testBody(remote)
+      _ <- testBody(remote).toResource
 
     } yield ()
 
