@@ -2,7 +2,6 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import fs2.Stream
 import scribe.cats.io.*
@@ -12,7 +11,7 @@ class Failover2(primary: Remote, secondary: Remote, isError: WireResponse => Boo
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
 
-  override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+  override def apply(req: HttpRequest): IO[RouteResult] =
     primary(req).map {
 
       case RouteResult.Found(response) =>
@@ -28,7 +27,7 @@ class Failover2(primary: Remote, secondary: Remote, isError: WireResponse => Boo
                   .eval(info(errorLog(retries.size)))
                   .flatMap: _ =>
                     val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
-                    val failover    = Stream.resource(secondary(failoverReq))
+                    val failover    = Stream.eval(secondary(failoverReq))
 
                     failover.flatMap:
                       case RouteResult.Found(resp) => resp.body.items

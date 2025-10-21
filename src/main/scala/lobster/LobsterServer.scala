@@ -100,7 +100,7 @@ object LobsterServer {
           val uri = req.uri.renderString
 
           logRequestBodyDebug(uri, request) *>
-            remote(lobster.HttpRequest(uri, request, req.params)).allocated.map: (result, release) =>
+            remote(lobster.HttpRequest(uri, request, req.params)).map: result =>
               result match
                 case RouteResult.Found(lobster.HttpResponse(status, response)) =>
                   val body = response match
@@ -112,7 +112,6 @@ object LobsterServer {
                         .through(streams.encode(request.shape))
                         .prefetch
                         .onFinalizeCase(logBodyCompleted(uri, request))
-                        .onFinalize(release)
 
                     case body =>
                       body
@@ -120,7 +119,6 @@ object LobsterServer {
                         .handleErrorWith(onErrorEmitTokens(request))
                         .through(streams.encode(request.shape))
                         .prefetch
-                        .onFinalize(release)
 
                   Response[IO](status)
                     .withEntity(body.chunks)(using jsonBytesEncoder)
@@ -130,7 +128,6 @@ object LobsterServer {
                     unavailable(request)
                       .through(fs2.data.json.codec.serialize)
                       .through(streams.encode(request.shape))
-                      .onFinalize(release)
 
                   Response[IO](Status.ServiceUnavailable)
                     .withEntity(body.chunks)(using jsonBytesEncoder)

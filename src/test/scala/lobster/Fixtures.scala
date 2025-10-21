@@ -2,7 +2,6 @@ package lobster
 
 import cats.effect.IO
 import cats.effect.ResourceIO
-import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import com.comcast.ip4s.Port
 import com.comcast.ip4s.host
@@ -19,9 +18,9 @@ object Fixtures {
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    override def apply(req: HttpRequest): IO[RouteResult] =
       val responses = req.body.toList.map(r => mkJrpcResponse(r, i))
-      Resource.pure(
+      IO.pure(
         RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(responses))))
       )
 

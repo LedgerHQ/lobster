@@ -2,17 +2,16 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import org.http4s.Status
 
 class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
-  def onSingleRequest(req: HttpRequest): Resource[IO, RouteResult] =
+  def onSingleRequest(req: HttpRequest): IO[RouteResult] =
     val remote = dispatch.getOrElse(req.body.values.head.method, default)
     remote(req)
 
-  def onBatchRequest(req: HttpRequest): Resource[IO, RouteResult] =
+  def onBatchRequest(req: HttpRequest): IO[RouteResult] =
     val groups: Map[Remote, RequestBody] = req.body.values.foldl(Map.empty): (acc, req) =>
       val remote = dispatch.getOrElse(req.method, default)
       acc.updatedWith(remote):
@@ -29,14 +28,14 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
         }
         RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Merged(bodies)))
 
-  def apply(req: HttpRequest): Resource[IO, RouteResult] =
+  def apply(req: HttpRequest): IO[RouteResult] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
 
   def healthCheck: IO[Boolean] = true.pure
 
 class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remote) extends Remote:
 
-  def apply(req: HttpRequest): Resource[IO, RouteResult] =
+  def apply(req: HttpRequest): IO[RouteResult] =
     if req.queryParams.exists(_ == param) then matched(req) else otherwise(req)
 
   def healthCheck: IO[Boolean] = true.pure
