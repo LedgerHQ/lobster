@@ -22,6 +22,7 @@ enum RemoteDesc:
   case Failover2(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
   case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
   case Rewrite(remote: RemoteDesc, mapping: Map[String, String])
+  case Instrumented(remote: RemoteDesc, name: String)
 
 case class WeightedRemote(remote: FlatRemoteDesc, weight: Int)
 case class SwitchBranch(name: String, remote: FlatRemoteDesc)
@@ -44,6 +45,7 @@ enum FlatRemoteDesc:
   case Failover2(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
   case Switch(remotes: List[SwitchBranch], default: FlatRemoteDesc)
   case Rewrite(remote: FlatRemoteDesc, mapping: Map[String, String])
+  case Instrumented(remote: FlatRemoteDesc, name: String)
 
 case class TopologyDesc(refs: Map[String, FlatRemoteDesc], root: FlatRemoteDesc)
 
@@ -108,6 +110,9 @@ object TopologyCompiler:
 
         case remote: FlatRemoteDesc.Rewrite =>
           RemoteDesc.Rewrite(go(remote.remote).?, remote.mapping)
+
+        case remote: FlatRemoteDesc.Instrumented =>
+          RemoteDesc.Instrumented(go(remote.remote).?, remote.name)
 
       Right(compiled)
 
