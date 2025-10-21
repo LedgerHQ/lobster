@@ -82,3 +82,73 @@ def rechunkObjects[F[_]]: Pipe[F, Token, Token] =
     }
 
   tokens => go(0, Chunk.empty, tokens).stream
+
+enum CutResult:
+  case Done(at: Int, errored: Option[Boolean], id: Option[RequestID])
+  case Continue(depth: Int, previous: Option[Token], errored: Option[Boolean], id: Option[RequestID])
+
+object CutResult:
+  val Reset: CutResult.Continue = Continue(0, None, None, None)
+
+case class LazyResponse[F[_]](errored: Option[Boolean], id: Option[RequestID], tokens: Stream[F, Token])
+
+def extractObjects[F[_]]: Pipe[F, Token, LazyResponse[F]] =
+
+  def computeCut(chunk: Chunk[Token], state: CutResult.Continue): CutResult =
+    val size = chunk.size
+
+    @tailrec
+    def loop(depth: Int, previous: Option[Token], errored: Option[Boolean], id: Option[RequestID], i: Int): CutResult =
+      if i < size then
+        val token = chunk(i)
+        if depth == 1
+        then // we are in the top level layer of the object
+          token match
+            case Token.EndObject => CutResult.Done(i + 1, errored, id)
+
+            case Token.StartObject =>
+              loop(depth + 1, Some(token), None, None, i + 1)
+
+            case Token.StringValue(str) if previous == Some(Token.Key("id")) =>
+              loop(depth, Some(token), errored, Some(RequestID.Txt(str)), i + 1)
+
+            case Token.NumberValue(num) if previous == Some(Token.Key("id")) =>
+              loop(depth, Some(token), errored, Some(RequestID.Num(num.toInt)), i + 1)
+
+            case token if previous == Some(Token.Key("error")) =>
+              loop(depth, Some(token), Some(token != Some(Token.NullValue)), id, i + 1)
+
+            case token if previous == Some(Token.Key("result")) =>
+              loop(depth, Some(token), Some(token == Some(Token.NullValue)), id, i + 1)
+
+            case _ =>
+              loop(depth, Some(token), errored, id, i + 1)
+        else // inner object, so just keep track of depth
+          token match
+            case Token.StartObject => loop(depth + 1, Some(token), errored, id, i + 1)
+            case Token.EndObject   => loop(depth - 1, Some(token), errored, id, i + 1)
+            case _                 => loop(depth, Some(token), errored, id, i + 1)
+      else CutResult.Continue(depth, previous, errored, id)
+
+    loop(state.depth, state.previous, state.errored, state.id, 0)
+
+  def go(
+      stream: Stream[F, Token],
+      pending: Stream[F, Token],
+      state: CutResult.Continue
+  ): Pull[F, LazyResponse[F], Unit] =
+    stream.pull.uncons.flatMap {
+      case Some((head, tail)) =>
+        computeCut(head, state) match
+          case CutResult.Done(at, errored, id) =>
+            val (current, next) = head.splitAt(at)
+            val response        = LazyResponse(errored, id, pending ++ Stream.chunk(current))
+            Pull.output1(response) >> go(tail, Stream.chunk(next), CutResult.Reset)
+          case cont: CutResult.Continue =>
+            go(tail, pending ++ Stream.chunk(head), cont)
+      case None =>
+        val response = LazyResponse(None, None, pending)
+        Pull.output1(response) >> Pull.done
+    }
+
+  tokens => go(tokens, Stream.empty, CutResult.Reset).stream
