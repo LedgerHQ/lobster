@@ -45,15 +45,12 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
   def compileHealthCheck(
       client: Client[IO],
       endpoint: RemoteDesc.Endpoint,
-      desc: HealthCheckDesc,
-      instr: Instruments
+      desc: HealthCheckDesc
   ): ResourceIO[IO[Boolean]] =
     desc match
-      case HealthCheckDesc.AlwaysEnabled =>
-        Resource.eval(instr.health.record(1L).as(true.pure))
+      case HealthCheckDesc.AlwaysEnabled => IO.pure(true).pure
 
-      case HealthCheckDesc.AlwaysDisabled =>
-        Resource.eval(instr.health.record(0L).as(false.pure))
+      case HealthCheckDesc.AlwaysDisabled => IO.pure(false).pure
 
       case HealthCheckDesc.Periodic(action, period) =>
         val check = compileHealthCheckAction(client, endpoint, action)
@@ -64,12 +61,7 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
               case Left(_)     => ref.set(false)
             }
 
-          val record = ref.get.flatMap {
-            case true  => instr.health.record(1L)
-            case false => instr.health.record(0L)
-          }
-
-          (tick *> record).andWait(period).foreverM.background.as(ref.get)
+          tick.andWait(period).foreverM.background.as(ref.get)
         }
 
   def compileRemote(desc: RemoteDesc): Eff[Remote] =
@@ -87,9 +79,12 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
               Client.apply[IO](req => client.run(req.putHeaders(Authorization(token))))
             case None => client
 
-          instr <- Eff.fromIO(Instruments.init(meter, endpoint.name))
-          check <- Eff.fromResourceIO(compileHealthCheck(authedClient, endpoint, endpoint.healthDesc, instr))
-        yield Instrumented(instr, HttpRemote(authedClient, uriWithPath, check, endpoint.version))
+          check <- Eff.fromResourceIO(compileHealthCheck(authedClient, endpoint, endpoint.healthDesc))
+
+          remote = HttpRemote(authedClient, uriWithPath, check, endpoint.version)
+
+          instr <- Eff.fromIO(Instrumented.init(meter, endpoint.name, remote))
+        yield instr
 
       case RemoteDesc.LoadBalancer(remotesDesc) =>
         for
@@ -124,6 +119,12 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
       case RemoteDesc.Rewrite(remoteDesc, mapping) =>
         for remote <- run(remoteDesc)
         yield Rewrite.create(remote, mapping)
+
+      case RemoteDesc.Instrumented(childDesc, name) =>
+        for
+          child <- run(childDesc)
+          instr <- Eff.fromIO(Instrumented.init(meter, name, child))
+        yield instr
 
   override def run(desc: RemoteDesc): Eff[Remote] =
     StateT.get[ResourceIO, Env].map(env => env.get(desc)).flatMap {

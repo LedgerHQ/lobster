@@ -114,6 +114,7 @@ given Codec[FlatRemoteDesc.FallBack]     = Codec.derived
 given Codec[FlatRemoteDesc.Failover]     = Codec.derived
 given Codec[FlatRemoteDesc.Switch]       = Codec.derived
 given Codec[FlatRemoteDesc.Rewrite]      = Codec.derived
+given Codec[FlatRemoteDesc.Instrumented] = Codec.derived
 
 given Codec[FlatRemoteDesc] =
   val discriminated = Codec.discriminated("type"):
@@ -124,6 +125,7 @@ given Codec[FlatRemoteDesc] =
     case "JrpcFailover" => Codec.summon[FlatRemoteDesc.Failover].widen
     case "Switch"       => Codec.summon[FlatRemoteDesc.Switch].widen
     case "Rewrite"      => Codec.summon[FlatRemoteDesc.Rewrite].widen
+    case "Instrumented" => Codec.summon[FlatRemoteDesc.Instrumented].widen
 
   val shortRef = Codec.stringCodec.map: str =>
     FlatRemoteDesc.Ref(str)
