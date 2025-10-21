@@ -40,7 +40,7 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
       instruments.requestCount.inc(attributes*)
     }
 
-  override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+  override def apply(req: HttpRequest): IO[RouteResult] =
     downstream(req).map {
       case RouteResult.Found(res) =>
         val updated = res.body match

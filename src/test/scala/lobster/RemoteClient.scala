@@ -1,14 +1,13 @@
 package lobster
 
 import cats.effect.IO
-import cats.effect.kernel.Resource
 
 case class RemoteClient(remote: Remote):
 
   // Normalize the response accordingly, reproducing the behavior of the
   // LobsterServer
   val normalized = new Remote {
-    override def apply(req: HttpRequest): Resource[IO, RouteResult] =
+    override def apply(req: HttpRequest): IO[RouteResult] =
       remote(req).map:
         case RouteResult.Found(res) =>
           val body = ResponseBody.Items(res.body.items)
@@ -19,6 +18,6 @@ case class RemoteClient(remote: Remote):
   }
 
   def process(req: HttpRequest): IO[Option[CompletedResponse]] =
-    normalized(req).use:
+    normalized(req).flatMap:
       case RouteResult.NotFound   => IO.pure(None)
       case RouteResult.Found(res) => CompletedResponse.fromHttpResponse(res).map(Some(_))

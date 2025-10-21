@@ -26,9 +26,13 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
         RequestBody.single(WireRequest(RequestID.Num(1), "getblockcount", None)),
         Map.empty
       )
-      response <- remote(request).flatMap:
-        case RouteResult.Found(res) => Resource.pure(Some(res)).onFinalize(res.body.items.compile.drain.attempt.void)
-        case RouteResult.NotFound   => Resource.pure(None)
+      response <- Resource.eval(remote(request).flatMap:
+        case RouteResult.Found(res) =>
+          res.body.items.compile.toList.flatMap { items =>
+            IO.pure(Some(HttpResponse(res.status, ResponseBody.Items(fs2.Stream.emits(items)))))
+          }
+        case RouteResult.NotFound => IO.pure(None)
+      )
     } yield response
   }
 
