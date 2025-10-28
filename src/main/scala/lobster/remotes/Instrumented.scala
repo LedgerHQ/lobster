@@ -7,6 +7,7 @@ import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
 
 case class Instrumented(name: String, instruments: Instruments, downstream: Remote) extends Remote {
+  private val nameAttribute = Attribute("remote.name", name)
 
   private def requestMetricsAttributes(req: WireRequest): Vector[Attribute[?]] =
     Vector(
@@ -26,7 +27,7 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
         )
 
   private def updateMetricsOnItem(req: HttpRequest)(res: WireResponse): IO[Unit] =
-    val attributes = Vector(Attribute("remote.name", name))
+    val attributes = Vector(nameAttribute)
       .appendedAll(requestMetricsAttributes(req.byID(res.id)))
       .appendedAll(responseMetricsAttributes(res))
 
@@ -34,7 +35,7 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
 
   private def updateMetricsOnTokens(req: HttpRequest): IO[Unit] =
     req.body.values.traverse_ { wire =>
-      val attributes = Vector(Attribute("remote.name", name))
+      val attributes = Vector(nameAttribute)
         .appendedAll(requestMetricsAttributes(wire))
 
       instruments.requestCount.inc(attributes*)
@@ -58,7 +59,7 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
       case RouteResult.NotFound => RouteResult.NotFound
     }
 
-  override def healthCheck: IO[Boolean] = downstream.healthCheck.flatTap(instruments.recordHealth)
+  override def healthCheck: IO[Boolean] = downstream.healthCheck.flatTap(instruments.recordHealth(_, nameAttribute))
 }
 
 object Instrumented {
