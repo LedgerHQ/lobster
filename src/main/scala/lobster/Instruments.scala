@@ -16,8 +16,8 @@ case class Instruments(
     batchDuration: Histogram[IO, Long],
     requestCount: Counter[IO, Long]
 ):
-  def recordHealth(check: Boolean): IO[Unit] =
-    if check then health.record(1L) else health.record(0L)
+  def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
+    if check then health.record(1L, attributes) else health.record(0L, attributes)
 
   def recordBatch: Resource[IO, Unit] =
     batchDuration
