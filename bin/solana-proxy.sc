@@ -1,8 +1,8 @@
 //> using jar "../target/lobster-uber.jar"
 import concurrent.duration.*
-import lobster.WireRequest
 import lobster.JrpcResponseFilter.*
 import lobster.RequestID
+import lobster.WireRequest
 import lobster.scripting.dsl.*
 
 val expectedEnv     = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "ARCHIVE_NODE_URI")

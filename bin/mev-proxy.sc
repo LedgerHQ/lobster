@@ -4,16 +4,17 @@ import lobster.RequestID
 import lobster.WireRequest
 import lobster.scripting.dsl.*
 
-val expectedEnv     = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "MEV_BLINK_NODE_URI", "MEV_MERKLE_NODE_URI", "MEV_MERKLE_NODE_PATH")
+val expectedEnv =
+  Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "MEV_BLINK_NODE_URI", "MEV_MERKLE_NODE_URI", "MEV_MERKLE_NODE_PATH")
 lazy val envMissing = expectedEnv.diff(sys.env.keySet)
 lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin
 if envMissing.nonEmpty then throw new Exception(errorMessage)
 
-val regularNodeUri   = s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}"
-val mevBlinkNodeUri  = sys.env("MEV_BLINK_NODE_URI")
-val mevMerkleNodeUri = sys.env("MEV_MERKLE_NODE_URI")
+val regularNodeUri    = s"http://${sys.env("REGULAR_NODE_HOST")}:${sys.env("REGULAR_NODE_PORT")}"
+val mevBlinkNodeUri   = sys.env("MEV_BLINK_NODE_URI")
+val mevMerkleNodeUri  = sys.env("MEV_MERKLE_NODE_URI")
 val mevMerkleNodePath = sys.env("MEV_MERKLE_NODE_PATH")
 
 val regularNode                        = endpoint("internalNode", regularNodeUri)
@@ -31,8 +32,7 @@ val mevMerkleNode = endpoint(
   "merkle",
   mevMerkleNodeUri,
   mevMerkleNodePath,
-  healthCheck =
-    Checks.http("health").every(1.seconds)
+  healthCheck = Checks.http("health").every(1.seconds)
 )
   .fallback(regularNode)
 
