@@ -52,7 +52,9 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
             res.copy(body = body.copy(stream = instrumented))
           case body: ResponseBody.Items =>
             val instrumented =
-              fs2.Stream.resource(instruments.recordBatch(nameAttribute)) >> body.stream.evalTap(updateMetricsOnItem(req))
+              fs2.Stream.resource(instruments.recordBatch(nameAttribute)) >> body.stream.evalTap(
+                updateMetricsOnItem(req)
+              )
             res.copy(body = body.copy(stream = instrumented))
           case _: ResponseBody.Merged => res // noop for the moment until we figure out a good way to instrument
         RouteResult.Found(updated)
