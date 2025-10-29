@@ -31,8 +31,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
           res.body.items.compile.toList.flatMap { items =>
             IO.pure(Some(HttpResponse(res.status, ResponseBody.Items(fs2.Stream.emits(items)))))
           }
-        case RouteResult.NotFound => IO.pure(None)
-      )
+        case RouteResult.NotFound => IO.pure(None))
     } yield response
   }
 
