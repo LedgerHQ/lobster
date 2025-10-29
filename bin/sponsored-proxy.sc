@@ -4,23 +4,23 @@ import lobster.RequestID
 import lobster.WireRequest
 import lobster.scripting.dsl.*
 
-val expectedEnv     = Set("NODES_LIST", "REGULAR_NODE_PORT", "MEV_BLINK_API_KEY", "SPONSORED_BLINK_API_KEY", "MEV_MERKLE_API_KEY")
+val expectedEnv =
+  Set("NODES_LIST", "REGULAR_NODE_PORT", "MEV_BLINK_API_KEY", "SPONSORED_BLINK_API_KEY", "MEV_MERKLE_API_KEY")
 lazy val envMissing = expectedEnv.diff(sys.env.keySet)
 lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin
 if envMissing.nonEmpty then throw new Exception(errorMessage)
 
-val merkleNodeUri = "https://mempool.merkle.io"
-val mevMerkleApiKey = sys.env("MEV_MERKLE_API_KEY")
+val merkleNodeUri     = "https://mempool.merkle.io"
+val mevMerkleApiKey   = sys.env("MEV_MERKLE_API_KEY")
 val mevMerkleNodePath = s"rpc/eth/$mevMerkleApiKey"
 
-val blinkNodeUri = "https://eth.blinklabs.xyz/v1"
-val mevBlinkApiKey = sys.env("MEV_BLINK_API_KEY")
+val blinkNodeUri          = "https://eth.blinklabs.xyz/v1"
+val mevBlinkApiKey        = sys.env("MEV_BLINK_API_KEY")
 val sponsoredBlinkApiKey  = sys.env("SPONSORED_BLINK_API_KEY")
-val mevBlinkNodeUri = s"$blinkNodeUri/$mevBlinkApiKey"
+val mevBlinkNodeUri       = s"$blinkNodeUri/$mevBlinkApiKey"
 val sponsoredBlinkNodeUri = s"$blinkNodeUri/$sponsoredBlinkApiKey"
-
 
 val nodesName = sys
   .env("NODES_LIST")
@@ -32,7 +32,8 @@ val nodes = nodesName.map { nodeName =>
   endpoint(
     nodeName,
     s"http://$nodeName:${sys.env("REGULAR_NODE_PORT")}",
-    healthCheck = Checks.enabled, // jrpc(WireRequest(RequestID.Txt("healthCheck"), "getnetworkinfo", params = None)).every(500.millis)
+    healthCheck =
+      Checks.enabled // jrpc(WireRequest(RequestID.Txt("healthCheck"), "getnetworkinfo", params = None)).every(500.millis)
   )
 }.toList
 
@@ -68,7 +69,6 @@ val blinkSponsoredNode = endpoint(
 )
   .fallback(regularNode)
   .rewrite(ledger_sendSponsoredTransaction -> "eth_sendRawTransaction")
-
 
 val proxy = switch(default = regularNode)(
   ledger_sendMevProtectedTransaction -> mevPool,

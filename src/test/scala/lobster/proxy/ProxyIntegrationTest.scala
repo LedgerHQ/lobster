@@ -125,8 +125,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
             val response =
               if status.isSuccess then template.copy(result = resultOk) else template.copy(error = resultKo)
             Http4sResponse[IO](status = status).withEntity(response).pure
-          case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest))
-        )
+          case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest)))
     HttpRoutes.of[IO]:
       case r =>
         given ParserMode = ParserMode.Strict
