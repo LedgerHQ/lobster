@@ -19,16 +19,16 @@ case class Instruments(
   def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
     if check then health.record(1L, attributes) else health.record(0L, attributes)
 
-  def recordBatch: Resource[IO, Unit] =
+  def recordBatch(attributes: Attribute[?]*): Resource[IO, Unit] =
     batchDuration
-      .recordDuration(TimeUnit.MILLISECONDS)
+      .recordDuration(TimeUnit.MILLISECONDS, attributes)
       .onFinalizeCase:
         case ExitCase.Succeeded =>
-          batchCount.inc(Attribute("status", "success"))
+          batchCount.inc(attributes :+ Attribute("status", "success"))
         case ExitCase.Errored(e) =>
-          batchCount.inc(Attribute("status", "error"), Attribute("error.class", e.getClass.getName))
+          batchCount.inc(attributes :+ Attribute("status", "error") :+ Attribute("error.class", e.getClass.getName))
         case ExitCase.Canceled =>
-          batchCount.inc(Attribute("status", "canceled"))
+          batchCount.inc(attributes :+ Attribute("status", "canceled"))
 
 object Instruments {
   def init(meter: Meter[IO]): IO[Instruments] =

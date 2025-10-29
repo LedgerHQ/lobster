@@ -100,37 +100,37 @@ object LobsterServer {
           val uri = req.uri.renderString
 
           logRequestBodyDebug(uri, request) *>
-            remote(lobster.HttpRequest(uri, request, req.params)).map: result =>
-              result match
-                case RouteResult.Found(lobster.HttpResponse(status, response)) =>
-                  val body = response match
-                    case ResponseBody.Items(wires) =>
-                      wires
-                        .handleErrorWith(onErrorEmitFailure(request))
-                        .evalTap(logWireResponse(uri, request))
-                        .through(fs2.data.json.codec.serialize)
-                        .through(streams.encode(request.shape))
-                        .prefetch
-                        .onFinalizeCase(logBodyCompleted(uri, request))
-
-                    case body =>
-                      body
-                        .tokens(Chunking.Arbitrary)
-                        .handleErrorWith(onErrorEmitTokens(request))
-                        .through(streams.encode(request.shape))
-                        .prefetch
-
-                  Response[IO](status)
-                    .withEntity(body.chunks)(using jsonBytesEncoder)
-
-                case RouteResult.NotFound =>
-                  val body = Stream.eval(logUnavailable(uri, request)) >>
-                    unavailable(request)
+            remote(lobster.HttpRequest(uri, request, req.params)).map {
+              case RouteResult.Found(lobster.HttpResponse(status, response)) =>
+                val body = response match
+                  case ResponseBody.Items(wires) =>
+                    wires
+                      .handleErrorWith(onErrorEmitFailure(request))
+                      .evalTap(logWireResponse(uri, request))
                       .through(fs2.data.json.codec.serialize)
                       .through(streams.encode(request.shape))
+                      .prefetch
+                      .onFinalizeCase(logBodyCompleted(uri, request))
 
-                  Response[IO](Status.ServiceUnavailable)
-                    .withEntity(body.chunks)(using jsonBytesEncoder)
+                  case body =>
+                    body
+                      .tokens(Chunking.Arbitrary)
+                      .handleErrorWith(onErrorEmitTokens(request))
+                      .through(streams.encode(request.shape))
+                      .prefetch
+
+                Response[IO](status)
+                  .withEntity(body.chunks)(using jsonBytesEncoder)
+
+              case RouteResult.NotFound =>
+                val body = Stream.eval(logUnavailable(uri, request)) >>
+                  unavailable(request)
+                    .through(fs2.data.json.codec.serialize)
+                    .through(streams.encode(request.shape))
+
+                Response[IO](Status.ServiceUnavailable)
+                  .withEntity(body.chunks)(using jsonBytesEncoder)
+            }
         }
         // Catch decoding errors for RequestBody and return a Bad Request empty response
         .handleErrorWith(e => scribe.cats.io.info(e.getMessage) *> Response[IO](Status.BadRequest).withEmptyBody.pure)
