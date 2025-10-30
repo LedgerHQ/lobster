@@ -17,7 +17,7 @@ class RechunkObjectsTest extends munit.FunSuite:
 
   def assertChunking(inputs: List[String], expected: List[String]): Unit =
     run(inputs) match
-      case Left(err) => fail(s"Unexpected error: $err")
+      case Left(err)  => fail(s"Unexpected error: $err")
       case Right(res) =>
         assertEquals(res, expected.map(_.filterNot(_.isWhitespace)))
 

@@ -10,7 +10,7 @@ final class mev$minusproxy$_ {
 
   val expectedEnv =
     Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "MEV_BLINK_NODE_URI", "MEV_MERKLE_NODE_URI", "MEV_MERKLE_NODE_PATH")
-  lazy val envMissing = expectedEnv.diff(sys.env.keySet)
+  lazy val envMissing   = expectedEnv.diff(sys.env.keySet)
   lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin
@@ -55,12 +55,12 @@ final class mev$minusproxy$_ {
 }
 
 object mev$minusproxy_sc {
-  private var args$opt0 = Option.empty[Array[String]]
+  private var args$opt0                   = Option.empty[Array[String]]
   def args$set(args: Array[String]): Unit = {
     args$opt0 = Some(args)
   }
   def args$opt: Option[Array[String]] = args$opt0
-  def args$ : Array[String] = args$opt.getOrElse {
+  def args$ : Array[String]           = args$opt.getOrElse {
     sys.error("No arguments passed to this script")
   }
 

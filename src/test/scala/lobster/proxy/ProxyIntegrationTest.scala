@@ -22,7 +22,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   private val portNumber: AtomicInteger = AtomicInteger(10_100)
   private val resultOk                  = Some("ok".asJson)
   private val resultKo                  = Some(JrpcError(-32603, "Internal error", None))
-  private def proxy(portNumber: Int) =
+  private def proxy(portNumber: Int)    =
     RemoteDesc.Endpoint(
       "localhost",
       s"http://localhost:$portNumber",
@@ -65,7 +65,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   test("when the remote returns 200") {
     setup.use: (client, lobsterPort, _) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(200).asJson.some)
-      val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
+      val r  = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(RequestBody.single(ok))
       for _ <- client.run(r).use { response =>
           response
@@ -80,7 +80,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   test("when the remote returns 400 (with a jrpc body)") {
     setup.use: (client, lobsterPort, _) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson.some)
-      val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
+      val r  = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(RequestBody.single(ok))
       client.run(r).use { response =>
         response
@@ -94,7 +94,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   test("when the remote returns 500 (with a jrpc body)") {
     setup.use: (client, lobsterPort, _) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(500).asJson.some)
-      val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
+      val r  = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(RequestBody.single(ok))
       for _ <- client.run(r).use { response =>
           response
@@ -112,7 +112,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       IO.println(s"➡ $jrpcRequests") *>
         (jrpcRequests.shape match
           case Shape.Single =>
-            val id = jrpcRequests.values.head.id
+            val id             = jrpcRequests.values.head.id
             val status: Status = jrpcRequests.values.head.params
               .flatMap(
                 _.asArray

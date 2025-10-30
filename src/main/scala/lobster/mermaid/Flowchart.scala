@@ -8,7 +8,7 @@ import lobster.desc.*
 object Flowchart {
 
   def apply(desc: RemoteDesc): String =
-    val state = run(desc)(Context.empty)
+    val state    = run(desc)(Context.empty)
     val allNodes = (Context.empty.maxId.i to state.maxId.i)
       .map(Id.apply)
       .map(state.node)
@@ -27,7 +27,7 @@ object Flowchart {
     def define(desc: RemoteDesc, render: Id => String): Context =
       if nodes.contains(desc) then this else this.copy(nodes = nodes + (desc -> (maxId, render)), maxId = maxId.next)
     def addRelation(rel: Relation): Context = this.copy(relations = relations + rel)
-    def render(desc: RemoteDesc): String =
+    def render(desc: RemoteDesc): String    =
       val (id, render) = nodes(desc)
       render(id)
     def id(desc: RemoteDesc): Id         = nodes(desc)._1
