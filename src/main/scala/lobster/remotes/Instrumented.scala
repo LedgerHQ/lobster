@@ -2,7 +2,7 @@ package lobster
 package remotes
 
 import cats.effect.*
-import cats.syntax.all.*
+import lobster.streams.LazyResponse
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
 
@@ -14,50 +14,22 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
       Attribute("method", req.method)
     )
 
-  private def responseMetricsAttributes(res: WireResponse): Vector[Attribute[?]] =
-    res.error match
-      case Some(error) =>
-        Vector(
-          Attribute("success", false),
-          Attribute("error.code", error.code.toLong)
-        )
-      case None =>
-        Vector(
-          Attribute("success", true)
-        )
+  private def responseMetricsAttributes(res: LazyResponse[IO]): Vector[Attribute[?]] =
+    Vector(Attribute("success", !res.errored))
 
-  private def updateMetricsOnItem(req: HttpRequest)(res: WireResponse): IO[Unit] =
+  private def updateMetrics(req: HttpRequest)(res: LazyResponse[IO]): IO[Unit] =
     val attributes = Vector(nameAttribute)
       .appendedAll(requestMetricsAttributes(req.byID(res.id)))
       .appendedAll(responseMetricsAttributes(res))
 
     instruments.requestCount.inc(attributes*)
 
-  private def updateMetricsOnTokens(req: HttpRequest): IO[Unit] =
-    req.body.values.traverse_ { wire =>
-      val attributes = Vector(nameAttribute)
-        .appendedAll(requestMetricsAttributes(wire))
-
-      instruments.requestCount.inc(attributes*)
-    }
-
-  override def apply(req: HttpRequest): IO[RouteResult] =
+  def apply(req: HttpRequest): IO[RouteResult] =
     downstream(req).map {
       case RouteResult.Found(res) =>
-        val updated = res.body match
-          case body: ResponseBody.Tokens =>
-            val instrumented = fs2.Stream.resource(instruments.recordBatch(nameAttribute))
-              >> fs2.Stream.eval(updateMetricsOnTokens(req))
-              >> body.stream
-            res.copy(body = body.copy(stream = instrumented))
-          case body: ResponseBody.Items =>
-            val instrumented =
-              fs2.Stream.resource(instruments.recordBatch(nameAttribute)) >> body.stream.evalTap(
-                updateMetricsOnItem(req)
-              )
-            res.copy(body = body.copy(stream = instrumented))
-          case _: ResponseBody.Merged => res // noop for the moment until we figure out a good way to instrument
-        RouteResult.Found(updated)
+        val updated = fs2.Stream.resource(instruments.recordBatch(nameAttribute))
+          >> res.body.evalTap(updateMetrics(req))
+        RouteResult.Found(res.copy(body = updated))
       case RouteResult.NotFound => RouteResult.NotFound
     }
 

@@ -9,6 +9,7 @@ import fs2.Pipe
 import fs2.Pull
 import fs2.RaiseThrowable
 import fs2.Stream
+import fs2.data.json.JsonException
 import fs2.data.json.Token
 import fs2.data.json.circe.*
 import io.circe.Json
@@ -90,9 +91,13 @@ enum CutResult:
 object CutResult:
   val Reset: CutResult.Continue = Continue(0, None, None, None)
 
-case class LazyResponse[F[_]](errored: Option[Boolean], id: Option[RequestID], tokens: Stream[F, Token])
+case class LazyResponse[F[_]](errored: Boolean, id: RequestID, tokens: Stream[F, Token])
 
-def extractObjects[F[_]]: Pipe[F, Token, LazyResponse[F]] =
+def extractObjects[F[_]: RaiseThrowable]: Pipe[F, Token, LazyResponse[F]] =
+
+  def error(chunk: Chunk[Token], msg: String): JsonException =
+    val rendered = chunk.foldLeft(StringBuilder())((sb, tok) => sb.append(tok.jsonRepr)).toString
+    JsonException(s"$msg, context '$rendered'")
 
   def computeCut(chunk: Chunk[Token], state: CutResult.Continue): CutResult =
     val size = chunk.size
@@ -140,15 +145,28 @@ def extractObjects[F[_]]: Pipe[F, Token, LazyResponse[F]] =
     stream.pull.uncons.flatMap {
       case Some((head, tail)) =>
         computeCut(head, state) match
-          case CutResult.Done(at, errored, id) =>
-            val (current, next) = head.splitAt(at)
-            val response        = LazyResponse(errored, id, pending ++ Stream.chunk(current))
-            Pull.output1(response) >> go(tail, Stream.chunk(next), CutResult.Reset)
+          case CutResult.Done(at, erroredOpt, idOpt) =>
+            (erroredOpt, idOpt) match
+              case (Some(errored), Some(id)) =>
+                val (current, next) = head.splitAt(at)
+                val response        = LazyResponse(errored, id, pending ++ Stream.chunk(current))
+                Pull.output1(response) >> go(tail, Stream.chunk(next), CutResult.Reset)
+              case (None, None) =>
+                Pull.raiseError(error(head, "invalid wire response: id missing and no result and/or no error"))
+              case (None, _) =>
+                Pull.raiseError(error(head, "invalid wire response: no result and/or no error"))
+              case (_, None) =>
+                Pull.raiseError(error(head, "invalid wire response: id missing"))
+
           case cont: CutResult.Continue =>
             go(tail, pending ++ Stream.chunk(head), cont)
       case None =>
-        val response = LazyResponse(None, None, pending)
-        Pull.output1(response) >> Pull.done
+        if state == CutResult.Reset
+        then Pull.done
+        else Pull.raiseError(JsonException("invalid wire response stream: finished mid-object"))
     }
 
   tokens => go(tokens, Stream.empty, CutResult.Reset).stream
+
+def repackObjects[F[_]]: Pipe[F, LazyResponse[F], Token] =
+  responses => responses.flatMap(_.tokens)

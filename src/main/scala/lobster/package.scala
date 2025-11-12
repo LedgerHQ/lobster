@@ -1,6 +1,9 @@
 package lobster
 import cats.data.NonEmptyList
+import cats.effect.IO
+import fs2.Stream
 import io.circe.*
+import lobster.streams.LazyResponse
 import org.http4s.Status
 
 type Method = String
@@ -56,7 +59,7 @@ final case class HttpRequest(
 
 final case class HttpResponse(
     status: Status,
-    body: ResponseBody
+    body: Stream[IO, LazyResponse[IO]]
 )
 
 enum JrpcResponseFilter:
