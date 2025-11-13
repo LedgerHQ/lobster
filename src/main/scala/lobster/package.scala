@@ -3,7 +3,6 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import fs2.Stream
 import io.circe.*
-import lobster.streams.LazyResponse
 import org.http4s.Status
 
 type Method = String

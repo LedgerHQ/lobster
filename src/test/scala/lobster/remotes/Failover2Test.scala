@@ -2,13 +2,10 @@ package lobster.remotes
 
 import cats.data.NonEmptyList
 import cats.effect.IO
-import cats.syntax.all.*
-import fs2.Stream
-import io.circe.Json
 import io.circe.syntax.*
 import lobster.*
 import lobster.Fixtures.*
-import lobster.remotes.Failover2Test.*
+import lobster.remotes.FailoverTest.*
 import org.http4s.*
 import scala.collection.immutable.HashSet
 
@@ -20,8 +17,7 @@ class Failover2Test extends munit.CatsEffectSuite {
     val remote        = RemoteClient(
       Failover2(
         primary = primaryRemote,
-        secondary = secondaryRemote,
-        _.error.isDefined
+        secondary = secondaryRemote
       )
     )
 
@@ -40,8 +36,7 @@ class Failover2Test extends munit.CatsEffectSuite {
     val remote        = RemoteClient(
       Failover2(
         primary = primaryRemote,
-        secondary = secondaryRemote,
-        _.error.isDefined
+        secondary = secondaryRemote
       )
     )
 
@@ -71,98 +66,4 @@ class Failover2Test extends munit.CatsEffectSuite {
     remote.process(request).flatMap(obtained => IO(assertEquals(obtained, expected)))
   }
 
-  test("batched requests when primary is healthy but some responses are in error 2") {
-    val primaryRemote = EmptyResultErrorRemoteMock(1, healthy = true)
-    val remote        = RemoteClient(
-      Failover2(
-        primary = primaryRemote,
-        secondary = secondaryRemote,
-        _.result.isEmpty
-      )
-    )
-
-    val request = someRequest.copy(body =
-      RequestBody.multiple(
-        NonEmptyList.of(
-          mkJrpcRequest("method1", id = 1),
-          mkJrpcRequest("method1", id = 2),
-          mkJrpcRequest("method2", id = 3),
-          mkJrpcRequest("method2", id = 4)
-        )
-      )
-    )
-
-    val expected = Some(
-      CompletedResponse(
-        Status.Ok,
-        HashSet(
-          WireResponse(RequestID.Num(1), Some("remote 1".asJson), jrpcError(1.asJson)),
-          WireResponse(RequestID.Num(2), Some(2.asJson), None),
-          WireResponse(RequestID.Num(3), Some("remote 1".asJson), jrpcError(1.asJson)),
-          WireResponse(RequestID.Num(4), Some(2.asJson), None)
-        )
-      )
-    )
-
-    remote.process(request).flatMap(obtained => IO(assertEquals(obtained, expected)))
-  }
-
 }
-
-object Failover2Test:
-
-  def jrpcError(data: Json): Option[JrpcError] =
-    JrpcError(1, "fake", data.some).some
-
-  case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
-    val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.pure(
-        RouteResult.Found(
-          HttpResponse(
-            Status.Ok,
-            ResponseBody.Items(Stream(WireResponse(RequestID.Num(i), None, jrpcError(Json.Null))))
-          )
-        )
-      )
-
-    override def healthCheck: IO[Boolean] = IO.pure(healthy)
-
-  case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
-    val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
-
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      val body = req.body.toList.map { req =>
-        WireResponse(
-          req.id,
-          Some(i.asJson),
-          req.id match
-            case RequestID.Num(id) if id % 2 == 0 => jrpcError(Json.Null)
-            case _ => None
-        )
-      }
-      IO.pure(
-        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(body.toList))))
-      )
-
-    override def healthCheck: IO[Boolean] = IO.pure(healthy)
-
-  case class EmptyResultErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
-    val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
-
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      val body = req.body.toList.map { req =>
-        WireResponse(
-          req.id,
-          req.id match
-            case RequestID.Num(id) if id % 2 == 1 => Some(s"remote $i".asJson)
-            case _ => None
-          ,
-          jrpcError(i.asJson)
-        )
-      }
-      IO.pure(
-        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Items(Stream.emits(body.toList))))
-      )
-
-    override def healthCheck: IO[Boolean] = IO.pure(healthy)

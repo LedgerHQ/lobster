@@ -12,7 +12,6 @@ import fs2.data.json.circe.*
 import io.circe.Json
 import lobster.*
 import lobster.circe.given
-import lobster.streams.LazyResponse
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*

@@ -10,7 +10,8 @@ case class RemoteClient(remote: Remote):
     override def apply(req: HttpRequest): IO[RouteResult] =
       remote(req).map:
         case RouteResult.Found(res) =>
-          val body = ResponseBody.Items(res.body.items)
+          // may seem silly but this force the evaluation of the response body
+          val body = res.body.through(LazyResponse.toWireResponses).through(LazyResponse.fromWireResponses[IO])
           RouteResult.Found(res.copy(body = body))
         case RouteResult.NotFound => RouteResult.NotFound
 

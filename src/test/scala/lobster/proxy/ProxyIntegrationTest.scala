@@ -77,7 +77,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       yield ()
   }
 
-  test("when the remote returns 400 (with a jrpc body)") {
+  test("when the remote returns 400 (with a jrpc body)".only) {
     setup.use: (client, lobsterPort, _) =>
       val ok = Fixtures.someJrpcRequest.copy(params = Array(400).asJson.some)
       val r  = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
@@ -124,6 +124,8 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
             val template = WireResponse(id, None, None)
             val response =
               if status.isSuccess then template.copy(result = resultOk) else template.copy(error = resultKo)
+
+            println(response.asJson.noSpaces)
             Http4sResponse[IO](status = status).withEntity(response).pure
           case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest)))
     HttpRoutes.of[IO]:

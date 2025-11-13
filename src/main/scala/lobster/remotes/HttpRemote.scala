@@ -4,11 +4,9 @@ package remotes
 import _root_.scribe.cats.io.*
 import cats.effect.IO
 import cats.syntax.all.*
-import fs2.data.json.circe.*
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
-import lobster.streams.LazyResponse
 import org.http4s.*
 import org.http4s.circe.*
 import org.http4s.client.Client
@@ -25,9 +23,8 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
       fs2.Stream
         .emits(req.body.toList)
         .map: req =>
-          val wire   = WireResponse(req.id, None, error = error.some)
-          val tokens = fs2.Stream.emit(wire).through(fs2.data.json.codec.serialize)
-          LazyResponse(errored = true, id = req.id, tokens)
+          val wire = WireResponse(req.id, None, error = error.some)
+          LazyResponse.fromWireResponse[IO](wire)
     )
 
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =

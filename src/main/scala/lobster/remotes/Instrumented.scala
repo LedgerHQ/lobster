@@ -2,7 +2,6 @@ package lobster
 package remotes
 
 import cats.effect.*
-import lobster.streams.LazyResponse
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
 
