@@ -17,7 +17,7 @@ class FailoverTest extends munit.CatsEffectSuite {
 
   test("when primary is healthy but response is in error") {
     val primaryRemote = ErrorRemoteMock(1, healthy = true)
-    val remote = RemoteClient(
+    val remote        = RemoteClient(
       Failover(
         primary = primaryRemote,
         secondary = secondaryRemote,
@@ -37,7 +37,7 @@ class FailoverTest extends munit.CatsEffectSuite {
 
   test("batched requests when primary is healthy but some responses are in error") {
     val primaryRemote = SemiErrorRemoteMock(1, healthy = true)
-    val remote = RemoteClient(
+    val remote        = RemoteClient(
       Failover(
         primary = primaryRemote,
         secondary = secondaryRemote,
@@ -73,7 +73,7 @@ class FailoverTest extends munit.CatsEffectSuite {
 
   test("batched requests when primary is healthy but some responses are in error 2") {
     val primaryRemote = EmptyResultErrorRemoteMock(1, healthy = true)
-    val remote = RemoteClient(
+    val remote        = RemoteClient(
       Failover(
         primary = primaryRemote,
         secondary = secondaryRemote,

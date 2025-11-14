@@ -4,8 +4,8 @@ import lobster.RequestID
 import lobster.WireRequest
 import lobster.scripting.dsl.*
 
-val expectedEnv     = Set("NODES_LIST", "REGULAR_NODE_PORT", "NODE_AUTH")
-lazy val envMissing = expectedEnv.diff(sys.env.keySet)
+val expectedEnv       = Set("NODES_LIST", "REGULAR_NODE_PORT", "NODE_AUTH")
+lazy val envMissing   = expectedEnv.diff(sys.env.keySet)
 lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin

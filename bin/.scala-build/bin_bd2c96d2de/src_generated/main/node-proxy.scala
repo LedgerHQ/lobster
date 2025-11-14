@@ -8,8 +8,8 @@ final class node$minusproxy$_ {
   import lobster.WireRequest
   import lobster.scripting.dsl.*
 
-  val expectedEnv     = Set("NODES_LIST", "REGULAR_NODE_PORT", "NODE_AUTH")
-  lazy val envMissing = expectedEnv.diff(sys.env.keySet)
+  val expectedEnv       = Set("NODES_LIST", "REGULAR_NODE_PORT", "NODE_AUTH")
+  lazy val envMissing   = expectedEnv.diff(sys.env.keySet)
   lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin
@@ -38,12 +38,12 @@ final class node$minusproxy$_ {
 }
 
 object node$minusproxy_sc {
-  private var args$opt0 = Option.empty[Array[String]]
+  private var args$opt0                   = Option.empty[Array[String]]
   def args$set(args: Array[String]): Unit = {
     args$opt0 = Some(args)
   }
   def args$opt: Option[Array[String]] = args$opt0
-  def args$ : Array[String] = args$opt.getOrElse {
+  def args$ : Array[String]           = args$opt.getOrElse {
     sys.error("No arguments passed to this script")
   }
 

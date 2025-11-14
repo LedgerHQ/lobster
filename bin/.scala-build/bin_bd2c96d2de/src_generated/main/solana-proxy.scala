@@ -9,8 +9,8 @@ final class solana$minusproxy$_ {
   import lobster.WireRequest
   import lobster.scripting.dsl.*
 
-  val expectedEnv     = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "ARCHIVE_NODE_URI")
-  lazy val envMissing = expectedEnv.diff(sys.env.keySet)
+  val expectedEnv       = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "ARCHIVE_NODE_URI")
+  lazy val envMissing   = expectedEnv.diff(sys.env.keySet)
   lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin
@@ -29,7 +29,7 @@ final class solana$minusproxy$_ {
   val fullNodeWithFallback            = fullNode.fallback(archiveNode)
   val fullNodeWithErrorFailover       = fullNodeWithFallback.jrpcFailover(archiveNode)
   val fullNodeWithEmptyResultFailover = fullNodeWithFallback.jrpcFailover(archiveNode, Not(IsSuccess))
-  val proxy = switch(archiveNode)(
+  val proxy                           = switch(archiveNode)(
     "getAccountInfo"                    -> fullNodeWithFallback,
     "getMultipleAccounts"               -> fullNodeWithFallback,
     "getBlock"                          -> fullNodeWithErrorFailover,
@@ -56,12 +56,12 @@ final class solana$minusproxy$_ {
 }
 
 object solana$minusproxy_sc {
-  private var args$opt0 = Option.empty[Array[String]]
+  private var args$opt0                   = Option.empty[Array[String]]
   def args$set(args: Array[String]): Unit = {
     args$opt0 = Some(args)
   }
   def args$opt: Option[Array[String]] = args$opt0
-  def args$ : Array[String] = args$opt.getOrElse {
+  def args$ : Array[String]           = args$opt.getOrElse {
     sys.error("No arguments passed to this script")
   }
 

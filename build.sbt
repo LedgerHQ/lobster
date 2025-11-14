@@ -40,7 +40,7 @@ lazy val root = (project in file("."))
       case x if x.endsWith("/module-info.class")            => MergeStrategy.discard
       case x if x.endsWith("/io.netty.versions.properties") => MergeStrategy.discard
       case PathList("io.netty.versions.properties")         => MergeStrategy.discard
-      case x =>
+      case x                                                =>
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
     },
