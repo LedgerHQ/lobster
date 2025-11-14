@@ -10,7 +10,7 @@ class Fallback(primary: Remote, secondary: Remote) extends Remote:
 
   override def apply(req: HttpRequest): IO[RouteResult] =
     primary.healthCheck.flatMap:
-      case true => primary(req)
+      case true  => primary(req)
       case false =>
         secondary.healthCheck.flatMap:
           case true  => secondary(req)

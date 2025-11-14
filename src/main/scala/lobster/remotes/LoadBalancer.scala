@@ -26,7 +26,7 @@ class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends 
 object LoadBalancer:
 
   def roundRobin(remotes: List[Remote]): IO[LoadBalancer] = apply(remotes.map(_ -> 1).toMap)
-  def apply(remotes: Map[Remote, Int]): IO[LoadBalancer] =
+  def apply(remotes: Map[Remote, Int]): IO[LoadBalancer]  =
     Ref.of[IO, Int](0).map(new LoadBalancer(makeList(remotes), _))
 
   private def makeList(remotes: Map[Remote, Int]): List[Remote] =

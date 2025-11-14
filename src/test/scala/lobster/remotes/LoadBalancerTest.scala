@@ -11,9 +11,9 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
 
   def assertResponse(obtained: Option[HttpResponse], expected: Option[HttpResponse]): IO[Unit] = {
     (obtained, expected) match
-      case (None, None)           => IO.unit
-      case (None, Some(_))        => IO(fail("Expected a response but got None"))
-      case (Some(response), None) => IO(fail(s"Expected None but got a response: $response"))
+      case (None, None)                     => IO.unit
+      case (None, Some(_))                  => IO(fail("Expected a response but got None"))
+      case (Some(response), None)           => IO(fail(s"Expected None but got a response: $response"))
       case (Some(obtained), Some(expected)) =>
         assertEquals(obtained.status, expected.status)
         for

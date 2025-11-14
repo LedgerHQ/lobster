@@ -79,7 +79,7 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     for {
       server <- httpsServer(Port.fromInt(portNumber.getAndIncrement()).get)
       lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
-      remote = RemoteDesc.Endpoint(
+      remote      = RemoteDesc.Endpoint(
         "test",
         s"https://${server.address.getHostString}:${server.address.getPort}/",
         None,
@@ -105,7 +105,7 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     for {
       server <- httpsServer(Port.fromInt(portNumber.getAndIncrement()).get)
       lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
-      remote = RemoteDesc.Endpoint(
+      remote      = RemoteDesc.Endpoint(
         "test",
         s"https://${server.address.getHostString}:${server.address.getPort}/",
         None,

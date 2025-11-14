@@ -129,7 +129,7 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
   override def run(desc: RemoteDesc): Eff[Remote] =
     StateT.get[ResourceIO, Env].map(env => env.get(desc)).flatMap {
       case Some(remote) => remote.pure[Eff]
-      case None =>
+      case None         =>
         compileRemote(desc).flatMap { remote =>
           StateT.modify[ResourceIO, Env](env => env + (desc -> remote)).as(remote)
         }
