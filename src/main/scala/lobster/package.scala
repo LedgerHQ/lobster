@@ -42,7 +42,7 @@ final case class RequestBody(shape: Shape, values: NonEmptyList[WireRequest]):
 object RequestBody:
   def single(req: WireRequest): RequestBody                  = RequestBody(Shape.Single, NonEmptyList.one(req))
   def multiple(reqs: NonEmptyList[WireRequest]): RequestBody = RequestBody(Shape.Multiple, reqs)
-  def fromChunk(chunk: fs2.Chunk[WireRequest]): RequestBody =
+  def fromChunk(chunk: fs2.Chunk[WireRequest]): RequestBody  =
     require(chunk.nonEmpty, "Cannot create RequestBody from empty chunk")
     val values = NonEmptyList.fromListUnsafe(chunk.toList)
     RequestBody(Shape.Multiple, values)

@@ -76,7 +76,7 @@ object TopologyCompiler:
         case remote: FlatRemoteDesc.Ref =>
           env.get(remote.name) match
             case Some(value) => value
-            case None =>
+            case None        =>
               topology.refs.get(remote.name) match
                 case Some(desc) => go(desc).?
                 case None       => Left(CompileError.UndefinedReference(remote.name)).?

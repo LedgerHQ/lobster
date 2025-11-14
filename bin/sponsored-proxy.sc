@@ -6,7 +6,7 @@ import lobster.scripting.dsl.*
 
 val expectedEnv =
   Set("NODES_LIST", "REGULAR_NODE_PORT", "MEV_BLINK_API_KEY", "SPONSORED_BLINK_API_KEY", "MEV_MERKLE_API_KEY")
-lazy val envMissing = expectedEnv.diff(sys.env.keySet)
+lazy val envMissing   = expectedEnv.diff(sys.env.keySet)
 lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin

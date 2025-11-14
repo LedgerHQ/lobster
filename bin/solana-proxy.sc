@@ -5,8 +5,8 @@ import lobster.RequestID
 import lobster.WireRequest
 import lobster.scripting.dsl.*
 
-val expectedEnv     = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "ARCHIVE_NODE_URI")
-lazy val envMissing = expectedEnv.diff(sys.env.keySet)
+val expectedEnv       = Set("REGULAR_NODE_HOST", "REGULAR_NODE_PORT", "ARCHIVE_NODE_URI")
+lazy val envMissing   = expectedEnv.diff(sys.env.keySet)
 lazy val errorMessage = s"""Missing env vars:
                            | - expected: $expectedEnv
                            | - missing $envMissing""".stripMargin
@@ -25,7 +25,7 @@ val archiveNode                     = endpoint("heliusBackend", archiveNodeUri)
 val fullNodeWithFallback            = fullNode.fallback(archiveNode)
 val fullNodeWithErrorFailover       = fullNodeWithFallback.jrpcFailover(archiveNode)
 val fullNodeWithEmptyResultFailover = fullNodeWithFallback.jrpcFailover(archiveNode, Not(IsSuccess))
-val proxy = switch(archiveNode)(
+val proxy                           = switch(archiveNode)(
   "getAccountInfo"                    -> fullNodeWithFallback,
   "getMultipleAccounts"               -> fullNodeWithFallback,
   "getBlock"                          -> fullNodeWithErrorFailover,

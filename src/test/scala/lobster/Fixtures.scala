@@ -33,7 +33,7 @@ object Fixtures {
     WireRequest(RequestID.Num(id), method, params)
 
   val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = "method", params = None)
-  val someRequest: HttpRequest = HttpRequest(
+  val someRequest: HttpRequest     = HttpRequest(
     uri = "uri",
     body = RequestBody.single(someJrpcRequest),
     queryParams = Map.empty
