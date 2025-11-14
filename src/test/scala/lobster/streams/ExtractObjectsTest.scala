@@ -32,7 +32,7 @@ class ExtractObjectsTest extends munit.FunSuite {
       .compile
       .toList
 
-  test("foobar") {
+  test("single error response with numeric ID") {
     val input = List(
       chunk("""{"id":1,"error":{"code":-32603,"message":"Internal error"},"jsonrpc":"2.0"}""")
     )
@@ -42,6 +42,180 @@ class ExtractObjectsTest extends munit.FunSuite {
     )
 
     assertEquals(extract(input), Right(expected))
+  }
 
+  test("single success response with numeric ID") {
+    val input = List(
+      chunk("""{"id":1,"result":{"value":42},"jsonrpc":"2.0"}""")
+    )
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Num(1), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("single success response with string ID") {
+    val input = List(
+      chunk("""{"id":"test-123","result":"success","jsonrpc":"2.0"}""")
+    )
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Txt("test-123"), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("single error response with string ID") {
+    val input = List(
+      chunk("""{"id":"error-456","error":{"code":-1,"message":"failed"},"jsonrpc":"2.0"}""")
+    )
+
+    val expected = List(
+      CompiledResponse(true, RequestID.Txt("error-456"), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("response with null result is errored") {
+    val input = List(
+      chunk("""{"id":1,"result":null,"jsonrpc":"2.0"}""")
+    )
+
+    val expected = List(
+      CompiledResponse(true, RequestID.Num(1), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("response with null error and valid result is success") {
+    val input = List(
+      chunk("""{"id":1,"error":null,"result":"ok","jsonrpc":"2.0"}""")
+    )
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Num(1), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("response with nested objects in result") {
+    val input = List(
+      chunk("""{"id":1,"result":{"nested":{"deep":{"value":123}}},"jsonrpc":"2.0"}""")
+    )
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Num(1), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("response with nested objects in error") {
+    val input = List(
+      chunk("""{"id":1,"error":{"code":-32603,"data":{"details":{"reason":"timeout"}}},"jsonrpc":"2.0"}""")
+    )
+
+    val expected = List(
+      CompiledResponse(true, RequestID.Num(1), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("response with arrays in result") {
+    val input = List(
+      chunk("""{"id":1,"result":[{"item":1},{"item":2}],"jsonrpc":"2.0"}""")
+    )
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Num(1), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("multiple responses with mixed ID types") {
+    val chunk1 = chunk("""{"id":1,"result":"first","jsonrpc":"2.0"}""")
+    val chunk2 = chunk("""{"id":"second","error":{"code":-1},"jsonrpc":"2.0"}""")
+    val input  = List(chunk1, chunk2)
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Num(1), List(chunk1)),
+      CompiledResponse(true, RequestID.Txt("second"), List(chunk2))
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("response without jsonrpc field") {
+    val input = List(
+      chunk("""{"id":1,"result":"success"}""")
+    )
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Num(1), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("empty stream returns empty list") {
+    val input    = List.empty[Chunk[Token]]
+    val expected = List.empty[CompiledResponse]
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("missing ID field raises error") {
+    val input = List(
+      chunk("""{"result":"success","jsonrpc":"2.0"}""")
+    )
+
+    assert(extract(input).isLeft)
+  }
+
+  test("missing result and error fields raises error") {
+    val input = List(
+      chunk("""{"id":1,"jsonrpc":"2.0"}""")
+    )
+
+    assert(extract(input).isLeft)
+  }
+
+  test("response with both error and result fields") {
+    val input = List(
+      chunk("""{"id":1,"result":"success","error":{"code":-1},"jsonrpc":"2.0"}""")
+    )
+
+    // This should be treated as errored since error is non-null
+    val expected = List(
+      CompiledResponse(true, RequestID.Num(1), input)
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("response split across multiple chunks") {
+    // Create a response that will be split when tokenized
+    val json      = """{"id":1,"result":{"large":"data with spaces and content"},"jsonrpc":"2.0"}"""
+    val allTokens = chunk(json)
+
+    // Split the tokens across chunks
+    val mid    = allTokens.size / 2
+    val chunk1 = allTokens.take(mid)
+    val chunk2 = allTokens.drop(mid)
+    val input  = List(chunk1, chunk2)
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Num(1), List(chunk1, chunk2))
+    )
+
+    assertEquals(extract(input), Right(expected))
   }
 }
