@@ -31,14 +31,20 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
   def apply(req: HttpRequest): IO[RouteResult] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
 
-  def healthCheck: IO[Boolean] = true.pure
+  def healthCheck: IO[Boolean] = default.healthCheck.flatMap:
+    case false =>
+      dispatch.values.toList.parUnorderedTraverse(_.healthCheck).map(_.contains(true))
+    case true => true.pure
 
 class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remote) extends Remote:
 
   def apply(req: HttpRequest): IO[RouteResult] =
     if req.queryParams.exists(_ == param) then matched(req) else otherwise(req)
 
-  def healthCheck: IO[Boolean] = true.pure
+  def healthCheck: IO[Boolean] = otherwise.healthCheck.flatMap:
+    case false =>
+      matched.healthCheck
+    case true => true.pure
 
 object Switch:
   def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, WireResponse] =
