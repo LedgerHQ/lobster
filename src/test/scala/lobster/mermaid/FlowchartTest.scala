@@ -85,8 +85,9 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("jrpcFailover") {
-    val jrpcFailover = RemoteDesc.Failover(endpoint, RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar")), JrpcResponseFilter.IsError)
-    val actual       = sut(jrpcFailover)
+    val jrpcFailover =
+      RemoteDesc.Failover(endpoint, RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar")), JrpcResponseFilter.IsError)
+    val actual = sut(jrpcFailover)
     assertEquals(
       actual,
       """flowchart LR
