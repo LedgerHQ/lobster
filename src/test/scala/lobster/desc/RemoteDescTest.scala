@@ -1,11 +1,13 @@
 package lobster.desc
 
+import lobster.Version
+
 class RemoteDescTest extends munit.FunSuite:
 
-  import lobster.scripting.dsl.*
-
-  val ep1: RemoteDesc.Endpoint = endpoint("ep1", "http://localhost:8332").asInstanceOf
-  val ep2: RemoteDesc.Endpoint = endpoint("ep2", "http://localhost:8333").asInstanceOf
+  val ep1: RemoteDesc.Endpoint =
+    RemoteDesc.Endpoint("ep1", "http://localhost:8332", None, None, HealthCheckDesc.AlwaysEnabled, Version.V2)
+  val ep2: RemoteDesc.Endpoint =
+    RemoteDesc.Endpoint("ep2", "http://localhost:8333", None, None, HealthCheckDesc.AlwaysEnabled, Version.V2)
 
   def flattenify(ep: RemoteDesc.Endpoint): FlatRemoteDesc.Endpoint =
     FlatRemoteDesc.Endpoint(
@@ -18,11 +20,11 @@ class RemoteDescTest extends munit.FunSuite:
       ignoreInvalidCert = ep.ignoreInvalidCert
     )
 
-  val flat1 = flattenify(ep1)
-  val flat2 = flattenify(ep2)
+  private val flat1 = flattenify(ep1)
+  private val flat2 = flattenify(ep2)
 
   test("Compile simple endpoint") {
-    val expected = ep1.fallback(ep2)
+    val expected = RemoteDesc.FallBack(ep1, ep2)
 
     val topology = TopologyDesc(
       Map.empty,
@@ -35,7 +37,7 @@ class RemoteDescTest extends munit.FunSuite:
   }
 
   test("Compile endpoint with reference") {
-    val expected = ep1.fallback(ep2)
+    val expected = RemoteDesc.FallBack(ep1, ep2)
 
     val topology = TopologyDesc(
       Map("a" -> flat1, "b" -> flat2),
@@ -48,7 +50,7 @@ class RemoteDescTest extends munit.FunSuite:
   }
 
   test("Compile endpoint with reference within reference") {
-    val expected = ep1.fallback(ep2)
+    val expected = RemoteDesc.FallBack(ep1, ep2)
 
     val topology = TopologyDesc(
       Map(
