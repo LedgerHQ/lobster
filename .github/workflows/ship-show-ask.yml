@@ -1,0 +1,77 @@
+name: Notify Slack on PR Events
+
+on:
+  pull_request:
+    types: [closed, labeled, review_requested]
+  pull_request_review:
+    types: [submitted]
+
+env:
+  LABEL_SHIP: '🚢 Ship'
+  LABEL_SHOW: '📽️ Show'
+  LABEL_ASK: '💬 Ask'
+
+jobs:
+  notify-slack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove Ship label if Ask
+        if: github.event.action == 'labeled' && github.event.label.name == env.LABEL_ASK && contains(github.event.pull_request.labels.*.name, env.LABEL_SHIP)
+        uses: actions-ecosystem/action-remove-labels@v1
+        with:
+          labels: ${{env.LABEL_SHIP}}
+      - name: Remove Show label if Ask
+        if: github.event.action == 'labeled' && github.event.label.name == env.LABEL_ASK && contains(github.event.pull_request.labels.*.name, env.LABEL_SHOW)
+        uses: actions-ecosystem/action-remove-labels@v1
+        with:
+          labels: ${{env.LABEL_SHOW}}
+      - name: Remove Ask label if Show
+        if: github.event.action == 'labeled' && github.event.label.name == env.LABEL_SHOW && contains(github.event.pull_request.labels.*.name, env.LABEL_ASK)
+        uses: actions-ecosystem/action-remove-labels@v1
+        with:
+          labels: ${{env.LABEL_ASK}}
+      - name: Remove Ship label if Show
+        if: github.event.action == 'labeled' && github.event.label.name == env.LABEL_SHOW && contains(github.event.pull_request.labels.*.name, env.LABEL_SHIP)
+        uses: actions-ecosystem/action-remove-labels@v1
+        with:
+          labels: ${{env.LABEL_SHIP}}
+      - name: Remove Ask label if Ship
+        if: github.event.action == 'labeled' && github.event.label.name == env.LABEL_SHIP && contains(github.event.pull_request.labels.*.name, env.LABEL_ASK)
+        uses: actions-ecosystem/action-remove-labels@v1
+        with:
+          labels: ${{env.LABEL_ASK}}
+      - name: Remove Show label if Ship
+        if: github.event.action == 'labeled' && github.event.label.name == env.LABEL_SHIP && contains(github.event.pull_request.labels.*.name, env.LABEL_SHOW)
+        uses: actions-ecosystem/action-remove-labels@v1
+        with:
+          labels: ${{env.LABEL_SHOW}}
+
+      - name: Notify Slack on Show Label Merge
+        if: github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, env.LABEL_SHOW)
+        uses: slackapi/slack-github-action@v2.0.0
+        with:
+          payload: |
+            {
+              "author": "${{github.event.sender.login}}",
+              "url": "${{github.event.pull_request.url}}",
+              "number": "${{github.event.pull_request.number}}",
+              "repository": "${{github.event.repository.name}}",
+              "title": "${{github.event.pull_request.title}}"
+            }
+          webhook: ${{ secrets.SLACK_SHOW_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+
+      - name: Notify Slack on Review Requested or Ask Label
+        if: github.event.action == 'labeled' && github.event.label.name == env.LABEL_ASK
+        uses: slackapi/slack-github-action@v2.0.0
+        with:
+          payload: |
+            {
+              "author": "${{github.event.sender.login}}",
+              "url": "${{github.event.pull_request.url}}",
+              "number": "${{github.event.pull_request.number}}",
+              "repository": "${{github.event.repository.name}}",
+              "title": "${{github.event.pull_request.title}}"
+            }
+          webhook: ${{ secrets.SLACK_ASK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
