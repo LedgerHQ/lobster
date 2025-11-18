@@ -1,0 +1,10 @@
+- name: '🚢 Ship'
+  color: "C02F8D"
+- name: '📽️ Show'
+  color: "5BA995"
+- name: '💬 Ask'
+  color: "53B3F6"
+- name: dependencies
+  color: "0366d6"
+- name: github_actions
+  color: "000000"

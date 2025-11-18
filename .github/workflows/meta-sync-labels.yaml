@@ -1,0 +1,27 @@
+---
+name: "Meta Sync labels"
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths: [".github/labels.yaml"]
+
+jobs:
+  labels:
+    name: Sync Labels
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          token: "${{ secrets.CI_BOT_TOKEN }}"
+          sparse-checkout: |
+            .github/labels.yaml
+
+      - name: Sync Labels
+        uses: EndBug/label-sync@v2 # v2.3.3
+        with:
+          config-file: .github/labels.yaml
+          token: "${{ secrets.CI_BOT_TOKEN }}"
+          delete-other-labels: true
