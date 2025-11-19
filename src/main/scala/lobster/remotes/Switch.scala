@@ -5,13 +5,13 @@ import cats.effect.IO
 import cats.syntax.all.*
 import org.http4s.Status
 
-class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
+abstract class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remote:
 
-  def onSingleRequest(req: HttpRequest): IO[RouteResult] =
+  private def onSingleRequest(req: HttpRequest): IO[RouteResult] =
     val remote = dispatch.getOrElse(req.body.values.head.method, default)
     remote(req)
 
-  def onBatchRequest(req: HttpRequest): IO[RouteResult] =
+  private def onBatchRequest(req: HttpRequest): IO[RouteResult] =
     val groups: Map[Remote, RequestBody] = req.body.values.foldl(Map.empty): (acc, req) =>
       val remote = dispatch.getOrElse(req.method, default)
       acc.updatedWith(remote):
@@ -32,20 +32,10 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
   def apply(req: HttpRequest): IO[RouteResult] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
 
-  def healthCheck: IO[Boolean] = default.healthCheck.flatMap:
-    case false =>
-      dispatch.values.toList.parUnorderedTraverse(_.healthCheck).map(_.contains(true))
-    case true => true.pure
-
-class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remote) extends Remote:
+abstract class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remote) extends Remote:
 
   def apply(req: HttpRequest): IO[RouteResult] =
     if req.queryParams.exists(_ == param) then matched(req) else otherwise(req)
-
-  def healthCheck: IO[Boolean] = otherwise.healthCheck.flatMap:
-    case false =>
-      matched.healthCheck
-    case true => true.pure
 
 object Switch:
   def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, WireResponse] =
@@ -53,8 +43,32 @@ object Switch:
     val error   = JrpcError(-32603, message, None)
     fs2.Stream.emits(batch.toList).map(req => WireResponse(req.id, None, Some(error)))
 
-  def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote): Remote =
-    QueryParamSwitch(param, whenMatch, otherwise)
+  def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote, healthMode: SwitchHealthMode): Remote =
+    val remotes = Set(whenMatch, otherwise)
+    healthMode match
+      case SwitchHealthMode.AnyHealthy =>
+        new QueryParamSwitch(param, whenMatch, otherwise):
+          override def healthCheck: IO[Boolean] =
+            remotes.toList.parUnorderedTraverse(_.healthCheck).map(_.contains(true))
+      case SwitchHealthMode.AllHealthy =>
+        new QueryParamSwitch(param, whenMatch, otherwise):
+          override def healthCheck: IO[Boolean] =
+            remotes.toList.parUnorderedTraverse(_.healthCheck).map(_.forall(identity))
+      case SwitchHealthMode.AlwaysEnabled =>
+        new QueryParamSwitch(param, whenMatch, otherwise):
+          override def healthCheck: IO[Boolean] = true.pure
 
-  def method(switch: Map[Method, Remote], default: Remote): Remote =
-    MethodSwitch(switch, default)
+  def method(switch: Map[Method, Remote], default: Remote, healthMode: SwitchHealthMode): Remote =
+    val remotes = switch.values.toSet + default
+    healthMode match
+      case SwitchHealthMode.AnyHealthy =>
+        new MethodSwitch(switch, default):
+          override def healthCheck: IO[Boolean] =
+            remotes.toList.parUnorderedTraverse(_.healthCheck).map(_.contains(true))
+      case SwitchHealthMode.AllHealthy =>
+        new MethodSwitch(switch, default):
+          override def healthCheck: IO[Boolean] =
+            remotes.toList.parUnorderedTraverse(_.healthCheck).map(_.forall(identity))
+      case SwitchHealthMode.AlwaysEnabled =>
+        new MethodSwitch(switch, default):
+          override def healthCheck: IO[Boolean] = true.pure
