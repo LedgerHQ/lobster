@@ -11,7 +11,7 @@ class SwitchOnQueryParamTest extends CatsEffectSuite {
   private val remote2 = RemoteMock(2, false)
 
   private val remote = RemoteClient(
-    Switch.queryParam(("mevProtected", "true"), remote1, remote2)
+    Switch.queryParam(("mevProtected", "true"), remote1, remote2, SwitchHealthMode.AlwaysEnabled)
   )
 
   test("Switch to the correct remote") {
