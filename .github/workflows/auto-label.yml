@@ -27,6 +27,6 @@ jobs:
           repo-token: ${{ secrets.CI_BOT_TOKEN }}
       - name: Add Show label if neither Ask nor Ship labels present
         uses: actions-ecosystem/action-add-labels@v1
-        if: !contains(github.event.pull_request.labels.*.name, env.LABEL_SHIP) && !contains(github.event.pull_request.labels.*.name, env.LABEL_ASK) && !contains(github.event.pull_request.labels.*.name, env.LABEL_SHOW)
+        if: "!contains(github.event.pull_request.labels.*.name, env.LABEL_SHIP) && !contains(github.event.pull_request.labels.*.name, env.LABEL_ASK) && !contains(github.event.pull_request.labels.*.name, env.LABEL_SHOW)"
         with:
           labels: ${{env.LABEL_SHOW}}
