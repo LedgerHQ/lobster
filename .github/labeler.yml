@@ -1,11 +1,4 @@
-# Add 'Show' label
-📽️ Show:
-- all:
-  - head-branch: ['^(?!update).*', '^(?!dependabot).*']
-  - changed-files:
-    - any-glob-to-any-file: '**'
-    - all-globs-to-all-files: '!docs/architecture/decisions/*'
-
+# Add 'Ask' and 'Ship' labels
 💬 Ask:
 - all:
   - head-branch: ['^(?!update).*', '^(?!dependabot).*']
