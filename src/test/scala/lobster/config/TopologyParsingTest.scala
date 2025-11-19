@@ -6,8 +6,6 @@ import scala.concurrent.duration.DurationInt
 
 class TopologyParsingTest extends munit.FunSuite:
 
-  import lobster.scripting.dsl.*
-
   test("Parsing topology: endpoint with minimal config") {
     val toml =
       """
