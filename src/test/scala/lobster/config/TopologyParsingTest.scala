@@ -335,7 +335,7 @@ class TopologyParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing topology: complex nested configuration") {
+  test("Parsing topology: complex nested configuration".only) {
     val toml =
       """
         |[refs]

@@ -5,7 +5,7 @@ import lobster.ParserMode
 import lobster.Telemetry
 
 final case class LobsterDesc(
-    remoteDesc: RemoteDesc,
+    remoteDesc: Map[String, FrontendDesc],
     host: Host = host"0.0.0.0",
     port: Port = port"8082",
     adminHost: Host = host"0.0.0.0",

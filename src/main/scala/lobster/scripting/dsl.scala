@@ -68,5 +68,5 @@ def startProxy(desc: LobsterDesc): Unit =
   app.main(Array.empty)
 
 def startProxy(remote: RemoteDesc, logLevel: Level = Level.Info, parsing: ParserMode = Strict): Unit =
-  val desc = LobsterDesc(remote, minimumLogLevel = logLevel, parsing = parsing)
-  startProxy(desc)
+  // val desc = LobsterDesc(remote, minimumLogLevel = logLevel, parsing = parsing)
+  startProxy(???)

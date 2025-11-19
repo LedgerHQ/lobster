@@ -72,6 +72,20 @@ given Codec[WireRequest] = Codec: (value, _, index) =>
 
     case _ => Left(Nil -> s"Expected a table for WireRequest at index $index")
 
+given [T](using codec: Codec[T]): Codec[List[(String, T)]] = Codec:
+  case (Value.Tbl(value), _, _) =>
+    value.foldLeft(Right(List.empty): Either[Parse.Error, List[(String, T)]]) {
+      case (Left(l), _)       => Left(l)
+      case (Right(r), (k, v)) =>
+        codec(v, Map.empty, 0) match {
+          case Left((a, m)) => Left((k +: a, m))
+          case Right(v2)    => Right(r :+ (k -> v2))
+        }
+    }
+
+  case (value, _, _) =>
+    Left((List.empty, s"Table expected, $value provided"))
+
 given Codec[HealthCheckActionDesc.CheckHttp] = Codec.derived
 given Codec[HealthCheckActionDesc.CheckJrpc] = Codec.derived
 
@@ -132,7 +146,7 @@ given Codec[FlatRemoteDesc] =
 
   shortRef `orElse` discriminated
 
-given Codec[FrontendDesc] = Codec.derived
+given Codec[FlatFrontendDesc] = Codec.derived
 
 given Codec[TopologyDesc.SingleEndpoint]    = Codec.derived
 given Codec[TopologyDesc.MultipleEndpoints] = Codec.derived
@@ -201,7 +215,7 @@ private def resolve(text: String, env: Map[String, String]): Either[ConfigError,
 private def parseAs[A: Codec: DefaultParams](toml: String): Either[ConfigError, A] =
   Toml.parseAs[A](toml, extensions).leftMap(ConfigError.TomlParseError.apply)
 
-def parseTopology(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, RemoteDesc] =
+def parseTopology(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, Map[String, FrontendDesc]] =
   for
     resolved <- resolve(toml, env)
     topology <- parseAs[TopologyDesc.SingleEndpoint](resolved) orElse
