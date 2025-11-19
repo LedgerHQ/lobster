@@ -11,6 +11,11 @@ enum ParserMode:
   case Lenient
   case Strict
 
+enum SwitchHealthMode:
+  case AnyHealthy
+  case AllHealthy
+  case AlwaysEnabled // To be retro compatible and it is set as default
+
 enum RequestID:
   case Num(value: Int)
   case Txt(value: String)
@@ -54,7 +59,7 @@ final case class HttpRequest(
     body: RequestBody,
     queryParams: Map[String, String]
 ):
-  lazy val byID = body.values.iterator.map(req => req.id -> req).toMap
+  lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
 final case class HttpResponse(
     status: Status,

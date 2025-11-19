@@ -1,6 +1,7 @@
 package lobster.desc
 
 import lobster.JrpcResponseFilter
+import lobster.SwitchHealthMode
 import lobster.Version
 import scala.concurrent.duration.FiniteDuration
 import scala.util.boundary
@@ -20,7 +21,11 @@ enum RemoteDesc:
   case FallBack(primary: RemoteDesc, fallback: RemoteDesc)
   case Failover(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
   case Failover2(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter)
-  case Switch(remotes: List[(String, RemoteDesc)], default: RemoteDesc)
+  case Switch(
+      remotes: List[(String, RemoteDesc)],
+      default: RemoteDesc,
+      healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled
+  )
   case Rewrite(remote: RemoteDesc, mapping: Map[String, String])
   case Instrumented(remote: RemoteDesc, name: String)
 
@@ -43,7 +48,11 @@ enum FlatRemoteDesc:
   case FallBack(primary: FlatRemoteDesc, fallback: FlatRemoteDesc)
   case Failover(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
   case Failover2(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
-  case Switch(remotes: List[SwitchBranch], default: FlatRemoteDesc)
+  case Switch(
+      remotes: List[SwitchBranch],
+      default: FlatRemoteDesc,
+      healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled
+  )
   case Rewrite(remote: FlatRemoteDesc, mapping: Map[String, String])
   case Instrumented(remote: FlatRemoteDesc, name: String)
 
@@ -120,7 +129,11 @@ object TopologyCompiler:
           RemoteDesc.Failover2(go(remote.primary).?, go(remote.fallback).?, remote.filter)
 
         case remote: FlatRemoteDesc.Switch =>
-          RemoteDesc.Switch(remote.remotes.map(branch => (branch.name, go(branch.remote).?)), go(remote.default).?)
+          RemoteDesc.Switch(
+            remote.remotes.map(branch => (branch.name, go(branch.remote).?)),
+            go(remote.default).?,
+            remote.healthMode
+          )
 
         case remote: FlatRemoteDesc.Rewrite =>
           RemoteDesc.Rewrite(go(remote.remote).?, remote.mapping)
