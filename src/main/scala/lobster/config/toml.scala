@@ -107,6 +107,13 @@ given Codec[JrpcResponseFilter] = Codec.discriminated("type"):
   case "IsSuccess" => Codec.constant(JrpcResponseFilter.IsSuccess)
   case "Not"       => Codec.summon[JrpcResponseFilter.Not].widen
 
+given Codec[SwitchHealthMode] =
+  Codec.stringCodec.emap:
+    case "AnyHealthy"    => Right(SwitchHealthMode.AnyHealthy)
+    case "AllHealthy"    => Right(SwitchHealthMode.AllHealthy)
+    case "AlwaysEnabled" => Right(SwitchHealthMode.AlwaysEnabled)
+    case str => Left(s"Expected 'AnyHealthy', 'AllHealthy' or 'AlwaysEnabled' for SwitchHealthMode, got: $str")
+
 given Codec[FlatRemoteDesc.Ref]          = Codec.derived
 given Codec[FlatRemoteDesc.Endpoint]     = Codec.derived
 given Codec[FlatRemoteDesc.LoadBalancer] = Codec.derived

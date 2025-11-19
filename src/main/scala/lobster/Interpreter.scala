@@ -110,11 +110,11 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
           fallbackRemote <- run(fallbackDesc)
         yield Failover2(headRemote, fallbackRemote)
 
-      case RemoteDesc.Switch(remotesDesc, default) =>
+      case RemoteDesc.Switch(remotesDesc, default, healthMode) =>
         for
           remotes <- remotesDesc.traverse((name, desc) => run(desc).tupleLeft(name))
           default <- run(default)
-        yield Switch.method(remotes.toMap, default)
+        yield Switch.method(remotes.toMap, default, healthMode)
 
       case RemoteDesc.Rewrite(remoteDesc, mapping) =>
         for remote <- run(remoteDesc)
