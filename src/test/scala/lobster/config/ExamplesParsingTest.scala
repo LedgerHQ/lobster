@@ -3,9 +3,9 @@ package lobster.config
 import java.nio.file.Files
 import java.nio.file.Path
 
-class ExemplesParsingTest extends munit.FunSuite {
+class ExamplesParsingTest extends munit.FunSuite {
 
-  val excludes = Set("./exemples/multiple-endpoints.toml")
+  val excludes = Set("./examples/multiple-endpoints.toml")
 
   def parseEnvFile(path: Path): Map[String, String] =
     def parseLine(line: String): (String, String) =
@@ -15,7 +15,7 @@ class ExemplesParsingTest extends munit.FunSuite {
     Files.readString(path).linesIterator.map(parseLine).toMap
 
   Files
-    .walk(Path.of("./exemples"))
+    .walk(Path.of("./examples"))
     .forEach: path =>
       if path.toString.endsWith(".toml") then
         if excludes.contains(path.toString) then test(s"Parsing exemple file: $path".ignore) {}

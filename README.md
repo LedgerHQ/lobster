@@ -108,22 +108,22 @@ This allows you to modernize your infrastructure gradually while maintaining com
 
 ## 📝 TOML Configuration Examples
 
-For production deployments, TOML configuration provides a declarative approach to define your proxy setup. See the `exemples/` folder for complete configuration files:
+For production deployments, TOML configuration provides a declarative approach to define your proxy setup. See the `examples/` folder for complete configuration files:
 
-### Simple Load Balancer (`exemples/load-balancer.toml`)
+### Simple Load Balancer (`examples/load-balancer.toml`)
 Load balance requests across multiple nodes with equal weights.
 
-### Method-Based Routing (`exemples/method-routing.toml`) 
+### Method-Based Routing (`examples/method-routing.toml`) 
 Route specific JSON-RPC methods to different backend services (e.g., archive node for historical queries).
 
-### Complex Configuration with Health Checks (`exemples/health-checks.toml`)
+### Complex Configuration with Health Checks (`examples/health-checks.toml`)
 Advanced setup with periodic health checks and fallback mechanisms.
 
 ### Production Examples
 
-- **Bitcoin Node Load Balancer**: `exemples/bitcoin-nodes.toml`
-- **MEV Protection Proxy**: `exemples/mev-protection.toml` 
-- **Solana Archive Router**: `exemples/solana-routing.toml`
+- **Bitcoin Node Load Balancer**: `examples/bitcoin-nodes.toml`
+- **MEV Protection Proxy**: `examples/mev-protection.toml` 
+- **Solana Archive Router**: `examples/solana-routing.toml`
 
 See [SCRIPTING.md](SCRIPTING.md) for additional configuration patterns and scripting examples.
 
@@ -133,7 +133,7 @@ Lobster comes with several pre-built configurations available in both TOML and S
 
 ### Bitcoin Node Load Balancer
 
-**TOML Configuration**: See `exemples/bitcoin-nodes.toml`
+**TOML Configuration**: See `examples/bitcoin-nodes.toml`
 
 **Scala Script (`node-proxy.sc`):**
 ```bash
@@ -151,7 +151,7 @@ docker run --network=host \
 
 ### MEV Protection Proxy
 
-**TOML Configuration**: See `exemples/mev-protection.toml`
+**TOML Configuration**: See `examples/mev-protection.toml`
 
 **Scala Script (`mev-proxy.sc`):**
 ```bash
@@ -172,7 +172,7 @@ docker run --network=host \
 
 ### Solana Archive Node Router
 
-**TOML Configuration**: See `exemples/solana-routing.toml`
+**TOML Configuration**: See `examples/solana-routing.toml`
 
 **Scala Script (`solana-proxy.sc`):**
 ```bash
@@ -202,7 +202,7 @@ For more configuration examples and patterns, see [SCRIPTING.md](SCRIPTING.md).
 2. **Create your configuration file:**
    ```bash
    # Use one of the provided examples as a starting point
-   cp exemples/load-balancer.toml config.toml
+   cp examples/load-balancer.toml config.toml
    
    # Or create your own configuration
    cat > config.toml << 'EOF'
@@ -225,7 +225,7 @@ For more configuration examples and patterns, see [SCRIPTING.md](SCRIPTING.md).
    java -jar target/lobster-uber.jar config.toml
    
    # Or use one of the provided examples:
-   java -jar target/lobster-uber.jar exemples/load-balancer.toml
+   java -jar target/lobster-uber.jar examples/load-balancer.toml
    ```
 
 ### Docker Deployment
@@ -234,7 +234,7 @@ For more configuration examples and patterns, see [SCRIPTING.md](SCRIPTING.md).
    ```dockerfile
    FROM openjdk:21-jre-slim
    COPY target/lobster-uber.jar /app/lobster.jar
-   COPY exemples/load-balancer.toml /app/config.toml
+   COPY examples/load-balancer.toml /app/config.toml
    EXPOSE 8082 18082
    CMD ["java", "-jar", "/app/lobster.jar", "/app/config.toml"]
    ```
@@ -251,7 +251,7 @@ You can use environment variables in your TOML configuration by processing them 
 
 ```bash
 # Use envsubst to substitute environment variables
-envsubst < exemples/config.template.toml > config.toml
+envsubst < examples/config.template.toml > config.toml
 java -jar target/lobster-uber.jar config.toml
 ```
 

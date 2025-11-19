@@ -45,10 +45,10 @@ To use any of these configurations:
 sbt assembly
 
 # Run with a specific configuration
-java -jar target/lobster-uber.jar exemples/load-balancer.toml
+java -jar target/lobster-uber.jar examples/load-balancer.toml
 
 # Or copy and modify for your needs
-cp exemples/load-balancer.toml my-config.toml
+cp examples/load-balancer.toml my-config.toml
 # Edit my-config.toml as needed
 java -jar target/lobster-uber.jar my-config.toml
 ```
