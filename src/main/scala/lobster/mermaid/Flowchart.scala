@@ -59,8 +59,9 @@ object Flowchart {
 
       case RemoteDesc.LoadBalancer(remotes) =>
         val label = "Load Balancer ⚖️"
+        val sumOfWeights = remotes.map(_._2).sum.toDouble
         remotes.foldLeft(Context.define(desc, node(label))) { case (previous, WeightedRemote(branch, weight)) =>
-          previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, weight.toString))
+          previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"${(weight / sumOfWeights) * 100}%"))
         }
 
       case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>
