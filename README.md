@@ -69,33 +69,6 @@ Lobster can be used in two ways: **Standalone with TOML configuration** (recomme
    java -jar target/lobster-uber.jar proxy.toml
    ```
 
-### Scala Scripting (Development & Prototyping)
-
-For development and rapid prototyping, you can use Scala scripts - see [SCRIPTING.md](SCRIPTING.md) for detailed examples:
-
-1. **Build the Docker image:**
-   ```bash
-   docker build -f Dockerfile-script-runner -t lobster .
-   ```
-
-2. **Create a proxy script** (e.g., `my-proxy.sc`):
-   ```scala
-   //> using jar "../target/lobster-uber.jar"
-   import lobster.scripting.dsl.*
-   
-   val backend = endpoint("my-service", "http://backend:8080")
-   startProxy(backend)
-   ```
-
-3. **Run with Docker:**
-   ```bash
-   docker run --network=host \
-     -v $(pwd)/my-proxy.sc:/app/proxy.sc \
-     lobster /app/proxy.sc
-   ```
-
-For comprehensive TOML configuration examples and scripting documentation, see **[SCRIPTING.md](SCRIPTING.md)**.
-
 ## JSON-RPC Version Compatibility
 
 Lobster is designed to work seamlessly with different JSON-RPC versions:
