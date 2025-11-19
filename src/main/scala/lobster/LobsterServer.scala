@@ -12,6 +12,8 @@ import fs2.data.json.circe.*
 import io.circe.Json
 import lobster.*
 import lobster.circe.given
+import lobster.desc.RemoteDesc
+import lobster.mermaid.Flowchart
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
@@ -134,7 +136,7 @@ object LobsterServer {
       .withHttpApp(app(remote, parserMode))
       .build
 
-  def adminRoutes(remote: Remote): HttpRoutes[IO] = {
+  def adminRoutes(remote: Remote, desc: RemoteDesc): HttpRoutes[IO] = {
     HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
       case GET -> Root / "admin" / "probes" / "health"  =>
@@ -142,17 +144,83 @@ object LobsterServer {
           case true  => Ok()
           case false => ServiceUnavailable()
         }
+      case GET -> Root / "admin" / "flowchart" =>
+        val flowchart = Flowchart(desc).trim
+        Resource.make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
+          .use { source =>
+            val htmlResponse = source.getLines().mkString("\n").replace("{{mermaid}}", flowchart)
+            Response[IO](Status.Ok)
+              .withBodyStream(Stream.emit(htmlResponse).through(fs2.text.utf8.encode))
+              .withContentType(`Content-Type`(MediaType.text.html))
+              .pure
+          }
     }
   }
 
-  def adminApp(remote: Remote): HttpApp[IO] =
-    adminRoutes(remote).orNotFound
+  def adminApp(remote: Remote, desc: RemoteDesc): HttpApp[IO] =
+    adminRoutes(remote, desc).orNotFound
 
-  def admin(host: Host, port: Port, remote: Remote): Resource[IO, Server] =
+  def admin(host: Host, port: Port, remote: Remote, desc: RemoteDesc): Resource[IO, Server] =
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
-      .withHttpApp(adminApp(remote))
+      .withHttpApp(adminApp(remote, desc))
       .build
 }
+
+
+/***
+ val flowchart = Flowchart(desc).trim
+ for {
+ /***
+ source       <- scala.io.Source.fromFile("mermaid/mermaid.html").getLines().mkString("\n")
+ s            <- IO(scala.io.Source.fromFile("mermaid/mermaid.html")).bracket { source =>
+ IO(source.getLines().mkString("\n"))
+ }(source => IO(source.close()))
+ */
+ r <- Resource.make(IO(scala.io.Source.fromFile("mermaid/mermaid.html")))(source => IO(source.close()))
+ h <- Resource.eval(r.getLines().mkString("\n").replace("{{mermaid}}", flowchart))
+ /***
+ htmlTemplate <- IO(source.getLines().mkString("\n"))
+ htmlContent = htmlTemplate.replace("{{mermaid}}", flowchart)
+ */
+ res <- Resource.pure(
+ Response[IO](Status.Ok)
+ .withBodyStream(Stream.emit(h).through(fs2.text.utf8.encode))
+ .withContentType(`Content-Type`(MediaType.text.html))
+ )
+ } yield res
+**/
+
+
+/***
+ * val flowchart = Flowchart(desc).trim
+        for {
+          r <- Resource.make(IO(scala.io.Source.fromFile("mermaid/mermaid.html")))(source => IO(source.close()))
+          h <- Resource.eval(r.getLines().mkString("\n").replace("{{mermaid}}", flowchart))
+          res <- Resource.pure(
+            Response[IO](Status.Ok)
+              .withBodyStream(Stream.emit(h).through(fs2.text.utf8.encode))
+              .withContentType(`Content-Type`(MediaType.text.html))
+          )
+        } yield res
+        ***/
+
+
+
+/***
+ val flowchart = Flowchart(desc).toString.trim
+ IO {
+ val source = scala.io.Source.fromResource("mermaid/mermaid.html")
+ val htmlTemplate = try {
+ source.getLines().mkString("\n")
+ } finally {
+ source.close()
+ }
+ val htmlContent = htmlTemplate.replace("{{mermaid}}", flowchart)
+ Response[IO](Status.Ok)
+ .withBodyStream(Stream.emit(htmlContent).through(fs2.text.utf8.encode))
+ .withContentType(`Content-Type`(MediaType.text.html))
+ }
+***/
