@@ -1,0 +1,19 @@
+log = "INFO"
+telemetry = "Yes"
+
+[remote.backends]
+ethereum_node = { type = "Endpoint", name = "ethereum", uri = "http://eth-node:8545" }
+polygon_node = { type = "Endpoint", name = "polygon", uri = "http://polygon-node:8545" }
+bsc_node = { type = "Endpoint", name = "bsc", uri = "http://bsc-node:8545" }
+
+[remote.frontends]
+eth_frontend = { type = "Endpoint", name = "eth_api", uri = "http://eth-frontend:3000" }
+polygon_frontend = { type = "Endpoint", name = "polygon_api", uri = "http://polygon-frontend:3000" }
+
+[remote.frontends.multi_chain_lb]
+type = "LoadBalancer"
+remotes = [
+  { remote = "ethereum_node", weight = 2 },
+  { remote = "polygon_node", weight = 1 },
+  { remote = "bsc_node", weight = 1 }
+]

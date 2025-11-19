@@ -47,7 +47,13 @@ enum FlatRemoteDesc:
   case Rewrite(remote: FlatRemoteDesc, mapping: Map[String, String])
   case Instrumented(remote: FlatRemoteDesc, name: String)
 
-case class TopologyDesc(refs: Map[String, FlatRemoteDesc], root: FlatRemoteDesc)
+case class FrontendDesc(path: String, remote: FlatRemoteDesc)
+
+sealed trait TopologyDesc
+object TopologyDesc:
+  case class SingleEndpoint(refs: Map[String, FlatRemoteDesc], root: FlatRemoteDesc) extends TopologyDesc
+  case class MultipleEndpoints(backends: Map[String, FlatRemoteDesc], frontends: Map[String, FrontendDesc])
+      extends TopologyDesc
 
 object TopologyCompiler:
 
@@ -68,6 +74,14 @@ object TopologyCompiler:
         case Left(err)    => boundary.break(Left(err))
 
   def compile(topology: TopologyDesc): Result =
+    topology match
+      case topology: TopologyDesc.SingleEndpoint    => compileSingle(topology)
+      case topology: TopologyDesc.MultipleEndpoints => compileMultiple(topology)
+
+  def compileMultiple(topology: TopologyDesc.MultipleEndpoints): Result =
+    Left(CompileError.UndefinedReference("MultipleEndpoints compilation not implemented yet"))
+
+  def compileSingle(topology: TopologyDesc.SingleEndpoint): Result =
 
     val env = scala.collection.mutable.Map.empty[String, RemoteDesc]
 

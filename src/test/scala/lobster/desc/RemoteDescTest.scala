@@ -15,7 +15,8 @@ class RemoteDescTest extends munit.FunSuite:
       authToken = ep.authToken.getOrElse(""),
       healthDesc = ep.healthDesc,
       version = ep.version,
-      ignoreInvalidCert = ep.ignoreInvalidCert
+      ignoreInvalidCert = ep.ignoreInvalidCert,
+      timeout = ep.timeout
     )
 
   val flat1 = flattenify(ep1)
@@ -24,7 +25,7 @@ class RemoteDescTest extends munit.FunSuite:
   test("Compile simple endpoint") {
     val expected = ep1.fallback(ep2)
 
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.SingleEndpoint(
       Map.empty,
       FlatRemoteDesc.FallBack(flat1, flat2)
     )
@@ -37,7 +38,7 @@ class RemoteDescTest extends munit.FunSuite:
   test("Compile endpoint with reference") {
     val expected = ep1.fallback(ep2)
 
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.SingleEndpoint(
       Map("a" -> flat1, "b" -> flat2),
       FlatRemoteDesc.FallBack(FlatRemoteDesc.Ref("a"), FlatRemoteDesc.Ref("b"))
     )
@@ -50,7 +51,7 @@ class RemoteDescTest extends munit.FunSuite:
   test("Compile endpoint with reference within reference") {
     val expected = ep1.fallback(ep2)
 
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.SingleEndpoint(
       Map(
         "a" -> flat1,
         "b" -> flat2,
@@ -65,7 +66,7 @@ class RemoteDescTest extends munit.FunSuite:
   }
 
   test("Compile error: undefined in root") {
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.SingleEndpoint(
       Map.empty,
       FlatRemoteDesc.FallBack(FlatRemoteDesc.Ref("a"), flat2)
     )
@@ -76,7 +77,7 @@ class RemoteDescTest extends munit.FunSuite:
   }
 
   test("Compile error: undefined in refs") {
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.SingleEndpoint(
       Map("a" -> flat1, "b" -> FlatRemoteDesc.Ref("c")),
       FlatRemoteDesc.FallBack(FlatRemoteDesc.Ref("a"), FlatRemoteDesc.Ref("b"))
     )

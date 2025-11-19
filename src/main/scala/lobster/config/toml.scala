@@ -132,7 +132,14 @@ given Codec[FlatRemoteDesc] =
 
   shortRef `orElse` discriminated
 
-given Codec[TopologyDesc] = Codec.derived
+given Codec[FrontendDesc] = Codec.derived
+
+given Codec[TopologyDesc.SingleEndpoint]    = Codec.derived
+given Codec[TopologyDesc.MultipleEndpoints] = Codec.derived
+
+given Codec[TopologyDesc] =
+  Codec.summon[TopologyDesc.SingleEndpoint].widen
+    `orElse` Codec.summon[TopologyDesc.MultipleEndpoints].widen
 
 given Codec[Host] =
   Codec.stringCodec.emap: str =>
@@ -197,8 +204,9 @@ private def parseAs[A: Codec: DefaultParams](toml: String): Either[ConfigError, 
 def parseTopology(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, RemoteDesc] =
   for
     resolved <- resolve(toml, env)
-    topology <- parseAs[TopologyDesc](resolved)
-    desc     <- TopologyCompiler.compile(topology).leftMap(ConfigError.CompileError.apply)
+    topology <- parseAs[TopologyDesc.SingleEndpoint](resolved) orElse
+      parseAs[TopologyDesc.MultipleEndpoints](resolved)
+    desc <- TopologyCompiler.compile(topology).leftMap(ConfigError.CompileError.apply)
   yield desc
 
 def parse(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, LobsterDesc] =
