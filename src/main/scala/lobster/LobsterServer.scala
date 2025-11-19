@@ -39,15 +39,11 @@ object LobsterServer {
   private def logRequestBodyWarn(uri: String, body: RequestBody): IO[Unit] =
     logRequestBody(scribe.cats.io.warn)(uri, body)
 
-  private def logWireResponse(uri: String, body: RequestBody): WireResponse => IO[Unit] = response =>
+  private def logResponse(uri: String, body: RequestBody): LazyResponse[IO] => IO[Unit] = response =>
     import response.*
-    error match
-      case Some(e) =>
-        val errorString = s"code=${e.code} message=${e.message} data=${e.data.fold("")(_.noSpaces)}"
-        scribe.cats.io.warn(s"[${body.fingerprint}] <-- $uri $id $errorString")
-      case None =>
-        scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri $id")
-          *> scribe.cats.io.trace(s"[${body.fingerprint}] <-- $uri $id ${result.fold("")(_.noSpaces)}")
+    if errored
+    then scribe.cats.io.warn(s"[${body.fingerprint}] <-x $uri $id errored")
+    else scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri $id")
 
   private def logBodyCompleted(uri: String, body: RequestBody): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
@@ -102,22 +98,13 @@ object LobsterServer {
           logRequestBodyDebug(uri, request) *>
             remote(lobster.HttpRequest(uri, request, req.params)).map {
               case RouteResult.Found(lobster.HttpResponse(status, response)) =>
-                val body = response match
-                  case ResponseBody.Items(wires) =>
-                    wires
-                      .handleErrorWith(onErrorEmitFailure(request))
-                      .evalTap(logWireResponse(uri, request))
-                      .through(fs2.data.json.codec.serialize)
-                      .through(streams.encode(request.shape))
-                      .prefetch
-                      .onFinalizeCase(logBodyCompleted(uri, request))
-
-                  case body =>
-                    body
-                      .tokens(Chunking.Arbitrary)
-                      .handleErrorWith(onErrorEmitTokens(request))
-                      .through(streams.encode(request.shape))
-                      .prefetch
+                val body = response
+                  .evalTap(logResponse(uri, request))
+                  .through(streams.repackObjects)
+                  .handleErrorWith(onErrorEmitTokens(request))
+                  .through(streams.encode(request.shape))
+                  .prefetch
+                  .onFinalizeCase(logBodyCompleted(uri, request))
 
                 Response[IO](status)
                   .withEntity(body.chunks)(using jsonBytesEncoder)
