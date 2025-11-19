@@ -20,22 +20,23 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
       status,
-      ResponseBody.Items(
-        fs2.Stream
-          .emits(req.body.toList)
-          .map(req => WireResponse(req.id, None, error = error.some))
-      )
+      fs2.Stream
+        .emits(req.body.toList)
+        .map: req =>
+          val wire = WireResponse(req.id, None, error = error.some)
+          LazyResponse.fromWireResponse[IO](wire)
     )
 
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
     val request = base.withEntity(req.body.asJson)
 
     val run = client.run(request).allocated.map { (response, release) =>
-      val tokens = response.body
+      val rpcs = response.body
         .through(streams.decode(req.body.shape))
         .through(streams.patchRPCVersion(version))
+        .through(streams.extractObjects[IO])
         .onFinalize(release)
-      HttpResponse(response.status, ResponseBody.Tokens(tokens))
+      HttpResponse(response.status, rpcs)
     }
 
     run

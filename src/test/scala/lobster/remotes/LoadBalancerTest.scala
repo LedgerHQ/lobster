@@ -17,8 +17,8 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
       case (Some(obtained), Some(expected)) =>
         assertEquals(obtained.status, expected.status)
         for
-          obtained <- obtained.body.items.compile.to(HashSet)
-          expected <- expected.body.items.compile.to(HashSet)
+          obtained <- obtained.body.through(LazyResponse.toWireResponses).compile.to(HashSet)
+          expected <- expected.body.through(LazyResponse.toWireResponses).compile.to(HashSet)
         yield assertEquals(obtained, expected)
 
   }

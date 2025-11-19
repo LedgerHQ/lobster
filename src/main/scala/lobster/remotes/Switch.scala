@@ -22,11 +22,12 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote) extends Remot
       .parTraverse: (remote, batch) =>
         remote(req.copy(body = batch))
       .map: responses =>
-        val bodies = responses.map {
+        val streams = fs2.Stream.emits(responses).map {
+          case RouteResult.NotFound        => ???
           case RouteResult.Found(response) => response.body
-          case RouteResult.NotFound        => ResponseBody.Items(Switch.onRemoteNotFound(req.body))
         }
-        RouteResult.Found(HttpResponse(Status.Ok, ResponseBody.Merged(bodies)))
+
+        RouteResult.Found(HttpResponse(Status.Ok, streams.parJoinUnbounded))
 
   def apply(req: HttpRequest): IO[RouteResult] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
