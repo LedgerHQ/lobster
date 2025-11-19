@@ -52,5 +52,3 @@ cp exemples/load-balancer.toml my-config.toml
 # Edit my-config.toml as needed
 java -jar target/lobster-uber.jar my-config.toml
 ```
-
-For more advanced configuration patterns and Scala scripting examples, see [../SCRIPTING.md](../SCRIPTING.md).
