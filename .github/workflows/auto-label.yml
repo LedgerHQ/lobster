@@ -3,9 +3,19 @@ name: Auto-label
 on:
   pull_request:
 
+env:
+  LABEL_SHIP: '🚢 Ship'
+  LABEL_SHOW: '📽️ Show'
+  LABEL_ASK: '💬 Ask'
+
 jobs:
   label-as-show:
     name: Label PR as Show by default
+    # TODO: refine this to only add Ask & Ship and on a second step if neither Ask & Ship are present then add Show label
+    # This is to avoid adding Show label when Ask or Ship is already present (before this script runs)
+    # And also allow to add other labels (not defined yet)
+    # Or allow to add Ask if Show is present and the docs/architecture/decisions/* files are changed
+    # Backport modification to atlas-v2, chainwatch, a4 ?, lama-adapter ?
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -15,3 +25,8 @@ jobs:
         with:
           configuration-path: ".github/labeler.yml"
           repo-token: ${{ secrets.CI_BOT_TOKEN }}
+      - name: Add Show label if neither Ask nor Ship labels present
+        uses: actions-ecosystem/action-add-labels@v1
+        if: !contains(github.event.pull_request.labels.*.name, env.LABEL_SHIP) && !contains(github.event.pull_request.labels.*.name, env.LABEL_ASK) && !contains(github.event.pull_request.labels.*.name, env.LABEL_SHOW)
+        with:
+          labels: ${{env.LABEL_SHOW}}
