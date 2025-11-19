@@ -6,7 +6,7 @@ import cats.syntax.all.*
 import fs2.Stream
 import scribe.cats.io.*
 
-class Failover2(primary: Remote, secondary: Remote, isError: WireResponse => Boolean) extends Remote:
+class Failover2(primary: Remote, secondary: Remote) extends Remote:
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
@@ -16,8 +16,8 @@ class Failover2(primary: Remote, secondary: Remote, isError: WireResponse => Boo
 
       case RouteResult.Found(response) =>
         if response.status.isSuccess then
-          val body = response.body.items
-            .groupAdjacentBy(isError)
+          val body = response.body
+            .groupAdjacentBy(_.errored)
             .map {
               case (false, chunk) =>
                 Stream.chunk(chunk)
@@ -30,13 +30,13 @@ class Failover2(primary: Remote, secondary: Remote, isError: WireResponse => Boo
                     val failover    = Stream.eval(secondary(failoverReq))
 
                     failover.flatMap:
-                      case RouteResult.Found(resp) => resp.body.items
+                      case RouteResult.Found(resp) => resp.body
                       case RouteResult.NotFound    => Stream.empty
 
             }
             .parJoinUnbounded
 
-          RouteResult.Found(response.copy(body = ResponseBody.Items(body)))
+          RouteResult.Found(response.copy(body = body))
         else RouteResult.Found(response)
       case RouteResult.NotFound => RouteResult.NotFound
     }

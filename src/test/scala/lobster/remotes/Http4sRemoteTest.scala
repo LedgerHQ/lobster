@@ -28,8 +28,8 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
       )
       response <- Resource.eval(remote(request).flatMap:
         case RouteResult.Found(res) =>
-          res.body.items.compile.toList.flatMap { items =>
-            IO.pure(Some(HttpResponse(res.status, ResponseBody.Items(fs2.Stream.emits(items)))))
+          res.body.through(LazyResponse.toWireResponses).compile.toList.flatMap { items =>
+            IO.pure(Some(HttpResponse(res.status, fs2.Stream.emits(items).through(LazyResponse.fromWireResponses[IO]))))
           }
         case RouteResult.NotFound => IO.pure(None))
     } yield response
@@ -38,7 +38,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   test("when remote returns 200") {
     sut(Http4sRemoteTest.okJrpc).use:
       case Some(HttpResponse(Status.Ok, body)) =>
-        body.items.compile.toList.flatMap { jrpcs =>
+        body.through(LazyResponse.toWireResponses).compile.toList.flatMap { jrpcs =>
           IO {
             assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
             assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
@@ -63,7 +63,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   test("when remote returns a JsonRPC V1 response") {
     sut(Http4sRemoteTest.okJrpcV1, Version.V1).use:
       case Some(HttpResponse(Status.Ok, body)) =>
-        body.items.compile.toList.flatMap { jrpcs =>
+        body.through(LazyResponse.toWireResponses).compile.toList.flatMap { jrpcs =>
           IO {
             assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
             assert(jrpcs.forall(_.result.get.as[Int].isRight), body)

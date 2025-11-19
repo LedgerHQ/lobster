@@ -98,17 +98,17 @@ class Interpreter(meter: Meter[IO]) extends RemoteInterpreter {
           fallbackRemote <- run(fallbackDesc)
         yield Fallback(headRemote, fallbackRemote)
 
-      case RemoteDesc.Failover(headDesc, fallbackDesc, f) =>
+      case RemoteDesc.Failover(headDesc, fallbackDesc, _) =>
         for
           headRemote     <- run(headDesc)
           fallbackRemote <- run(fallbackDesc)
-        yield Failover(headRemote, fallbackRemote, f.compile)
+        yield Failover(headRemote, fallbackRemote)
 
-      case RemoteDesc.Failover2(headDesc, fallbackDesc, f) =>
+      case RemoteDesc.Failover2(headDesc, fallbackDesc, _) =>
         for
           headRemote     <- run(headDesc)
           fallbackRemote <- run(fallbackDesc)
-        yield Failover2(headRemote, fallbackRemote, f.compile)
+        yield Failover2(headRemote, fallbackRemote)
 
       case RemoteDesc.Switch(remotesDesc, default) =>
         for
