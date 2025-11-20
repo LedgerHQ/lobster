@@ -32,8 +32,6 @@ Lobster uses a composable architecture where you build proxy configurations by c
 
 ## 🚀 Quick Start
 
-Lobster can be used in two ways: **Standalone with TOML configuration** (recommended for production) or **Scala scripting** (recommended for prototyping and development).
-
 ### Standalone with TOML Configuration (Recommended)
 
 1. **Build the application:**
@@ -98,8 +96,6 @@ Advanced setup with periodic health checks and fallback mechanisms.
 - **MEV Protection Proxy**: `exemples/mev-protection.toml` 
 - **Solana Archive Router**: `exemples/solana-routing.toml`
 
-See [SCRIPTING.md](SCRIPTING.md) for additional configuration patterns and scripting examples.
-
 ## 🔧 Built-in Configurations
 
 Lobster comes with several pre-built configurations available in both TOML and Scala script formats:
@@ -146,22 +142,6 @@ docker run --network=host \
 ### Solana Archive Node Router
 
 **TOML Configuration**: See `exemples/solana-routing.toml`
-
-**Scala Script (`solana-proxy.sc`):**
-```bash
-# Environment variables
-export REGULAR_NODE_HOST="localhost"
-export REGULAR_NODE_PORT="8899"
-export ARCHIVE_NODE_URI="http://archive:8899"
-
-# Run
-docker run --network=host \
-  -e REGULAR_NODE_HOST -e REGULAR_NODE_PORT -e ARCHIVE_NODE_URI \
-  -v $(pwd)/bin/solana-proxy.sc:/app/proxy.sc \
-  lobster /app/proxy.sc
-```
-
-For more configuration examples and patterns, see [SCRIPTING.md](SCRIPTING.md).
 
 ## 🚀 Production Deployment
 
@@ -289,10 +269,6 @@ remotes = [
 - **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", filter = {...} }`
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or just `"reference_name"`
-
-### Scala Scripting DSL
-
-For detailed DSL documentation and examples, see **[SCRIPTING.md](SCRIPTING.md)**.
 
 ## 📊 Monitoring & Observability
 
