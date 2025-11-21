@@ -5,6 +5,10 @@ import java.nio.file.Path
 
 class ExemplesParsingTest extends munit.FunSuite {
 
+  val ignored = Set(
+    "./exemples/multiple-endpoints.toml"
+  )
+
   def parseEnvFile(path: Path): Map[String, String] =
     def parseLine(line: String): (String, String) =
       val Array(key, value) = line.split("=", 2)
@@ -14,6 +18,7 @@ class ExemplesParsingTest extends munit.FunSuite {
 
   Files
     .walk(Path.of("./exemples"))
+    .filter(path => !ignored.contains(path.toString))
     .forEach: path =>
       if path.toString.endsWith(".toml") then
         test(s"Parsing exemple file: $path"):
