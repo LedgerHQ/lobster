@@ -32,9 +32,15 @@ enum RemoteDesc:
 case class WeightedRemote(remote: FlatRemoteDesc, weight: Int)
 case class SwitchBranch(name: String, remote: FlatRemoteDesc)
 
-enum FlatRemoteDesc:
-  case Ref(name: String)
-  case Endpoint(
+sealed trait FlatRemoteDesc
+
+object FlatRemoteDesc:
+
+  case class Ref(name: String) extends FlatRemoteDesc
+
+  sealed trait Value extends FlatRemoteDesc
+
+  case class Endpoint(
       name: String,
       uri: String,
       path: String = "",
@@ -43,18 +49,24 @@ enum FlatRemoteDesc:
       version: Version = Version.V2,
       ignoreInvalidCert: Boolean = false,
       timeout: Option[FiniteDuration] = None
-  )
-  case LoadBalancer(remotes: List[WeightedRemote])
-  case FallBack(primary: FlatRemoteDesc, fallback: FlatRemoteDesc)
-  case Failover(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
-  case Failover2(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter)
-  case Switch(
+  ) extends Value
+
+  case class LoadBalancer(remotes: List[WeightedRemote]) extends Value
+
+  case class FallBack(primary: FlatRemoteDesc, fallback: FlatRemoteDesc) extends Value
+
+  case class Failover(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter) extends Value
+
+  case class Failover2(primary: FlatRemoteDesc, fallback: FlatRemoteDesc, filter: JrpcResponseFilter) extends Value
+
+  case class Switch(
       remotes: List[SwitchBranch],
       default: FlatRemoteDesc,
       healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled
-  )
-  case Rewrite(remote: FlatRemoteDesc, mapping: Map[String, String])
-  case Instrumented(remote: FlatRemoteDesc, name: String)
+  ) extends Value
+
+  case class Rewrite(remote: FlatRemoteDesc, mapping: Map[String, String]) extends Value
+  case class Instrumented(remote: FlatRemoteDesc, name: String)            extends Value
 
 case class TopologyDesc(refs: Map[String, FlatRemoteDesc], root: FlatRemoteDesc)
 
