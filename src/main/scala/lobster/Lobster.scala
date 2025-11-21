@@ -5,7 +5,7 @@ import cats.effect.IO
 import cats.effect.IOApp
 import fs2.io.file.Files
 import fs2.io.file.Path
-import lobster.desc.LobsterDesc
+import lobster.desc.FlatLobsterDesc
 import lobster.remotes.Instrumented
 import scribe.writer.ConsoleWriter
 
@@ -24,11 +24,11 @@ object Lobster extends IOApp:
         .replace()
     }
 
-  def of(desc: LobsterDesc): IO[Unit] =
+  def of(desc: FlatLobsterDesc): IO[Unit] =
     (for {
-      _      <- initializeLogging(desc.minimumLogLevel).toResource
-      meter  <- Telemetry.initialize(desc.telemetryEnabled)
-      remote <- Interpreter(meter).runA(desc.remoteDesc)
+      _      <- initializeLogging(desc.log).toResource
+      meter  <- Telemetry.initialize(desc.telemetry)
+      remote <- FlatInterpreter(meter).runA(desc.remote)
 
       instrumented <- Instrumented.init(meter, "entrypoint", remote).toResource
 
@@ -40,7 +40,7 @@ object Lobster extends IOApp:
     args.headOption match
       case Some(path) =>
         Files[IO].readUtf8(Path(path)).compile.string.flatMap { data =>
-          config.parse(data, sys.env) match
+          config.parseFlat(data, sys.env) match
             case Left(error) =>
               IO.println(s"Failed to parse configuration file : $error").as(ExitCode.Error)
             case Right(value) => Lobster.of(value).as(ExitCode.Error)
