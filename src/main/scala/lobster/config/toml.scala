@@ -137,7 +137,7 @@ given Codec[FlatRemoteDesc] =
   val shortRef = Codec.stringCodec.map: str =>
     FlatRemoteDesc.Ref(str)
 
-  shortRef `orElse` discriminated
+  shortRef.widen `orElse` discriminated
 
 given Codec[TopologyDesc] = Codec.derived
 
