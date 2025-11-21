@@ -208,12 +208,5 @@ def parseTopology(toml: String, env: Map[String, String] = Map.empty): Either[Co
     desc     <- TopologyCompiler.compile(topology).leftMap(ConfigError.CompileError.apply)
   yield desc
 
-def parse(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, LobsterDesc] =
-  for
-    resolved <- resolve(toml, env)
-    flatDesc <- parseAs[FlatLobsterDesc](resolved)
-    desc     <- flatDesc.toLobsterDesc.leftMap(ConfigError.CompileError.apply)
-  yield desc
-
-def parseFlat(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, FlatLobsterDesc] =
+def parse(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, FlatLobsterDesc] =
   resolve(toml, env).flatMap(parseAs[FlatLobsterDesc])

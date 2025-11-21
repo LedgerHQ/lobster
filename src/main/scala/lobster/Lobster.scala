@@ -40,7 +40,7 @@ object Lobster extends IOApp:
     args.headOption match
       case Some(path) =>
         Files[IO].readUtf8(Path(path)).compile.string.flatMap { data =>
-          config.parseFlat(data, sys.env) match
+          config.parse(data, sys.env) match
             case Left(error) =>
               IO.println(s"Failed to parse configuration file : $error").as(ExitCode.Error)
             case Right(value) => Lobster.of(value).as(ExitCode.Error)

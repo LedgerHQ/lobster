@@ -15,22 +15,25 @@ class LobsterDescParsingTest extends munit.FunSuite:
         |root = { type = "Endpoint", name = "simple", uri = "http://localhost:8545" }
       """.stripMargin
 
-    val expected = LobsterDesc(
-      remoteDesc = RemoteDesc.Endpoint(
-        name = "simple",
-        uri = "http://localhost:8545",
-        path = None,
-        authToken = None,
-        healthDesc = HealthCheckDesc.AlwaysEnabled,
-        version = Version.V2,
-        ignoreInvalidCert = false
+    val expected = FlatLobsterDesc(
+      remote = TopologyDesc(
+        refs = Map.empty,
+        root = FlatRemoteDesc.Endpoint(
+          name = "simple",
+          uri = "http://localhost:8545",
+          path = "",
+          authToken = "",
+          healthDesc = HealthCheckDesc.AlwaysEnabled,
+          version = Version.V2,
+          ignoreInvalidCert = false
+        )
       ),
       host = host"0.0.0.0",
       port = port"8082",
       adminHost = host"0.0.0.0",
       adminPort = port"18082",
-      minimumLogLevel = scribe.Level.Info,
-      telemetryEnabled = Telemetry.Enabled.Yes
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
     )
 
     val obtained = parse(toml)
@@ -61,22 +64,25 @@ class LobsterDescParsingTest extends munit.FunSuite:
         |}
       """.stripMargin
 
-    val expected = LobsterDesc(
-      remoteDesc = RemoteDesc.Endpoint(
-        name = "full",
-        uri = "http://localhost:8545",
-        path = Some("/api"),
-        authToken = Some("token123"),
-        healthDesc = HealthCheckDesc.AlwaysEnabled,
-        version = Version.V1,
-        ignoreInvalidCert = false
+    val expected = FlatLobsterDesc(
+      remote = TopologyDesc(
+        refs = Map.empty,
+        root = FlatRemoteDesc.Endpoint(
+          name = "full",
+          uri = "http://localhost:8545",
+          path = "/api",
+          authToken = "token123",
+          healthDesc = HealthCheckDesc.AlwaysEnabled,
+          version = Version.V1,
+          ignoreInvalidCert = false
+        )
       ),
       host = Host.fromString("127.0.0.1").get,
       port = port"9090",
       adminHost = Host.fromString("127.0.0.1").get,
       adminPort = port"19090",
-      minimumLogLevel = scribe.Level.Debug,
-      telemetryEnabled = Telemetry.Enabled.No,
+      log = scribe.Level.Debug,
+      telemetry = Telemetry.Enabled.No,
       parsing = Lenient
     )
 
@@ -114,49 +120,59 @@ class LobsterDescParsingTest extends munit.FunSuite:
         |default = { type = "Ref", name = "loadBalanced" }
       """.stripMargin
 
-    val node1 = RemoteDesc.Endpoint(
+    val node1 = FlatRemoteDesc.Endpoint(
       name = "node1",
       uri = "http://node1:8545",
-      path = None,
-      authToken = None,
+      path = "",
+      authToken = "",
       healthDesc = HealthCheckDesc.AlwaysEnabled,
       version = Version.V2,
       ignoreInvalidCert = false
     )
 
-    val node2 = RemoteDesc.Endpoint(
+    val node2 = FlatRemoteDesc.Endpoint(
       name = "node2",
       uri = "http://node2:8545",
-      path = None,
-      authToken = None,
+      path = "",
+      authToken = "",
       healthDesc = HealthCheckDesc.AlwaysEnabled,
       version = Version.V2,
       ignoreInvalidCert = false
     )
 
-    val archive = RemoteDesc.Endpoint(
+    val archive = FlatRemoteDesc.Endpoint(
       name = "archive",
       uri = "http://archive:8545",
-      path = None,
-      authToken = None,
+      path = "",
+      authToken = "",
       healthDesc = HealthCheckDesc.AlwaysEnabled,
       version = Version.V2,
       ignoreInvalidCert = false
     )
 
-    val loadBalanced = RemoteDesc.LoadBalancer(List((node1, 2), (node2, 1)))
+    val loadBalanced = FlatRemoteDesc.LoadBalancer(
+      List(WeightedRemote(FlatRemoteDesc.Ref("node1"), 2), WeightedRemote(FlatRemoteDesc.Ref("node2"), 1))
+    )
 
-    val expected = LobsterDesc(
-      remoteDesc = RemoteDesc.Switch(
-        List(("eth_getLogs", archive)),
-        loadBalanced
+    val expected = FlatLobsterDesc(
+      remote = TopologyDesc(
+        refs = Map(
+          "node1"        -> node1,
+          "node2"        -> node2,
+          "archive"      -> archive,
+          "loadBalanced" -> loadBalanced
+        ),
+        root = FlatRemoteDesc.Switch(
+          List(SwitchBranch("eth_getLogs", FlatRemoteDesc.Ref("archive"))),
+          FlatRemoteDesc.Ref("loadBalanced")
+        )
       ),
       host = Host.fromString("0.0.0.0").get,
       port = port"8080",
       adminHost = host"0.0.0.0",
       adminPort = port"18082",
-      minimumLogLevel = scribe.Level.Warn,
-      telemetryEnabled = Telemetry.Enabled.Yes
+      log = scribe.Level.Warn,
+      telemetry = Telemetry.Enabled.Yes
     )
 
     val obtained = parse(toml)
@@ -185,7 +201,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
       val obtained = parse(toml)
 
       obtained match {
-        case Right(desc) => assertEquals(desc.minimumLogLevel, expectedLevel)
+        case Right(desc) => assertEquals(desc.log, expectedLevel)
         case Left(err)   => fail(s"Failed to parse TOML with log level $levelStr: $err")
       }
     }
@@ -209,7 +225,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
       val obtained = parse(toml)
 
       obtained match {
-        case Right(desc) => assertEquals(desc.telemetryEnabled, expectedTelemetry)
+        case Right(desc) => assertEquals(desc.telemetry, expectedTelemetry)
         case Left(err)   => fail(s"Failed to parse TOML with telemetry $telemetryStr: $err")
       }
     }
@@ -249,23 +265,6 @@ class LobsterDescParsingTest extends munit.FunSuite:
     }
   }
 
-  test("Parsing LobsterDesc: undefined reference in remote topology") {
-    val toml =
-      """
-        |[remote]
-        |refs = {}
-        |root = { type = "Ref", name = "nonexistent" }
-      """.stripMargin
-
-    val obtained = parse(toml)
-
-    obtained match {
-      case Left(ConfigError.CompileError(TopologyCompiler.CompileError.UndefinedReference("nonexistent"))) =>
-        () // Expected
-      case _ => fail("Expected compile error for undefined reference")
-    }
-  }
-
   test("Parsing LobsterDesc: all configuration options with fallback") {
     val toml =
       """
@@ -287,34 +286,40 @@ class LobsterDescParsingTest extends munit.FunSuite:
         |fallback = { type = "Ref", name = "secondary" }
       """.stripMargin
 
-    val primaryEndpoint = RemoteDesc.Endpoint(
+    val primaryEndpoint = FlatRemoteDesc.Endpoint(
       name = "primary",
       uri = "http://primary:8545",
-      path = None,
-      authToken = None,
+      path = "",
+      authToken = "",
       healthDesc = HealthCheckDesc.AlwaysEnabled,
       version = Version.V2,
       ignoreInvalidCert = false
     )
 
-    val secondaryEndpoint = RemoteDesc.Endpoint(
+    val secondaryEndpoint = FlatRemoteDesc.Endpoint(
       name = "secondary",
       uri = "http://secondary:8545",
-      path = None,
-      authToken = None,
+      path = "",
+      authToken = "",
       healthDesc = HealthCheckDesc.AlwaysDisabled,
       version = Version.V2,
       ignoreInvalidCert = false
     )
 
-    val expected = LobsterDesc(
-      remoteDesc = RemoteDesc.FallBack(primaryEndpoint, secondaryEndpoint),
+    val expected = FlatLobsterDesc(
+      remote = TopologyDesc(
+        refs = Map(
+          "primary"   -> primaryEndpoint,
+          "secondary" -> secondaryEndpoint
+        ),
+        root = FlatRemoteDesc.FallBack(FlatRemoteDesc.Ref("primary"), FlatRemoteDesc.Ref("secondary"))
+      ),
       host = Host.fromString("192.168.1.100").get,
       port = Port.fromString("3000").get,
       adminHost = Host.fromString("192.168.1.101").get,
       adminPort = Port.fromString("13000").get,
-      minimumLogLevel = scribe.Level.Error,
-      telemetryEnabled = Telemetry.Enabled.No
+      log = scribe.Level.Error,
+      telemetry = Telemetry.Enabled.No
     )
 
     val obtained = parse(toml)
