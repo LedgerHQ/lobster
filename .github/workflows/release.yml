@@ -22,7 +22,7 @@ jobs:
     name: Check formatting
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/check-formatting
         with:
           force: true
@@ -42,7 +42,7 @@ jobs:
       version: ${{ steps.vars.outputs.version }}
       build_date: ${{ steps.vars.outputs.build_date }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -85,7 +85,7 @@ jobs:
     runs-on: ledgerhq-shared-medium
     needs: create-release-note
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/sbt
         with:
           command: Docker/stage
