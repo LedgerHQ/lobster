@@ -6,6 +6,7 @@ import cats.effect.Resource
 import cats.effect.ResourceIO
 import lobster.desc.FlatRemoteDesc
 import lobster.desc.RemoteDesc
+import lobster.desc.TopologyDesc
 
 type Env    = Map[RemoteDesc, Remote]
 type Eff[A] = StateT[ResourceIO, Env, A]
@@ -31,5 +32,5 @@ object FlatEff {
 trait FlatRemoteInterpreter:
 
   def run(desc: FlatRemoteDesc, context: Map[String, FlatRemoteDesc]): FlatEff[Remote]
-  def runA(desc: FlatRemoteDesc, context: Map[String, FlatRemoteDesc]): Resource[IO, Remote] =
-    run(desc, context).runA(Map.empty)
+  def runA(desc: TopologyDesc): Resource[IO, Remote] =
+    run(desc.root, desc.refs).runA(Map.empty)

@@ -33,10 +33,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
   val interpreter          = new FlatInterpreter(testMeter)
 
   def testCompile(topology: TopologyDesc)(test: Either[Throwable, Remote] => Unit): IO[Unit] =
-    interpreter
-      .runA(topology.root, topology.refs)
-      .attempt
-      .use(result => IO(test(result)))
+    interpreter.runA(topology).attempt.use(result => IO(test(result)))
 
   test("Compile simple endpoint") {
     val topology = TopologyDesc(
