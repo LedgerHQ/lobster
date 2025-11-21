@@ -3,18 +3,16 @@ package lobster.remotes
 import cats.effect.IO
 import lobster.*
 
-object Rewrite {
-  def create(parent: Remote, mapping: Map[String, String]): Remote =
+class Rewrite(parent: Remote, mapping: Map[String, String]) extends Remote {
+  override def apply(req: HttpRequest): IO[RouteResult] =
+    val rewritten = req.body.copy(values = req.body.values.map(req => req.copy(method = mapping.getOrElse(req.method, req.method))))
+    parent(req.copy(body = rewritten))
 
-    def rewriteOrKeep(input: String): String =
-      mapping.getOrElse(input, input)
+  override def healthCheck: IO[Boolean] = parent.healthCheck
 
-    new Remote {
-      override def apply(req: HttpRequest): IO[RouteResult] =
-        val rewritten = req.body.copy(values = req.body.values.map(req => req.copy(method = rewriteOrKeep(req.method))))
-        parent(req.copy(body = rewritten))
-
-      override def healthCheck: IO[Boolean] = parent.healthCheck
-
-    }
+  override def dependencies: Map[String, Remote] = mapping.map((oldValue, newValue) => s"$oldValue => $newValue" -> parent)
 }
+
+object Rewrite:
+  def create(parent: Remote, mapping: Map[String, String]): Remote =
+    Rewrite(parent, mapping)

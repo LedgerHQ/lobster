@@ -23,6 +23,15 @@ class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends 
   private def healthyRemotes: IO[List[Remote]] =
     remotes.traverseFilter(remote => remote.healthCheck.map(b => Option.when(b)(remote)))
 
+  override def dependencies: Map[String, Remote] =
+    val grouped = remotes.groupBy(identity).view.mapValues(_.size).toList
+    val total   = remotes.size.toDouble
+    grouped.zipWithIndex.map { case ((remote, count), index) =>
+      val percentage = (count / total * 100).round.toInt
+      val label      = s"${percentage}%" + ("\u200B" * index)
+      label -> remote
+    }.toMap
+
 object LoadBalancer:
 
   def roundRobin(remotes: List[Remote]): IO[LoadBalancer] = apply(remotes.map(_ -> 1).toMap)

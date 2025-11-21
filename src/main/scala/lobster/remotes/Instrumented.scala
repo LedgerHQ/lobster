@@ -33,6 +33,8 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
     }
 
   override def healthCheck: IO[Boolean] = downstream.healthCheck.flatTap(instruments.recordHealth(_, nameAttribute))
+  
+  override def dependencies: Map[String, Remote] = Map("instrumented" -> downstream)
 }
 
 object Instrumented {
