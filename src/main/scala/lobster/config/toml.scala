@@ -114,28 +114,28 @@ given Codec[SwitchHealthMode] =
     case "AlwaysEnabled" => Right(SwitchHealthMode.AlwaysEnabled)
     case str => Left(s"Expected 'AnyHealthy', 'AllHealthy' or 'AlwaysEnabled' for SwitchHealthMode, got: $str")
 
-given Codec[FlatRemoteDesc.Ref]          = Codec.derived
-given Codec[FlatRemoteDesc.Endpoint]     = Codec.derived
-given Codec[FlatRemoteDesc.LoadBalancer] = Codec.derived
-given Codec[FlatRemoteDesc.FallBack]     = Codec.derived
-given Codec[FlatRemoteDesc.Failover]     = Codec.derived
-given Codec[FlatRemoteDesc.Switch]       = Codec.derived
-given Codec[FlatRemoteDesc.Rewrite]      = Codec.derived
-given Codec[FlatRemoteDesc.Instrumented] = Codec.derived
+given Codec[RemoteDesc.Ref]          = Codec.derived
+given Codec[RemoteDesc.Endpoint]     = Codec.derived
+given Codec[RemoteDesc.LoadBalancer] = Codec.derived
+given Codec[RemoteDesc.FallBack]     = Codec.derived
+given Codec[RemoteDesc.Failover]     = Codec.derived
+given Codec[RemoteDesc.Switch]       = Codec.derived
+given Codec[RemoteDesc.Rewrite]      = Codec.derived
+given Codec[RemoteDesc.Instrumented] = Codec.derived
 
-given Codec[FlatRemoteDesc] =
+given Codec[RemoteDesc] =
   val discriminated = Codec.discriminated("type"):
-    case "Ref"          => Codec.summon[FlatRemoteDesc.Ref].widen
-    case "Endpoint"     => Codec.summon[FlatRemoteDesc.Endpoint].widen
-    case "LoadBalancer" => Codec.summon[FlatRemoteDesc.LoadBalancer].widen
-    case "FallBack"     => Codec.summon[FlatRemoteDesc.FallBack].widen
-    case "JrpcFailover" => Codec.summon[FlatRemoteDesc.Failover].widen
-    case "Switch"       => Codec.summon[FlatRemoteDesc.Switch].widen
-    case "Rewrite"      => Codec.summon[FlatRemoteDesc.Rewrite].widen
-    case "Instrumented" => Codec.summon[FlatRemoteDesc.Instrumented].widen
+    case "Ref"          => Codec.summon[RemoteDesc.Ref].widen
+    case "Endpoint"     => Codec.summon[RemoteDesc.Endpoint].widen
+    case "LoadBalancer" => Codec.summon[RemoteDesc.LoadBalancer].widen
+    case "FallBack"     => Codec.summon[RemoteDesc.FallBack].widen
+    case "JrpcFailover" => Codec.summon[RemoteDesc.Failover].widen
+    case "Switch"       => Codec.summon[RemoteDesc.Switch].widen
+    case "Rewrite"      => Codec.summon[RemoteDesc.Rewrite].widen
+    case "Instrumented" => Codec.summon[RemoteDesc.Instrumented].widen
 
   val shortRef = Codec.stringCodec.map: str =>
-    FlatRemoteDesc.Ref(str)
+    RemoteDesc.Ref(str)
 
   shortRef.widen `orElse` discriminated
 
@@ -173,12 +173,11 @@ given Codec[ParserMode] =
     case str       => Left(s"Expected 'Strict' or 'Lenient' for ParsingRequest, got: $str")
   }
 
-given Codec[FlatLobsterDesc] = Codec.derived
+given Codec[LobsterDesc] = Codec.derived
 
 enum ConfigError:
   case TomlParseError(error: Parse.Error)
   case MissingVariables(vars: List[String])
-  case CompileError(err: TopologyCompiler.CompileError)
 
 private val extensions: Set[Extension] = Set(Extension.MultiLineInlineTables)
 
@@ -201,16 +200,5 @@ private def resolve(text: String, env: Map[String, String]): Either[ConfigError,
 private def parseAs[A: Codec: DefaultParams](toml: String): Either[ConfigError, A] =
   Toml.parseAs[A](toml, extensions).leftMap(ConfigError.TomlParseError.apply)
 
-def parseTopology(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, RemoteDesc] =
-  for
-    resolved <- resolve(toml, env)
-    topology <- parseAs[TopologyDesc](resolved)
-    desc     <- TopologyCompiler.compile(topology).leftMap(ConfigError.CompileError.apply)
-  yield desc
-
 def parse(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, LobsterDesc] =
-  for
-    resolved <- resolve(toml, env)
-    flatDesc <- parseAs[FlatLobsterDesc](resolved)
-    desc     <- flatDesc.toLobsterDesc.leftMap(ConfigError.CompileError.apply)
-  yield desc
+  resolve(toml, env).flatMap(parseAs[LobsterDesc])

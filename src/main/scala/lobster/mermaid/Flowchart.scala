@@ -48,6 +48,9 @@ object Flowchart {
 
   private def run(desc: RemoteDesc): Context => Context = {
     desc match
+      case remote: RemoteDesc.Ref => // token impl, as we want to interpret a Remote and not a Ref
+        Context.define(desc, id => s"${id.show}[[Ref: ${remote.name}]]")
+
       case remote: RemoteDesc.Endpoint =>
         val label        = s"[🌏 ${remote.name}]"
         def repr(id: Id) = s"${id.show}$label"
@@ -56,7 +59,7 @@ object Flowchart {
 
       case RemoteDesc.LoadBalancer(remotes) =>
         val label = "Load Balancer ⚖️"
-        remotes.foldLeft(Context.define(desc, node(label))) { case (previous, (branch, weight)) =>
+        remotes.foldLeft(Context.define(desc, node(label))) { case (previous, WeightedRemote(branch, weight)) =>
           previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, weight.toString))
         }
 
@@ -86,7 +89,7 @@ object Flowchart {
 
       case RemoteDesc.Switch(childrenDesc, defaultDesc, _) =>
         childrenDesc
-          .foldLeft(Context.define(desc, node("Method Switch 🔀"))) { case (previous, (method, branch)) =>
+          .foldLeft(Context.define(desc, node("Method Switch 🔀"))) { case (previous, SwitchBranch(method, branch)) =>
             previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, method + "()"))
           }
           .andThen(run(defaultDesc))
