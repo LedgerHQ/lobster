@@ -57,7 +57,7 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     for {
       _ <- Lobster
         .of(
-          FlatLobsterDesc(
+          LobsterDesc(
             remote = remote,
             port = lobsterPort,
             adminPort = Port.fromInt(portNumber.getAndIncrement()).get,

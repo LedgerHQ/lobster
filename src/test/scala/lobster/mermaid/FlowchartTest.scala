@@ -1,22 +1,17 @@
 package lobster.mermaid
 
 import lobster.JrpcResponseFilter
-import lobster.Version
 import lobster.desc.*
 
 class FlowchartTest extends munit.CatsEffectSuite {
 
   val endpoint =
-    RemoteDesc.Endpoint(
+    FlatRemoteDesc.Endpoint(
       "localhost:8080",
-      "http://localhost:8080",
-      None,
-      None,
-      HealthCheckDesc.AlwaysEnabled,
-      Version.V2
+      "http://localhost:8080"
     )
 
-  def sut(desc: RemoteDesc): String = Flowchart(desc)
+  def sut(desc: FlatRemoteDesc): String = Flowchart(desc)
   test("can represent an endpoint") {
     val actual = sut(endpoint)
     assertEquals(
@@ -27,8 +22,8 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("a load balancer that balances on a single remote") {
-    val loadBalancer = RemoteDesc.LoadBalancer(
-      List(endpoint -> 100)
+    val loadBalancer = FlatRemoteDesc.LoadBalancer(
+      List(WeightedRemote(endpoint, 100))
     )
     val actual = sut(loadBalancer)
     assertEquals(
@@ -41,8 +36,11 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("a load balancer that balances with 2 remotes, one of the endpoint is used twice") {
-    val loadBalancer = RemoteDesc.LoadBalancer(
-      List(endpoint -> 24, RemoteDesc.Rewrite(endpoint, Map("a" -> "b")) -> 76)
+    val loadBalancer = FlatRemoteDesc.LoadBalancer(
+      List(
+        WeightedRemote(endpoint, 24),
+        WeightedRemote(FlatRemoteDesc.Rewrite(endpoint, Map("a" -> "b")), 76)
+      )
     )
     val actual = sut(loadBalancer)
     assertEquals(
@@ -58,7 +56,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("rewrite") {
-    val rewrite = RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar"))
+    val rewrite = FlatRemoteDesc.Rewrite(endpoint, Map("foo" -> "bar"))
     val actual  = sut(rewrite)
     assertEquals(
       actual,
@@ -70,7 +68,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("fallback") {
-    val fallback = RemoteDesc.FallBack(endpoint, RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar")))
+    val fallback = FlatRemoteDesc.FallBack(endpoint, FlatRemoteDesc.Rewrite(endpoint, Map("foo" -> "bar")))
     val actual   = sut(fallback)
     assertEquals(
       actual,
@@ -86,7 +84,11 @@ class FlowchartTest extends munit.CatsEffectSuite {
 
   test("jrpcFailover") {
     val jrpcFailover =
-      RemoteDesc.Failover(endpoint, RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar")), JrpcResponseFilter.IsError)
+      FlatRemoteDesc.Failover(
+        endpoint,
+        FlatRemoteDesc.Rewrite(endpoint, Map("foo" -> "bar")),
+        JrpcResponseFilter.IsError
+      )
     val actual = sut(jrpcFailover)
     assertEquals(
       actual,
@@ -101,17 +103,16 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("method switch") {
-    val switch = RemoteDesc.Switch(
+    val switch = FlatRemoteDesc.Switch(
       List(
-        "send_rawTransaction" -> RemoteDesc
-          .Endpoint(
-            "mevprotection.com",
-            "http://mevprotection.com",
-            None,
-            None,
-            HealthCheckDesc.AlwaysEnabled,
-            Version.V2
-          )
+        SwitchBranch(
+          "send_rawTransaction",
+          FlatRemoteDesc
+            .Endpoint(
+              "mevprotection.com",
+              "http://mevprotection.com"
+            )
+        )
       ),
       default = endpoint
     )

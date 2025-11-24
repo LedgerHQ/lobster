@@ -5,7 +5,7 @@ import cats.effect.IO
 import cats.effect.IOApp
 import fs2.io.file.Files
 import fs2.io.file.Path
-import lobster.desc.FlatLobsterDesc
+import lobster.desc.LobsterDesc
 import lobster.remotes.Instrumented
 import scribe.writer.ConsoleWriter
 
@@ -24,7 +24,7 @@ object Lobster extends IOApp:
         .replace()
     }
 
-  def of(desc: FlatLobsterDesc): IO[Unit] =
+  def of(desc: LobsterDesc): IO[Unit] =
     (for {
       _      <- initializeLogging(desc.log).toResource
       meter  <- Telemetry.initialize(desc.telemetry)

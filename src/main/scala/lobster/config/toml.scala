@@ -173,7 +173,7 @@ given Codec[ParserMode] =
     case str       => Left(s"Expected 'Strict' or 'Lenient' for ParsingRequest, got: $str")
   }
 
-given Codec[FlatLobsterDesc] = Codec.derived
+given Codec[LobsterDesc] = Codec.derived
 
 enum ConfigError:
   case TomlParseError(error: Parse.Error)
@@ -200,5 +200,5 @@ private def resolve(text: String, env: Map[String, String]): Either[ConfigError,
 private def parseAs[A: Codec: DefaultParams](toml: String): Either[ConfigError, A] =
   Toml.parseAs[A](toml, extensions).leftMap(ConfigError.TomlParseError.apply)
 
-def parse(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, FlatLobsterDesc] =
-  resolve(toml, env).flatMap(parseAs[FlatLobsterDesc])
+def parse(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, LobsterDesc] =
+  resolve(toml, env).flatMap(parseAs[LobsterDesc])

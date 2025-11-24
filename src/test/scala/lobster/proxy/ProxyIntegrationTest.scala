@@ -47,7 +47,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       _ <- Fixtures.serve(fakeNode, fakeNodePort)
       _ <- Lobster
         .of(
-          FlatLobsterDesc(
+          LobsterDesc(
             remote = proxy(fakeNodePort),
             port = lobsterPort,
             adminPort = adminPort,

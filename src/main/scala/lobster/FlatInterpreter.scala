@@ -63,26 +63,26 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
           tick.andWait(period).foreverM.background.as(ref.get)
         }
 
-  override def run(desc: FlatRemoteDesc, context: Map[String, FlatRemoteDesc]): FlatEff[Remote] =
-    val next: FlatRemoteDesc => FlatEff[Remote] =
+  override def run(desc: FlatRemoteDesc, context: Map[String, FlatRemoteDesc]): Eff[Remote] =
+    val next: FlatRemoteDesc => Eff[Remote] =
       desc => run(desc, context)
 
-    def deref(ref: FlatRemoteDesc.Ref): FlatEff[Remote] =
-      StateT.get[ResourceIO, FlatEnv].flatMap { env =>
+    def deref(ref: FlatRemoteDesc.Ref): Eff[Remote] =
+      StateT.get[ResourceIO, Env].flatMap { env =>
         env.get(ref) match
           case Some(remote) => remote.pure
           case None         =>
             context.get(ref.name) match
               case Some(value) =>
                 next(value)
-                  .flatTap(remote => StateT.modify[ResourceIO, FlatEnv](_ + (ref -> remote)))
+                  .flatTap(remote => StateT.modify[ResourceIO, Env](_ + (ref -> remote)))
               case None => Exception(s"Undefined reference: ${ref.name}").raiseError
       }
 
-    val inner: FlatRemoteDesc.Value => FlatEff[Remote] =
+    val inner: FlatRemoteDesc.Value => Eff[Remote] =
       case remote: FlatRemoteDesc.Endpoint =>
         for
-          client <- FlatEff.fromResourceIO(
+          client <- Eff.fromResourceIO(
             LobsterClient.of(ignoreInvalidCert = remote.ignoreInvalidCert, timeoutOpt = remote.timeout)
           )
           uri         = Uri.unsafeFromString(remote.uri)
@@ -93,18 +93,18 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
               Client.apply[IO](req => client.run(req.putHeaders(Authorization(token))))
             case None => client
 
-          check <- FlatEff.fromResourceIO(compileHealthCheck(authedClient, remote, remote.healthDesc))
+          check <- Eff.fromResourceIO(compileHealthCheck(authedClient, remote, remote.healthDesc))
 
           http = HttpRemote(authedClient, uriWithPath, check, remote.version)
 
-          instr <- FlatEff.fromIO(Instrumented.init(meter, remote.name, http))
+          instr <- Eff.fromIO(Instrumented.init(meter, remote.name, http))
         yield instr
 
       case remote: FlatRemoteDesc.LoadBalancer =>
         val branches = remote.remotes.traverse { branch =>
           next(branch.remote).tupleRight(branch.weight)
         }
-        branches.flatMap(remotes => FlatEff.fromIO(LoadBalancer(remotes.toMap)))
+        branches.flatMap(remotes => Eff.fromIO(LoadBalancer(remotes.toMap)))
 
       case remote: FlatRemoteDesc.FallBack =>
         (next(remote.primary), next(remote.fallback)).mapN(Fallback.apply)
@@ -131,7 +131,7 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
 
       case remote: FlatRemoteDesc.Instrumented =>
         next(remote.remote).flatMap { child =>
-          FlatEff.fromIO(Instrumented.init(meter, remote.name, child))
+          Eff.fromIO(Instrumented.init(meter, remote.name, child))
         }
 
     desc match

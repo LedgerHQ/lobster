@@ -15,7 +15,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
         |root = { type = "Endpoint", name = "simple", uri = "http://localhost:8545" }
       """.stripMargin
 
-    val expected = FlatLobsterDesc(
+    val expected = LobsterDesc(
       remote = TopologyDesc(
         refs = Map.empty,
         root = FlatRemoteDesc.Endpoint(
@@ -64,7 +64,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
         |}
       """.stripMargin
 
-    val expected = FlatLobsterDesc(
+    val expected = LobsterDesc(
       remote = TopologyDesc(
         refs = Map.empty,
         root = FlatRemoteDesc.Endpoint(
@@ -154,7 +154,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
       List(WeightedRemote(FlatRemoteDesc.Ref("node1"), 2), WeightedRemote(FlatRemoteDesc.Ref("node2"), 1))
     )
 
-    val expected = FlatLobsterDesc(
+    val expected = LobsterDesc(
       remote = TopologyDesc(
         refs = Map(
           "node1"        -> node1,
@@ -306,7 +306,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
       ignoreInvalidCert = false
     )
 
-    val expected = FlatLobsterDesc(
+    val expected = LobsterDesc(
       remote = TopologyDesc(
         refs = Map(
           "primary"   -> primaryEndpoint,
