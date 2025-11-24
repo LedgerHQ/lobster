@@ -18,7 +18,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
     val expected = LobsterDesc(
       remote = TopologyDesc(
         refs = Map.empty,
-        root = FlatRemoteDesc.Endpoint(
+        root = RemoteDesc.Endpoint(
           name = "simple",
           uri = "http://localhost:8545",
           path = "",
@@ -67,7 +67,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
     val expected = LobsterDesc(
       remote = TopologyDesc(
         refs = Map.empty,
-        root = FlatRemoteDesc.Endpoint(
+        root = RemoteDesc.Endpoint(
           name = "full",
           uri = "http://localhost:8545",
           path = "/api",
@@ -120,7 +120,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
         |default = { type = "Ref", name = "loadBalanced" }
       """.stripMargin
 
-    val node1 = FlatRemoteDesc.Endpoint(
+    val node1 = RemoteDesc.Endpoint(
       name = "node1",
       uri = "http://node1:8545",
       path = "",
@@ -130,7 +130,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
       ignoreInvalidCert = false
     )
 
-    val node2 = FlatRemoteDesc.Endpoint(
+    val node2 = RemoteDesc.Endpoint(
       name = "node2",
       uri = "http://node2:8545",
       path = "",
@@ -140,7 +140,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
       ignoreInvalidCert = false
     )
 
-    val archive = FlatRemoteDesc.Endpoint(
+    val archive = RemoteDesc.Endpoint(
       name = "archive",
       uri = "http://archive:8545",
       path = "",
@@ -150,8 +150,8 @@ class LobsterDescParsingTest extends munit.FunSuite:
       ignoreInvalidCert = false
     )
 
-    val loadBalanced = FlatRemoteDesc.LoadBalancer(
-      List(WeightedRemote(FlatRemoteDesc.Ref("node1"), 2), WeightedRemote(FlatRemoteDesc.Ref("node2"), 1))
+    val loadBalanced = RemoteDesc.LoadBalancer(
+      List(WeightedRemote(RemoteDesc.Ref("node1"), 2), WeightedRemote(RemoteDesc.Ref("node2"), 1))
     )
 
     val expected = LobsterDesc(
@@ -162,9 +162,9 @@ class LobsterDescParsingTest extends munit.FunSuite:
           "archive"      -> archive,
           "loadBalanced" -> loadBalanced
         ),
-        root = FlatRemoteDesc.Switch(
-          List(SwitchBranch("eth_getLogs", FlatRemoteDesc.Ref("archive"))),
-          FlatRemoteDesc.Ref("loadBalanced")
+        root = RemoteDesc.Switch(
+          List(SwitchBranch("eth_getLogs", RemoteDesc.Ref("archive"))),
+          RemoteDesc.Ref("loadBalanced")
         )
       ),
       host = Host.fromString("0.0.0.0").get,
@@ -286,7 +286,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
         |fallback = { type = "Ref", name = "secondary" }
       """.stripMargin
 
-    val primaryEndpoint = FlatRemoteDesc.Endpoint(
+    val primaryEndpoint = RemoteDesc.Endpoint(
       name = "primary",
       uri = "http://primary:8545",
       path = "",
@@ -296,7 +296,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
       ignoreInvalidCert = false
     )
 
-    val secondaryEndpoint = FlatRemoteDesc.Endpoint(
+    val secondaryEndpoint = RemoteDesc.Endpoint(
       name = "secondary",
       uri = "http://secondary:8545",
       path = "",
@@ -312,7 +312,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
           "primary"   -> primaryEndpoint,
           "secondary" -> secondaryEndpoint
         ),
-        root = FlatRemoteDesc.FallBack(FlatRemoteDesc.Ref("primary"), FlatRemoteDesc.Ref("secondary"))
+        root = RemoteDesc.FallBack(RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary"))
       ),
       host = Host.fromString("192.168.1.100").get,
       port = Port.fromString("3000").get,

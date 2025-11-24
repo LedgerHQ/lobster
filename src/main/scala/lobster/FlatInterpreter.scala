@@ -7,9 +7,9 @@ import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
-import lobster.desc.FlatRemoteDesc
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
+import lobster.desc.RemoteDesc
 import lobster.remotes.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
@@ -20,7 +20,7 @@ import org.typelevel.otel4s.metrics.Meter
 class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
   def compileHealthCheckAction(
       client: Client[IO],
-      endpoint: FlatRemoteDesc.Endpoint,
+      endpoint: RemoteDesc.Endpoint,
       desc: HealthCheckActionDesc
   ): IO[Boolean] =
     val uri = Uri.unsafeFromString(endpoint.uri).addPath(endpoint.path)
@@ -43,7 +43,7 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
 
   def compileHealthCheck(
       client: Client[IO],
-      endpoint: FlatRemoteDesc.Endpoint,
+      endpoint: RemoteDesc.Endpoint,
       desc: HealthCheckDesc
   ): ResourceIO[IO[Boolean]] =
     desc match
@@ -63,11 +63,11 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
           tick.andWait(period).foreverM.background.as(ref.get)
         }
 
-  override def run(desc: FlatRemoteDesc, context: Map[String, FlatRemoteDesc]): Eff[Remote] =
-    val next: FlatRemoteDesc => Eff[Remote] =
+  override def run(desc: RemoteDesc, context: Map[String, RemoteDesc]): Eff[Remote] =
+    val next: RemoteDesc => Eff[Remote] =
       desc => run(desc, context)
 
-    def deref(ref: FlatRemoteDesc.Ref): Eff[Remote] =
+    def deref(ref: RemoteDesc.Ref): Eff[Remote] =
       StateT.get[ResourceIO, Env].flatMap { env =>
         env.get(ref) match
           case Some(remote) => remote.pure
@@ -79,8 +79,8 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
               case None => Exception(s"Undefined reference: ${ref.name}").raiseError
       }
 
-    val inner: FlatRemoteDesc.Value => Eff[Remote] =
-      case remote: FlatRemoteDesc.Endpoint =>
+    val inner: RemoteDesc.Value => Eff[Remote] =
+      case remote: RemoteDesc.Endpoint =>
         for
           client <- Eff.fromResourceIO(
             LobsterClient.of(ignoreInvalidCert = remote.ignoreInvalidCert, timeoutOpt = remote.timeout)
@@ -100,22 +100,22 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
           instr <- Eff.fromIO(Instrumented.init(meter, remote.name, http))
         yield instr
 
-      case remote: FlatRemoteDesc.LoadBalancer =>
+      case remote: RemoteDesc.LoadBalancer =>
         val branches = remote.remotes.traverse { branch =>
           next(branch.remote).tupleRight(branch.weight)
         }
         branches.flatMap(remotes => Eff.fromIO(LoadBalancer(remotes.toMap)))
 
-      case remote: FlatRemoteDesc.FallBack =>
+      case remote: RemoteDesc.FallBack =>
         (next(remote.primary), next(remote.fallback)).mapN(Fallback.apply)
 
-      case remote: FlatRemoteDesc.Failover =>
+      case remote: RemoteDesc.Failover =>
         (next(remote.primary), next(remote.fallback)).mapN(Failover.apply)
 
-      case remote: FlatRemoteDesc.Failover2 =>
+      case remote: RemoteDesc.Failover2 =>
         (next(remote.primary), next(remote.fallback)).mapN(Failover2.apply)
 
-      case remote: FlatRemoteDesc.Switch =>
+      case remote: RemoteDesc.Switch =>
         val branches = remote.remotes.traverse { branch =>
           next(branch.remote).tupleLeft(branch.name)
         }
@@ -125,16 +125,16 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
           Switch.method(branches.toMap, default, remote.healthMode)
         }
 
-      case remote: FlatRemoteDesc.Rewrite =>
+      case remote: RemoteDesc.Rewrite =>
         for parent <- next(remote.remote)
         yield Rewrite.create(parent, remote.mapping)
 
-      case remote: FlatRemoteDesc.Instrumented =>
+      case remote: RemoteDesc.Instrumented =>
         next(remote.remote).flatMap { child =>
           Eff.fromIO(Instrumented.init(meter, remote.name, child))
         }
 
     desc match
-      case ref: FlatRemoteDesc.Ref    => deref(ref)
-      case desc: FlatRemoteDesc.Value => inner(desc)
+      case ref: RemoteDesc.Ref    => deref(ref)
+      case desc: RemoteDesc.Value => inner(desc)
 }

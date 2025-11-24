@@ -114,28 +114,28 @@ given Codec[SwitchHealthMode] =
     case "AlwaysEnabled" => Right(SwitchHealthMode.AlwaysEnabled)
     case str => Left(s"Expected 'AnyHealthy', 'AllHealthy' or 'AlwaysEnabled' for SwitchHealthMode, got: $str")
 
-given Codec[FlatRemoteDesc.Ref]          = Codec.derived
-given Codec[FlatRemoteDesc.Endpoint]     = Codec.derived
-given Codec[FlatRemoteDesc.LoadBalancer] = Codec.derived
-given Codec[FlatRemoteDesc.FallBack]     = Codec.derived
-given Codec[FlatRemoteDesc.Failover]     = Codec.derived
-given Codec[FlatRemoteDesc.Switch]       = Codec.derived
-given Codec[FlatRemoteDesc.Rewrite]      = Codec.derived
-given Codec[FlatRemoteDesc.Instrumented] = Codec.derived
+given Codec[RemoteDesc.Ref]          = Codec.derived
+given Codec[RemoteDesc.Endpoint]     = Codec.derived
+given Codec[RemoteDesc.LoadBalancer] = Codec.derived
+given Codec[RemoteDesc.FallBack]     = Codec.derived
+given Codec[RemoteDesc.Failover]     = Codec.derived
+given Codec[RemoteDesc.Switch]       = Codec.derived
+given Codec[RemoteDesc.Rewrite]      = Codec.derived
+given Codec[RemoteDesc.Instrumented] = Codec.derived
 
-given Codec[FlatRemoteDesc] =
+given Codec[RemoteDesc] =
   val discriminated = Codec.discriminated("type"):
-    case "Ref"          => Codec.summon[FlatRemoteDesc.Ref].widen
-    case "Endpoint"     => Codec.summon[FlatRemoteDesc.Endpoint].widen
-    case "LoadBalancer" => Codec.summon[FlatRemoteDesc.LoadBalancer].widen
-    case "FallBack"     => Codec.summon[FlatRemoteDesc.FallBack].widen
-    case "JrpcFailover" => Codec.summon[FlatRemoteDesc.Failover].widen
-    case "Switch"       => Codec.summon[FlatRemoteDesc.Switch].widen
-    case "Rewrite"      => Codec.summon[FlatRemoteDesc.Rewrite].widen
-    case "Instrumented" => Codec.summon[FlatRemoteDesc.Instrumented].widen
+    case "Ref"          => Codec.summon[RemoteDesc.Ref].widen
+    case "Endpoint"     => Codec.summon[RemoteDesc.Endpoint].widen
+    case "LoadBalancer" => Codec.summon[RemoteDesc.LoadBalancer].widen
+    case "FallBack"     => Codec.summon[RemoteDesc.FallBack].widen
+    case "JrpcFailover" => Codec.summon[RemoteDesc.Failover].widen
+    case "Switch"       => Codec.summon[RemoteDesc.Switch].widen
+    case "Rewrite"      => Codec.summon[RemoteDesc.Rewrite].widen
+    case "Instrumented" => Codec.summon[RemoteDesc.Instrumented].widen
 
   val shortRef = Codec.stringCodec.map: str =>
-    FlatRemoteDesc.Ref(str)
+    RemoteDesc.Ref(str)
 
   shortRef.widen `orElse` discriminated
 

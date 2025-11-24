@@ -81,7 +81,7 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
       lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
       remote      = TopologyDesc(
         refs = Map.empty,
-        root = FlatRemoteDesc.Endpoint(
+        root = RemoteDesc.Endpoint(
           "test",
           s"https://${server.address.getHostString}:${server.address.getPort}/",
           healthDesc = HealthCheckDesc.AlwaysEnabled,
@@ -108,7 +108,7 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
       lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
       remote      = TopologyDesc(
         refs = Map.empty,
-        root = FlatRemoteDesc.Endpoint(
+        root = RemoteDesc.Endpoint(
           "test",
           s"https://${server.address.getHostString}:${server.address.getPort}/",
           healthDesc = HealthCheckDesc.AlwaysEnabled,

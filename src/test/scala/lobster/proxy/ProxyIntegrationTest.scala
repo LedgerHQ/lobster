@@ -25,7 +25,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   private def proxy(portNumber: Int)    =
     TopologyDesc(
       refs = Map.empty,
-      root = FlatRemoteDesc.Endpoint(
+      root = RemoteDesc.Endpoint(
         "localhost",
         s"http://localhost:$portNumber",
         healthDesc = HealthCheckDesc.AlwaysEnabled,
