@@ -38,12 +38,12 @@ object Flowchart {
        |$all""".stripMargin
 
   @scala.annotation.tailrec
-  private def getEffectiveRemote(state: State): Remote =
+  private def getEffectiveRemote(state: State): IO[Remote] =
     state.remote match
       case _: remotes.Instrumented =>
         getEffectiveRemote(state.children.values.head)
       case _ =>
-        state.remote
+        state.remote.pure
 
   @scala.annotation.tailrec
   private def runState(state: State, instrumentedName: Option[String] = None): RemoteContext => IO[RemoteContext] =
@@ -69,10 +69,8 @@ object Flowchart {
         for
           currentCtx     <- currentCtxIO
           ctxAfterChild  <- runState(childState)(currentCtx)
-        yield {
-          val targetRemote = getEffectiveRemote(childState)
-          RemoteContext.addRelation(state.remote, targetRemote, label)(ctxAfterChild)
-        }
+          targetRemote <- getEffectiveRemote(childState)
+        yield RemoteContext.addRelation(state.remote, targetRemote, label)(ctxAfterChild)
       }
 
 
