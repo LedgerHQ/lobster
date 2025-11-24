@@ -178,7 +178,6 @@ given Codec[FlatLobsterDesc] = Codec.derived
 enum ConfigError:
   case TomlParseError(error: Parse.Error)
   case MissingVariables(vars: List[String])
-  case CompileError(err: TopologyCompiler.CompileError)
 
 private val extensions: Set[Extension] = Set(Extension.MultiLineInlineTables)
 
@@ -200,13 +199,6 @@ private def resolve(text: String, env: Map[String, String]): Either[ConfigError,
 
 private def parseAs[A: Codec: DefaultParams](toml: String): Either[ConfigError, A] =
   Toml.parseAs[A](toml, extensions).leftMap(ConfigError.TomlParseError.apply)
-
-def parseTopology(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, RemoteDesc] =
-  for
-    resolved <- resolve(toml, env)
-    topology <- parseAs[TopologyDesc](resolved)
-    desc     <- TopologyCompiler.compile(topology).leftMap(ConfigError.CompileError.apply)
-  yield desc
 
 def parse(toml: String, env: Map[String, String] = Map.empty): Either[ConfigError, FlatLobsterDesc] =
   resolve(toml, env).flatMap(parseAs[FlatLobsterDesc])
