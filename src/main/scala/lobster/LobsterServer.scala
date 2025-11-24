@@ -12,7 +12,6 @@ import fs2.data.json.circe.*
 import io.circe.Json
 import lobster.*
 import lobster.circe.given
-import lobster.desc.RemoteDesc
 import lobster.mermaid.Flowchart
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
@@ -136,7 +135,7 @@ object LobsterServer {
       .withHttpApp(app(remote, parserMode))
       .build
 
-  def adminRoutes(remote: Remote, desc: RemoteDesc): HttpRoutes[IO] = {
+  def adminRoutes(remote: Remote): HttpRoutes[IO] = {
     HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
       case GET -> Root / "admin" / "probes" / "health"  =>
@@ -145,17 +144,6 @@ object LobsterServer {
           case false => ServiceUnavailable()
         }
       case GET -> Root / "admin" / "flowchart" =>
-        val flowchart = Flowchart(desc).trim
-        Resource.make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
-          .use { source =>
-            val htmlResponse = source.getLines().mkString("\n").replace("{{mermaid}}", flowchart)
-            Response[IO](Status.Ok)
-              .withBodyStream(Stream.emit(htmlResponse).through(fs2.text.utf8.encode))
-              .withContentType(`Content-Type`(MediaType.text.html))
-              .pure
-          }
-
-      case GET -> Root / "admin" / "iochart" =>
         Flowchart.applyIO(remote)
           .flatMap { flowchart =>
             Resource.make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
@@ -171,14 +159,14 @@ object LobsterServer {
     }
   }
 
-  def adminApp(remote: Remote, desc: RemoteDesc): HttpApp[IO] =
-    adminRoutes(remote, desc).orNotFound
+  def adminApp(remote: Remote): HttpApp[IO] =
+    adminRoutes(remote).orNotFound
 
-  def admin(host: Host, port: Port, remote: Remote, desc: RemoteDesc): Resource[IO, Server] =
+  def admin(host: Host, port: Port, remote: Remote): Resource[IO, Server] =
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
-      .withHttpApp(adminApp(remote, desc))
+      .withHttpApp(adminApp(remote))
       .build
 }

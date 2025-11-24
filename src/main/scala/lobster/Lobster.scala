@@ -33,7 +33,7 @@ object Lobster extends IOApp:
       instrumented <- Instrumented.init(meter, "entrypoint", remote).toResource
 
       _ <- LobsterServer.entrypoint(desc.host, desc.port, remote, desc.parsing)
-      _ <- LobsterServer.admin(desc.adminHost, desc.adminPort, instrumented, desc.remoteDesc)
+      _ <- LobsterServer.admin(desc.adminHost, desc.adminPort, instrumented)
     } yield ()).useForever
 
   override def run(args: List[String]): IO[ExitCode] =

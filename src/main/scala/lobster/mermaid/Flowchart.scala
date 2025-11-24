@@ -22,10 +22,10 @@ object Flowchart {
   def applyIO(remote: Remote): IO[String] =
     for
       state <- getStateFromRemote(remote)
-    yield translateToMermaidChart(state)
+      ctx   <- runState(state)(RemoteContext.empty)
+    yield translateToMermaidChart(ctx)
 
-  private def translateToMermaidChart(state: State): String =
-    val ctx      = runState(state)(RemoteContext.empty)
+  private def translateToMermaidChart(ctx: RemoteContext): String =
     val allNodes = (RemoteContext.empty.maxId.i to ctx.maxId.i)
       .map(Id.apply)
       .map(ctx.node)
@@ -46,7 +46,7 @@ object Flowchart {
         state.remote
 
   @scala.annotation.tailrec
-  private def runState(state: State, instrumentedName: Option[String] = None): RemoteContext => RemoteContext =
+  private def runState(state: State, instrumentedName: Option[String] = None): RemoteContext => IO[RemoteContext] =
     state.remote match
       case instrumented: remotes.Instrumented =>
         runState(state.children.values.head, Some(instrumented.name))
@@ -54,8 +54,8 @@ object Flowchart {
       case _ =>
         createNode(state, instrumentedName)
 
-  private def createNode(state: State, instrumentedName: Option[String]): RemoteContext => RemoteContext = ctx =>
-    if ctx.nodes.contains(state.remote) then ctx
+  private def createNode(state: State, instrumentedName: Option[String]): RemoteContext => IO[RemoteContext] = ctx =>
+    if ctx.nodes.contains(state.remote) then ctx.pure
     else
       val statusIcon = if state.status then "💚" else "💔"
       val baseName   = extractRemoteName(state.remote)
@@ -65,10 +65,14 @@ object Flowchart {
 
       val ctxWithNode = RemoteContext.define(state.remote, nodeRender)(ctx)
 
-      state.children.foldLeft(ctxWithNode) { case (currentCtx, (label, childState)) =>
-        val ctxAfterChild = runState(childState)(currentCtx)
-        val targetRemote  = getEffectiveRemote(childState)
-        RemoteContext.addRelation(state.remote, targetRemote, label)(ctxAfterChild)
+      state.children.foldLeft(IO(ctxWithNode)) { case (currentCtxIO, (label, childState)) =>
+        for
+          currentCtx     <- currentCtxIO
+          ctxAfterChild  <- runState(childState)(currentCtx)
+        yield {
+          val targetRemote = getEffectiveRemote(childState)
+          RemoteContext.addRelation(state.remote, targetRemote, label)(ctxAfterChild)
+        }
       }
 
 
