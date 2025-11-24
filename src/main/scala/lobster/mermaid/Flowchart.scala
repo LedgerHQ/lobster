@@ -37,20 +37,22 @@ object Flowchart {
     s"""flowchart LR
        |$all""".stripMargin
 
-  private def filterInstrumentedRemote[T](state: State, ifInstrumented: remotes.Instrumented => T, ifNot: T): T =
+  @scala.annotation.tailrec
+  private def getEffectiveRemote(state: State): Remote =
     state.remote match
-      case instrumented: remotes.Instrumented => ifInstrumented(instrumented)
-      case _                                  => ifNot
+      case _: remotes.Instrumented =>
+        getEffectiveRemote(state.children.values.head)
+      case _ =>
+        state.remote
 
-  private def getEffectiveRemote(state: State): IO[Remote] =
-    filterInstrumentedRemote(state, _ => state.remote.pure, state.remote.pure)
-
+  @scala.annotation.tailrec
   private def runState(state: State, instrumentedName: Option[String] = None): RemoteContext => IO[RemoteContext] =
-    filterInstrumentedRemote(
-      state,
-      instrumented => runState(state.children.values.head, Some(instrumented.name)),
-      createNode(state, instrumentedName)
-    )
+    state.remote match
+      case instrumented: remotes.Instrumented =>
+        runState(state.children.values.head, Some(instrumented.name))
+
+      case _ =>
+        createNode(state, instrumentedName)
 
   private def createNode(state: State, instrumentedName: Option[String]): RemoteContext => IO[RemoteContext] = ctx =>
     if ctx.nodes.contains(state.remote) then ctx.pure
@@ -67,8 +69,10 @@ object Flowchart {
         for
           currentCtx     <- currentCtxIO
           ctxAfterChild  <- runState(childState)(currentCtx)
-          targetRemote   <- getEffectiveRemote(childState)
-        yield RemoteContext.addRelation(state.remote, targetRemote, label)(ctxAfterChild)
+        yield {
+          val targetRemote = getEffectiveRemote(childState)
+          RemoteContext.addRelation(state.remote, targetRemote, label)(ctxAfterChild)
+        }
       }
 
 
