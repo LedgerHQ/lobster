@@ -154,6 +154,20 @@ object LobsterServer {
               .withContentType(`Content-Type`(MediaType.text.html))
               .pure
           }
+
+      case GET -> Root / "admin" / "iochart" =>
+        Flowchart.applyIO(remote)
+          .flatMap { flowchart =>
+            Resource.make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
+              .use { source =>
+                val htmlResponse = source.getLines().mkString("\n").replace("{{mermaid}}", flowchart)
+                Response[IO](Status.Ok)
+                  .withBodyStream(Stream.emit(htmlResponse).through(fs2.text.utf8.encode))
+                  .withContentType(`Content-Type`(MediaType.text.html))
+                  .pure
+              }
+          }
+          .onError(e => IO.println(e.getMessage + "\n" + e.getStackTrace.mkString("\n")))
     }
   }
 
