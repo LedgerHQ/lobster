@@ -53,15 +53,15 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     } yield server
   private def clientR: ResourceIO[Client[IO]] = EmberClientBuilder.default[IO].build
 
-  private def runProxyTest(remote: RemoteDesc, lobsterPort: Port): IO[WireResponse] = {
+  private def runProxyTest(remote: TopologyDesc, lobsterPort: Port): IO[WireResponse] = {
     for {
       _ <- Lobster
         .of(
           LobsterDesc(
-            remoteDesc = remote,
+            remote = remote,
             port = lobsterPort,
             adminPort = Port.fromInt(portNumber.getAndIncrement()).get,
-            telemetryEnabled = Telemetry.Enabled.No
+            telemetry = Telemetry.Enabled.No
           )
         )
         .background
@@ -79,13 +79,14 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     for {
       server <- httpsServer(Port.fromInt(portNumber.getAndIncrement()).get)
       lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
-      remote      = RemoteDesc.Endpoint(
-        "test",
-        s"https://${server.address.getHostString}:${server.address.getPort}/",
-        None,
-        None,
-        HealthCheckDesc.AlwaysEnabled,
-        Version.V2
+      remote      = TopologyDesc(
+        refs = Map.empty,
+        root = RemoteDesc.Endpoint(
+          "test",
+          s"https://${server.address.getHostString}:${server.address.getPort}/",
+          healthDesc = HealthCheckDesc.AlwaysEnabled,
+          version = Version.V2
+        )
       )
       wireResponse <- runProxyTest(remote, lobsterPort).toResource
     } yield {
@@ -105,14 +106,15 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     for {
       server <- httpsServer(Port.fromInt(portNumber.getAndIncrement()).get)
       lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
-      remote      = RemoteDesc.Endpoint(
-        "test",
-        s"https://${server.address.getHostString}:${server.address.getPort}/",
-        None,
-        None,
-        HealthCheckDesc.AlwaysEnabled,
-        Version.V2,
-        ignoreInvalidCert = true
+      remote      = TopologyDesc(
+        refs = Map.empty,
+        root = RemoteDesc.Endpoint(
+          "test",
+          s"https://${server.address.getHostString}:${server.address.getPort}/",
+          healthDesc = HealthCheckDesc.AlwaysEnabled,
+          version = Version.V2,
+          ignoreInvalidCert = true
+        )
       )
       wireResponse <- runProxyTest(remote, lobsterPort).toResource
     } yield {

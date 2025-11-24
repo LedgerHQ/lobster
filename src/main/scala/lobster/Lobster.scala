@@ -26,9 +26,9 @@ object Lobster extends IOApp:
 
   def of(desc: LobsterDesc): IO[Unit] =
     (for {
-      _      <- initializeLogging(desc.minimumLogLevel).toResource
-      meter  <- Telemetry.initialize(desc.telemetryEnabled)
-      remote <- Interpreter(meter).runA(desc.remoteDesc)
+      _      <- initializeLogging(desc.log).toResource
+      meter  <- Telemetry.initialize(desc.telemetry)
+      remote <- FlatInterpreter(meter).runA(desc.remote)
 
       instrumented <- Instrumented.init(meter, "entrypoint", remote).toResource
 
