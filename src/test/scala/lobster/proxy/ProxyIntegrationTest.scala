@@ -23,13 +23,14 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   private val resultOk                  = Some("ok".asJson)
   private val resultKo                  = Some(JrpcError(-32603, "Internal error", None))
   private def proxy(portNumber: Int)    =
-    RemoteDesc.Endpoint(
-      "localhost",
-      s"http://localhost:$portNumber",
-      None,
-      None,
-      HealthCheckDesc.AlwaysEnabled,
-      Version.V2
+    TopologyDesc(
+      refs = Map.empty,
+      root = RemoteDesc.Endpoint(
+        "localhost",
+        s"http://localhost:$portNumber",
+        healthDesc = HealthCheckDesc.AlwaysEnabled,
+        version = Version.V2
+      )
     )
 
   def retry[A](io: IO[A], n: Int): IO[A] =
@@ -47,10 +48,10 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       _ <- Lobster
         .of(
           LobsterDesc(
-            remoteDesc = proxy(fakeNodePort),
+            remote = proxy(fakeNodePort),
             port = lobsterPort,
             adminPort = adminPort,
-            telemetryEnabled = Telemetry.Enabled.No
+            telemetry = Telemetry.Enabled.No
           )
         )
         .background

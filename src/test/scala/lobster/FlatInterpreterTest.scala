@@ -1,15 +1,15 @@
 package lobster
 
 import cats.effect.IO
-import lobster.desc.FlatRemoteDesc
 import lobster.desc.HealthCheckDesc
+import lobster.desc.RemoteDesc
 import lobster.desc.TopologyDesc
 import org.typelevel.otel4s.metrics.Meter
 
 class FlatInterpreterTest extends munit.CatsEffectSuite {
 
-  val ep1: FlatRemoteDesc.Endpoint =
-    FlatRemoteDesc.Endpoint(
+  val ep1: RemoteDesc.Endpoint =
+    RemoteDesc.Endpoint(
       name = "ep1",
       uri = "http://localhost:8332",
       path = "",
@@ -18,8 +18,8 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       version = lobster.Version.V2
     )
 
-  val ep2: FlatRemoteDesc.Endpoint =
-    FlatRemoteDesc.Endpoint(
+  val ep2: RemoteDesc.Endpoint =
+    RemoteDesc.Endpoint(
       name = "ep2",
       uri = "http://localhost:8333",
       path = "",
@@ -33,15 +33,12 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
   val interpreter          = new FlatInterpreter(testMeter)
 
   def testCompile(topology: TopologyDesc)(test: Either[Throwable, Remote] => Unit): IO[Unit] =
-    interpreter
-      .runA(topology.root, topology.refs)
-      .attempt
-      .use(result => IO(test(result)))
+    interpreter.runA(topology).attempt.use(result => IO(test(result)))
 
   test("Compile simple endpoint") {
     val topology = TopologyDesc(
       Map.empty,
-      FlatRemoteDesc.FallBack(ep1, ep2)
+      RemoteDesc.FallBack(ep1, ep2)
     )
 
     testCompile(topology) { result =>
@@ -52,7 +49,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
   test("Compile endpoint with reference") {
     val topology = TopologyDesc(
       Map("a" -> ep1, "b" -> ep2),
-      FlatRemoteDesc.FallBack(FlatRemoteDesc.Ref("a"), FlatRemoteDesc.Ref("b"))
+      RemoteDesc.FallBack(RemoteDesc.Ref("a"), RemoteDesc.Ref("b"))
     )
 
     testCompile(topology) { result =>
@@ -65,9 +62,9 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       Map(
         "a" -> ep1,
         "b" -> ep2,
-        "c" -> FlatRemoteDesc.FallBack(FlatRemoteDesc.Ref("a"), FlatRemoteDesc.Ref("b"))
+        "c" -> RemoteDesc.FallBack(RemoteDesc.Ref("a"), RemoteDesc.Ref("b"))
       ),
-      FlatRemoteDesc.Ref("c")
+      RemoteDesc.Ref("c")
     )
 
     testCompile(topology) { result =>
@@ -78,7 +75,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
   test("Compile error: undefined in root") {
     val topology = TopologyDesc(
       Map.empty,
-      FlatRemoteDesc.FallBack(FlatRemoteDesc.Ref("a"), ep2)
+      RemoteDesc.FallBack(RemoteDesc.Ref("a"), ep2)
     )
 
     testCompile(topology) { result =>
@@ -92,8 +89,8 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
 
   test("Compile error: undefined in refs") {
     val topology = TopologyDesc(
-      Map("a" -> ep1, "b" -> FlatRemoteDesc.Ref("c")),
-      FlatRemoteDesc.FallBack(FlatRemoteDesc.Ref("a"), FlatRemoteDesc.Ref("b"))
+      Map("a" -> ep1, "b" -> RemoteDesc.Ref("c")),
+      RemoteDesc.FallBack(RemoteDesc.Ref("a"), RemoteDesc.Ref("b"))
     )
 
     testCompile(topology) { result =>
