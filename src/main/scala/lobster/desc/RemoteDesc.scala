@@ -1,6 +1,5 @@
 package lobster.desc
 
-import lobster.JrpcResponseFilter
 import lobster.SwitchHealthMode
 import lobster.Version
 import scala.concurrent.duration.FiniteDuration
@@ -31,9 +30,7 @@ object RemoteDesc:
 
   case class FallBack(primary: RemoteDesc, fallback: RemoteDesc) extends Value
 
-  case class Failover(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter) extends Value
-
-  case class Failover2(primary: RemoteDesc, fallback: RemoteDesc, filter: JrpcResponseFilter) extends Value
+  case class Failover(primary: RemoteDesc, fallback: RemoteDesc) extends Value
 
   case class Switch(
       remotes: List[SwitchBranch],

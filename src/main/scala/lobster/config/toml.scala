@@ -100,13 +100,6 @@ given Codec[Version] =
     case "V2" => Right(Version.V2)
     case _    => Left(s"Expected 'V1' or 'V2' for Version")
 
-given Codec[JrpcResponseFilter.Not] = Codec.derived
-
-given Codec[JrpcResponseFilter] = Codec.discriminated("type"):
-  case "IsError"   => Codec.constant(JrpcResponseFilter.IsError)
-  case "IsSuccess" => Codec.constant(JrpcResponseFilter.IsSuccess)
-  case "Not"       => Codec.summon[JrpcResponseFilter.Not].widen
-
 given Codec[SwitchHealthMode] =
   Codec.stringCodec.emap:
     case "AnyHealthy"    => Right(SwitchHealthMode.AnyHealthy)
