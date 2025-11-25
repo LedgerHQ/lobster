@@ -31,7 +31,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
       """flowchart LR
         |id1[Load Balancer ⚖️]
         |id2[🌏 localhost:8080]
-        |id1 --100--> id2""".stripMargin
+        |id1 --100.0%--> id2""".stripMargin
     )
   }
 
@@ -49,9 +49,9 @@ class FlowchartTest extends munit.CatsEffectSuite {
         |id1[Load Balancer ⚖️]
         |id2[🌏 localhost:8080]
         |id3[Rewrite 📝]
-        |id1 --24--> id2
+        |id1 --24.0%--> id2
         |id3 --a = b--> id2
-        |id1 --76--> id3""".stripMargin
+        |id1 --76.0%--> id3""".stripMargin
     )
   }
 
