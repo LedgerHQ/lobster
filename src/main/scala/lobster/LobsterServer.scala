@@ -155,7 +155,7 @@ object LobsterServer {
                   .pure
               }
           }
-          .onError(e => IO.println(e.getMessage + "\n" + e.getStackTrace.mkString("\n")))
+          .onError(e => scribe.cats.io.error("Failed to generate flowchart", e))
     }
   }
 
