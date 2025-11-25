@@ -101,7 +101,6 @@ object Flowchart {
       case _: remotes.LoadBalancer => "⚖️ Load Balancer"
       case _: remotes.Fallback     => "🪂 Fallback"
       case _: remotes.Failover     => "🔁 Jrpc Failover"
-      case _: remotes.Failover2    => "🔁 Jrpc Failover"
       case _: remotes.MethodSwitch => "🔀 Method Switch"
       case _: remotes.Rewrite      => "📝 Rewrite"
       case _                       => ""
@@ -173,15 +172,7 @@ object Flowchart {
           .andThen(run(fallbackDesc))
           .andThen(Context.addRelation(desc, fallbackDesc, "Fallback ⚠"))
 
-      case RemoteDesc.Failover(primaryDesc, secondaryDesc, _) =>
-        Context
-          .define(desc, node("JrpcFailover 🔁"))
-          .andThen(run(primaryDesc))
-          .andThen(Context.addRelation(desc, primaryDesc, "Primary ✅"))
-          .andThen(run(secondaryDesc))
-          .andThen(Context.addRelation(desc, secondaryDesc, "Secondary ⚠"))
-
-      case RemoteDesc.Failover2(primaryDesc, secondaryDesc, _) =>
+      case RemoteDesc.Failover(primaryDesc, secondaryDesc) =>
         Context
           .define(desc, node("JrpcFailover 🔁"))
           .andThen(run(primaryDesc))

@@ -112,9 +112,6 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
       case remote: RemoteDesc.Failover =>
         (next(remote.primary), next(remote.fallback)).mapN(Failover.apply)
 
-      case remote: RemoteDesc.Failover2 =>
-        (next(remote.primary), next(remote.fallback)).mapN(Failover2.apply)
-
       case remote: RemoteDesc.Switch =>
         val branches = remote.remotes.traverse { branch =>
           next(branch.remote).tupleLeft(branch.name)
