@@ -1,11 +1,110 @@
 package lobster.mermaid
 
 import cats.Show
+import cats.effect.IO
 import cats.syntax.all.*
 import lobster.*
 import lobster.desc.*
 
 object Flowchart {
+  private case class State(remote: Remote, status: Boolean, children: Map[String, State])
+
+  private def getStateFromRemote(remote: Remote): IO[State] =
+    for
+      health   <- remote.healthCheck
+      children <- remote.dependencies.toList
+        .traverse { case (key, childRemote) =>
+          getStateFromRemote(childRemote).map(key -> _)
+        }
+        .map(_.toMap)
+    yield State(remote, health, children)
+
+  def applyIO(remote: Remote): IO[String] =
+    for
+      state <- getStateFromRemote(remote)
+      ctx   <- runState(state)(RemoteContext.empty)
+    yield translateToMermaidChart(ctx)
+
+  private def translateToMermaidChart(ctx: RemoteContext): String =
+    val allNodes = (RemoteContext.empty.maxId.i to ctx.maxId.i)
+      .map(Id.apply)
+      .map(ctx.node)
+      .collect { case Some(remote) =>
+        ctx.render(remote)
+      }
+    val allRelations = ctx.relations.map { case (x, y, render) => render(x, y) }
+    val all          = (allNodes ++ allRelations).mkString("\n")
+    s"""flowchart LR
+       |$all""".stripMargin
+
+  @scala.annotation.tailrec
+  private def getEffectiveRemote(state: State): IO[Remote] =
+    state.remote match
+      case _: remotes.Instrumented =>
+        getEffectiveRemote(state.children.values.head)
+      case _ =>
+        state.remote.pure
+
+  @scala.annotation.tailrec
+  private def runState(state: State, instrumentedName: Option[String] = None): RemoteContext => IO[RemoteContext] =
+    state.remote match
+      case instrumented: remotes.Instrumented =>
+        runState(state.children.values.head, Some(instrumented.name))
+
+      case _ =>
+        createNode(state, instrumentedName)
+
+  private def createNode(state: State, instrumentedName: Option[String]): RemoteContext => IO[RemoteContext] = ctx =>
+    if ctx.nodes.contains(state.remote) then ctx.pure
+    else
+      val statusIcon = if state.status then "💚" else "💔"
+      val baseName   = extractRemoteName(state.remote)
+      val remoteName = instrumentedName.map(name => s"$baseName $name").getOrElse(baseName)
+
+      val nodeRender = node(s"$remoteName $statusIcon")
+
+      val ctxWithNode = RemoteContext.define(state.remote, nodeRender)(ctx)
+
+      state.children.foldLeft(IO(ctxWithNode)) { case (currentCtxIO, (label, childState)) =>
+        for
+          currentCtx    <- currentCtxIO
+          ctxAfterChild <- runState(childState)(currentCtx)
+          targetRemote  <- getEffectiveRemote(childState)
+        yield RemoteContext.addRelation(state.remote, targetRemote, label)(ctxAfterChild)
+      }
+
+  private type RenderRelationState = (Remote, Remote) => String
+  private type RelationState       = (Remote, Remote, RenderRelationState)
+  private case class RemoteContext(nodes: Map[Remote, (Id, Render)], relations: Set[RelationState], maxId: Id):
+    private def define(remote: Remote, render: Id => String): RemoteContext =
+      if nodes.contains(remote) then this
+      else this.copy(nodes = nodes + (remote -> (maxId, render)), maxId = maxId.next)
+    private def addRelation(rel: RelationState): RemoteContext = this.copy(relations = relations + rel)
+    def render(remote: Remote): String                         =
+      val (id, render) = nodes(remote)
+      render(id)
+    private def id(remote: Remote): Id = nodes(remote)._1
+    def node(id: Id): Option[Remote]   = nodes.collectFirst { case (remote, (nodeId, _)) if nodeId == id => remote }
+
+  private object RemoteContext:
+    val empty: RemoteContext = RemoteContext(Map.empty, Set.empty, Id(1))
+
+    def define(remote: Remote, render: Render): RemoteContext => RemoteContext =
+      ctx => ctx.define(remote, render)
+
+    def addRelation(from: Remote, to: Remote, label: String): RemoteContext => RemoteContext =
+      ctx => ctx.addRelation(from, to, (a, b) => s"${ctx.id(a).show} --$label--> ${ctx.id(b).show}")
+
+  private def extractRemoteName(remote: Remote): String =
+    remote match
+      case _: remotes.HttpRemote   => s"🌏"
+      case _: remotes.LoadBalancer => "⚖️ Load Balancer"
+      case _: remotes.Fallback     => "🪂 Fallback"
+      case _: remotes.Failover     => "🔁 Jrpc Failover"
+      case _: remotes.Failover2    => "🔁 Jrpc Failover"
+      case _: remotes.MethodSwitch => "🔀 Method Switch"
+      case _: remotes.Rewrite      => "📝 Rewrite"
+      case _                       => ""
 
   def apply(desc: RemoteDesc): String =
     val state    = run(desc)(Context.empty)
@@ -58,9 +157,12 @@ object Flowchart {
         Context.define(desc, repr)
 
       case RemoteDesc.LoadBalancer(remotes) =>
-        val label = "Load Balancer ⚖️"
+        val label        = "Load Balancer ⚖️"
+        val sumOfWeights = remotes.map(_._2).sum.toDouble
         remotes.foldLeft(Context.define(desc, node(label))) { case (previous, WeightedRemote(branch, weight)) =>
-          previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, weight.toString))
+          previous
+            .andThen(run(branch))
+            .andThen(Context.addRelation(desc, branch, s"${(weight / sumOfWeights) * 100}%"))
         }
 
       case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>

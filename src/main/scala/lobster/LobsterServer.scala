@@ -12,6 +12,7 @@ import fs2.data.json.circe.*
 import io.circe.Json
 import lobster.*
 import lobster.circe.given
+import lobster.mermaid.Flowchart
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
@@ -142,6 +143,21 @@ object LobsterServer {
           case true  => Ok()
           case false => ServiceUnavailable()
         }
+      case GET -> Root / "admin" / "flowchart" =>
+        Flowchart
+          .applyIO(remote)
+          .flatMap { flowchart =>
+            Resource
+              .make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
+              .use { source =>
+                val htmlResponse = source.getLines().mkString("\n").replace("{{mermaid}}", flowchart)
+                Response[IO](Status.Ok)
+                  .withBodyStream(Stream.emit(htmlResponse).through(fs2.text.utf8.encode))
+                  .withContentType(`Content-Type`(MediaType.text.html))
+                  .pure
+              }
+          }
+          .onError(e => scribe.cats.io.error("Failed to generate flowchart", e))
     }
   }
 
