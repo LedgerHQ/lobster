@@ -20,6 +20,6 @@ class Fallback(primary: Remote, secondary: Remote) extends Remote:
     (primary.healthCheck, secondary.healthCheck).mapN(_ || _)
 
   override def dependencies: Map[String, Remote] = Map(
-    "Primary 1️⃣"   -> primary,
-    "Fallback ⚠" -> secondary
+    "Primary 1️⃣" -> primary,
+    "Fallback ⚠"  -> secondary
   )

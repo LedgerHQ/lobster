@@ -67,12 +67,11 @@ object Flowchart {
 
       state.children.foldLeft(IO(ctxWithNode)) { case (currentCtxIO, (label, childState)) =>
         for
-          currentCtx     <- currentCtxIO
-          ctxAfterChild  <- runState(childState)(currentCtx)
-          targetRemote <- getEffectiveRemote(childState)
+          currentCtx    <- currentCtxIO
+          ctxAfterChild <- runState(childState)(currentCtx)
+          targetRemote  <- getEffectiveRemote(childState)
         yield RemoteContext.addRelation(state.remote, targetRemote, label)(ctxAfterChild)
       }
-
 
   private type RenderRelationState = (Remote, Remote) => String
   private type RelationState       = (Remote, Remote, RenderRelationState)
@@ -81,11 +80,11 @@ object Flowchart {
       if nodes.contains(remote) then this
       else this.copy(nodes = nodes + (remote -> (maxId, render)), maxId = maxId.next)
     private def addRelation(rel: RelationState): RemoteContext = this.copy(relations = relations + rel)
-    def render(remote: Remote): String                 =
+    def render(remote: Remote): String                         =
       val (id, render) = nodes(remote)
       render(id)
-    private def id(remote: Remote): Id       = nodes(remote)._1
-    def node(id: Id): Option[Remote] = nodes.collectFirst { case (remote, (nodeId, _)) if nodeId == id => remote }
+    private def id(remote: Remote): Id = nodes(remote)._1
+    def node(id: Id): Option[Remote]   = nodes.collectFirst { case (remote, (nodeId, _)) if nodeId == id => remote }
 
   private object RemoteContext:
     val empty: RemoteContext = RemoteContext(Map.empty, Set.empty, Id(1))
@@ -98,14 +97,14 @@ object Flowchart {
 
   private def extractRemoteName(remote: Remote): String =
     remote match
-      case _: remotes.HttpRemote              => s"🌏"
-      case _: remotes.LoadBalancer            => "⚖️ Load Balancer"
-      case _: remotes.Fallback                => "🪂 Fallback"
-      case _: remotes.Failover                => "🔁 Jrpc Failover"
-      case _: remotes.Failover2               => "🔁 Jrpc Failover"
-      case _: remotes.MethodSwitch            => "🔀 Method Switch"
-      case _: remotes.Rewrite                 => "📝 Rewrite"
-      case _                                  => ""
+      case _: remotes.HttpRemote   => s"🌏"
+      case _: remotes.LoadBalancer => "⚖️ Load Balancer"
+      case _: remotes.Fallback     => "🪂 Fallback"
+      case _: remotes.Failover     => "🔁 Jrpc Failover"
+      case _: remotes.Failover2    => "🔁 Jrpc Failover"
+      case _: remotes.MethodSwitch => "🔀 Method Switch"
+      case _: remotes.Rewrite      => "📝 Rewrite"
+      case _                       => ""
 
   def apply(desc: RemoteDesc): String =
     val state    = run(desc)(Context.empty)
@@ -158,10 +157,12 @@ object Flowchart {
         Context.define(desc, repr)
 
       case RemoteDesc.LoadBalancer(remotes) =>
-        val label = "Load Balancer ⚖️"
+        val label        = "Load Balancer ⚖️"
         val sumOfWeights = remotes.map(_._2).sum.toDouble
         remotes.foldLeft(Context.define(desc, node(label))) { case (previous, WeightedRemote(branch, weight)) =>
-          previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"${(weight / sumOfWeights) * 100}%"))
+          previous
+            .andThen(run(branch))
+            .andThen(Context.addRelation(desc, branch, s"${(weight / sumOfWeights) * 100}%"))
         }
 
       case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>

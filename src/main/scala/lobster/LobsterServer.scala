@@ -144,9 +144,11 @@ object LobsterServer {
           case false => ServiceUnavailable()
         }
       case GET -> Root / "admin" / "flowchart" =>
-        Flowchart.applyIO(remote)
+        Flowchart
+          .applyIO(remote)
           .flatMap { flowchart =>
-            Resource.make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
+            Resource
+              .make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
               .use { source =>
                 val htmlResponse = source.getLines().mkString("\n").replace("{{mermaid}}", flowchart)
                 Response[IO](Status.Ok)
