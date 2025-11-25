@@ -65,15 +65,3 @@ final case class HttpResponse(
     status: Status,
     body: Stream[IO, LazyResponse[IO]]
 )
-
-enum JrpcResponseFilter:
-  case IsError
-  case IsSuccess
-  case Not(pred: JrpcResponseFilter)
-
-  def compile: WireResponse => Boolean = this match
-    case IsError   => _.error.isDefined
-    case IsSuccess => _.result.isDefined
-    case Not(pred) =>
-      val p = pred.compile
-      response => !p(response)

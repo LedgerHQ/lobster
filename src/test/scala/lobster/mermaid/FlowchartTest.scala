@@ -1,6 +1,5 @@
 package lobster.mermaid
 
-import lobster.JrpcResponseFilter
 import lobster.desc.*
 
 class FlowchartTest extends munit.CatsEffectSuite {
@@ -86,8 +85,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val jrpcFailover =
       RemoteDesc.Failover(
         endpoint,
-        RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar")),
-        JrpcResponseFilter.IsError
+        RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar"))
       )
     val actual = sut(jrpcFailover)
     assertEquals(
