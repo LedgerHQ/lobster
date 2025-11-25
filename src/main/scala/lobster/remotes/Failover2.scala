@@ -44,3 +44,8 @@ class Failover2(primary: Remote, secondary: Remote) extends Remote:
   override def healthCheck: IO[Boolean] =
     (primary.healthCheck, secondary.healthCheck)
       .mapN((first, second) => first && second)
+
+  override def dependencies: Map[String, Remote] = Map(
+    "Primary 1️⃣"   -> primary,
+    "Secondary 2️⃣" -> secondary
+  )

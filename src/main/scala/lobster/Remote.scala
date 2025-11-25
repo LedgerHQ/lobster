@@ -5,6 +5,7 @@ import cats.effect.IO
 trait Remote:
   def apply(req: HttpRequest): IO[RouteResult]
   def healthCheck: IO[Boolean]
+  def dependencies: Map[String, Remote] = Map.empty
 
 enum RouteResult:
   case NotFound
