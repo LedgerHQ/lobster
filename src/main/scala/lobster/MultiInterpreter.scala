@@ -1,6 +1,7 @@
 package lobster
 
 import cats.effect.IO
+import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import lobster.desc.TopologyDesc
 import org.http4s.Uri
@@ -15,4 +16,6 @@ class MultiInterpreter(meter: Meter[IO]) {
       .map: frontends =>
         frontends.toMap
 
+  def runA(desc: TopologyDesc.Multi): Resource[IO, Map[Uri.Path, Remote]] =
+    run(desc).runA(Map.empty)
 }

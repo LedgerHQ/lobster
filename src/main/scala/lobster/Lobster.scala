@@ -25,17 +25,21 @@ object Lobster extends IOApp:
 
   def of(desc: LobsterDesc): IO[Unit] =
     (for {
-      _        <- initializeLogging(desc.log).toResource
-      meter    <- Telemetry.initialize(desc.telemetry)
-      topology <- desc.remote match
+      _     <- initializeLogging(desc.log).toResource
+      meter <- Telemetry.initialize(desc.telemetry)
+      _     <- desc.remote match
         case t: TopologyDesc.Simple =>
-          IO.pure(t).toResource
-        case _: TopologyDesc.Multi =>
-          IO.raiseError(NotImplementedError("Multi topology not yet supported at top-level")).toResource
-
-      remote <- SimpleInterpreter(meter).runA("entrypoint", topology)
-      _      <- LobsterServer.entrypoint(desc.host, desc.port, remote, desc.parsing)
-      _      <- LobsterServer.admin(desc.adminHost, desc.adminPort, remote)
+          for
+            remote <- SimpleInterpreter(meter).runA("entrypoint", t)
+            _      <- LobsterServer.singleEntrypoint(desc.host, desc.port, remote, desc.parsing)
+            _      <- LobsterServer.singleAdmin(desc.adminHost, desc.adminPort, remote)
+          yield ()
+        case t: TopologyDesc.Multi =>
+          for
+            remotes <- MultiInterpreter(meter).runA(t)
+            _       <- LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)
+            _       <- LobsterServer.multiAdmin(desc.adminHost, desc.adminPort, remotes)
+          yield ()
     } yield ()).useForever
 
   override def run(args: List[String]): IO[ExitCode] =
