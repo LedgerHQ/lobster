@@ -35,6 +35,8 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote, check: IO[Boo
 
   override def healthCheck: IO[Boolean] = check
 
+  override def dependencies: Map[String, Remote] = dispatch + ("default" -> default)
+
 class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remote, check: IO[Boolean]) extends Remote:
 
   def apply(req: HttpRequest): IO[RouteResult] =
