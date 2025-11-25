@@ -5,8 +5,7 @@ import cats.effect.IO
 import cats.effect.IOApp
 import fs2.io.file.Files
 import fs2.io.file.Path
-import lobster.desc.LobsterDesc
-import lobster.remotes.Instrumented
+import lobster.desc.*
 import scribe.writer.ConsoleWriter
 
 object Lobster extends IOApp:
@@ -26,14 +25,17 @@ object Lobster extends IOApp:
 
   def of(desc: LobsterDesc): IO[Unit] =
     (for {
-      _      <- initializeLogging(desc.log).toResource
-      meter  <- Telemetry.initialize(desc.telemetry)
-      remote <- FlatInterpreter(meter).runA(desc.remote)
+      _        <- initializeLogging(desc.log).toResource
+      meter    <- Telemetry.initialize(desc.telemetry)
+      topology <- desc.remote match
+        case t: TopologyDesc.Simple =>
+          IO.pure(t).toResource
+        case _: TopologyDesc.Multi =>
+          IO.raiseError(NotImplementedError("Multi topology not yet supported at top-level")).toResource
 
-      instrumented <- Instrumented.init(meter, "entrypoint", remote).toResource
-
-      _ <- LobsterServer.entrypoint(desc.host, desc.port, remote, desc.parsing)
-      _ <- LobsterServer.admin(desc.adminHost, desc.adminPort, instrumented)
+      remote <- SimpleInterpreter(meter).runA("entrypoint", topology)
+      _      <- LobsterServer.entrypoint(desc.host, desc.port, remote, desc.parsing)
+      _      <- LobsterServer.admin(desc.adminHost, desc.adminPort, remote)
     } yield ()).useForever
 
   override def run(args: List[String]): IO[ExitCode] =
