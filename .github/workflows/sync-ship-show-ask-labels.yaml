@@ -1,11 +1,11 @@
 ---
-name: "Meta Sync labels"
+name: "Sync Ship-Show-Ask labels"
 
 on:
   workflow_dispatch:
   push:
     branches: ["main"]
-    paths: [".github/labels.yaml"]
+    paths: [".github/ship-show-ask-labels.yaml"]
 
 jobs:
   labels:
@@ -17,11 +17,10 @@ jobs:
         with:
           token: "${{ secrets.CI_BOT_TOKEN }}"
           sparse-checkout: |
-            .github/labels.yaml
-
+            .github/ship-show-ask-labels.yaml
       - name: Sync Labels
         uses: EndBug/label-sync@v2 # v2.3.3
         with:
-          config-file: .github/labels.yaml
+          config-file: .github/ship-show-ask-labels.yaml
           token: "${{ secrets.CI_BOT_TOKEN }}"
-          delete-other-labels: true
+          delete-other-labels: false
