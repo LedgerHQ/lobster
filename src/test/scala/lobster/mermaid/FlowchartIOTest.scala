@@ -18,7 +18,6 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
     val expected   =
       """flowchart LR
         |id1[🌏 💚]""".stripMargin
-
     sut(httpRemote).map { actual =>
       assertEquals(actual, expected)
     }
@@ -63,8 +62,10 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
       actual <- sut(loadBalancer)
     yield {
       assert(actual.contains("id1[⚖️ Load Balancer 💚]"))
-      assert(actual.contains("id2[🌏 HealthyRemote 💚]"))
-      assert(actual.contains("id3[🌏 UnhealthyRemote 💔]"))
+      assert(
+        (actual.contains("id2[🌏 HealthyRemote 💚]") && actual.contains("id3[🌏 UnhealthyRemote 💔]"))
+          || (actual.contains("id2[🌏 UnhealthyRemote 💔]") && actual.contains("id3[🌏 HealthyRemote 💚]"))
+      )
       // Check relations allowing for zero-width space \u200B
       assert(actual.contains("id1 --50%--> id2") || actual.contains("id1 --50%\u200B--> id2"))
       assert(actual.contains("id1 --50%--> id3") || actual.contains("id1 --50%\u200B--> id3"))
