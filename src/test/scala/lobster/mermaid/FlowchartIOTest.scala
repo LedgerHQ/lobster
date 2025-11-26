@@ -1,0 +1,252 @@
+package lobster.mermaid
+
+import cats.effect.IO
+import lobster.Remote
+import lobster.Version.V2
+import lobster.remotes.*
+import org.http4s.Uri
+import org.http4s.client.Client
+
+class FlowchartIOTest extends munit.CatsEffectSuite {
+  def sut(remote: Remote): IO[String] = Flowchart.applyIO(remote)
+
+  val noopClient: Client[IO] = Client.fromHttpApp(org.http4s.HttpApp.notFound)
+  val uri: Uri               = Uri.unsafeFromString("http://localhost:8080")
+
+  test("can represent an HttpRemote but no name found as it is not instrumented") {
+    val httpRemote = HttpRemote(noopClient, uri, IO(true), V2)
+    val expected   =
+      """flowchart LR
+        |id1[🌏 💚]""".stripMargin
+
+    sut(httpRemote).map { actual =>
+      assertEquals(actual, expected)
+    }
+  }
+
+  test("can represent an Instrumented HttpRemote with name") {
+    val httpRemote         = HttpRemote(noopClient, uri, IO(true), V2)
+    val instrumentedRemote = Instrumented("MyRemote", lobster.Instruments.noop, httpRemote)
+    val expected           =
+      """flowchart LR
+        |id1[🌏 MyRemote 💚]""".stripMargin
+
+    sut(instrumentedRemote).map { actual =>
+      assertEquals(actual, expected)
+    }
+  }
+
+  test("can represent an Instrumented HttpRemote with name and unhealthy and the instrumented doesn't appear") {
+    val httpRemote         = HttpRemote(noopClient, uri, IO(false), V2)
+    val instrumentedRemote = Instrumented("MyRemote", lobster.Instruments.noop, httpRemote)
+    val expected           =
+      """flowchart LR
+        |id1[🌏 MyRemote 💔]""".stripMargin
+
+    sut(instrumentedRemote).map { actual =>
+      assertEquals(actual, expected)
+    }
+  }
+
+  test("can represent a loadbalancer with an unhealthy remote") {
+    val healthyRemote =
+      Instrumented("HealthyRemote", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val unhealthyRemote =
+      Instrumented("UnhealthyRemote", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(false), V2))
+    for
+      loadBalancer <- LoadBalancer(
+        Map(
+          healthyRemote   -> 1,
+          unhealthyRemote -> 1
+        )
+      )
+      actual <- sut(loadBalancer)
+    yield {
+      assert(actual.contains("id1[⚖️ Load Balancer 💚]"))
+      assert(actual.contains("id2[🌏 HealthyRemote 💚]"))
+      assert(actual.contains("id3[🌏 UnhealthyRemote 💔]"))
+      // Check relations allowing for zero-width space \u200B
+      assert(actual.contains("id1 --50%--> id2") || actual.contains("id1 --50%\u200B--> id2"))
+      assert(actual.contains("id1 --50%--> id3") || actual.contains("id1 --50%\u200B--> id3"))
+    }
+  }
+
+  test("can represent a Fallback") {
+    val primary   = Instrumented("Primary", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val secondary = Instrumented("Secondary", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val fallback  = new Fallback(primary, secondary)
+
+    val expected =
+      """flowchart LR
+        |id1[🪂 Fallback 💚]
+        |id2[🌏 Primary 💚]
+        |id3[🌏 Secondary 💚]
+        |id1 --Primary 1️⃣--> id2
+        |id1 --Fallback ⚠--> id3""".stripMargin
+
+    sut(fallback).map { actual =>
+      assertEquals(actual, expected)
+    }
+  }
+
+  test("can represent a Failover") {
+    val primary   = Instrumented("Primary", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val secondary = Instrumented("Secondary", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val failover  = new Failover(primary, secondary)
+
+    val expected =
+      """flowchart LR
+        |id1[🔁 Jrpc Failover 💚]
+        |id2[🌏 Primary 💚]
+        |id3[🌏 Secondary 💚]
+        |id1 --Primary 1️⃣--> id2
+        |id1 --Secondary 2️⃣--> id3""".stripMargin
+
+    sut(failover).map { actual =>
+      assertEquals(actual, expected)
+    }
+  }
+
+  test("can represent a MethodSwitch") {
+    val ethCall = Instrumented("EthCall", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val default = Instrumented("Default", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val switch  = new MethodSwitch(Map("eth_call" -> ethCall), default, IO(true))
+
+    val expected =
+      """flowchart LR
+        |id1[🔀 Method Switch 💚]
+        |id2[🌏 EthCall 💚]
+        |id3[🌏 Default 💚]
+        |id1 --eth_call--> id2
+        |id1 --default--> id3""".stripMargin
+
+    sut(switch).map { actual =>
+      assertEquals(actual, expected)
+    }
+  }
+
+  test("can represent a Rewrite") {
+    val parent  = Instrumented("Parent", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val rewrite = new Rewrite(parent, Map("eth_call" -> "eth_call_v2"))
+
+    val expected =
+      """flowchart LR
+        |id1[📝 Rewrite 💚]
+        |id2[🌏 Parent 💚]
+        |id1 --eth_call => eth_call_v2--> id2""".stripMargin
+
+    sut(rewrite).map { actual =>
+      assertEquals(actual, expected)
+    }
+  }
+
+  test("can represent a complex configuration") {
+    // Endpoints
+    val erigonNodeN1 = Instrumented("node-n1", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val erigonNodeN2 = Instrumented("node-n2", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val gethNode     = Instrumented(
+      "atlas-eth-mainnet-node-geth-n1",
+      lobster.Instruments.noop,
+      HttpRemote(noopClient, uri, IO(true), V2)
+    )
+    val intNode       = Instrumented("int-node", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val quickNode     = Instrumented("quicknode", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val mevMerkleNode = Instrumented("merkle", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+    val mevBlinkNode  = Instrumented("blink", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
+
+    // erigonNodes LoadBalancer
+    val erigonNodes = Instrumented(
+      "erigonNodes",
+      lobster.Instruments.noop,
+      LoadBalancer(Map(erigonNodeN1 -> 1, erigonNodeN2 -> 1)).unsafeRunSync()
+    )
+
+    // erigonRewrite
+    val erigonRewrite = Instrumented(
+      "erigonRewrite",
+      lobster.Instruments.noop,
+      new Rewrite(
+        erigonNodes,
+        Map("historical_debug_traceBlockByNumber" -> "debug_traceBlockByNumber", "deb_node" -> "debug_trace")
+      )
+    )
+
+    // gethFallbackErigon
+    val gethFallbackErigon =
+      Instrumented("gethFallbackErigon", lobster.Instruments.noop, new Fallback(gethNode, erigonRewrite))
+
+    // gethFallbackErigonFallbackIntNode
+    val gethFallbackErigonFallbackIntNode = Instrumented(
+      "gethFallbackErigonFallbackIntNode",
+      lobster.Instruments.noop,
+      new Fallback(gethFallbackErigon, intNode)
+    )
+
+    // gethFallbackErigonFallbackIntNodeFallbackQuickNode
+    val gethFallbackErigonFallbackIntNodeFallbackQuickNode = Instrumented(
+      "gethFallbackErigonFallbackIntNodeFallbackQuickNode",
+      lobster.Instruments.noop,
+      new Fallback(gethFallbackErigonFallbackIntNode, quickNode)
+    )
+
+    // mevPool LoadBalancer
+    val mevPool = Instrumented(
+      "mevPool",
+      lobster.Instruments.noop,
+      LoadBalancer(Map(mevBlinkNode -> 1, mevMerkleNode -> 1)).unsafeRunSync()
+    )
+
+    // mevPoolWithFallback
+    val mevPoolWithFallback = Instrumented(
+      "mevPoolWithFallback",
+      lobster.Instruments.noop,
+      new Fallback(mevPool, gethFallbackErigonFallbackIntNodeFallbackQuickNode)
+    )
+
+    // mevPoolWithRewrite
+    val mevPoolWithRewrite = Instrumented(
+      "mevPoolWithRewrite",
+      lobster.Instruments.noop,
+      new Rewrite(mevPoolWithFallback, Map("ledger_sendMevProtectedTransaction" -> "eth_sendRawTransaction"))
+    )
+
+    sut(mevPoolWithRewrite).map { actual =>
+      // Check nodes
+      assert(actual.contains("id1[📝 Rewrite mevPoolWithRewrite 💚]"))
+      assert(actual.contains("id2[🪂 Fallback mevPoolWithFallback 💚]"))
+      assert(actual.contains("id3[⚖️ Load Balancer mevPool 💚]"))
+      assert(
+        actual.contains("id4[🌏 blink 💚]") && actual.contains("id5[🌏 merkle 💚]")
+        || actual.contains("id4[🌏 merkle 💚]") || actual.contains("id5[🌏 blink 💚]")
+      )
+      assert(actual.contains("id6[🪂 Fallback gethFallbackErigonFallbackIntNodeFallbackQuickNode 💚]"))
+      assert(actual.contains("id7[🪂 Fallback gethFallbackErigonFallbackIntNode 💚]"))
+      assert(actual.contains("id8[🪂 Fallback gethFallbackErigon 💚]"))
+      assert(actual.contains("id9[🌏 atlas-eth-mainnet-node-geth-n1 💚]"))
+      assert(actual.contains("id10[📝 Rewrite erigonRewrite 💚]"))
+      assert(actual.contains("id11[⚖️ Load Balancer erigonNodes 💚]"))
+      assert(
+        (actual.contains("id12[🌏 node-n2 💚]") && actual.contains("id13[🌏 node-n1 💚]"))
+          || (actual.contains("id12[🌏 node-n1 💚]") && actual.contains("id13[🌏 node-n2 💚]"))
+      )
+      assert(actual.contains("id14[🌏 int-node 💚]"))
+      assert(actual.contains("id15[🌏 quicknode 💚]"))
+
+      // Check relations
+      assert(actual.contains("id1 --ledger_sendMevProtectedTransaction => eth_sendRawTransaction--> id2"))
+      assert(actual.contains("id2 --Primary 1️⃣--> id3"))
+      assert(actual.contains("id2 --Fallback ⚠--> id6"))
+      assert(actual.contains("id3 --50%--> id4") || actual.contains("id3 --50%\u200B--> id4"))
+      assert(actual.contains("id3 --50%--> id5") || actual.contains("id3 --50%\u200B--> id5"))
+      assert(actual.contains("id6 --Primary 1️⃣--> id7"))
+      assert(actual.contains("id6 --Fallback ⚠--> id15"))
+      assert(actual.contains("id7 --Primary 1️⃣--> id8"))
+      assert(actual.contains("id7 --Fallback ⚠--> id14"))
+      assert(actual.contains("id8 --Primary 1️⃣--> id9"))
+      assert(actual.contains("id8 --Fallback ⚠--> id10"))
+      assert(actual.contains("id10 --historical_debug_traceBlockByNumber => debug_traceBlockByNumber--> id11"))
+      assert(actual.contains("id11 --50%--> id12") || actual.contains("id11--50%\u200B--> id12"))
+      assert(actual.contains("id11 --50%--> id13") || actual.contains("id11 --50%\u200B--> id13"))
+    }
+  }
+}
