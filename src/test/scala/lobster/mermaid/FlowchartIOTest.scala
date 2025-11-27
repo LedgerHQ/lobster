@@ -218,7 +218,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
       assert(actual.contains("id3[⚖️ Load Balancer mevPool 💚]"))
       assert(
         actual.contains("id4[🌏 blink 💚]") && actual.contains("id5[🌏 merkle 💚]")
-        || actual.contains("id4[🌏 merkle 💚]") || actual.contains("id5[🌏 blink 💚]")
+          || actual.contains("id4[🌏 merkle 💚]") || actual.contains("id5[🌏 blink 💚]")
       )
       assert(actual.contains("id6[🪂 Fallback gethFallbackErigonFallbackIntNodeFallbackQuickNode 💚]"))
       assert(actual.contains("id7[🪂 Fallback gethFallbackErigonFallbackIntNode 💚]"))
