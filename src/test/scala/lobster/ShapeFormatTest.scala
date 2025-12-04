@@ -33,7 +33,7 @@ class ShapeFormatTest extends CatsEffectSuite {
 
   val echoRemote = HttpRemote(echoClient, uri = uri"http://zob.foo", true.pure, Version.V2)
 
-  val echoServerRoutes = LobsterServer.routes(echoRemote, Strict)
+  val echoServerRoutes = LobsterServer.branch(echoRemote, Strict)
 
   val echoServerClient = Client.fromHttpApp(echoServerRoutes.orNotFound)
 
