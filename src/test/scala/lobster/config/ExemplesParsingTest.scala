@@ -5,9 +5,7 @@ import java.nio.file.Path
 
 class ExemplesParsingTest extends munit.FunSuite {
 
-  val ignored = Set(
-    "./exemples/multiple-endpoints.toml"
-  )
+  val ignored = Set[String]()
 
   def parseEnvFile(path: Path): Map[String, String] =
     def parseLine(line: String): (String, String) =

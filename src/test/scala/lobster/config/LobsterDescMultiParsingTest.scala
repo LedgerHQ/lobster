@@ -1,0 +1,581 @@
+package lobster.config
+
+import com.comcast.ip4s.*
+import lobster.*
+import lobster.config.parse
+import lobster.desc.*
+import org.http4s.Uri
+
+class LobsterDescMultiParsingTest extends munit.FunSuite:
+
+  test("Parsing TopologyDesc.Multi: minimal configuration") {
+    val toml =
+      """
+        |[remote.backends]
+        |api = { type = "Endpoint", name = "api", uri = "http://api-server:8545" }
+        |
+        |[remote.frontends]
+        |"/api" = { path = "/api", remote = { type = "Ref", name = "api" } }
+      """.stripMargin
+
+    val apiEndpoint = RemoteDesc.Endpoint(
+      name = "api",
+      uri = "http://api-server:8545"
+    )
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map("api" -> apiEndpoint),
+        frontends = Map("/api" -> FrontendDesc(Uri.Path.unsafeFromString("/api"), RemoteDesc.Ref("api")))
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: multiple backends with different endpoints") {
+    val toml =
+      """
+        |[remote.backends]
+        |mainnet = { type = "Endpoint", name = "mainnet", uri = "https://mainnet.infura.io:8545", authToken = "token123" }
+        |testnet = { type = "Endpoint", name = "testnet", uri = "https://testnet.infura.io:8545", path = "/v1" }
+        |archive = { type = "Endpoint", name = "archive", uri = "http://archive.local:8545", version = "V1", ignoreInvalidCert = true }
+        |
+        |[remote.frontends]
+        |"/mainnet" = { path = "/mainnet", remote = "mainnet" }
+        |"/testnet" = { path = "/testnet", remote = "testnet" }
+        |"/archive" = { path = "/archive", remote = "archive" }
+      """.stripMargin
+
+    val mainnetEndpoint = RemoteDesc.Endpoint(
+      name = "mainnet",
+      uri = "https://mainnet.infura.io:8545",
+      authToken = "token123"
+    )
+
+    val testnetEndpoint = RemoteDesc.Endpoint(
+      name = "testnet",
+      uri = "https://testnet.infura.io:8545",
+      path = "/v1"
+    )
+
+    val archiveEndpoint = RemoteDesc.Endpoint(
+      name = "archive",
+      uri = "http://archive.local:8545",
+      version = Version.V1,
+      ignoreInvalidCert = true
+    )
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map(
+          "mainnet" -> mainnetEndpoint,
+          "testnet" -> testnetEndpoint,
+          "archive" -> archiveEndpoint
+        ),
+        frontends = Map(
+          "/mainnet" -> FrontendDesc(Uri.Path.unsafeFromString("/mainnet"), RemoteDesc.Ref("mainnet")),
+          "/testnet" -> FrontendDesc(Uri.Path.unsafeFromString("/testnet"), RemoteDesc.Ref("testnet")),
+          "/archive" -> FrontendDesc(Uri.Path.unsafeFromString("/archive"), RemoteDesc.Ref("archive"))
+        )
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: with load balancer backend") {
+    val toml =
+      """
+        |[remote.backends]
+        |node1 = { type = "Endpoint", name = "node1", uri = "http://node1:8545" }
+        |node2 = { type = "Endpoint", name = "node2", uri = "http://node2:8545" }
+        |loadBalanced = {
+        |  type = "LoadBalancer",
+        |  remotes = [
+        |    { remote = { type = "Ref", name = "node1" }, weight = 3 },
+        |    { remote = { type = "Ref", name = "node2" }, weight = 1 }
+        |  ]
+        |}
+        |
+        |[remote.frontends]
+        |"/rpc" = { path = "/rpc", remote = { type = "Ref", name = "loadBalanced" } }
+      """.stripMargin
+
+    val node1 = RemoteDesc.Endpoint(
+      name = "node1",
+      uri = "http://node1:8545"
+    )
+
+    val node2 = RemoteDesc.Endpoint(
+      name = "node2",
+      uri = "http://node2:8545"
+    )
+
+    val loadBalanced = RemoteDesc.LoadBalancer(
+      List(WeightedRemote(RemoteDesc.Ref("node1"), 3), WeightedRemote(RemoteDesc.Ref("node2"), 1))
+    )
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map(
+          "node1"        -> node1,
+          "node2"        -> node2,
+          "loadBalanced" -> loadBalanced
+        ),
+        frontends = Map(
+          "/rpc" -> FrontendDesc(Uri.Path.unsafeFromString("/rpc"), RemoteDesc.Ref("loadBalanced"))
+        )
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: with fallback backend") {
+    val toml =
+      """
+        |[remote.backends]
+        |primary = { type = "Endpoint", name = "primary", uri = "http://primary:8545" }
+        |backup = { type = "Endpoint", name = "backup", uri = "http://backup:8545" }
+        |resilient = {
+        |  type = "FallBack",
+        |  primary = { type = "Ref", name = "primary" },
+        |  fallback = { type = "Ref", name = "backup" }
+        |}
+        |
+        |[remote.frontends]
+        |"/eth" = { path = "/eth", remote = { type = "Ref", name = "resilient" } }
+      """.stripMargin
+
+    val primary = RemoteDesc.Endpoint(
+      name = "primary",
+      uri = "http://primary:8545"
+    )
+
+    val backup = RemoteDesc.Endpoint(
+      name = "backup",
+      uri = "http://backup:8545"
+    )
+
+    val resilient = RemoteDesc.FallBack(RemoteDesc.Ref("primary"), RemoteDesc.Ref("backup"))
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map(
+          "primary"   -> primary,
+          "backup"    -> backup,
+          "resilient" -> resilient
+        ),
+        frontends = Map(
+          "/eth" -> FrontendDesc(Uri.Path.unsafeFromString("/eth"), RemoteDesc.Ref("resilient"))
+        )
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: with switch backend") {
+    val toml =
+      """
+        |[remote.backends]
+        |fast = { type = "Endpoint", name = "fast", uri = "http://fast-node:8545" }
+        |archive = { type = "Endpoint", name = "archive", uri = "http://archive-node:8545" }
+        |smart = {
+        |  type = "Switch",
+        |  remotes = [
+        |    { name = "eth_getLogs", remote = { type = "Ref", name = "archive" } },
+        |    { name = "eth_getBlockByNumber", remote = { type = "Ref", name = "archive" } }
+        |  ],
+        |  default = { type = "Ref", name = "fast" }
+        |}
+        |
+        |[remote.frontends]
+        |"/smart" = { path = "/smart", remote = { type = "Ref", name = "smart" } }
+      """.stripMargin
+
+    val fast = RemoteDesc.Endpoint(
+      name = "fast",
+      uri = "http://fast-node:8545"
+    )
+
+    val archive = RemoteDesc.Endpoint(
+      name = "archive",
+      uri = "http://archive-node:8545"
+    )
+
+    val smart = RemoteDesc.Switch(
+      List(
+        SwitchBranch("eth_getLogs", RemoteDesc.Ref("archive")),
+        SwitchBranch("eth_getBlockByNumber", RemoteDesc.Ref("archive"))
+      ),
+      RemoteDesc.Ref("fast")
+    )
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map(
+          "fast"    -> fast,
+          "archive" -> archive,
+          "smart"   -> smart
+        ),
+        frontends = Map(
+          "/smart" -> FrontendDesc(Uri.Path.unsafeFromString("/smart"), RemoteDesc.Ref("smart"))
+        )
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: complex multi-level routing") {
+    val toml =
+      """
+        |host = "192.168.1.100"
+        |port = 3000
+        |adminPort = 13000
+        |log = "DEBUG"
+        |telemetry = "No"
+        |
+        |[remote.backends]
+        |mainnet_fast = { type = "Endpoint", name = "mainnet_fast", uri = "http://mainnet-fast:8545" }
+        |mainnet_archive = { type = "Endpoint", name = "mainnet_archive", uri = "http://mainnet-archive:8545" }
+        |testnet_node = { type = "Endpoint", name = "testnet_node", uri = "http://testnet:8545" }
+        |
+        |mainnet_balanced = {
+        |  type = "LoadBalancer",
+        |  remotes = [
+        |    { remote = { type = "Ref", name = "mainnet_fast" }, weight = 2 },
+        |    { remote = { type = "Ref", name = "mainnet_archive" }, weight = 1 }
+        |  ]
+        |}
+        |
+        |mainnet_switch = {
+        |  type = "Switch",
+        |  remotes = [
+        |    { name = "eth_getLogs", remote = { type = "Ref", name = "mainnet_archive" } },
+        |    { name = "debug_traceTransaction", remote = { type = "Ref", name = "mainnet_archive" } }
+        |  ],
+        |  default = { type = "Ref", name = "mainnet_balanced" }
+        |}
+        |
+        |[remote.frontends]
+        |"/mainnet" = { path = "/mainnet", remote = { type = "Ref", name = "mainnet_switch" } }
+        |"/testnet" = { path = "/testnet", remote = { type = "Ref", name = "testnet_node" } }
+        |"/health" = { path = "/health", remote = { type = "Ref", name = "mainnet_fast" } }
+      """.stripMargin
+
+    val mainnetFast = RemoteDesc.Endpoint(
+      name = "mainnet_fast",
+      uri = "http://mainnet-fast:8545"
+    )
+
+    val mainnetArchive = RemoteDesc.Endpoint(
+      name = "mainnet_archive",
+      uri = "http://mainnet-archive:8545"
+    )
+
+    val testnetNode = RemoteDesc.Endpoint(
+      name = "testnet_node",
+      uri = "http://testnet:8545"
+    )
+
+    val mainnetBalanced = RemoteDesc.LoadBalancer(
+      List(
+        WeightedRemote(RemoteDesc.Ref("mainnet_fast"), 2),
+        WeightedRemote(RemoteDesc.Ref("mainnet_archive"), 1)
+      )
+    )
+
+    val mainnetSwitch = RemoteDesc.Switch(
+      List(
+        SwitchBranch("eth_getLogs", RemoteDesc.Ref("mainnet_archive")),
+        SwitchBranch("debug_traceTransaction", RemoteDesc.Ref("mainnet_archive"))
+      ),
+      RemoteDesc.Ref("mainnet_balanced")
+    )
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map(
+          "mainnet_fast"     -> mainnetFast,
+          "mainnet_archive"  -> mainnetArchive,
+          "testnet_node"     -> testnetNode,
+          "mainnet_balanced" -> mainnetBalanced,
+          "mainnet_switch"   -> mainnetSwitch
+        ),
+        frontends = Map(
+          "/mainnet" -> FrontendDesc(Uri.Path.unsafeFromString("/mainnet"), RemoteDesc.Ref("mainnet_switch")),
+          "/testnet" -> FrontendDesc(Uri.Path.unsafeFromString("/testnet"), RemoteDesc.Ref("testnet_node")),
+          "/health"  -> FrontendDesc(Uri.Path.unsafeFromString("/health"), RemoteDesc.Ref("mainnet_fast"))
+        )
+      ),
+      host = Host.fromString("192.168.1.100").get,
+      port = Port.fromString("3000").get,
+      adminHost = host"0.0.0.0",
+      adminPort = Port.fromString("13000").get,
+      log = scribe.Level.Debug,
+      telemetry = Telemetry.Enabled.No
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: with failover backend") {
+    val toml =
+      """
+        |[remote.backends]
+        |primary = { type = "Endpoint", name = "primary", uri = "http://primary:8545" }
+        |secondary = { type = "Endpoint", name = "secondary", uri = "http://secondary:8545" }
+        |resilient = {
+        |  type = "JrpcFailover",
+        |  primary = { type = "Ref", name = "primary" },
+        |  fallback = { type = "Ref", name = "secondary" }
+        |}
+        |
+        |[remote.frontends]
+        |"/api" = { path = "/api", remote = { type = "Ref", name = "resilient" } }
+      """.stripMargin
+
+    val primary = RemoteDesc.Endpoint(
+      name = "primary",
+      uri = "http://primary:8545"
+    )
+
+    val secondary = RemoteDesc.Endpoint(
+      name = "secondary",
+      uri = "http://secondary:8545"
+    )
+
+    val resilient = RemoteDesc.Failover(RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary"))
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map(
+          "primary"   -> primary,
+          "secondary" -> secondary,
+          "resilient" -> resilient
+        ),
+        frontends = Map(
+          "/api" -> FrontendDesc(Uri.Path.unsafeFromString("/api"), RemoteDesc.Ref("resilient"))
+        )
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: with rewrite backend") {
+    val toml =
+      """
+        |[remote.backends]
+        |base = { type = "Endpoint", name = "base", uri = "http://base:8545" }
+        |modified = {
+        |  type = "Rewrite",
+        |  remote = { type = "Ref", name = "base" },
+        |  mapping = { "eth_getBalance" = "custom_getBalance", "eth_blockNumber" = "custom_blockNumber" }
+        |}
+        |
+        |[remote.frontends]
+        |"/rewrite" = { path = "/rewrite", remote = { type = "Ref", name = "modified" } }
+      """.stripMargin
+
+    val base = RemoteDesc.Endpoint(
+      name = "base",
+      uri = "http://base:8545"
+    )
+
+    val modified = RemoteDesc.Rewrite(
+      RemoteDesc.Ref("base"),
+      Map("eth_getBalance" -> "custom_getBalance", "eth_blockNumber" -> "custom_blockNumber")
+    )
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map(
+          "base"     -> base,
+          "modified" -> modified
+        ),
+        frontends = Map(
+          "/rewrite" -> FrontendDesc(Uri.Path.unsafeFromString("/rewrite"), RemoteDesc.Ref("modified"))
+        )
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: with instrumented backend") {
+    val toml =
+      """
+        |[remote.backends]
+        |raw = { type = "Endpoint", name = "raw", uri = "http://raw:8545" }
+        |monitored = {
+        |  type = "Instrumented",
+        |  remote = { type = "Ref", name = "raw" },
+        |  name = "production-metrics"
+        |}
+        |
+        |[remote.frontends]
+        |"/monitored" = { path = "/monitored", remote = { type = "Ref", name = "monitored" } }
+      """.stripMargin
+
+    val raw = RemoteDesc.Endpoint(
+      name = "raw",
+      uri = "http://raw:8545"
+    )
+
+    val monitored = RemoteDesc.Instrumented(RemoteDesc.Ref("raw"), "production-metrics")
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map(
+          "raw"       -> raw,
+          "monitored" -> monitored
+        ),
+        frontends = Map(
+          "/monitored" -> FrontendDesc(Uri.Path.unsafeFromString("/monitored"), RemoteDesc.Ref("monitored"))
+        )
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: frontend with direct endpoint reference") {
+    val toml =
+      """
+        |[remote.backends]
+        |api = { type = "Endpoint", name = "api", uri = "http://api:8545" }
+        |
+        |[remote.frontends]
+        |"/direct" = { 
+        |  path = "/direct", 
+        |  remote = { type = "Endpoint", name = "direct", uri = "http://direct:8545", authToken = "secret" }
+        |}
+        |"/ref" = { path = "/ref", remote = { type = "Ref", name = "api" } }
+      """.stripMargin
+
+    val api = RemoteDesc.Endpoint(
+      name = "api",
+      uri = "http://api:8545"
+    )
+
+    val directEndpoint = RemoteDesc.Endpoint(
+      name = "direct",
+      uri = "http://direct:8545",
+      authToken = "secret"
+    )
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map("api" -> api),
+        frontends = Map(
+          "/direct" -> FrontendDesc(Uri.Path.unsafeFromString("/direct"), directEndpoint),
+          "/ref"    -> FrontendDesc(Uri.Path.unsafeFromString("/ref"), RemoteDesc.Ref("api"))
+        )
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc.Multi: empty backends and frontends") {
+    val toml =
+      """
+        |[remote.backends]
+        |[remote.frontends]
+      """.stripMargin
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc.Multi(
+        backends = Map.empty,
+        frontends = Map.empty
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
