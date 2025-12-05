@@ -6,6 +6,7 @@ import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
 import io.circe.Json
 import lobster.desc.*
+import org.http4s.Uri
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Try
 import scala.util.matching.Regex
@@ -132,7 +133,14 @@ given Codec[RemoteDesc] =
 
   shortRef.widen `orElse` discriminated
 
-given Codec[TopologyDesc] = Codec.derived
+given Codec[FrontendDesc] = Codec.derived
+
+given Codec[TopologyDesc.Simple] = Codec.derived
+given Codec[TopologyDesc.Multi]  = Codec.derived
+
+given Codec[TopologyDesc] =
+  Codec.summon[TopologyDesc.Simple].widen `orElse`
+    Codec.summon[TopologyDesc.Multi].widen
 
 given Codec[Host] =
   Codec.stringCodec.emap: str =>
@@ -148,6 +156,9 @@ given Codec[Port] =
     Port.fromString(port).toRight(s"Invalid port: $port")
 
   portFromInt `orElse` portFromString
+
+given Codec[Uri.Path] =
+  Codec.stringCodec.emapTry(input => Try(Uri.Path.unsafeFromString(input)))
 
 given Codec[Level] =
   Codec.stringCodec.emap: str =>

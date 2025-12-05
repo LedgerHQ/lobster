@@ -10,6 +10,7 @@ import lobster.circe.given
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.RemoteDesc
+import lobster.desc.TopologyDesc
 import lobster.remotes.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
@@ -17,7 +18,7 @@ import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
 
-class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
+class SimpleInterpreter(meter: Meter[IO]) {
   def compileHealthCheckAction(
       client: Client[IO],
       endpoint: RemoteDesc.Endpoint,
@@ -63,7 +64,7 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
           tick.andWait(period).foreverM.background.as(ref.get)
         }
 
-  override def run(desc: RemoteDesc, context: Map[String, RemoteDesc]): Eff[Remote] =
+  def run(desc: RemoteDesc, context: Map[String, RemoteDesc]): Eff[Remote] =
     val next: RemoteDesc => Eff[Remote] =
       desc => run(desc, context)
 
@@ -134,4 +135,12 @@ class FlatInterpreter(meter: Meter[IO]) extends FlatRemoteInterpreter {
     desc match
       case ref: RemoteDesc.Ref    => deref(ref)
       case desc: RemoteDesc.Value => inner(desc)
+
+  def runAndInstrument(name: String, root: RemoteDesc, refs: Map[String, RemoteDesc]): Eff[Remote] =
+    run(root, refs).flatMap { remote =>
+      Eff.fromIO(Instrumented.init(meter, name, remote))
+    }
+
+  def runA(name: String, desc: TopologyDesc.Simple): Resource[IO, Remote] =
+    runAndInstrument(name, desc.root, desc.refs).runA(Map.empty)
 }

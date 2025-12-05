@@ -40,5 +40,3 @@ object RemoteDesc:
 
   case class Rewrite(remote: RemoteDesc, mapping: Map[String, String]) extends Value
   case class Instrumented(remote: RemoteDesc, name: String)            extends Value
-
-case class TopologyDesc(refs: Map[String, RemoteDesc], root: RemoteDesc)

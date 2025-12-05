@@ -1,5 +1,7 @@
 package lobster
 
+import cats.data.Kleisli
+import cats.data.OptionT
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
@@ -88,7 +90,14 @@ object LobsterServer {
     .streamEncoder[IO, Chunk[Byte]]
     .withContentType(`Content-Type`(MediaType.application.json))
 
-  def routes(remote: Remote, parserMode: ParserMode): HttpRoutes[IO] =
+  def routes(remotes: Map[Uri.Path, Remote], parserMode: ParserMode): HttpRoutes[IO] =
+    val dispatch = remotes.view.mapValues(remote => branch(remote, parserMode)).toMap
+    Kleisli: req =>
+      dispatch.get(req.uri.path) match
+        case Some(route) => route(req)
+        case None        => OptionT.none
+
+  def branch(remote: Remote, parserMode: ParserMode): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case req =>
       given ParserMode = parserMode
       req
@@ -124,51 +133,94 @@ object LobsterServer {
         .handleErrorWith(e => scribe.cats.io.info(e.getMessage) *> Response[IO](Status.BadRequest).withEmptyBody.pure)
     }
 
-  def app(remote: Remote, parserMode: ParserMode): HttpApp[IO] =
-    routes(remote, parserMode).orNotFound
-
-  def entrypoint(host: Host, port: Port, remote: Remote, parserMode: ParserMode): Resource[IO, Server] =
+  def singleEntrypoint(host: Host, port: Port, remote: Remote, parserMode: ParserMode): Resource[IO, Server] =
+    val app = routes(Map(Uri.Path.Root -> remote), parserMode).orNotFound
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
-      .withHttpApp(app(remote, parserMode))
+      .withHttpApp(app)
       .build
 
-  def adminRoutes(remote: Remote): HttpRoutes[IO] = {
+  def multiEntrypoint(
+      host: Host,
+      port: Port,
+      remotes: Map[Uri.Path, Remote],
+      parserMode: ParserMode
+  ): Resource[IO, Server] =
+    val app = routes(remotes, parserMode).orNotFound
+    EmberServerBuilder
+      .default[IO]
+      .withHost(host)
+      .withPort(port)
+      .withHttpApp(app)
+      .build
+
+  def health(check: IO[Boolean]): IO[Response[IO]] =
+    check.flatMap {
+      case true  => Ok()
+      case false => ServiceUnavailable()
+    }
+
+  def flowchart(remote: Remote): IO[Response[IO]] =
+    Flowchart
+      .applyIO(remote)
+      .flatMap { flowchart =>
+        Resource
+          .make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
+          .use { source =>
+            val htmlResponse = source.getLines().mkString("\n").replace("{{mermaid}}", flowchart)
+            Response[IO](Status.Ok)
+              .withBodyStream(Stream.emit(htmlResponse).through(fs2.text.utf8.encode))
+              .withContentType(`Content-Type`(MediaType.text.html))
+              .pure
+          }
+      }
+      .onError(e => scribe.cats.io.error("Failed to generate flowchart", e))
+
+  def singleAdminRoutes(remote: Remote): HttpRoutes[IO] = {
     HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
-      case GET -> Root / "admin" / "probes" / "health"  =>
-        remote.healthCheck.flatMap {
-          case true  => Ok()
-          case false => ServiceUnavailable()
-        }
-      case GET -> Root / "admin" / "flowchart" =>
-        Flowchart
-          .applyIO(remote)
-          .flatMap { flowchart =>
-            Resource
-              .make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
-              .use { source =>
-                val htmlResponse = source.getLines().mkString("\n").replace("{{mermaid}}", flowchart)
-                Response[IO](Status.Ok)
-                  .withBodyStream(Stream.emit(htmlResponse).through(fs2.text.utf8.encode))
-                  .withContentType(`Content-Type`(MediaType.text.html))
-                  .pure
-              }
-          }
-          .onError(e => scribe.cats.io.error("Failed to generate flowchart", e))
+      case GET -> Root / "admin" / "probes" / "health"  => health(remote.healthCheck)
+      case GET -> Root / "admin" / "flowchart"          => flowchart(remote)
     }
   }
 
-  def adminApp(remote: Remote): HttpApp[IO] =
-    adminRoutes(remote).orNotFound
+  def multiAdminRoutes(remotes: Map[Uri.Path, Remote]): HttpRoutes[IO] = {
+    val rootCheck = remotes.values.foldLeft(IO.pure(false)): (check, remote) =>
+      (check, remote.healthCheck).mapN(_ || _)
 
-  def admin(host: Host, port: Port, remote: Remote): Resource[IO, Server] =
+    val rootAdmin = HttpRoutes.of[IO] {
+      case GET -> Root / "admin" / "probes" / "healthz" => Ok()
+      case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck)
+    }
+
+    def adminForRemote(path: Uri.Path, remote: Remote): HttpRoutes[IO] =
+      HttpRoutes.of[IO] {
+        case GET -> `path` / "admin" / "probes" / "healthz" => Ok()
+        case GET -> `path` / "admin" / "probes" / "health"  => health(remote.healthCheck)
+        case GET -> `path` / "admin" / "flowchart"          => flowchart(remote)
+      }
+
+    remotes.map(adminForRemote).foldLeft(rootAdmin)(_ <+> _)
+
+  }
+
+  def singleAdmin(host: Host, port: Port, remote: Remote): Resource[IO, Server] =
+    val app = singleAdminRoutes(remote).orNotFound
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
-      .withHttpApp(adminApp(remote))
+      .withHttpApp(app)
+      .build
+
+  def multiAdmin(host: Host, port: Port, remotes: Map[Uri.Path, Remote]): Resource[IO, Server] =
+    val app = multiAdminRoutes(remotes).orNotFound
+    EmberServerBuilder
+      .default[IO]
+      .withHost(host)
+      .withPort(port)
+      .withHttpApp(app)
       .build
 }

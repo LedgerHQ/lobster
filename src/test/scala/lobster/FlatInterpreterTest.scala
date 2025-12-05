@@ -30,35 +30,35 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
 
   // Create a no-op meter for testing
   val testMeter: Meter[IO] = Meter.noop[IO]
-  val interpreter          = new FlatInterpreter(testMeter)
+  val interpreter          = new SimpleInterpreter(testMeter)
 
-  def testCompile(topology: TopologyDesc)(test: Either[Throwable, Remote] => Unit): IO[Unit] =
-    interpreter.runA(topology).attempt.use(result => IO(test(result)))
+  def testCompile(topology: TopologyDesc.Simple)(test: Either[Throwable, Remote] => Unit): IO[Unit] =
+    interpreter.runA("test", topology).attempt.use(result => IO(test(result)))
 
   test("Compile simple endpoint") {
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.Simple(
       Map.empty,
       RemoteDesc.FallBack(ep1, ep2)
     )
 
-    testCompile(topology) { result =>
+    testCompile(topology.asInstanceOf) { result =>
       assert(result.isRight, s"Expected Right but got: $result")
     }
   }
 
   test("Compile endpoint with reference") {
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.Simple(
       Map("a" -> ep1, "b" -> ep2),
       RemoteDesc.FallBack(RemoteDesc.Ref("a"), RemoteDesc.Ref("b"))
     )
 
-    testCompile(topology) { result =>
+    testCompile(topology.asInstanceOf) { result =>
       assert(result.isRight, s"Expected Right but got: $result")
     }
   }
 
   test("Compile endpoint with reference within reference") {
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.Simple(
       Map(
         "a" -> ep1,
         "b" -> ep2,
@@ -67,18 +67,18 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       RemoteDesc.Ref("c")
     )
 
-    testCompile(topology) { result =>
+    testCompile(topology.asInstanceOf) { result =>
       assert(result.isRight, s"Expected Right but got: $result")
     }
   }
 
   test("Compile error: undefined in root") {
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.Simple(
       Map.empty,
       RemoteDesc.FallBack(RemoteDesc.Ref("a"), ep2)
     )
 
-    testCompile(topology) { result =>
+    testCompile(topology.asInstanceOf) { result =>
       assert(result.isLeft, s"Expected Left but got: $result")
       result match {
         case Left(ex) => assert(ex.getMessage.contains("Undefined reference: a"))
@@ -88,12 +88,12 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
   }
 
   test("Compile error: undefined in refs") {
-    val topology = TopologyDesc(
+    val topology = TopologyDesc.Simple(
       Map("a" -> ep1, "b" -> RemoteDesc.Ref("c")),
       RemoteDesc.FallBack(RemoteDesc.Ref("a"), RemoteDesc.Ref("b"))
     )
 
-    testCompile(topology) { result =>
+    testCompile(topology.asInstanceOf) { result =>
       assert(result.isLeft, s"Expected Left but got: $result")
       result match {
         case Left(ex) => assert(ex.getMessage.contains("Undefined reference: c"))
