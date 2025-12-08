@@ -31,6 +31,8 @@ jobs:
           prLabels=$(gh pr view ${{ github.event.pull_request.id }} --json labels | jq -c "[.labels[].name]")
           echo "PR Labels: $prLabels"
           echo "pr_labels=$prLabels" >> $GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
       - name: Add Show label if neither Ask nor Ship labels present
         uses: actions-ecosystem/action-add-labels@v1
         if: "!contains(fromJSON(steps.get_labels.outputs.pr_labels), env.LABEL_SHIP) && !contains(fromJSON(steps.get_labels.outputs.pr_labels), env.LABEL_ASK) && !contains(fromJSON(steps.get_labels.outputs.pr_labels), env.LABEL_SHOW)"
