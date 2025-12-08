@@ -28,7 +28,7 @@ jobs:
       - name: Get PR Labels
         id: get_labels
         run: |
-          prLabels=$(gh pr view ${{ github.event.pull_request.id }} --json labels | jq -c "[.labels[].name]")
+          prLabels=$(gh api --jq '[.labels.[].name]' /repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }} | jq -c)
           echo "PR Labels: $prLabels"
           echo "pr_labels=$prLabels" >> $GITHUB_OUTPUT
         env:
