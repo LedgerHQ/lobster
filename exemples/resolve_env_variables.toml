@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2025 Ledger SAS
+#
+# SPDX-License-Identifier: Apache-2.0
+
 # Environment Variables Example
 # This example demonstrates how to use environment variables in TOML configuration.
 # 
