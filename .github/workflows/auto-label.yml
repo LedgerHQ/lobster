@@ -29,8 +29,16 @@ jobs:
         with:
           configuration-path: ".github/labeler.yml"
           repo-token: ${{ secrets.CI_BOT_TOKEN }}
+      - name: Get PR Labels
+        id: get_labels
+        run: |
+          prLabels=$(gh api --jq '[.labels.[].name]' /repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }} | jq -c)
+          echo "PR Labels: $prLabels"
+          echo "pr_labels=$prLabels" >> $GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
       - name: Add Show label if neither Ask nor Ship labels present
         uses: actions-ecosystem/action-add-labels@v1
-        if: "!contains(github.event.pull_request.labels.*.name, env.LABEL_SHIP) && !contains(github.event.pull_request.labels.*.name, env.LABEL_ASK) && !contains(github.event.pull_request.labels.*.name, env.LABEL_SHOW)"
+        if: "!contains(fromJSON(steps.get_labels.outputs.pr_labels), env.LABEL_SHIP) && !contains(fromJSON(steps.get_labels.outputs.pr_labels), env.LABEL_ASK) && !contains(fromJSON(steps.get_labels.outputs.pr_labels), env.LABEL_SHOW)"
         with:
           labels: ${{env.LABEL_SHOW}}
