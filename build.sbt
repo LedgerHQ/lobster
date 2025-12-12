@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import com.typesafe.sbt.packager.docker.ExecCmd
 
 ThisBuild / scalaVersion  := "3.7.4"

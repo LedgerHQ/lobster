@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2025 Ledger SAS
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Lobster Configuration Examples
 
 This folder contains example TOML configuration files for different use cases.
