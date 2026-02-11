@@ -7,6 +7,7 @@ package lobster
 import cats.effect.ExitCode
 import cats.effect.IO
 import cats.effect.IOApp
+import cats.effect.Resource
 import fs2.io.file.Files
 import fs2.io.file.Path
 import lobster.desc.*
@@ -35,14 +36,18 @@ object Lobster extends IOApp:
         case t: TopologyDesc.Simple =>
           for
             remote <- SimpleInterpreter(meter).runA("entrypoint", t)
-            _      <- LobsterServer.singleEntrypoint(desc.host, desc.port, remote, desc.parsing)
-            _      <- LobsterServer.singleAdmin(desc.adminHost, desc.adminPort, remote)
+            _      <- Resource.race(
+              LobsterServer.singleEntrypoint(desc.host, desc.port, remote, desc.parsing),
+              LobsterServer.singleAdmin(desc.adminHost, desc.adminPort, remote)
+            )
           yield ()
         case t: TopologyDesc.Multi =>
           for
             remotes <- MultiInterpreter(meter).runA(t)
-            _       <- LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)
-            _       <- LobsterServer.multiAdmin(desc.adminHost, desc.adminPort, remotes)
+            _       <- Resource.race(
+              LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing),
+              LobsterServer.multiAdmin(desc.adminHost, desc.adminPort, remotes)
+            )
           yield ()
     } yield ()).useForever
 
