@@ -10,6 +10,7 @@ import cats.effect.IOApp
 import fs2.io.file.Files
 import fs2.io.file.Path
 import lobster.desc.*
+import scribe.cats.io.*
 import scribe.writer.ConsoleWriter
 
 object Lobster extends IOApp:
@@ -35,14 +36,26 @@ object Lobster extends IOApp:
         case t: TopologyDesc.Simple =>
           for
             remote <- SimpleInterpreter(meter).runA("entrypoint", t)
-            _      <- LobsterServer.singleEntrypoint(desc.host, desc.port, remote, desc.parsing)
-            _      <- LobsterServer.singleAdmin(desc.adminHost, desc.adminPort, remote)
+            _      <- (
+              LobsterServer
+                .singleEntrypoint(desc.host, desc.port, remote, desc.parsing)
+                .onFinalize(info("Lobster server stopped")),
+              LobsterServer
+                .singleAdmin(desc.adminHost, desc.adminPort, remote)
+                .onFinalize(info("Admin server stopped"))
+            ).parTupled
           yield ()
         case t: TopologyDesc.Multi =>
           for
             remotes <- MultiInterpreter(meter).runA(t)
-            _       <- LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)
-            _       <- LobsterServer.multiAdmin(desc.adminHost, desc.adminPort, remotes)
+            _       <- (
+              LobsterServer
+                .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)
+                .onFinalize(info("Lobster server stopped")),
+              LobsterServer
+                .multiAdmin(desc.adminHost, desc.adminPort, remotes)
+                .onFinalize(info("Admin server stopped"))
+            ).parTupled
           yield ()
     } yield ()).useForever
 
