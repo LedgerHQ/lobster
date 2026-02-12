@@ -1,0 +1,51 @@
+log = "INFO"
+telemetry = "Yes"
+
+[remote.refs.solana-internal-node-n1]
+type = "Endpoint"
+name = "atlas-sol-devnet-node-n1"
+uri = "http://atlas-sol-devnet-node-n1:${REGULAR_NODE_PORT}"
+healthDesc = { type = "Periodic", period = "100ms", action = { type = "CheckJrpc", request = { id= "healthCheck", method = "getHealth" }}}
+
+[remote.refs.solana-helius-node]
+type = "Endpoint"
+name = "helius-sol-devnet-node"
+uri = "https://devnet.helius-rpc.com/?api-key=${HELIUS_API_KEY}"
+
+[remote.refs.internal-node-with-fallback]
+type = "FallBack"
+primary = "solana-internal-node-n1"
+fallback = "solana-helius-node"
+
+[remote.refs.internal-node-with-error-failover]
+type = "JrpcFailover"
+primary = "internal-node-with-fallback"
+fallback = "solana-helius-node"
+filter = { type = "IsError" }
+
+[remote.refs.internal-node-with-empty-result-and-error-failover]
+type = "JrpcFailover"
+primary = "internal-node-with-error-failover"
+fallback = "solana-helius-node"
+filter = { type = "Not", pred = { type = "IsSuccess" } }
+
+[remote.root]
+type = "Switch"
+default = "solana-helius-node"
+remotes = [
+    { name = "getAccountInfo", remote = "internal-node-with-fallback" },
+    { name = "getMultipleAccounts", remote = "internal-node-with-fallback" },
+    { name = "getBlockHeight", remote = "internal-node-with-fallback" },
+    { name = "getSlot", remote = "internal-node-with-fallback" },
+    { name = "getBalance", remote = "internal-node-with-fallback" },
+    { name = "getMinimumBalanceForRentExemption", remote = "internal-node-with-fallback" },
+    { name = "getLatestBlockhash", remote = "internal-node-with-fallback" },
+    { name = "getFeeForMessage", remote = "internal-node-with-fallback" },
+    { name = "getRecentPrioritizationFees", remote = "internal-node-with-fallback" },
+    { name = "simulateTransaction", remote = "internal-node-with-fallback" },
+    { name = "getEpochInfo", remote = "internal-node-with-fallback" },
+    { name = "getTransaction", remote = "internal-node-with-empty-result-and-error-failover" },
+    { name = "getBlock", remote = "internal-node-with-empty-result-and-error-failover" },
+    { name = "getInflationReward", remote = "internal-node-with-empty-result-and-error-failover" },
+    { name = "getBlockTime", remote = "internal-node-with-empty-result-and-error-failover" }
+]
