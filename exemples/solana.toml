@@ -21,13 +21,13 @@ fallback = "solana-helius-node"
 type = "JrpcFailover"
 primary = "internal-node-with-fallback"
 fallback = "solana-helius-node"
-filter = { type = "IsError" }
+#filter = { type = "IsError" }
 
 [remote.refs.internal-node-with-empty-result-and-error-failover]
 type = "JrpcFailover"
 primary = "internal-node-with-error-failover"
 fallback = "solana-helius-node"
-filter = { type = "Not", pred = { type = "IsSuccess" } }
+#filter = { type = "Not", pred = { type = "IsSuccess" } }
 
 [remote.root]
 type = "Switch"
