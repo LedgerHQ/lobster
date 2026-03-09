@@ -9,7 +9,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import org.http4s.Status
 
-class MethodSwitch(dispatch: Map[Method, Remote], default: Remote, check: IO[Boolean]) extends Remote:
+class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: IO[Boolean]) extends Remote:
 
   private def onSingleRequest(req: HttpRequest): IO[RouteResult] =
     val remote = dispatch.getOrElse(req.body.values.head.method, default)
@@ -39,12 +39,14 @@ class MethodSwitch(dispatch: Map[Method, Remote], default: Remote, check: IO[Boo
 
   override def healthCheck: IO[Boolean] = check
 
-  override def dependencies: Map[String, Remote] = dispatch + ("default" -> default)
+  override def dependencies: Map[String, Remote] = dispatch.map((k, v) => k.value -> v) + ("default" -> default)
 
-class QueryParamSwitch(param: (String, String), matched: Remote, otherwise: Remote, check: IO[Boolean]) extends Remote:
+case class QueryParamMatch(key: String, value: String)
+
+class QueryParamSwitch(param: QueryParamMatch, matched: Remote, otherwise: Remote, check: IO[Boolean]) extends Remote:
 
   def apply(req: HttpRequest): IO[RouteResult] =
-    if req.queryParams.exists(_ == param) then matched(req) else otherwise(req)
+    if req.queryParams.get(param.key).contains(param.value) then matched(req) else otherwise(req)
 
   override def healthCheck: IO[Boolean] = check
 
@@ -57,12 +59,12 @@ object Switch:
       .map(req => WireResponse(req.id, None, Some(error)))
       .through(LazyResponse.fromWireResponses)
 
-  def queryParam(param: (String, String), whenMatch: Remote, otherwise: Remote, healthMode: SwitchHealthMode): Remote =
+  def queryParam(param: QueryParamMatch, whenMatch: Remote, otherwise: Remote, healthMode: SwitchHealthMode): Remote =
     val remotes = Set(whenMatch, otherwise)
     val check   = compileHealthCheck(remotes, healthMode)
     QueryParamSwitch(param, whenMatch, otherwise, check)
 
-  def method(switch: Map[Method, Remote], default: Remote, healthMode: SwitchHealthMode): Remote =
+  def method(switch: Map[RpcMethod, Remote], default: Remote, healthMode: SwitchHealthMode): Remote =
     val remotes = switch.values.toSet + default
     val check   = compileHealthCheck(remotes, healthMode)
     MethodSwitch(switch, default, check)
