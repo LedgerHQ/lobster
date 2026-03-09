@@ -9,7 +9,10 @@ import fs2.Stream
 import io.circe.*
 import org.http4s.Status
 
-type Method = String
+opaque type RpcMethod = String
+object RpcMethod:
+  inline def apply(inline value: String): RpcMethod             = value
+  extension (inline method: RpcMethod) inline def value: String = method
 
 enum ParserMode:
   case Lenient
@@ -26,7 +29,12 @@ enum RequestID:
 
 final case class JrpcError(code: Int, message: String, data: Option[Json])
 
-final case class WireRequest(id: RequestID, method: Method, params: Option[Json], jsonrpc: Option[String] = Some("2.0"))
+final case class WireRequest(
+    id: RequestID,
+    method: RpcMethod,
+    params: Option[Json],
+    jsonrpc: Option[String] = Some("2.0")
+)
 
 final case class WireResponse(
     id: RequestID,

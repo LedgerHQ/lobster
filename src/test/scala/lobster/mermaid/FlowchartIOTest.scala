@@ -8,13 +8,14 @@ import cats.effect.IO
 import lobster.Remote
 import lobster.Version.V2
 import lobster.remotes.*
+import org.http4s.HttpApp
 import org.http4s.Uri
 import org.http4s.client.Client
 
 class FlowchartIOTest extends munit.CatsEffectSuite {
   def sut(remote: Remote): IO[String] = Flowchart.applyIO(remote)
 
-  val noopClient: Client[IO] = Client.fromHttpApp(org.http4s.HttpApp.notFound)
+  val noopClient: Client[IO] = Client.fromHttpApp(HttpApp.notFound)
   val uri: Uri               = Uri.unsafeFromString("http://localhost:8080")
 
   test("can represent an HttpRemote but no name found as it is not instrumented") {
@@ -115,7 +116,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
   test("can represent a MethodSwitch") {
     val ethCall = Instrumented("EthCall", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
     val default = Instrumented("Default", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
-    val switch  = new MethodSwitch(Map("eth_call" -> ethCall), default, IO(true))
+    val switch  = new MethodSwitch(Map(lobster.RpcMethod("eth_call") -> ethCall), default, IO(true))
 
     val expected =
       """flowchart LR
@@ -132,7 +133,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
 
   test("can represent a Rewrite") {
     val parent  = Instrumented("Parent", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2))
-    val rewrite = new Rewrite(parent, Map("eth_call" -> "eth_call_v2"))
+    val rewrite = new Rewrite(parent, Map(lobster.RpcMethod("eth_call") -> lobster.RpcMethod("eth_call_v2")))
 
     val expected =
       """flowchart LR
@@ -172,7 +173,10 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
       lobster.Instruments.noop,
       new Rewrite(
         erigonNodes,
-        Map("historical_debug_traceBlockByNumber" -> "debug_traceBlockByNumber", "deb_node" -> "debug_trace")
+        Map(
+          lobster.RpcMethod("historical_debug_traceBlockByNumber") -> lobster.RpcMethod("debug_traceBlockByNumber"),
+          lobster.RpcMethod("deb_node")                            -> lobster.RpcMethod("debug_trace")
+        )
       )
     )
 
@@ -212,7 +216,10 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
     val mevPoolWithRewrite = Instrumented(
       "mevPoolWithRewrite",
       lobster.Instruments.noop,
-      new Rewrite(mevPoolWithFallback, Map("ledger_sendMevProtectedTransaction" -> "eth_sendRawTransaction"))
+      new Rewrite(
+        mevPoolWithFallback,
+        Map(lobster.RpcMethod("ledger_sendMevProtectedTransaction") -> lobster.RpcMethod("eth_sendRawTransaction"))
+      )
     )
 
     sut(mevPoolWithRewrite).map { actual =>

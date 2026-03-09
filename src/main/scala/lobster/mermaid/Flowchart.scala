@@ -9,6 +9,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import lobster.*
 import lobster.desc.*
+import scala.annotation.tailrec
 
 object Flowchart {
   private case class State(remote: Remote, status: Boolean, children: Map[String, State])
@@ -41,7 +42,7 @@ object Flowchart {
     s"""flowchart LR
        |$all""".stripMargin
 
-  @scala.annotation.tailrec
+  @tailrec
   private def getEffectiveRemote(state: State): IO[Remote] =
     state.remote match
       case _: remotes.Instrumented =>
@@ -49,7 +50,7 @@ object Flowchart {
       case _ =>
         state.remote.pure
 
-  @scala.annotation.tailrec
+  @tailrec
   private def runState(state: State, instrumentedName: Option[String] = None): RemoteContext => IO[RemoteContext] =
     state.remote match
       case instrumented: remotes.Instrumented =>
@@ -187,7 +188,7 @@ object Flowchart {
       case RemoteDesc.Switch(childrenDesc, defaultDesc, _) =>
         childrenDesc
           .foldLeft(Context.define(desc, node("Method Switch 🔀"))) { case (previous, SwitchBranch(method, branch)) =>
-            previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, method + "()"))
+            previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"${method.value}()"))
           }
           .andThen(run(defaultDesc))
           .andThen(Context.addRelation(desc, defaultDesc, "Default()"))
@@ -196,7 +197,10 @@ object Flowchart {
       case RemoteDesc.Rewrite(childDesc, mapping) =>
         run(childDesc)
           .andThen(Context.define(desc, node("Rewrite 📝")))
-          .andThen(Context.addRelation(desc, childDesc, mapping.map((from, to) => s"$from = $to").mkString(", ")))
+          .andThen(
+            Context
+              .addRelation(desc, childDesc, mapping.map((from, to) => s"${from.value} = ${to.value}").mkString(", "))
+          )
 
       case RemoteDesc.Instrumented(childDesc, name) =>
         run(childDesc)
@@ -212,7 +216,7 @@ object Flowchart {
              |  ${state.id(child).show}
              |end""".stripMargin
 
-  private def -->(state: Context, label: String)(x: RemoteDesc, y: RemoteDesc) =
+  private def -->(state: Context, label: String)(x: RemoteDesc, y: RemoteDesc): String =
     s"${state.id(x).show} --$label--> ${state.id(y).show}"
 
   private case class Id(i: Int):
