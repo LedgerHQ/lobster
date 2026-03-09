@@ -20,7 +20,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "params" : [
                  |  ]
                  |}""".stripMargin
-    val expected = WireRequest(RequestID.Num(1), "getblockchaininfo", Json.fromValues(Nil).some)
+    val expected = WireRequest(RequestID.Num(1), RpcMethod("getblockchaininfo"), Json.fromValues(Nil).some)
     assertEquals(decode[WireRequest](json), Right(expected))
   }
 
@@ -33,7 +33,7 @@ class JrpcRequestTest extends munit.FunSuite {
         |  "params" : [
         |  ]
         |}""".stripMargin
-    val expected = WireRequest(RequestID.Txt("test1"), "getblockchaininfo", Json.fromValues(Nil).some)
+    val expected = WireRequest(RequestID.Txt("test1"), RpcMethod("getblockchaininfo"), Json.fromValues(Nil).some)
     assertEquals(decode[WireRequest](json), Right(expected))
   }
 
@@ -43,7 +43,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}""".stripMargin
-    val expected = WireRequest(RequestID.Num(1), "getblockchaininfo", None)
+    val expected = WireRequest(RequestID.Num(1), RpcMethod("getblockchaininfo"), None)
     assertEquals(decode[WireRequest](json), Right(expected))
   }
 
@@ -53,7 +53,8 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}]""".stripMargin
-    val expected = RequestBody.multiple(NonEmptyList.one(WireRequest(RequestID.Num(1), "getblockchaininfo", None)))
+    val expected =
+      RequestBody.multiple(NonEmptyList.one(WireRequest(RequestID.Num(1), RpcMethod("getblockchaininfo"), None)))
     assertEquals(decode[RequestBody](json), Right(expected))
   }
 
@@ -63,7 +64,7 @@ class JrpcRequestTest extends munit.FunSuite {
                  |  "id" : 1,
                  |  "method" : "getblockchaininfo"
                  |}""".stripMargin
-    val expected = RequestBody.single(WireRequest(RequestID.Num(1), "getblockchaininfo", None))
+    val expected = RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockchaininfo"), None))
     assertEquals(decode[RequestBody](json), Right(expected))
   }
 }

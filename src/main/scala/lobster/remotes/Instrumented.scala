@@ -14,7 +14,7 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
 
   private def requestMetricsAttributes(req: WireRequest): Vector[Attribute[?]] =
     Vector(
-      Attribute("method", req.method)
+      Attribute("method", req.method.value)
     )
 
   private def responseMetricsAttributes(res: LazyResponse[IO]): Vector[Attribute[?]] =
