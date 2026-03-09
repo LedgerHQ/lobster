@@ -21,7 +21,31 @@ import org.testcontainers.Testcontainers
 import org.testcontainers.containers.BindMode
 import scala.concurrent.duration.*
 
-class StressLoadTest extends munit.CatsEffectSuite:
+/**
+ * Local-only load test suite
+ * Use it to validate performance and behaviour before and after refactors.
+ *
+ * Setup: two MockJsonRpcBackend instances wired into a Lobster instance
+ * with the following topology:
+ * Switch
+ * ├── (ignored)
+ * └── FallBack
+ *       ├── Failover
+ *       │     ├── primary
+ *       │     └── secondary
+ *       └── secondary
+ *
+ * Load: k6 fires 200 requests/s for 15s with small & large responses.
+ * JVM metrics are sampled in parallel and all results are written to `loadtest-results/<timestamp>/`.
+ *
+ * Three scenarios run in sequence:
+ *   - `backend-healthy`   — both backends up; all traffic resolved by primary.
+ *   - `backend-unhealthy` — primary marked unhealthy; failover transparently
+ *     routes all traffic to secondary.
+ *   - `backend-rpc-error` — primary returns RPC-level errors; fallback chain
+ *     absorbs them and serves traffic from secondary.
+ */
+class LoadTest extends munit.CatsEffectSuite:
 
   override val munitIOTimeout: Duration = 5.minutes
 
@@ -29,14 +53,11 @@ class StressLoadTest extends munit.CatsEffectSuite:
     LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
 
   private def topology(port1: Int, port2: Int): TopologyDesc.Simple =
-    val backend1 = RemoteDesc.Endpoint("backend1", s"http://localhost:$port1")
-    val backend2 = RemoteDesc.Endpoint("backend2", s"http://localhost:$port2")
-
     val primary = RemoteDesc.Endpoint(
       "primary",
       s"http://localhost:$port1",
       healthDesc = HealthCheckDesc.Periodic(
-        HealthCheckActionDesc.CheckJrpc(WireRequest(RequestID.Num(1), "eth_chainId", None)),
+        HealthCheckActionDesc.CheckHttp("/health"),
         period = 2.seconds
       )
     )
@@ -46,45 +67,25 @@ class StressLoadTest extends munit.CatsEffectSuite:
       healthDesc = HealthCheckDesc.AlwaysEnabled
     )
 
-    val lbPool = RemoteDesc.LoadBalancer(
-      List(
-        WeightedRemote(RemoteDesc.Ref("backend1"), 1),
-        WeightedRemote(RemoteDesc.Ref("backend2"), 1)
-      )
-    )
-    val secondaryPool = RemoteDesc.LoadBalancer(
-      List(
-        WeightedRemote(RemoteDesc.Ref("backend2"), 1)
-      )
-    )
-
     val refs: Map[String, RemoteDesc] = Map(
-      "backend1"       -> backend1,
-      "backend2"       -> backend2,
-      "primary"        -> primary,
-      "secondary"      -> secondary,
-      "lb_pool"        -> lbPool,
-      "secondary_pool" -> secondaryPool,
-      "rpc_failover"   -> RemoteDesc.Failover(
-        primary = RemoteDesc.Ref("lb_pool"),
-        fallback = RemoteDesc.Ref("secondary_pool")
-      ),
-      "fallback_pair" -> RemoteDesc.FallBack(
+      "primary"   -> primary,
+      "secondary" -> secondary,
+      "failover"  -> RemoteDesc.Failover(
         primary = RemoteDesc.Ref("primary"),
         fallback = RemoteDesc.Ref("secondary")
       ),
-      "rewrite_backend" -> RemoteDesc.Rewrite(
-        remote = RemoteDesc.Ref("backend2"),
-        mapping = Map("custom_method" -> "eth_blockNumber")
+      "fallback_chain" -> RemoteDesc.FallBack(
+        primary = RemoteDesc.Ref("failover"),
+        fallback = RemoteDesc.Ref("secondary")
       )
     )
 
     val root = RemoteDesc.Switch(
       remotes = List(
-        SwitchBranch("eth_getLogs", RemoteDesc.Ref("rpc_failover")),
-        SwitchBranch("custom_method", RemoteDesc.Ref("rewrite_backend"))
+        SwitchBranch("eth_blockNumber", RemoteDesc.Ref("fallback_chain")),
+        SwitchBranch("eth_getLogs", RemoteDesc.Ref("fallback_chain"))
       ),
-      default = RemoteDesc.Ref("rpc_failover")
+      default = RemoteDesc.Ref("fallback_chain")
     )
 
     TopologyDesc.Simple(refs, root)
@@ -136,7 +137,7 @@ class StressLoadTest extends munit.CatsEffectSuite:
           dockerImage = "grafana/k6:latest",
           command = Seq("run", "--no-usage-report", "/home/k6/test.js"),
           env = Map("TARGET_URL" -> s"http://host.testcontainers.internal:$lobsterPort"),
-          classpathResourceMapping = Seq(FileSystemBind("k6/stress.js", "/home/k6/test.js", BindMode.READ_ONLY))
+          classpathResourceMapping = Seq(FileSystemBind("k6/load.js", "/home/k6/test.js", BindMode.READ_ONLY))
         )
         container.start()
         container
@@ -144,37 +145,41 @@ class StressLoadTest extends munit.CatsEffectSuite:
     )(k6 => IO.blocking(k6.stop()))
 
   private def runK6(lobsterPort: Int, scenario: String): IO[Unit] =
-    k6(lobsterPort).use { k6 =>
-      for
-        (statusCode, logs) <- IO.blocking {
-          val statusCode = DockerClientFactory
-            .instance()
-            .client()
-            .waitContainerCmd(k6.containerId)
-            .start()
-            .awaitStatusCode()
-          val logs = k6.container.getLogs()
-          (statusCode, logs)
+    val jvmCsvPath = Path(s"loadtest-results/$runTimestamp/jvm-metrics.csv")
+    JvmProfileRecorder
+      .record(jvmCsvPath, scenario)
+      .use: _ =>
+        k6(lobsterPort).use { k6 =>
+          for
+            (statusCode, logs) <- IO.blocking {
+              val statusCode = DockerClientFactory
+                .instance()
+                .client()
+                .waitContainerCmd(k6.containerId)
+                .start()
+                .awaitStatusCode()
+              val logs = k6.container.getLogs()
+              (statusCode, logs)
+            }
+            dir      = Path(s"loadtest-results/$runTimestamp")
+            filePath = Path(s"loadtest-results/$runTimestamp/$scenario.txt")
+            _ <- Files[IO].createDirectories(dir, None)
+            _ <- fs2.Stream.emit(logs).through(fs2.text.utf8.encode).through(Files[IO].writeAll(filePath)).compile.drain
+            _ <- IO.blocking(assert(statusCode == 0, s"K6 exited with code $statusCode\n$logs"))
+          yield ()
         }
-        dir      = Path(s"loadtest-results/$runTimestamp")
-        filePath = Path(s"loadtest-results/$runTimestamp/$scenario.txt")
-        _ <- Files[IO].createDirectories(dir, None)
-        _ <- fs2.Stream.emit(logs).through(fs2.text.utf8.encode).through(Files[IO].writeAll(filePath)).compile.drain
-        _ <- IO.blocking(assert(statusCode == 0, s"K6 exited with code $statusCode\n$logs"))
-      yield ()
-    }
 
-  test("stress: all backends healthy".tag(munit.Tag("loadtest"))) {
+  test("load: all backends healthy".tag(munit.Tag("loadtest"))) {
     setup.use: (_, lobsterPort) =>
       runK6(lobsterPort, "backend-healthy")
   }
 
-  test("stress: one backend unhealthy".tag(munit.Tag("loadtest"))) {
+  test("load: one backend unhealthy".tag(munit.Tag("loadtest"))) {
     setup.use: (backend1, lobsterPort) =>
       backend1.setHealthy(false) *> runK6(lobsterPort, "backend-unhealthy")
   }
 
-  test("stress: one backend with rpc-error".tag(munit.Tag("loadtest"))) {
+  test("load: one backend with rpc-error".tag(munit.Tag("loadtest"))) {
     setup.use: (backend1, lobsterPort) =>
       backend1.setRpcError(true) *> runK6(lobsterPort, "backend-rpc-error")
   }
