@@ -82,8 +82,8 @@ class LoadTest extends munit.CatsEffectSuite:
 
     val root = RemoteDesc.Switch(
       remotes = List(
-        SwitchBranch("eth_blockNumber", RemoteDesc.Ref("fallback_chain")),
-        SwitchBranch("eth_getLogs", RemoteDesc.Ref("fallback_chain"))
+        SwitchBranch(RpcMethod("eth_blockNumber"), RemoteDesc.Ref("fallback_chain")),
+        SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("fallback_chain"))
       ),
       default = RemoteDesc.Ref("fallback_chain")
     )

@@ -12,6 +12,7 @@ import com.comcast.ip4s.*
 import io.circe.*
 import io.circe.parser.parse as parseJson
 import io.circe.syntax.*
+import java.nio.charset.StandardCharsets
 import org.http4s.*
 import org.http4s.circe.CirceEntityEncoder.*
 import org.http4s.dsl.io.*
@@ -70,8 +71,8 @@ object MockJsonRpcBackend:
       s"""{"address":"0x${"a1" * 20}","topics":["0x${"b2" * 32}"],"data":"0x$hexData","blockNumber":"0x134e82a","transactionHash":"0x${"c3" * 32}","logIndex":"0x0","blockHash":"0x${"d4" * 32}","transactionIndex":"0x0","removed":false}"""
     s"""{"jsonrpc":"2.0","result":[${Seq.fill(200)(entry).mkString(",")}],"id":1}"""
 
-  private val largeLogsResponse: Array[Byte] =
-    largeLogsResponseStr.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+  private val largeLogsResponse: fs2.Chunk[Byte] =
+    fs2.Chunk.array(largeLogsResponseStr.getBytes(StandardCharsets.UTF_8))
 
   private val largeLogsResponseJson: Json =
     parseJson(largeLogsResponseStr).getOrElse(Json.Null)
@@ -136,7 +137,7 @@ object MockJsonRpcBackend:
                     if method == "eth_getLogs" && !s.rpcError then
                       IO.pure(
                         Response[IO](Status.Ok)
-                          .withBodyStream(fs2.Stream.chunk(fs2.Chunk.array(largeLogsResponse)))
+                          .withBodyStream(fs2.Stream.chunk(largeLogsResponse))
                           .withContentType(`Content-Type`(MediaType.application.json))
                       )
                     else backend.handleMethod(method, id).flatMap(Ok(_))

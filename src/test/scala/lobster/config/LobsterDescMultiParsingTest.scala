@@ -243,8 +243,8 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
 
     val smart = RemoteDesc.Switch(
       List(
-        SwitchBranch("eth_getLogs", RemoteDesc.Ref("archive")),
-        SwitchBranch("eth_getBlockByNumber", RemoteDesc.Ref("archive"))
+        SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("archive")),
+        SwitchBranch(RpcMethod("eth_getBlockByNumber"), RemoteDesc.Ref("archive"))
       ),
       RemoteDesc.Ref("fast")
     )
@@ -334,8 +334,8 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
 
     val mainnetSwitch = RemoteDesc.Switch(
       List(
-        SwitchBranch("eth_getLogs", RemoteDesc.Ref("mainnet_archive")),
-        SwitchBranch("debug_traceTransaction", RemoteDesc.Ref("mainnet_archive"))
+        SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("mainnet_archive")),
+        SwitchBranch(RpcMethod("debug_traceTransaction"), RemoteDesc.Ref("mainnet_archive"))
       ),
       RemoteDesc.Ref("mainnet_balanced")
     )
@@ -442,7 +442,10 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
 
     val modified = RemoteDesc.Rewrite(
       RemoteDesc.Ref("base"),
-      Map("eth_getBalance" -> "custom_getBalance", "eth_blockNumber" -> "custom_blockNumber")
+      Map(
+        RpcMethod("eth_getBalance")  -> RpcMethod("custom_getBalance"),
+        RpcMethod("eth_blockNumber") -> RpcMethod("custom_blockNumber")
+      )
     )
 
     val expected = LobsterDesc(

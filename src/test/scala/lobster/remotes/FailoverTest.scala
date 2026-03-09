@@ -112,17 +112,18 @@ object FailoverTest:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
     override def apply(req: HttpRequest): IO[RouteResult] =
-      println(s"$this got request with body: ${req.body}")
-      val wires = req.body.toList.map { req =>
-        req.id match
-          case RequestID.Num(id) if id % 2 == 1 =>
-            WireResponse(req.id, None, jrpcError(Json.Null))
-          case _ =>
-            WireResponse(req.id, Some(s"remote $i".asJson), None) // jrpcError(Json.Null))
+      IO.delay(println(s"$this got request with body: ${req.body}")) *> {
+        val wires = req.body.toList.map { req =>
+          req.id match
+            case RequestID.Num(id) if id % 2 == 1 =>
+              WireResponse(req.id, None, jrpcError(Json.Null))
+            case _ =>
+              WireResponse(req.id, Some(s"remote $i".asJson), None)
+        }
+
+        val body = Stream.emits(wires).map(LazyResponse.fromWireResponse[IO])
+
+        IO.pure(RouteResult.Found(HttpResponse(Status.Ok, body)))
       }
-
-      val body = Stream.emits(wires).map(LazyResponse.fromWireResponse[IO])
-
-      IO.pure(RouteResult.Found(HttpResponse(Status.Ok, body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

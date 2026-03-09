@@ -215,21 +215,22 @@ case class Status(symbol: String, style: Style)
 
 ## Collections
 
-**NEVER** use `Array` in Scala code. Use immutable collections.
+Avoid `Array` in Scala code — prefer immutable collections. **Exception: keep `Array` at Java API boundaries** where the API returns or requires it (e.g. `String.split`, `Throwable.getStackTrace`). Converting to a Scala collection at the boundary is only warranted if the downstream code needs collection-specific operations; do not convert just for style.
 
 **NEVER** use `Seq` in public interfaces — it hides semantics (lazy vs eager, indexed vs not, ordering guarantees). Pick a concrete type that expresses the intent:
 
 | Context | Use |
 |---------|-----|
-| Ordered, eager list | `List` |
 | Indexed, fast random access | `Vector` |
 | Flink operators | `Vector` (avoid java.util collections) |
 | Kyo pipelines | `Chunk` |
 | Cats / http4s accumulation | `Chain` (amortized O(1) append) |
 | Streaming / unbounded | `fs2.Stream` |
 | Performance-critical immutable array | `IArray` |
+| Ordered, eager list | `List` |
+| Java API boundary (e.g. `getBytes`, `getStackTrace`) | `Array` or `fs2.Chunk` if passed to fs2 |
 
-`Seq` is acceptable only in local, private helper code. Convert `Array` at the boundary when calling Java APIs.
+`Seq` is acceptable only in local, private helper code. Prefer `val Array(a, b) = javaApi(...)` over `.toList` when pattern-matching a fixed-size Java array result.
 
 ## Scala-CLI Scripts
 
