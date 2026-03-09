@@ -6,25 +6,26 @@ package lobster.loadtest
 
 import cats.effect.IO
 import cats.effect.Resource
-import cats.syntax.all.*
 import com.comcast.ip4s.*
+import com.dimafeng.testcontainers.GenericContainer
+import com.dimafeng.testcontainers.GenericContainer.FileSystemBind
 import lobster.*
 import lobster.desc.*
+import org.testcontainers.DockerClientFactory
 import org.testcontainers.Testcontainers
-import org.testcontainers.k6.K6Container
-import org.testcontainers.utility.MountableFile
+import org.testcontainers.containers.BindMode
 import scala.concurrent.duration.*
+import org.http4s.ember.client.EmberClientBuilder
+import fs2.io.file.Files
+import fs2.io.file.Path
 
 class StressLoadTest extends munit.CatsEffectSuite:
 
   override val munitIOTimeout: Duration = 5.minutes
 
-  private val phaseDuration = 10.seconds
-
-  private def topology(port1: Int, port2: Int, port3: Int): TopologyDesc.Simple =
+  private def topology(port1: Int, port2: Int): TopologyDesc.Simple =
     val backend1 = RemoteDesc.Endpoint("backend1", s"http://localhost:$port1")
     val backend2 = RemoteDesc.Endpoint("backend2", s"http://localhost:$port2")
-    val backend3 = RemoteDesc.Endpoint("backend3", s"http://localhost:$port3")
 
     val primary = RemoteDesc.Endpoint(
       "primary",
@@ -40,48 +41,55 @@ class StressLoadTest extends munit.CatsEffectSuite:
       healthDesc = HealthCheckDesc.AlwaysEnabled
     )
 
+    val lbPool = RemoteDesc.LoadBalancer(List(
+      WeightedRemote(RemoteDesc.Ref("backend1"), 1),
+      WeightedRemote(RemoteDesc.Ref("backend2"), 1)
+    ))
+    val secondaryPool = RemoteDesc.LoadBalancer(List(
+      WeightedRemote(RemoteDesc.Ref("backend2"), 1)
+    ))
+
     val refs: Map[String, RemoteDesc] = Map(
       "backend1"         -> backend1,
       "backend2"         -> backend2,
-      "backend3"         -> backend3,
       "primary"          -> primary,
       "secondary"        -> secondary,
-      "lb_pool"          -> RemoteDesc.LoadBalancer(List(
-        WeightedRemote(RemoteDesc.Ref("backend1"), 1),
-        WeightedRemote(RemoteDesc.Ref("backend2"), 1),
-        WeightedRemote(RemoteDesc.Ref("backend3"), 1)
-      )),
+      "lb_pool"          -> lbPool,
+      "secondary_pool"   -> secondaryPool,
+      "rpc_failover"     -> RemoteDesc.Failover(
+        primary = RemoteDesc.Ref("lb_pool"),
+        fallback = RemoteDesc.Ref("secondary_pool")
+      ),
       "fallback_pair"    -> RemoteDesc.FallBack(
         primary = RemoteDesc.Ref("primary"),
         fallback = RemoteDesc.Ref("secondary")
       ),
       "rewrite_backend"  -> RemoteDesc.Rewrite(
-        remote = RemoteDesc.Ref("backend3"),
+        remote = RemoteDesc.Ref("backend2"),
         mapping = Map("custom_method" -> "eth_blockNumber")
       )
     )
 
     val root = RemoteDesc.Switch(
       remotes = List(
-        SwitchBranch("eth_getLogs", RemoteDesc.Ref("fallback_pair")),
+        SwitchBranch("eth_getLogs", RemoteDesc.Ref("rpc_failover")),
         SwitchBranch("custom_method", RemoteDesc.Ref("rewrite_backend"))
       ),
-      default = RemoteDesc.Ref("lb_pool")
+      default = RemoteDesc.Ref("rpc_failover")
     )
 
     TopologyDesc.Simple(refs, root)
 
   private def setup: Resource[IO, (MockJsonRpcBackend, Int)] =
     for
-      backend1 <- MockJsonRpcBackend.start("backend-1", 19_001)
-      backend2 <- MockJsonRpcBackend.start("backend-2", 19_002)
-      backend3 <- MockJsonRpcBackend.start("backend-3", 19_003)
+      backend1 <- MockJsonRpcBackend.start("backend-1", 19001)
+      backend2 <- MockJsonRpcBackend.start("backend-2", 19002)
 
-      lobsterPort  = 19_082
-      adminPort    = 19_182
+      lobsterPort  = 19082
+      adminPort    = 19182
 
       desc = LobsterDesc(
-        remote    = topology(backend1.port, backend2.port, backend3.port),
+        remote    = topology(backend1.port, backend2.port),
         port      = Port.fromInt(lobsterPort).get,
         adminPort = Port.fromInt(adminPort).get,
         telemetry = Telemetry.Enabled.No
@@ -91,11 +99,10 @@ class StressLoadTest extends munit.CatsEffectSuite:
       _ <- Resource.eval(waitForLobster(adminPort))
     yield (backend1, lobsterPort)
 
-  private def waitForLobster(adminPort: Int): IO[Unit] =
-    import org.http4s.ember.client.EmberClientBuilder
+  private def waitForLobster(port: Int): IO[Unit] =
     EmberClientBuilder.default[IO].build.use: client =>
       val check = client
-        .get(s"http://localhost:$adminPort/admin/probes/health"): r =>
+        .get(s"http://localhost:$port/admin/probes/health"): r =>
           if r.status.isSuccess then IO.unit
           else IO.raiseError(new Exception(s"not healthy: ${r.status}"))
         .handleErrorWith: _ =>
@@ -108,36 +115,51 @@ class StressLoadTest extends munit.CatsEffectSuite:
 
       retry(30)
 
-  private def runK6(lobsterPort: Int): IO[Unit] = IO.blocking {
-    Testcontainers.exposeHostPorts(lobsterPort)
-    val k6 = new K6Container("grafana/k6:latest")
-      .withTestScript(MountableFile.forClasspathResource("k6/stress.js"))
-      .withScriptVar("TARGET_URL", s"http://host.testcontainers.internal:$lobsterPort")
-      .withCmdOptions("--no-usage-report")
-      .asInstanceOf[K6Container]
-    try
-      k6.start()
-      val exitCode = k6.getCurrentContainerInfo().getState().getExitCodeLong()
-      assert(exitCode == 0L, s"K6 exited with code $exitCode")
-    finally
-      k6.stop()
+  private def k6(lobsterPort: Int): Resource[IO, GenericContainer] =
+    Resource.make(
+      IO.blocking {
+        Testcontainers.exposeHostPorts(lobsterPort)
+        val container = GenericContainer(
+          dockerImage = "grafana/k6:latest",
+          command = Seq("run", "--no-usage-report", "/home/k6/test.js"),
+          env = Map("TARGET_URL" -> s"http://host.testcontainers.internal:$lobsterPort"),
+          classpathResourceMapping = Seq(FileSystemBind("k6/stress.js", "/home/k6/test.js", BindMode.READ_ONLY))
+        )
+        container.start()
+        container
+      }
+    )(k6 => IO.blocking(k6.stop()))
+
+  private def runK6(lobsterPort: Int, scenario: String): IO[Unit] =
+    k6(lobsterPort).use { k6 =>
+      for
+        (statusCode, logs) <- IO.blocking {
+          val statusCode = DockerClientFactory.instance().client()
+            .waitContainerCmd(k6.containerId)
+            .start()
+            .awaitStatusCode()
+          val logs = k6.container.getLogs()
+          (statusCode, logs)
+        }
+        dir      = Path("target/loadtest")
+        filePath = Path(s"target/loadtest/$scenario.txt")
+        _        <- Files[IO].createDirectories(dir, None)
+        _        <- fs2.Stream.emit(logs).through(fs2.text.utf8.encode).through(Files[IO].writeAll(filePath)).compile.drain
+        _        <- IO.blocking(assert(statusCode == 0, s"K6 exited with code $statusCode\n$logs"))
+      yield ()
+    }
+
+  test("stress: all backends healthy".tag(munit.Tag("loadtest"))) {
+    setup.use: (_, lobsterPort) =>
+      runK6(lobsterPort, "backend-healthy")
   }
 
-  private def phaseCycling(backend1: MockJsonRpcBackend): IO[Unit] =
-    for
-      _ <- IO.println(s"── phase 1/3: all backends healthy (${phaseDuration.toSeconds}s) ──")
-      _ <- IO.sleep(phaseDuration)
-      _ <- IO.println(s"── phase 2/3: backend-1 unhealthy (${phaseDuration.toSeconds}s) ──")
-      _ <- backend1.setHealthy(false)
-      _ <- IO.sleep(phaseDuration)
-      _ <- IO.println(s"── phase 3/3: backend-1 rpc-error (${phaseDuration.toSeconds}s) ──")
-      _ <- backend1.setHealthy(true)
-      _ <- backend1.setRpcError(true)
-      _ <- IO.sleep(phaseDuration)
-      _ <- backend1.reset
-    yield ()
-
-  test("stress test with phase cycling".tag(munit.Tag("loadtest"))) {
+  test("stress: one backend unhealthy".tag(munit.Tag("loadtest"))) {
     setup.use: (backend1, lobsterPort) =>
-      (phaseCycling(backend1), runK6(lobsterPort)).parTupled.void
+      backend1.setHealthy(false) *> runK6(lobsterPort, "backend-unhealthy")
   }
+
+  test("stress: one backend with rpc-error".tag(munit.Tag("loadtest"))) {
+    setup.use: (backend1, lobsterPort) =>
+      backend1.setRpcError(true) *> runK6(lobsterPort, "backend-rpc-error")
+    }

@@ -13,9 +13,10 @@ import io.circe.*
 import io.circe.parser.parse as parseJson
 import io.circe.syntax.*
 import org.http4s.*
-import org.http4s.circe.CirceEntityCodec.*
+import org.http4s.circe.CirceEntityEncoder.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
+import org.http4s.headers.`Content-Type`
 import org.http4s.server.Router
 
 final case class BackendState(healthy: Boolean, rpcError: Boolean)
@@ -62,6 +63,19 @@ final class MockJsonRpcBackend private (
 
 object MockJsonRpcBackend:
 
+  // ~1 MB pre-computed eth_getLogs response — built once, served as raw bytes (no per-request serialization)
+  private val largeLogsResponseStr: String =
+    val hexData = "ab" * 2500
+    val entry =
+      s"""{"address":"0x${"a1" * 20}","topics":["0x${"b2" * 32}"],"data":"0x$hexData","blockNumber":"0x134e82a","transactionHash":"0x${"c3" * 32}","logIndex":"0x0","blockHash":"0x${"d4" * 32}","transactionIndex":"0x0","removed":false}"""
+    s"""{"jsonrpc":"2.0","result":[${Seq.fill(200)(entry).mkString(",")}],"id":1}"""
+
+  private val largeLogsResponse: Array[Byte] =
+    largeLogsResponseStr.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+
+  private val largeLogsResponseJson: Json =
+    parseJson(largeLogsResponseStr).getOrElse(Json.Null)
+
   private def routes(backend: MockJsonRpcBackend): HttpRoutes[IO] =
     val state = backend.state
 
@@ -89,11 +103,15 @@ object MockJsonRpcBackend:
             parseJson(trimmed) match
               case Right(arr) =>
                 val requests = arr.asArray.getOrElse(Vector.empty)
-                val responses = requests.toList.traverse: r =>
-                  val method = r.hcursor.get[String]("method").getOrElse("")
-                  val id     = r.hcursor.get[Json]("id").getOrElse(Json.Null)
-                  backend.handleMethod(method, id)
-                responses.flatMap(rs => Ok(Json.arr(rs*)))
+                state.get.flatMap: s =>
+                  val responses = requests.toList.traverse: r =>
+                    val method = r.hcursor.get[String]("method").getOrElse("")
+                    val id     = r.hcursor.get[Json]("id").getOrElse(Json.Null)
+                    if method == "eth_getLogs" && !s.rpcError then
+                      IO.pure(largeLogsResponseJson)
+                    else
+                      backend.handleMethod(method, id)
+                  responses.flatMap(rs => Ok(Json.arr(rs*)))
               case Left(_) =>
                 Ok(Json.arr(Json.obj(
                   "jsonrpc" -> "2.0".asJson,
@@ -105,7 +123,15 @@ object MockJsonRpcBackend:
               case Right(obj) =>
                 val method = obj.hcursor.get[String]("method").getOrElse("")
                 val id     = obj.hcursor.get[Json]("id").getOrElse(Json.Null)
-                backend.handleMethod(method, id).flatMap(Ok(_))
+                state.get.flatMap: s =>
+                  if method == "eth_getLogs" && !s.rpcError then
+                    IO.pure(
+                      Response[IO](Status.Ok)
+                        .withBodyStream(fs2.Stream.chunk(fs2.Chunk.array(largeLogsResponse)))
+                        .withContentType(`Content-Type`(MediaType.application.json))
+                    )
+                  else
+                    backend.handleMethod(method, id).flatMap(Ok(_))
               case Left(_) =>
                 Ok(Json.obj(
                   "jsonrpc" -> "2.0".asJson,
