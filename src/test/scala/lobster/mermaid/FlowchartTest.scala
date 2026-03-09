@@ -4,6 +4,7 @@
 
 package lobster.mermaid
 
+import lobster.RpcMethod
 import lobster.desc.*
 
 class FlowchartTest extends munit.CatsEffectSuite {
@@ -42,7 +43,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val loadBalancer = RemoteDesc.LoadBalancer(
       List(
         WeightedRemote(endpoint, 24),
-        WeightedRemote(RemoteDesc.Rewrite(endpoint, Map("a" -> "b")), 76)
+        WeightedRemote(RemoteDesc.Rewrite(endpoint, Map(RpcMethod("a") -> RpcMethod("b"))), 76)
       )
     )
     val actual = sut(loadBalancer)
@@ -59,7 +60,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("rewrite") {
-    val rewrite = RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar"))
+    val rewrite = RemoteDesc.Rewrite(endpoint, Map(RpcMethod("foo") -> RpcMethod("bar")))
     val actual  = sut(rewrite)
     assertEquals(
       actual,
@@ -71,8 +72,9 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("fallback") {
-    val fallback = RemoteDesc.FallBack(endpoint, RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar")))
-    val actual   = sut(fallback)
+    val fallback =
+      RemoteDesc.FallBack(endpoint, RemoteDesc.Rewrite(endpoint, Map(RpcMethod("foo") -> RpcMethod("bar"))))
+    val actual = sut(fallback)
     assertEquals(
       actual,
       """flowchart LR
@@ -89,7 +91,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val jrpcFailover =
       RemoteDesc.Failover(
         endpoint,
-        RemoteDesc.Rewrite(endpoint, Map("foo" -> "bar"))
+        RemoteDesc.Rewrite(endpoint, Map(RpcMethod("foo") -> RpcMethod("bar")))
       )
     val actual = sut(jrpcFailover)
     assertEquals(
@@ -108,7 +110,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     val switch = RemoteDesc.Switch(
       List(
         SwitchBranch(
-          "send_rawTransaction",
+          lobster.RpcMethod("send_rawTransaction"),
           RemoteDesc
             .Endpoint(
               "mevprotection.com",

@@ -25,6 +25,8 @@ import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
 import org.http4s.server.Server
+import scala.io.Source
+import scribe.cats.io.*
 
 object LobsterServer {
 
@@ -41,51 +43,52 @@ object LobsterServer {
       log(line)
 
   private def logRequestBodyDebug(uri: String, body: RequestBody): IO[Unit] =
-    logRequestBody(scribe.cats.io.debug)(uri, body)
+    logRequestBody(debug)(uri, body)
 
   private def logRequestBodyWarn(uri: String, body: RequestBody): IO[Unit] =
-    logRequestBody(scribe.cats.io.warn)(uri, body)
+    logRequestBody(warn)(uri, body)
 
   private def logResponse(uri: String, body: RequestBody): LazyResponse[IO] => IO[Unit] = response =>
     import response.*
     if errored
-    then scribe.cats.io.warn(s"[${body.fingerprint}] <-x $uri $id errored")
-    else scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri $id")
+    then warn(s"[${body.fingerprint}] <-x $uri $id errored")
+    else debug(s"[${body.fingerprint}] <-- $uri $id")
 
   private def logBodyCompleted(uri: String, body: RequestBody): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
-      scribe.cats.io.debug(s"[${body.fingerprint}] <-- $uri Done: Succeeded")
+      debug(s"[${body.fingerprint}] <-- $uri Done: Succeeded")
 
     case Resource.ExitCase.Canceled =>
       logRequestBodyWarn(uri, body) *>
-        scribe.cats.io.warn(s"[${body.fingerprint}] <-- $uri Done: Canceled")
+        warn(s"[${body.fingerprint}] <-- $uri Done: Canceled")
 
     case Resource.ExitCase.Errored(error) =>
       logRequestBodyWarn(uri, body) *>
-        scribe.cats.io.warn(s"[${body.fingerprint}] <-- $uri Done: Errored", error)
+        warn(s"[${body.fingerprint}] <-- $uri Done: Errored", error)
 
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
-    scribe.cats.io.warn(s"[${body.fingerprint}] [?] $uri No remote available")
+    warn(s"[${body.fingerprint}] [?] $uri No remote available")
 
   private def onErrorEmitFailure(body: RequestBody)(error: Throwable): Stream[IO, WireResponse] =
-    val errorName         = error.getClass.getName
-    val errorMessage      = error.getMessage
-    val errorStackTrimmed = error.getStackTrace.take(10).map(ste => ste.toString())
+    Stream.eval {
+      IO.delay {
+        val errorName         = error.getClass.getName
+        val errorMessage      = error.getMessage
+        val errorStackTrimmed = error.getStackTrace.take(10).map(_.toString)
 
-    val details = Json.obj(
-      "fingerprint" -> Json.fromString(body.fingerprint),
-      "message"     -> Json.fromString(errorMessage),
-      "stack"       -> Json.fromValues(errorStackTrimmed.map(Json.fromString))
-    )
+        val details = Json.obj(
+          "fingerprint" -> Json.fromString(body.fingerprint),
+          "message"     -> Json.fromString(errorMessage),
+          "stack"       -> Json.fromValues(errorStackTrimmed.map(Json.fromString))
+        )
 
-    val failure = WireResponse(
-      id = RequestID.Txt("__lobster_internal_error__"),
-      result = None,
-      error = Some(JrpcError(-32603, errorName, Some(details)))
-    )
-
-    Stream.eval(scribe.cats.io.warn(s"[${body.fingerprint}] [!] Stream failed", error)) >>
-      Stream.emit(failure)
+        WireResponse(
+          id = RequestID.Txt("__lobster_internal_error__"),
+          result = None,
+          error = Some(JrpcError(-32603, errorName, Some(details)))
+        )
+      }.flatTap(_ => warn(s"[${body.fingerprint}] [!] Stream failed", error))
+    }
 
   private def onErrorEmitTokens(body: RequestBody)(error: Throwable): Stream[IO, Token] =
     onErrorEmitFailure(body)(error).through(fs2.data.json.codec.serialize)
@@ -134,7 +137,7 @@ object LobsterServer {
             }
         }
         // Catch decoding errors for RequestBody and return a Bad Request empty response
-        .handleErrorWith(e => scribe.cats.io.info(e.getMessage) *> Response[IO](Status.BadRequest).withEmptyBody.pure)
+        .handleErrorWith(e => info(e.getMessage) *> Response[IO](Status.BadRequest).withEmptyBody.pure)
     }
 
   def singleEntrypoint(host: Host, port: Port, remote: Remote, parserMode: ParserMode): Resource[IO, Server] =
@@ -171,7 +174,7 @@ object LobsterServer {
       .applyIO(remote)
       .flatMap { flowchart =>
         Resource
-          .make(IO(scala.io.Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
+          .make(IO(Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
           .use { source =>
             val htmlResponse = source.getLines().mkString("\n").replace("{{mermaid}}", flowchart)
             Response[IO](Status.Ok)
@@ -180,7 +183,7 @@ object LobsterServer {
               .pure
           }
       }
-      .onError(e => scribe.cats.io.error("Failed to generate flowchart", e))
+      .onError(e => error("Failed to generate flowchart", e))
 
   def singleAdminRoutes(remote: Remote): HttpRoutes[IO] = {
     HttpRoutes.of[IO] {

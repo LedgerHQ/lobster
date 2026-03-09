@@ -12,6 +12,9 @@ import io.circe.generic.semiauto.deriveDecoder
 import io.circe.generic.semiauto.deriveEncoder
 import io.circe.syntax.*
 
+given Encoder[RpcMethod] = Encoder.encodeString.contramap(_.value)
+given Decoder[RpcMethod] = Decoder.decodeString.map(RpcMethod.apply)
+
 given Encoder[RequestID] = Encoder.instance:
   case RequestID.Num(value) => value.asJson
   case RequestID.Txt(value) => value.asJson

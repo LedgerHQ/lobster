@@ -27,7 +27,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
       remote  = HttpRemote(remoteClient, Uri.unsafeFromString(s"http://localhost:$port"), IO.pure(true), version)
       request = HttpRequest(
         "http://osef/node/btc",
-        RequestBody.single(WireRequest(RequestID.Num(1), "getblockcount", None)),
+        RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None)),
         Map.empty
       )
       response <- Resource.eval(remote(request).flatMap:

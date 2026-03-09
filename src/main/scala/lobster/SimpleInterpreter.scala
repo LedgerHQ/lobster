@@ -129,7 +129,7 @@ class SimpleInterpreter(meter: Meter[IO]) {
 
       case remote: RemoteDesc.Rewrite =>
         for parent <- next(remote.remote)
-        yield Rewrite.create(parent, remote.mapping)
+        yield Rewrite(parent, remote.mapping)
 
       case remote: RemoteDesc.Instrumented =>
         next(remote.remote).flatMap { child =>
