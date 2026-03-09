@@ -15,7 +15,7 @@ class SwitchOnQueryParamTest extends CatsEffectSuite {
   private val remote2 = RemoteMock(2, false)
 
   private val remote = RemoteClient(
-    Switch.queryParam(("mevProtected", "true"), remote1, remote2, SwitchHealthMode.AlwaysEnabled)
+    Switch.queryParam(QueryParamMatch("mevProtected", "true"), remote1, remote2, SwitchHealthMode.AlwaysEnabled)
   )
 
   test("Switch to the correct remote") {
@@ -39,7 +39,7 @@ class SwitchOnQueryParamTest extends CatsEffectSuite {
 
 object SwitchOnQueryParamTest {
 
-  private val jrpcRequest = WireRequest(id = RequestID.Num(1), method = "metheod", params = None)
+  private val jrpcRequest = WireRequest(id = RequestID.Num(1), method = RpcMethod("metheod"), params = None)
 
   private def mkRequest(params: (String, String)*) =
     HttpRequest(uri = "uri", body = RequestBody.single(jrpcRequest), queryParams = Map(params*))

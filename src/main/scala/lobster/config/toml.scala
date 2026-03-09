@@ -11,6 +11,7 @@ import com.comcast.ip4s.Port
 import io.circe.Json
 import lobster.desc.*
 import org.http4s.Uri
+import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Try
 import scala.util.matching.Regex
@@ -55,6 +56,8 @@ extension (dummy: Codec.type)
             case _ => Left(Nil -> s"Missing discriminator field '$discriminator'")
         case _ => Left(Nil -> s"Expected a table")
 
+given Codec[RpcMethod] = Codec.stringCodec.map(RpcMethod.apply)
+
 given Codec[WireRequest] = Codec: (value, _, index) =>
   value match
     case table: Tbl =>
@@ -65,7 +68,7 @@ given Codec[WireRequest] = Codec: (value, _, index) =>
         case None    => Left(Nil -> s"Missing 'id' field for WireRequest at index $index")
 
       val method = table.values.get("method") match
-        case Some(Str(s)) => Right(s)
+        case Some(Str(s)) => Right(RpcMethod(s))
         case Some(_)      => Left(Nil -> s"Invalid 'method' field for WireRequest at index $index, expected string")
         case None         => Left(Nil -> s"Missing 'method' field for WireRequest at index $index")
 
@@ -86,7 +89,7 @@ given Codec[HealthCheckActionDesc] = Codec.discriminated("type"):
 
 given Codec[FiniteDuration] =
   Codec.stringCodec.emapTry: str =>
-    Try(scala.concurrent.duration.Duration(str).asInstanceOf[FiniteDuration])
+    Try(Duration(str).asInstanceOf[FiniteDuration])
 
 given Codec[HealthCheckDesc.Periodic] = Codec.derived
 
@@ -111,6 +114,9 @@ given Codec[SwitchHealthMode] =
     case "AllHealthy"    => Right(SwitchHealthMode.AllHealthy)
     case "AlwaysEnabled" => Right(SwitchHealthMode.AlwaysEnabled)
     case str => Left(s"Expected 'AnyHealthy', 'AllHealthy' or 'AlwaysEnabled' for SwitchHealthMode, got: $str")
+
+given Codec[Map[RpcMethod, RpcMethod]] =
+  Codec.summon[Map[String, String]].map(_.map((k, v) => RpcMethod(k) -> RpcMethod(v)))
 
 given Codec[RemoteDesc.Ref]          = Codec.derived
 given Codec[RemoteDesc.Endpoint]     = Codec.derived

@@ -13,7 +13,7 @@ class ExemplesParsingTest extends munit.FunSuite {
 
   def parseEnvFile(path: Path): Map[String, String] =
     def parseLine(line: String): (String, String) =
-      val Array(key, value) = line.split("=", 2)
+      val IArray(key, value) = IArray.from(line.split("=", 2))
       key.trim -> value.trim
 
     Files.readString(path).linesIterator.map(parseLine).toMap

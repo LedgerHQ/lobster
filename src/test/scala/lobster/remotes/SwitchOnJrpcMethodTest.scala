@@ -23,7 +23,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
   private val remote = RemoteClient(
     Switch.method(
-      Map("method1" -> remote1, "method2" -> remote2),
+      Map(RpcMethod("method1") -> remote1, RpcMethod("method2") -> remote2),
       remote42,
       SwitchHealthMode.AlwaysEnabled
     )

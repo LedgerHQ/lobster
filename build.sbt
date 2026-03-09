@@ -53,6 +53,7 @@ lazy val root = (project in file("."))
     Test / parallelExecution := true, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
     Test / fork                          := true,
     Test / envVars                       := Map("RELEASE_NAME" -> name.value),
+    Test / testOptions ++= (if (sys.env.contains("GITHUB_ACTIONS")) Seq(Tests.Argument(new TestFramework("munit.Framework"), "--exclude-tags=loadtest")) else Nil),
     dockerBaseImage                      := "ghcr.io/ledgerhq/debian-jdk:21",
     Docker / daemonUserUid               := None,
     Docker / daemonUser                  := "ledger",
@@ -91,6 +92,8 @@ lazy val root = (project in file("."))
       "com.outr"          %% "scribe-slf4j2"         % scribeVersion,
       "com.outr"          %% "scribe-cats"           % scribeVersion,
       "com.outr"          %% "scribe-json-circe"     % scribeVersion,
-      "com.indoorvivants" %% "toml"                  % "0.3.0"
+      "com.indoorvivants" %% "toml"                  % "0.3.0",
+      "org.testcontainers"  % "testcontainers"              % "1.20.2" % Test,
+      "com.dimafeng"       %% "testcontainers-scala-munit" % "0.41.8"  % Test
     )
   )
