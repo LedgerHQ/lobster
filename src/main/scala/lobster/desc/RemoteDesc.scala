@@ -4,12 +4,13 @@
 
 package lobster.desc
 
+import lobster.RpcMethod
 import lobster.SwitchHealthMode
 import lobster.Version
 import scala.concurrent.duration.FiniteDuration
 
 case class WeightedRemote(remote: RemoteDesc, weight: Int)
-case class SwitchBranch(name: String, remote: RemoteDesc)
+case class SwitchBranch(name: RpcMethod, remote: RemoteDesc)
 
 sealed trait RemoteDesc
 
@@ -42,5 +43,5 @@ object RemoteDesc:
       healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled
   ) extends Value
 
-  case class Rewrite(remote: RemoteDesc, mapping: Map[String, String]) extends Value
-  case class Instrumented(remote: RemoteDesc, name: String)            extends Value
+  case class Rewrite(remote: RemoteDesc, mapping: Map[RpcMethod, RpcMethod]) extends Value
+  case class Instrumented(remote: RemoteDesc, name: String)                  extends Value

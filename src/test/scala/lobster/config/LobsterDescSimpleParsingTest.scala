@@ -168,7 +168,7 @@ class LobsterDescParsingTest extends munit.FunSuite:
           "loadBalanced" -> loadBalanced
         ),
         root = RemoteDesc.Switch(
-          List(SwitchBranch("eth_getLogs", RemoteDesc.Ref("archive"))),
+          List(SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("archive"))),
           RemoteDesc.Ref("loadBalanced")
         )
       ),
