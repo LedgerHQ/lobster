@@ -9,19 +9,24 @@ import cats.effect.Resource
 import com.comcast.ip4s.*
 import com.dimafeng.testcontainers.GenericContainer
 import com.dimafeng.testcontainers.GenericContainer.FileSystemBind
+import fs2.io.file.Files
+import fs2.io.file.Path
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import lobster.*
 import lobster.desc.*
+import org.http4s.ember.client.EmberClientBuilder
 import org.testcontainers.DockerClientFactory
 import org.testcontainers.Testcontainers
 import org.testcontainers.containers.BindMode
 import scala.concurrent.duration.*
-import org.http4s.ember.client.EmberClientBuilder
-import fs2.io.file.Files
-import fs2.io.file.Path
 
 class StressLoadTest extends munit.CatsEffectSuite:
 
   override val munitIOTimeout: Duration = 5.minutes
+
+  private lazy val runTimestamp =
+    LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
 
   private def topology(port1: Int, port2: Int): TopologyDesc.Simple =
     val backend1 = RemoteDesc.Endpoint("backend1", s"http://localhost:$port1")
@@ -41,30 +46,34 @@ class StressLoadTest extends munit.CatsEffectSuite:
       healthDesc = HealthCheckDesc.AlwaysEnabled
     )
 
-    val lbPool = RemoteDesc.LoadBalancer(List(
-      WeightedRemote(RemoteDesc.Ref("backend1"), 1),
-      WeightedRemote(RemoteDesc.Ref("backend2"), 1)
-    ))
-    val secondaryPool = RemoteDesc.LoadBalancer(List(
-      WeightedRemote(RemoteDesc.Ref("backend2"), 1)
-    ))
+    val lbPool = RemoteDesc.LoadBalancer(
+      List(
+        WeightedRemote(RemoteDesc.Ref("backend1"), 1),
+        WeightedRemote(RemoteDesc.Ref("backend2"), 1)
+      )
+    )
+    val secondaryPool = RemoteDesc.LoadBalancer(
+      List(
+        WeightedRemote(RemoteDesc.Ref("backend2"), 1)
+      )
+    )
 
     val refs: Map[String, RemoteDesc] = Map(
-      "backend1"         -> backend1,
-      "backend2"         -> backend2,
-      "primary"          -> primary,
-      "secondary"        -> secondary,
-      "lb_pool"          -> lbPool,
-      "secondary_pool"   -> secondaryPool,
-      "rpc_failover"     -> RemoteDesc.Failover(
+      "backend1"       -> backend1,
+      "backend2"       -> backend2,
+      "primary"        -> primary,
+      "secondary"      -> secondary,
+      "lb_pool"        -> lbPool,
+      "secondary_pool" -> secondaryPool,
+      "rpc_failover"   -> RemoteDesc.Failover(
         primary = RemoteDesc.Ref("lb_pool"),
         fallback = RemoteDesc.Ref("secondary_pool")
       ),
-      "fallback_pair"    -> RemoteDesc.FallBack(
+      "fallback_pair" -> RemoteDesc.FallBack(
         primary = RemoteDesc.Ref("primary"),
         fallback = RemoteDesc.Ref("secondary")
       ),
-      "rewrite_backend"  -> RemoteDesc.Rewrite(
+      "rewrite_backend" -> RemoteDesc.Rewrite(
         remote = RemoteDesc.Ref("backend2"),
         mapping = Map("custom_method" -> "eth_blockNumber")
       )
@@ -85,14 +94,15 @@ class StressLoadTest extends munit.CatsEffectSuite:
       backend1 <- MockJsonRpcBackend.start("backend-1", 19001)
       backend2 <- MockJsonRpcBackend.start("backend-2", 19002)
 
-      lobsterPort  = 19082
-      adminPort    = 19182
+      lobsterPort = 19082
+      adminPort   = 19182
 
       desc = LobsterDesc(
-        remote    = topology(backend1.port, backend2.port),
-        port      = Port.fromInt(lobsterPort).get,
+        remote = topology(backend1.port, backend2.port),
+        port = Port.fromInt(lobsterPort).get,
         adminPort = Port.fromInt(adminPort).get,
-        telemetry = Telemetry.Enabled.No
+        telemetry = Telemetry.Enabled.No,
+        log = scribe.Level.Warn
       )
 
       _ <- Lobster.of(desc).background
@@ -100,20 +110,23 @@ class StressLoadTest extends munit.CatsEffectSuite:
     yield (backend1, lobsterPort)
 
   private def waitForLobster(port: Int): IO[Unit] =
-    EmberClientBuilder.default[IO].build.use: client =>
-      val check = client
-        .get(s"http://localhost:$port/admin/probes/health"): r =>
-          if r.status.isSuccess then IO.unit
-          else IO.raiseError(new Exception(s"not healthy: ${r.status}"))
-        .handleErrorWith: _ =>
-          IO.sleep(500.millis) *> IO.raiseError(new Exception("lobster not ready"))
+    EmberClientBuilder
+      .default[IO]
+      .build
+      .use: client =>
+        val check = client
+          .get(s"http://localhost:$port/admin/probes/health"): r =>
+            if r.status.isSuccess then IO.unit
+            else IO.raiseError(new Exception(s"not healthy: ${r.status}"))
+          .handleErrorWith: _ =>
+            IO.sleep(500.millis) *> IO.raiseError(new Exception("lobster not ready"))
 
-      def retry(remaining: Int): IO[Unit] =
-        check.handleErrorWith: e =>
-          if remaining > 0 then IO.sleep(500.millis) *> retry(remaining - 1)
-          else IO.raiseError(e)
+        def retry(remaining: Int): IO[Unit] =
+          check.handleErrorWith: e =>
+            if remaining > 0 then IO.sleep(500.millis) *> retry(remaining - 1)
+            else IO.raiseError(e)
 
-      retry(30)
+        retry(30)
 
   private def k6(lobsterPort: Int): Resource[IO, GenericContainer] =
     Resource.make(
@@ -134,18 +147,20 @@ class StressLoadTest extends munit.CatsEffectSuite:
     k6(lobsterPort).use { k6 =>
       for
         (statusCode, logs) <- IO.blocking {
-          val statusCode = DockerClientFactory.instance().client()
+          val statusCode = DockerClientFactory
+            .instance()
+            .client()
             .waitContainerCmd(k6.containerId)
             .start()
             .awaitStatusCode()
           val logs = k6.container.getLogs()
           (statusCode, logs)
         }
-        dir      = Path("target/loadtest")
-        filePath = Path(s"target/loadtest/$scenario.txt")
-        _        <- Files[IO].createDirectories(dir, None)
-        _        <- fs2.Stream.emit(logs).through(fs2.text.utf8.encode).through(Files[IO].writeAll(filePath)).compile.drain
-        _        <- IO.blocking(assert(statusCode == 0, s"K6 exited with code $statusCode\n$logs"))
+        dir      = Path(s"loadtest-results/$runTimestamp")
+        filePath = Path(s"loadtest-results/$runTimestamp/$scenario.txt")
+        _ <- Files[IO].createDirectories(dir, None)
+        _ <- fs2.Stream.emit(logs).through(fs2.text.utf8.encode).through(Files[IO].writeAll(filePath)).compile.drain
+        _ <- IO.blocking(assert(statusCode == 0, s"K6 exited with code $statusCode\n$logs"))
       yield ()
     }
 
@@ -162,4 +177,4 @@ class StressLoadTest extends munit.CatsEffectSuite:
   test("stress: one backend with rpc-error".tag(munit.Tag("loadtest"))) {
     setup.use: (backend1, lobsterPort) =>
       backend1.setRpcError(true) *> runK6(lobsterPort, "backend-rpc-error")
-    }
+  }

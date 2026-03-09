@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "lobster-metals": {
+      "url": "http://localhost:56639/mcp"
+    }
+  }
+}

@@ -45,10 +45,10 @@ final class MockJsonRpcBackend private (
         )
       else
         val result = method match
-          case "eth_blockNumber"     => Json.fromString("0x134e82a")
-          case "eth_chainId"         => Json.fromString("0x1")
-          case "net_version"         => Json.fromString("1")
-          case "web3_clientVersion"  => Json.fromString(s"mock-backend/$name")
+          case "eth_blockNumber"      => Json.fromString("0x134e82a")
+          case "eth_chainId"          => Json.fromString("0x1")
+          case "net_version"          => Json.fromString("1")
+          case "web3_clientVersion"   => Json.fromString(s"mock-backend/$name")
           case "eth_getBlockByNumber" =>
             Json.obj(
               "number"     -> "0x134e82a".asJson,
@@ -66,7 +66,7 @@ object MockJsonRpcBackend:
   // ~1 MB pre-computed eth_getLogs response — built once, served as raw bytes (no per-request serialization)
   private val largeLogsResponseStr: String =
     val hexData = "ab" * 2500
-    val entry =
+    val entry   =
       s"""{"address":"0x${"a1" * 20}","topics":["0x${"b2" * 32}"],"data":"0x$hexData","blockNumber":"0x134e82a","transactionHash":"0x${"c3" * 32}","logIndex":"0x0","blockHash":"0x${"d4" * 32}","transactionIndex":"0x0","removed":false}"""
     s"""{"jsonrpc":"2.0","result":[${Seq.fill(200)(entry).mkString(",")}],"id":1}"""
 
@@ -82,69 +82,79 @@ object MockJsonRpcBackend:
     HttpRoutes.of[IO] {
       case GET -> Root / "health" =>
         state.get.flatMap: s =>
-          val body = Json.obj("status" -> (if s.healthy then "healthy" else "unhealthy").asJson, "server" -> backend.name.asJson)
+          val body =
+            Json.obj("status" -> (if s.healthy then "healthy" else "unhealthy").asJson, "server" -> backend.name.asJson)
           if s.healthy then Ok(body)
           else ServiceUnavailable(body)
 
       case req @ POST -> Root / "admin" / "healthy" =>
-        req.as[String].flatMap: body =>
-          val v = body.trim == "true" || body.trim == "1"
-          state.update(_.copy(healthy = v)) *> Ok("")
+        req
+          .as[String]
+          .flatMap: body =>
+            val v = body.trim == "true" || body.trim == "1"
+            state.update(_.copy(healthy = v)) *> Ok("")
 
       case req @ POST -> Root / "admin" / "rpc-error" =>
-        req.as[String].flatMap: body =>
-          val v = body.trim == "true" || body.trim == "1"
-          state.update(_.copy(rpcError = v)) *> Ok("")
+        req
+          .as[String]
+          .flatMap: body =>
+            val v = body.trim == "true" || body.trim == "1"
+            state.update(_.copy(rpcError = v)) *> Ok("")
 
       case req @ POST -> Root =>
-        req.as[String].flatMap: raw =>
-          val trimmed = raw.trim
-          if trimmed.startsWith("[") then
-            parseJson(trimmed) match
-              case Right(arr) =>
-                val requests = arr.asArray.getOrElse(Vector.empty)
-                state.get.flatMap: s =>
-                  val responses = requests.toList.traverse: r =>
-                    val method = r.hcursor.get[String]("method").getOrElse("")
-                    val id     = r.hcursor.get[Json]("id").getOrElse(Json.Null)
-                    if method == "eth_getLogs" && !s.rpcError then
-                      IO.pure(largeLogsResponseJson)
-                    else
-                      backend.handleMethod(method, id)
-                  responses.flatMap(rs => Ok(Json.arr(rs*)))
-              case Left(_) =>
-                Ok(Json.arr(Json.obj(
-                  "jsonrpc" -> "2.0".asJson,
-                  "error"   -> Json.obj("code" -> (-32700).asJson, "message" -> "parse error".asJson),
-                  "id"      -> Json.Null
-                )))
-          else
-            parseJson(trimmed) match
-              case Right(obj) =>
-                val method = obj.hcursor.get[String]("method").getOrElse("")
-                val id     = obj.hcursor.get[Json]("id").getOrElse(Json.Null)
-                state.get.flatMap: s =>
-                  if method == "eth_getLogs" && !s.rpcError then
-                    IO.pure(
-                      Response[IO](Status.Ok)
-                        .withBodyStream(fs2.Stream.chunk(fs2.Chunk.array(largeLogsResponse)))
-                        .withContentType(`Content-Type`(MediaType.application.json))
+        req
+          .as[String]
+          .flatMap: raw =>
+            val trimmed = raw.trim
+            if trimmed.startsWith("[") then
+              parseJson(trimmed) match
+                case Right(arr) =>
+                  val requests = arr.asArray.getOrElse(Vector.empty)
+                  state.get.flatMap: s =>
+                    val responses = requests.toList.traverse: r =>
+                      val method = r.hcursor.get[String]("method").getOrElse("")
+                      val id     = r.hcursor.get[Json]("id").getOrElse(Json.Null)
+                      if method == "eth_getLogs" && !s.rpcError then IO.pure(largeLogsResponseJson)
+                      else backend.handleMethod(method, id)
+                    responses.flatMap(rs => Ok(Json.arr(rs*)))
+                case Left(_) =>
+                  Ok(
+                    Json.arr(
+                      Json.obj(
+                        "jsonrpc" -> "2.0".asJson,
+                        "error"   -> Json.obj("code" -> (-32700).asJson, "message" -> "parse error".asJson),
+                        "id"      -> Json.Null
+                      )
                     )
-                  else
-                    backend.handleMethod(method, id).flatMap(Ok(_))
-              case Left(_) =>
-                Ok(Json.obj(
-                  "jsonrpc" -> "2.0".asJson,
-                  "error"   -> Json.obj("code" -> (-32700).asJson, "message" -> "parse error".asJson),
-                  "id"      -> Json.Null
-                ))
+                  )
+            else
+              parseJson(trimmed) match
+                case Right(obj) =>
+                  val method = obj.hcursor.get[String]("method").getOrElse("")
+                  val id     = obj.hcursor.get[Json]("id").getOrElse(Json.Null)
+                  state.get.flatMap: s =>
+                    if method == "eth_getLogs" && !s.rpcError then
+                      IO.pure(
+                        Response[IO](Status.Ok)
+                          .withBodyStream(fs2.Stream.chunk(fs2.Chunk.array(largeLogsResponse)))
+                          .withContentType(`Content-Type`(MediaType.application.json))
+                      )
+                    else backend.handleMethod(method, id).flatMap(Ok(_))
+                case Left(_) =>
+                  Ok(
+                    Json.obj(
+                      "jsonrpc" -> "2.0".asJson,
+                      "error"   -> Json.obj("code" -> (-32700).asJson, "message" -> "parse error".asJson),
+                      "id"      -> Json.Null
+                    )
+                  )
     }
 
   def start(serverName: String, serverPort: Int): Resource[IO, MockJsonRpcBackend] =
     for
-      state   <- Resource.eval(Ref.of[IO, BackendState](BackendState(healthy = true, rpcError = false)))
-      backend  = new MockJsonRpcBackend(serverPort, serverName, state)
-      _       <- EmberServerBuilder
+      state <- Resource.eval(Ref.of[IO, BackendState](BackendState(healthy = true, rpcError = false)))
+      backend = new MockJsonRpcBackend(serverPort, serverName, state)
+      _ <- EmberServerBuilder
         .default[IO]
         .withHost(host"0.0.0.0")
         .withPort(Port.fromInt(serverPort).get)
