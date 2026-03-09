@@ -31,10 +31,10 @@ object Fixtures {
   def mkJrpcResponse(req: WireRequest, i: Int): WireResponse =
     WireResponse(id = req.id, result = i.asJson.some, error = None)
 
-  def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None) =
-    WireRequest(RequestID.Num(id), method, params)
+  def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None): WireRequest =
+    WireRequest(RequestID.Num(id), RpcMethod(method), params)
 
-  val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = "method", params = None)
+  val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = RpcMethod("method"), params = None)
   val someRequest: HttpRequest     = HttpRequest(
     uri = "uri",
     body = RequestBody.single(someJrpcRequest),

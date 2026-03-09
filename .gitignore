@@ -20,3 +20,6 @@ project/project
 project/target
 target/
 .vscode
+.cursor/mcp.json
+tempdocs
+loadtest-results/
