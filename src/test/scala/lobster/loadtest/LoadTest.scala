@@ -15,7 +15,9 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import lobster.*
 import lobster.desc.*
+import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
+import org.http4s.headers.`Content-Type`
 import org.testcontainers.DockerClientFactory
 import org.testcontainers.Testcontainers
 import org.testcontainers.containers.BindMode
@@ -35,7 +37,7 @@ import scala.concurrent.duration.*
  *       │     └── secondary
  *       └── secondary
  *
- * Load: k6 fires 200 requests/s for 15s with small & large responses.
+ * After warmup, load: k6 fires 500 requests/s for 500s with small & large responses.
  * JVM metrics are sampled in parallel and all results are written to `loadtest-results/<timestamp>/`.
  *
  * Three scenarios run in sequence:
@@ -47,10 +49,12 @@ import scala.concurrent.duration.*
  */
 class LoadTest extends munit.CatsEffectSuite:
 
-  override val munitIOTimeout: Duration = 5.minutes
+  override val munitIOTimeout: Duration = 10.minutes
 
   private lazy val runTimestamp =
     LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
+
+  private val healthCheckSettleTime = 3.seconds
 
   private def topology(port1: Int, port2: Int): TopologyDesc.Simple =
     val primary = RemoteDesc.Endpoint(
@@ -90,16 +94,17 @@ class LoadTest extends munit.CatsEffectSuite:
 
     TopologyDesc.Simple(refs, root)
 
-  private def setup: Resource[IO, (MockJsonRpcBackend, Int)] =
+  private val lobsterFixture = ResourceSuiteLocalFixture(
+    "lobster",
     for
       backend1 <- MockJsonRpcBackend.start("backend-1", 19001)
-      backend2 <- MockJsonRpcBackend.start("backend-2", 19002)
+      _        <- MockJsonRpcBackend.start("backend-2", 19002)
 
       lobsterPort = 19082
       adminPort   = 19182
 
       desc = LobsterDesc(
-        remote = topology(backend1.port, backend2.port),
+        remote = topology(backend1.port, 19002),
         port = Port.fromInt(lobsterPort).get,
         adminPort = Port.fromInt(adminPort).get,
         telemetry = Telemetry.Enabled.No,
@@ -108,7 +113,12 @@ class LoadTest extends munit.CatsEffectSuite:
 
       _ <- Lobster.of(desc).background
       _ <- Resource.eval(waitForLobster(adminPort))
+      _ <- Resource.eval(warmupAllPaths(backend1, lobsterPort))
+      _ <- Resource.eval(gcForceRun)
     yield (backend1, lobsterPort)
+  )
+
+  override def munitFixtures = List(lobsterFixture)
 
   private def waitForLobster(port: Int): IO[Unit] =
     EmberClientBuilder
@@ -144,42 +154,91 @@ class LoadTest extends munit.CatsEffectSuite:
       }
     )(k6 => IO.blocking(k6.stop()))
 
+  private def gcForceRun: IO[Unit] =
+    IO.blocking(System.gc()) *> IO.sleep(2.seconds)
+
+  private def sendRequests(lobsterPort: Int, count: Int): IO[Unit] =
+    EmberClientBuilder
+      .default[IO]
+      .build
+      .use: client =>
+        val uri       = Uri.unsafeFromString(s"http://localhost:$lobsterPort")
+        val lightBody = """{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}"""
+        val heavyBody =
+          """{"jsonrpc":"2.0","method":"eth_getLogs","params":[{"fromBlock":"0x0","toBlock":"latest"}],"id":1}"""
+
+        fs2.Stream
+          .range(0, count)
+          .covary[IO]
+          .parEvalMapUnordered(50): i =>
+            val body = if i % 5 == 0 then heavyBody else lightBody
+            val req  = Request[IO](Method.POST, uri)
+              .withEntity(body)
+              .putHeaders(`Content-Type`(MediaType.application.json))
+            client.expect[String](req).void
+          .compile
+          .drain
+
+  private def warmupAllPaths(backend1: MockJsonRpcBackend, lobsterPort: Int): IO[Unit] =
+    sendRequests(lobsterPort, 3000) *>
+      backend1.setHealthy(false) *>
+      IO.sleep(healthCheckSettleTime) *>
+      sendRequests(lobsterPort, 3000) *>
+      backend1.reset *>
+      IO.sleep(healthCheckSettleTime) *>
+      backend1.setRpcError(true) *>
+      sendRequests(lobsterPort, 3000) *>
+      backend1.reset *>
+      IO.sleep(healthCheckSettleTime)
+
   private def runK6(lobsterPort: Int, scenario: String): IO[Unit] =
     val jvmCsvPath = Path(s"loadtest-results/$runTimestamp/jvm-metrics.csv")
-    JvmProfileRecorder
-      .record(jvmCsvPath, scenario)
-      .use: _ =>
-        k6(lobsterPort).use { k6 =>
-          for
-            (statusCode, logs) <- IO.blocking {
-              val statusCode = DockerClientFactory
-                .instance()
-                .client()
-                .waitContainerCmd(k6.containerId)
-                .start()
-                .awaitStatusCode()
-              val logs = k6.container.getLogs()
-              (statusCode, logs)
-            }
-            dir      = Path(s"loadtest-results/$runTimestamp")
-            filePath = Path(s"loadtest-results/$runTimestamp/$scenario.txt")
-            _ <- Files[IO].createDirectories(dir, None)
-            _ <- fs2.Stream.emit(logs).through(fs2.text.utf8.encode).through(Files[IO].writeAll(filePath)).compile.drain
-            _ <- IO.blocking(assert(statusCode == 0, s"K6 exited with code $statusCode\n$logs"))
-          yield ()
-        }
+    gcForceRun *>
+      JvmProfileRecorder
+        .record(jvmCsvPath, scenario)
+        .use: _ =>
+          k6(lobsterPort).use { k6 =>
+            for
+              (statusCode, logs) <- IO.blocking {
+                val statusCode = DockerClientFactory
+                  .instance()
+                  .client()
+                  .waitContainerCmd(k6.containerId)
+                  .start()
+                  .awaitStatusCode()
+                val logs = k6.container.getLogs()
+                (statusCode, logs)
+              }
+              dir      = Path(s"loadtest-results/$runTimestamp")
+              filePath = Path(s"loadtest-results/$runTimestamp/$scenario.txt")
+              _ <- Files[IO].createDirectories(dir, None)
+              _ <- fs2.Stream
+                .emit(logs)
+                .through(fs2.text.utf8.encode)
+                .through(Files[IO].writeAll(filePath))
+                .compile
+                .drain
+              _ <- IO.blocking(assert(statusCode == 0, s"K6 exited with code $statusCode\n$logs"))
+            yield ()
+          }
 
   test("load: all backends healthy".tag(munit.Tag("loadtest"))) {
-    setup.use: (_, lobsterPort) =>
-      runK6(lobsterPort, "backend-healthy")
+    val (backend1, lobsterPort) = lobsterFixture()
+    backend1.reset *> runK6(lobsterPort, "backend-healthy")
   }
 
   test("load: one backend unhealthy".tag(munit.Tag("loadtest"))) {
-    setup.use: (backend1, lobsterPort) =>
-      backend1.setHealthy(false) *> runK6(lobsterPort, "backend-unhealthy")
+    val (backend1, lobsterPort) = lobsterFixture()
+    backend1.reset *>
+      backend1.setHealthy(false) *>
+      IO.sleep(healthCheckSettleTime) *>
+      runK6(lobsterPort, "backend-unhealthy")
   }
 
   test("load: one backend with rpc-error".tag(munit.Tag("loadtest"))) {
-    setup.use: (backend1, lobsterPort) =>
-      backend1.setRpcError(true) *> runK6(lobsterPort, "backend-rpc-error")
+    val (backend1, lobsterPort) = lobsterFixture()
+    backend1.reset *>
+      IO.sleep(healthCheckSettleTime) *>
+      backend1.setRpcError(true) *>
+      runK6(lobsterPort, "backend-rpc-error")
   }
