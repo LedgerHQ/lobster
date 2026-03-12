@@ -125,7 +125,7 @@ def extractObjects[F[_]: RaiseThrowable]: Pipe[F, Token, LazyResponse[F]] =
               case (Some(errored), Some(id)) =>
                 val (current, next) = head.splitAt(at)
                 val response        = LazyResponse(errored, id, pending ++ Stream.chunk(current))
-                Pull.output1(response) >> go(tail, Stream.chunk(next), CutResult.Reset)
+                Pull.output1(response) >> go(Stream.chunk(next) ++ tail, Stream.empty, CutResult.Reset)
               case (None, None) =>
                 Pull.raiseError(error(head, "invalid wire response: id missing and no result and/or no error"))
               case (None, _) =>
