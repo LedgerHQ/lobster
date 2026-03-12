@@ -222,4 +222,34 @@ class ExtractObjectsTest extends munit.FunSuite {
 
     assertEquals(extract(input), Right(expected))
   }
+
+  test("two responses packed in a single chunk (Shape.Multiple regression)") {
+    val resp1    = chunk("""{"id":1,"result":"first","jsonrpc":"2.0"}""")
+    val resp2    = chunk("""{"id":2,"result":"second","jsonrpc":"2.0"}""")
+    val combined = Chunk.concat(List(resp1, resp2))
+    val input    = List(combined)
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Num(1), List(combined.take(resp1.size))),
+      CompiledResponse(false, RequestID.Num(2), List(combined.drop(resp1.size)))
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
+
+  test("three responses packed in a single chunk (Shape.Multiple regression)") {
+    val resp1    = chunk("""{"id":1,"result":"first","jsonrpc":"2.0"}""")
+    val resp2    = chunk("""{"id":2,"error":{"code":-1,"message":"oops"},"jsonrpc":"2.0"}""")
+    val resp3    = chunk("""{"id":3,"result":{"nested":{"v":42}},"jsonrpc":"2.0"}""")
+    val combined = Chunk.concat(List(resp1, resp2, resp3))
+    val input    = List(combined)
+
+    val expected = List(
+      CompiledResponse(false, RequestID.Num(1), List(combined.take(resp1.size))),
+      CompiledResponse(true, RequestID.Num(2), List(combined.drop(resp1.size).take(resp2.size))),
+      CompiledResponse(false, RequestID.Num(3), List(combined.drop(resp1.size + resp2.size)))
+    )
+
+    assertEquals(extract(input), Right(expected))
+  }
 }
