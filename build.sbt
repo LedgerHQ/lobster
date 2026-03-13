@@ -27,6 +27,26 @@ val fs2Version    = "3.12.2"
 val otel4sVersion = "0.16.1"
 val scribeVersion = "3.18.0"
 
+val jsoniterVersion = "2.38.9"
+
+lazy val pipeline = (project in file("modules/pipeline"))
+  .dependsOn(root, jsonrpcScanner)
+  .settings(
+    name := "lobster-pipeline",
+    libraryDependencies ++= Seq(
+      "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-core" % jsoniterVersion,
+      "org.scalameta"                         %% "munit"               % munitVersion % Test,
+      "org.typelevel"                         %% "munit-cats-effect"   % "2.1.0"      % Test
+    )
+  )
+
+lazy val jsonrpcScanner = (project in file("modules/jsonrpc-scanner"))
+  .dependsOn(root)
+  .settings(
+    name           := "lobster-jsonrpc-scanner",
+    publish / skip := true
+  )
+
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
   .enablePlugins(JavaServerAppPackaging, DockerPlugin)
