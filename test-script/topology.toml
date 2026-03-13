@@ -1,0 +1,71 @@
+# Topology mirroring LoadTest.scala:
+#
+#   Switch
+#   ├── eth_blockNumber -> fallback_chain
+#   ├── eth_getLogs     -> fallback_chain
+#   └── (default)       -> fallback_chain
+#         FallBack
+#         ├── Failover
+#         │     ├── primary   (periodic health check via eth_chainId)
+#         │     └── secondary
+#         └── secondary       (always enabled)
+#
+# Both endpoints point to the same real backend (duplicated to exercise the topology).
+# BACKEND_URL and NODE_AUTH_TOKEN are resolved from environment variables.
+
+host = "0.0.0.0"
+port = 8082
+adminHost = "0.0.0.0"
+adminPort = 18082
+log = "DEBUG"
+telemetry = "No"
+
+# --- Endpoints (same real backend, duplicated) ---
+
+[remote.refs.primary]
+type = "Endpoint"
+name = "primary"
+uri = "${BACKEND_URL}"
+authToken = "${NODE_AUTH_TOKEN}"
+
+[remote.refs.primary.healthDesc]
+type = "Periodic"
+period = "2s"
+
+[remote.refs.primary.healthDesc.action]
+type = "CheckJrpc"
+
+[remote.refs.primary.healthDesc.action.request]
+id = 1
+method = "eth_chainId"
+
+[remote.refs.secondary]
+type = "Endpoint"
+name = "secondary"
+uri = "${BACKEND_URL}"
+authToken = "${NODE_AUTH_TOKEN}"
+
+[remote.refs.secondary.healthDesc]
+type = "AlwaysEnabled"
+
+# --- Topology nodes ---
+
+[remote.refs.failover]
+type = "JrpcFailover"
+primary = "primary"
+fallback = "secondary"
+
+[remote.refs.fallback_chain]
+type = "FallBack"
+primary = "failover"
+fallback = "secondary"
+
+# --- Root: method switch ---
+
+[remote.root]
+type = "Switch"
+default = "fallback_chain"
+remotes = [
+  { name = "eth_blockNumber", remote = "fallback_chain" },
+  { name = "eth_getLogs", remote = "fallback_chain" }
+]
