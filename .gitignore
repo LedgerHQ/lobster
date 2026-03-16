@@ -23,3 +23,5 @@ target/
 .cursor/mcp.json
 tempdocs
 loadtest-results/
+test-script/.env
+test-script/results/*
