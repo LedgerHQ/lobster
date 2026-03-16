@@ -4,7 +4,7 @@
 
 import com.typesafe.sbt.packager.docker.ExecCmd
 
-ThisBuild / scalaVersion  := "3.8.1"
+ThisBuild / scalaVersion  := "3.8.2"
 ThisBuild / versionScheme := Some("semver-spec")
 ThisBuild / organization  := "co.ledger"
 
@@ -22,7 +22,7 @@ ThisBuild / scalacOptions ++= scalacFromEnv
 
 val http4sVersion = "0.23.33"
 val circeVersion  = "0.14.15"
-val munitVersion  = "1.2.2"
+val munitVersion  = "1.2.4"
 val fs2Version    = "3.12.2"
 val otel4sVersion = "0.16.1"
 val scribeVersion = "3.17.0"
