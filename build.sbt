@@ -107,7 +107,7 @@ lazy val root = (project in file("."))
       "co.fs2"            %% "fs2-core"                   % fs2Version,
       "co.fs2"            %% "fs2-io"                     % fs2Version,
       "org.gnieh"         %% "fs2-data-json-circe"        % "1.12.1",
-      "org.gnieh"         %% "fs2-data-json-diffson"      % "1.12.0",
+      "org.gnieh"         %% "fs2-data-json-diffson"      % "1.12.1",
       "org.gnieh"         %% "diffson-circe"              % "4.6.1",
       "org.typelevel"     %% "otel4s-sdk"                 % otel4sVersion,
       "org.typelevel"     %% "otel4s-sdk-exporter"        % otel4sVersion,
