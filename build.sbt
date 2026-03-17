@@ -116,7 +116,7 @@ lazy val root = (project in file("."))
       "com.outr"          %% "scribe-cats"                % scribeVersion,
       "com.outr"          %% "scribe-json-circe"          % scribeVersion,
       "com.indoorvivants" %% "toml"                       % "0.3.0",
-      "org.testcontainers" % "testcontainers"             % "1.20.2"     % Test,
+      "org.testcontainers" % "testcontainers"             % "1.20.6"     % Test,
       "com.dimafeng"      %% "testcontainers-scala-munit" % "0.41.8"     % Test
     )
   )
