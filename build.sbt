@@ -28,6 +28,20 @@ val otel4sVersion = "0.16.1"
 val scribeVersion = "3.18.0"
 
 val jsoniterVersion = "2.38.9"
+val jacksonVersion  = "2.17.3"
+
+lazy val pipelineBench = (project in file("modules/pipeline-bench"))
+  .enablePlugins(JmhPlugin)
+  .dependsOn(pipeline)
+  .settings(
+    name           := "lobster-pipeline-bench",
+    publish / skip := true,
+    libraryDependencies ++= Seq(
+      "com.fasterxml.jackson.core" % "jackson-core"        % jacksonVersion,
+      "org.scalameta"             %% "munit"                % munitVersion % Test,
+      "org.typelevel"             %% "munit-cats-effect"    % "2.1.0"      % Test
+    )
+  )
 
 lazy val pipeline = (project in file("modules/pipeline"))
   .dependsOn(root, jsonrpcScanner)
@@ -44,7 +58,12 @@ lazy val jsonrpcScanner = (project in file("modules/jsonrpc-scanner"))
   .dependsOn(root)
   .settings(
     name           := "lobster-jsonrpc-scanner",
-    publish / skip := true
+    publish / skip := true,
+    libraryDependencies ++= Seq(
+      "com.fasterxml.jackson.core" % "jackson-core"        % jacksonVersion,
+      "org.scalameta"             %% "munit"                % munitVersion % Test,
+      "org.typelevel"             %% "munit-cats-effect"    % "2.1.0"      % Test
+    )
   )
 
 lazy val root = (project in file("."))

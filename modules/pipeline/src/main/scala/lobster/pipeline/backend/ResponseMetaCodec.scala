@@ -10,12 +10,8 @@ object ResponseMetaCodec:
   def toLazyResponse(raw: Chain[Chunk[Byte]]): LazyResponse =
     raw.uncons match
       case Some((single, rest)) if rest.isEmpty =>
-        val (arr, from, to) = single match
-          case s: Chunk.ArraySlice[Byte @unchecked] => (s.values, s.offset, s.offset + s.length)
-          case other                                =>
-            val a = other.toArray
-            (a, 0, a.length)
-        val m = readFromSubArray[ResponseMeta](arr, from, to)
+        val as = single.toArraySlice
+        val m  = readFromSubArray[ResponseMeta](as.values, as.offset, as.offset + as.length)
         LazyResponse(errored = m.errored, id = m.id, raw = raw)
       case Some(_) =>
         val m = readFromStream[ResponseMeta](ChainChunkInputStream(raw))
