@@ -62,7 +62,10 @@ object NonBlockingJsonScanner:
               CutResult.Done(offset, acc)
             case (InRootObject(_), FIELD_NAME) =>
               loop(InRootObject(Some(parser.currentName())), acc, 0)
-            case (InRootObject(_), START_OBJECT | START_ARRAY) =>
+            case (InRootObject(Some(key)), START_OBJECT | START_ARRAY) =>
+              val newAcc = decoder.handleJsonMember(acc, key, token, JsonTokenReader(parser))
+              loop(InRootObject(None), newAcc, 1)
+            case (InRootObject(None), START_OBJECT | START_ARRAY) =>
               loop(InRootObject(None), acc, 1)
             case (InRootObject(Some(key)), _) =>
               val newAcc = decoder.handleJsonMember(acc, key, token, JsonTokenReader(parser))
