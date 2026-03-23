@@ -7,7 +7,7 @@ package lobster.config
 import java.nio.file.Files
 import java.nio.file.Path
 
-class ExemplesParsingTest extends munit.FunSuite {
+class ExamplesParsingTest extends munit.FunSuite {
 
   val ignored = Set[String]()
 
@@ -19,11 +19,11 @@ class ExemplesParsingTest extends munit.FunSuite {
     Files.readString(path).linesIterator.map(parseLine).toMap
 
   Files
-    .walk(Path.of("./exemples"))
+    .walk(Path.of("./docs/topology-examples"))
     .filter(path => !ignored.contains(path.toString))
     .forEach: path =>
       if path.toString.endsWith(".toml") then
-        test(s"Parsing exemple file: $path"):
+        test(s"Parsing example file: $path"):
           val envPath = path.resolveSibling(path.getFileName.toString.replace(".toml", ".env"))
           val env     = if Files.exists(envPath) then parseEnvFile(envPath) else Map.empty
 

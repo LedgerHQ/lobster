@@ -55,7 +55,9 @@ object JvmProfileRecorder:
   private def toCsvLine(scenario: String, s: Sample): String =
     f"$scenario,${s.timestampMs},${s.heapUsedMb},${s.heapCommittedMb},${s.heapMaxMb},${s.nonHeapUsedMb},${s.threadCount},${s.gcCount},${s.gcTimeMs},${s.cpuLoadPct}%.2f\n"
 
-  /** Renders a vertical bar chart from a series of doubles. */
+  /**
+   * Renders a vertical bar chart from a series of doubles.
+   */
   private def renderBarChart(
       label: String,
       values: Vector[Double],
@@ -108,16 +110,17 @@ object JvmProfileRecorder:
           .compile
           .drain
 
-  /** Runs a JVM profile recorder in the background every 500ms. On release, appends
-    * samples to [outputPath] (creating the CSV header only on first write) and
-    * prints an ASCII bar chart to stdout.
-    *
-    * Acquisition order ensures: fiber canceled → CSV appended → graph printed.
-    *
-    * WARNING: not safe for concurrent use. Two `record` calls sharing the same
-    * [outputPath] must be used sequentially; parallel use risks a duplicate or
-    * missing CSV header due to the exists-then-write check in [[appendCsv]].
-    */
+  /**
+   * Runs a JVM profile recorder in the background every 500ms. On release, appends
+   * samples to [outputPath] (creating the CSV header only on first write) and
+   * prints an ASCII bar chart to stdout.
+   *
+   * Acquisition order ensures: fiber canceled → CSV appended → graph printed.
+   *
+   * WARNING: not safe for concurrent use. Two `record` calls sharing the same
+   * [outputPath] must be used sequentially; parallel use risks a duplicate or
+   * missing CSV header due to the exists-then-write check in [[appendCsv]].
+   */
   def record(outputPath: Path, scenario: String): Resource[IO, Unit] =
     for
       samplesRef <- Resource.eval(Ref.of[IO, Vector[Sample]](Vector.empty))
