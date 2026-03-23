@@ -61,12 +61,21 @@ object MockJsonRpcBackend:
     parseJson(largeLogsResult).getOrElse(Json.Null)
 
   // Cached per RequestID to avoid per-request allocation in the in-memory Remote path
-  private val responseCache = new ConcurrentHashMap[RequestID, LazyResponse[IO]]()
+  private val responseCache = new ConcurrentHashMap[RequestID, LazyResponse]()
 
-  private def buildLargeLogsResponse(id: RequestID): LazyResponse[IO] =
-    LazyResponse.fromWireResponse[IO](WireResponse(id, Some(largeLogsResultJson), None))
+  private def buildLargeLogsResponse(id: RequestID): LazyResponse =
+    val idJson = id match
+      case RequestID.Num(v) => io.circe.Json.fromInt(v)
+      case RequestID.Txt(v) => io.circe.Json.fromString(v)
+    val json = io.circe.Json.obj(
+      "jsonrpc" -> io.circe.Json.fromString("2.0"),
+      "id"      -> idJson,
+      "result"  -> largeLogsResultJson
+    )
+    val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
+    LazyResponse(errored = false, id = id, raw = cats.data.Chain(bytes))
 
-  private def largeLogsResponse(id: RequestID): LazyResponse[IO] =
+  private def largeLogsResponse(id: RequestID): LazyResponse =
     responseCache.computeIfAbsent(id, buildLargeLogsResponse)
 
   private def smallResult(method: String, backendName: String): Json =
@@ -86,18 +95,22 @@ object MockJsonRpcBackend:
         )
       case _ => Json.fromString("0x134e82a")
 
-  def respond(req: WireRequest, s: BackendState, backendName: String): LazyResponse[IO] =
-    if s.rpcError then
-      LazyResponse.fromWireResponse(
-        WireResponse(req.id, None, Some(JrpcError(-32000, "backend error (simulated)", None)))
-      )
+  def respond(req: WireRequest, s: BackendState, backendName: String): LazyResponse =
+    if s.rpcError then LazyResponse.errorResponse(req.id, JrpcError(-32000, "backend error (simulated)", None))
     else
       req.method.value match
         case "eth_getLogs" => largeLogsResponse(req.id)
         case other         =>
-          LazyResponse.fromWireResponse(
-            WireResponse(req.id, Some(smallResult(other, backendName)), None)
+          val idJson = req.id match
+            case RequestID.Num(v) => io.circe.Json.fromInt(v)
+            case RequestID.Txt(v) => io.circe.Json.fromString(v)
+          val json = io.circe.Json.obj(
+            "jsonrpc" -> io.circe.Json.fromString("2.0"),
+            "id"      -> idJson,
+            "result"  -> smallResult(other, backendName)
           )
+          val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
+          LazyResponse(errored = false, id = req.id, raw = cats.data.Chain(bytes))
 
   private def handleMethodJson(method: String, id: Json, s: BackendState, backendName: String): IO[Json] =
     IO.pure:

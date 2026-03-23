@@ -2,11 +2,11 @@ package lobster.jsonrpc.scanner
 
 import cats.data.Chain
 import cats.effect.IO
-import com.fasterxml.jackson.core.JsonToken
 import fs2.Chunk
 import fs2.Stream
 import java.nio.charset.StandardCharsets
 import munit.CatsEffectSuite
+import tools.jackson.core.JsonToken
 
 class NonBlockingJsonScannerTest extends CatsEffectSuite:
 
@@ -23,9 +23,9 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
         case "name" => acc.copy(name = Some(valueReader.readString))
         case _      => acc
 
-    def build(acc: ObjAcc, rawBytes: Chain[Chunk[Byte]]): Either[JsonScanException, Obj] =
+    def build(acc: ObjAcc, rawBytes: Chain[Chunk[Byte]]): Obj =
       val bytes = rawBytes.iterator.flatMap(_.iterator).toArray
-      Right(Obj(acc.id, acc.name, new String(bytes, StandardCharsets.UTF_8)))
+      Obj(acc.id, acc.name, new String(bytes, StandardCharsets.UTF_8))
 
   private case class ObjAcc(id: Option[Int] = None, name: Option[String] = None)
 

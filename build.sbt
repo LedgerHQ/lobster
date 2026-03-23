@@ -20,40 +20,35 @@ lazy val scalacFromEnv = Seq.concat(
 )
 ThisBuild / scalacOptions ++= scalacFromEnv
 
-val http4sVersion = "0.23.33"
-val circeVersion  = "0.14.15"
-val munitVersion  = "1.2.4"
-val fs2Version    = "3.13.0"
-val otel4sVersion = "0.17.0"
-val scribeVersion = "3.18.0"
-
-val jacksonVersion = "2.17.3"
-
-lazy val pipeline = (project in file("modules/pipeline"))
-  .dependsOn(root, jsonrpcScanner)
-  .settings(
-    name := "lobster-pipeline",
-    libraryDependencies ++= Seq(
-      "org.scalameta" %% "munit"             % munitVersion % Test,
-      "org.typelevel" %% "munit-cats-effect" % "2.1.0"      % Test
-    )
-  )
+val http4sVersion          = "0.23.33"
+val circeVersion           = "0.14.15"
+val munitVersion           = "1.2.4"
+val fs2Version             = "3.13.0"
+val otel4sVersion          = "0.17.0"
+val scribeVersion          = "3.18.0"
+val jacksonVersion         = "3.1.0"
+val catsCoreVersion        = "2.13.0"
+val catsEffectVersion      = "3.7.0"
+val munitCatsEffectVersion = "2.2.0"
+val tomlVersion            = "0.3.0"
 
 lazy val jsonrpcScanner = (project in file("modules/jsonrpc-scanner"))
-  .dependsOn(root)
   .settings(
     name           := "lobster-jsonrpc-scanner",
     publish / skip := true,
     libraryDependencies ++= Seq(
-      "com.fasterxml.jackson.core" % "jackson-core"      % jacksonVersion,
-      "org.scalameta"             %% "munit"             % munitVersion % Test,
-      "org.typelevel"             %% "munit-cats-effect" % "2.1.0"      % Test
+      "tools.jackson.core" % "jackson-core"      % jacksonVersion,
+      "org.typelevel"     %% "cats-core"         % catsCoreVersion,
+      "co.fs2"            %% "fs2-core"          % fs2Version,
+      "org.scalameta"     %% "munit"             % munitVersion           % Test,
+      "org.typelevel"     %% "munit-cats-effect" % munitCatsEffectVersion % Test
     )
   )
 
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
   .enablePlugins(JavaServerAppPackaging, DockerPlugin)
+  .dependsOn(jsonrpcScanner)
   .settings(
     name                          := "lobster",
     description                   := "Lobster is a jrpc proxy",
@@ -94,33 +89,37 @@ lazy val root = (project in file("."))
       case _                         => false
     },
     libraryDependencies ++= Seq(
-      "org.http4s"        %% "http4s-core"                % http4sVersion,
-      "org.http4s"        %% "http4s-client"              % http4sVersion,
-      "org.http4s"        %% "http4s-server"              % http4sVersion,
-      "org.http4s"        %% "http4s-dsl"                 % http4sVersion,
-      "org.http4s"        %% "http4s-ember-client"        % http4sVersion,
-      "org.http4s"        %% "http4s-ember-server"        % http4sVersion,
-      "io.circe"          %% "circe-generic"              % circeVersion,
-      "io.circe"          %% "circe-literal"              % circeVersion,
-      "io.circe"          %% "circe-parser"               % circeVersion % Test,
-      "org.http4s"        %% "http4s-circe"               % http4sVersion,
-      "org.scalameta"     %% "munit"                      % munitVersion % Test,
-      "org.typelevel"     %% "munit-cats-effect"          % "2.2.0"      % Test,
-      "org.typelevel"     %% "cats-effect"                % "3.7.0",
-      "org.typelevel"     %% "cats-effect-testkit"        % "3.7.0"      % Test,
-      "co.fs2"            %% "fs2-core"                   % fs2Version,
-      "co.fs2"            %% "fs2-io"                     % fs2Version,
-      "org.gnieh"         %% "fs2-data-json-circe"        % "1.12.1",
-      "org.gnieh"         %% "fs2-data-json-diffson"      % "1.12.1",
-      "org.gnieh"         %% "diffson-circe"              % "4.7.0",
-      "org.typelevel"     %% "otel4s-sdk"                 % otel4sVersion,
-      "org.typelevel"     %% "otel4s-sdk-exporter"        % otel4sVersion,
-      "com.outr"          %% "scribe"                     % scribeVersion,
-      "com.outr"          %% "scribe-slf4j2"              % scribeVersion,
-      "com.outr"          %% "scribe-cats"                % scribeVersion,
-      "com.outr"          %% "scribe-json-circe"          % scribeVersion,
-      "com.indoorvivants" %% "toml"                       % "0.3.0",
-      "org.testcontainers" % "testcontainers"             % "1.20.6"     % Test,
-      "com.dimafeng"      %% "testcontainers-scala-munit" % "0.41.8"     % Test
+      "org.http4s"        %% "http4s-core"         % http4sVersion,
+      "org.http4s"        %% "http4s-client"       % http4sVersion,
+      "org.http4s"        %% "http4s-server"       % http4sVersion,
+      "org.http4s"        %% "http4s-dsl"          % http4sVersion,
+      "org.http4s"        %% "http4s-ember-client" % http4sVersion,
+      "org.http4s"        %% "http4s-ember-server" % http4sVersion,
+      "io.circe"          %% "circe-generic"       % circeVersion,
+      "io.circe"          %% "circe-literal"       % circeVersion,
+      "io.circe"          %% "circe-parser"        % circeVersion           % Test,
+      "org.http4s"        %% "http4s-circe"        % http4sVersion,
+      "org.scalameta"     %% "munit"               % munitVersion           % Test,
+      "org.typelevel"     %% "munit-cats-effect"   % munitCatsEffectVersion % Test,
+      "org.typelevel"     %% "cats-effect"         % catsEffectVersion,
+      "co.fs2"            %% "fs2-core"            % fs2Version,
+      "co.fs2"            %% "fs2-io"              % fs2Version,
+      "org.typelevel"     %% "otel4s-sdk"          % otel4sVersion,
+      "org.typelevel"     %% "otel4s-sdk-exporter" % otel4sVersion,
+      "com.outr"          %% "scribe"              % scribeVersion,
+      "com.outr"          %% "scribe-slf4j2"       % scribeVersion,
+      "com.outr"          %% "scribe-cats"         % scribeVersion,
+      "com.outr"          %% "scribe-json-circe"   % scribeVersion,
+      "com.indoorvivants" %% "toml"                % tomlVersion
+    )
+  )
+
+lazy val pipeline = (project in file("modules/pipeline"))
+  .dependsOn(root, jsonrpcScanner)
+  .settings(
+    name := "lobster-pipeline",
+    libraryDependencies ++= Seq(
+      "org.scalameta" %% "munit"             % munitVersion           % Test,
+      "org.typelevel" %% "munit-cats-effect" % munitCatsEffectVersion % Test
     )
   )

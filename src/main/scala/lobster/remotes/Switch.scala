@@ -51,13 +51,9 @@ class QueryParamSwitch(param: QueryParamMatch, matched: Remote, otherwise: Remot
   override def healthCheck: IO[Boolean] = check
 
 object Switch:
-  def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, LazyResponse[IO]] =
-    val message = "switch predicate did not found an available remote"
-    val error   = JrpcError(-32603, message, None)
-    fs2.Stream
-      .emits(batch.toList)
-      .map(req => WireResponse(req.id, None, Some(error)))
-      .through(LazyResponse.fromWireResponses)
+  def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, LazyResponse] =
+    val error = JrpcError(-32603, "switch predicate did not found an available remote", None)
+    fs2.Stream.emits(batch.toList).map(req => LazyResponse.errorResponse(req.id, error))
 
   def queryParam(param: QueryParamMatch, whenMatch: Remote, otherwise: Remote, healthMode: SwitchHealthMode): Remote =
     val remotes = Set(whenMatch, otherwise)

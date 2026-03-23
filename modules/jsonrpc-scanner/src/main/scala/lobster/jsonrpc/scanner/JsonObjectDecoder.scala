@@ -1,7 +1,7 @@
 package lobster.jsonrpc.scanner
 
 import cats.data.Chain
-import com.fasterxml.jackson.core.JsonToken
+import tools.jackson.core.JsonToken
 import fs2.Chunk
 
 /**

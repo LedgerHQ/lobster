@@ -37,9 +37,11 @@ class SimpleInterpreter(meter: Meter[IO]) {
       case HealthCheckActionDesc.CheckJrpc(request) =>
         val base = Request[IO](Method.POST, uri).withEntity(request.asJson)
         client.run(base).use { response =>
-          val jrpcOK = response.as[WireResponse].attempt.map {
-            _.map(_.error.isEmpty).getOrElse(false)
-          }
+          val jrpcOK = response.body
+            .through(LazyResponse.scan)
+            .compile
+            .last
+            .map(_.exists(!_.errored))
 
           if response.status == Status.Ok
           then jrpcOK
