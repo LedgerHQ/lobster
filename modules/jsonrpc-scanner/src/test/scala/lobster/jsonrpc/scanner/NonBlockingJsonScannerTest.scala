@@ -5,7 +5,6 @@ import cats.effect.IO
 import com.fasterxml.jackson.core.JsonToken
 import fs2.Chunk
 import fs2.Stream
-import fs2.data.json.JsonException
 import java.nio.charset.StandardCharsets
 import munit.CatsEffectSuite
 
@@ -24,7 +23,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
         case "name" => acc.copy(name = Some(valueReader.readString))
         case _      => acc
 
-    def build(acc: ObjAcc, rawBytes: Chain[Chunk[Byte]]): Either[JsonException, Obj] =
+    def build(acc: ObjAcc, rawBytes: Chain[Chunk[Byte]]): Either[JsonScanException, Obj] =
       val bytes = rawBytes.iterator.flatMap(_.iterator).toArray
       Right(Obj(acc.id, acc.name, new String(bytes, StandardCharsets.UTF_8)))
 
@@ -255,8 +254,23 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
 
   test("raw bytes are correct for objects inside a batch array") {
     val obj1 = """{"id":1,"name":"a"}"""
-    val obj2 = """,{"id":2,"name":"b"}"""
-    for results <- scan(s"[$obj1$obj2]")
+    val obj2 = """{"id":2,"name":"b"}"""
+    for results <- scan(s"[$obj1,$obj2]")
+    yield
+      assertEquals(results(0).raw, obj1)
+      assertEquals(results(1).raw, obj2)
+  }
+
+  test("raw bytes do not contain leading comma for any element in a batch array") {
+    val json = """[{"id":1},{"id":2},{"id":3}]"""
+    for results <- scan(json)
+    yield results.foreach(r => assert(!r.raw.startsWith(","), s"raw started with comma: ${r.raw}"))
+  }
+
+  test("raw bytes correct for batch array split across tiny chunks") {
+    val obj1 = """{"id":1,"name":"a"}"""
+    val obj2 = """{"id":2,"name":"b"}"""
+    for results <- scanChunked(s"[$obj1,$obj2]", chunkSize = 3)
     yield
       assertEquals(results(0).raw, obj1)
       assertEquals(results(1).raw, obj2)
@@ -319,14 +333,14 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
 
   // ── Truncated / error inputs ───────────────────────────────────
 
-  test("truncated stream missing closing brace fails with JsonException") {
-    interceptIO[JsonException](scan("""{"id":1,"name":"truncated"""")).map { ex =>
+  test("truncated stream missing closing brace fails with JsonScanException") {
+    interceptIO[JsonScanException](scan("""{"id":1,"name":"truncated"""")).map { ex =>
       assertEquals(ex.getMessage, "invalid wire response stream: finished mid-object")
     }
   }
 
-  test("truncated stream inside nested object fails with JsonException") {
-    interceptIO[JsonException](scan("""{"id":1,"data":{"nested":true""")).map { ex =>
+  test("truncated stream inside nested object fails with JsonScanException") {
+    interceptIO[JsonScanException](scan("""{"id":1,"data":{"nested":true""")).map { ex =>
       assertEquals(ex.getMessage, "invalid wire response stream: finished mid-object")
     }
   }

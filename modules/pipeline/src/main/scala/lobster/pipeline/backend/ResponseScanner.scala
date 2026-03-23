@@ -5,7 +5,6 @@ import cats.effect.IO
 import com.fasterxml.jackson.core.JsonToken
 import fs2.Chunk
 import fs2.Pipe
-import fs2.data.json.JsonException
 import lobster.RequestID
 import lobster.jsonrpc.scanner.JsonObjectDecoder
 import lobster.jsonrpc.scanner.JsonTokenReader
@@ -44,8 +43,8 @@ object ResponseScanner:
           else acc
         case _ => acc
 
-    def build(acc: LazyResponseAcc, rawBytes: Chain[Chunk[Byte]]): Either[JsonException, LazyResponse] =
-      Right(LazyResponse(errored = acc.errored, id = acc.id, raw = rawBytes))
+    def build(acc: LazyResponseAcc, rawBytes: Chain[Chunk[Byte]]): LazyResponse =
+      LazyResponse(errored = acc.errored, id = acc.id, raw = rawBytes)
 
   val scan: Pipe[IO, Byte, LazyResponse] =
     NonBlockingJsonScanner.pipe[IO, LazyResponseAcc, LazyResponse]

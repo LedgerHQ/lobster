@@ -4,13 +4,11 @@
 
 package lobster.loadtest
 
-import cats.data.Chain
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.Resource
 import cats.syntax.all.*
 import com.comcast.ip4s.*
-import fs2.Chunk
 import io.circe.*
 import io.circe.parser.parse as parseJson
 import io.circe.syntax.*
@@ -59,18 +57,16 @@ object MockJsonRpcBackend:
   private val largeLogsResponseJson: Json =
     parseJson(largeLogsResponseStr).getOrElse(Json.Null)
 
+  private val largeLogsResultJson: Json =
+    parseJson(largeLogsResult).getOrElse(Json.Null)
+
   // Cached per RequestID to avoid per-request allocation in the in-memory Remote path
-  private val responseCache = new ConcurrentHashMap[RequestID, LazyResponse]()
+  private val responseCache = new ConcurrentHashMap[RequestID, LazyResponse[IO]]()
 
-  private def buildLargeLogsResponse(id: RequestID): LazyResponse =
-    val idJson = id match
-      case RequestID.Num(n) => n.toString
-      case RequestID.Txt(s) => s""""$s""""
-    val bytes = s"""{"jsonrpc":"2.0","result":$largeLogsResult,"id":$idJson}"""
-      .getBytes(StandardCharsets.UTF_8)
-    LazyResponse(errored = false, id = id, raw = Chain(Chunk.array(bytes)))
+  private def buildLargeLogsResponse(id: RequestID): LazyResponse[IO] =
+    LazyResponse.fromWireResponse[IO](WireResponse(id, Some(largeLogsResultJson), None))
 
-  private def largeLogsResponse(id: RequestID): LazyResponse =
+  private def largeLogsResponse(id: RequestID): LazyResponse[IO] =
     responseCache.computeIfAbsent(id, buildLargeLogsResponse)
 
   private def smallResult(method: String, backendName: String): Json =
@@ -90,7 +86,7 @@ object MockJsonRpcBackend:
         )
       case _ => Json.fromString("0x134e82a")
 
-  def respond(req: WireRequest, s: BackendState, backendName: String): LazyResponse =
+  def respond(req: WireRequest, s: BackendState, backendName: String): LazyResponse[IO] =
     if s.rpcError then
       LazyResponse.fromWireResponse(
         WireResponse(req.id, None, Some(JrpcError(-32000, "backend error (simulated)", None)))

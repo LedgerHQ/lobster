@@ -3,7 +3,6 @@ package lobster.jsonrpc.scanner
 import cats.data.Chain
 import com.fasterxml.jackson.core.JsonToken
 import fs2.Chunk
-import fs2.data.json.JsonException
 
 /**
  * Decodes JSON objects from a streaming asynchronous byte stream.
@@ -35,4 +34,4 @@ trait JsonObjectDecoder[S, A]:
    * @param acc final state of the accumulator after all top-level members have been handled
    * @param rawBytes zero-copy byte slices covering the entire JSON object (may span multiple chunks)
    */
-  def build(acc: S, rawBytes: Chain[Chunk[Byte]]): Either[JsonException, A]
+  def build(acc: S, rawBytes: Chain[Chunk[Byte]]): A
