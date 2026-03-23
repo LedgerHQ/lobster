@@ -9,6 +9,7 @@ import cats.effect.ResourceIO
 import com.comcast.ip4s.Port
 import com.comcast.ip4s.host
 import fs2.io.net.tls.TLSContext
+import io.circe.Json
 import io.circe.syntax.*
 import java.io.FileInputStream
 import java.security.KeyStore
@@ -57,7 +58,7 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     } yield server
   private def clientR: ResourceIO[Client[IO]] = EmberClientBuilder.default[IO].build
 
-  private def runProxyTest(remote: TopologyDesc, lobsterPort: Port): IO[WireResponse] = {
+  private def runProxyTest(remote: TopologyDesc, lobsterPort: Port): IO[Json] = {
     for {
       _ <- Lobster
         .of(
@@ -74,10 +75,7 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
         .withEntity(RequestBody.single(Fixtures.someJrpcRequest))
       resp <- client.run(req)
     } yield resp
-  }.use(_.attemptAs[WireResponse].leftMap(e => fail(e.toString)).value).flatMap {
-    case Right(wr) => IO.pure(wr)
-    case Left(_)   => IO.raiseError(new Exception("Unexpected error"))
-  }
+  }.use(_.as[Json])
 
   test("proxy fails to connect to server with invalid certificate") {
     for {
@@ -94,12 +92,12 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
       )
       wireResponse <- runProxyTest(remote, lobsterPort).toResource
     } yield {
-      assert(wireResponse.error.isDefined)
-      assertEquals(wireResponse.error.get.message, "Internal error")
-      assertEquals(wireResponse.error.get.code, -32603)
+      assert(wireResponse.hcursor.downField("error").succeeded)
+      assertEquals(wireResponse.hcursor.downField("error").get[String]("message"), Right("Internal error"))
+      assertEquals(wireResponse.hcursor.downField("error").get[Int]("code"), Right(-32603))
       assertEquals(
-        wireResponse.error.get.data,
-        Some(
+        wireResponse.hcursor.downField("error").get[Json]("data"),
+        Right(
           "javax.net.ssl.SSLHandshakeException: (certificate_unknown) PKIX path building failed: sun.security.provider.certpath.SunCertPathBuilderException: unable to find valid certification path to requested target".asJson
         )
       )
@@ -122,8 +120,8 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
       )
       wireResponse <- runProxyTest(remote, lobsterPort).toResource
     } yield {
-      assert(wireResponse.error.isEmpty)
-      assert(wireResponse.result.contains(42.asJson))
+      assert(!wireResponse.hcursor.downField("error").succeeded)
+      assertEquals(wireResponse.hcursor.get[Int]("result"), Right(42))
     }
   }
 }

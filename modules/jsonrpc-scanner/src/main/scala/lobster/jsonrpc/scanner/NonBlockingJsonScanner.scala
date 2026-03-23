@@ -1,9 +1,10 @@
 package lobster.jsonrpc.scanner
 
 import cats.data.Chain
-import com.fasterxml.jackson.core.JsonFactory
-import com.fasterxml.jackson.core.JsonTokenId.*
-import com.fasterxml.jackson.core.async.ByteArrayFeeder
+import tools.jackson.core.JsonTokenId.*
+import tools.jackson.core.ObjectReadContext
+import tools.jackson.core.async.ByteArrayFeeder
+import tools.jackson.core.json.JsonFactory
 import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
@@ -37,8 +38,8 @@ object NonBlockingJsonScanner:
    * invocation and shared across chunks, handling JSON-RPC streaming array envelopes transparently.
    */
   def pipe[F[_]: RaiseThrowable, S, A](using decoder: JsonObjectDecoder[S, A]): Pipe[F, Byte, A] =
-    val parser                              = jsonFactory.createNonBlockingByteArrayParser()
-    val feeder                              = parser.getNonBlockingInputFeeder().asInstanceOf[ByteArrayFeeder]
+    val parser                              = jsonFactory.createNonBlockingByteArrayParser(ObjectReadContext.empty())
+    val feeder                              = parser.nonBlockingInputFeeder().asInstanceOf[ByteArrayFeeder]
     val initialState: CutResult.Continue[S] =
       CutResult.Continue(AwaitTopLevel, decoder.initAccumulator(), DepthToSkip.zero)
 
@@ -95,7 +96,7 @@ object NonBlockingJsonScanner:
                 case AwaitTopLevel => CutResult.TopLevelArray(BytesOffset(offset))
                 case _             => loop(InRootObject, acc, DepthToSkip(1), PreviousKey.absent, objectStartAt)
             case ID_END_ARRAY  => CutResult.TopLevelArray(BytesOffset(offset))
-            case ID_FIELD_NAME =>
+            case ID_PROPERTY_NAME =>
               loop(InRootObject, acc, DepthToSkip.zero, PreviousKey.of(parser.currentName()), objectStartAt)
             case _ =>
               (scanState: @switch) match

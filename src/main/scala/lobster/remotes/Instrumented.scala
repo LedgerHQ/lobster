@@ -17,10 +17,10 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
       Attribute("method", req.method.value)
     )
 
-  private def responseMetricsAttributes(res: LazyResponse[IO]): Vector[Attribute[?]] =
+  private def responseMetricsAttributes(res: LazyResponse): Vector[Attribute[?]] =
     Vector(Attribute("success", !res.errored))
 
-  private def updateMetrics(req: HttpRequest)(res: LazyResponse[IO]): IO[Unit] =
+  private def updateMetrics(req: HttpRequest)(res: LazyResponse): IO[Unit] =
     val attributes = Vector(nameAttribute)
       .appendedAll(requestMetricsAttributes(req.byID(res.id)))
       .appendedAll(responseMetricsAttributes(res))

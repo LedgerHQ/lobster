@@ -2,7 +2,7 @@ package lobster.pipeline.backend
 
 import cats.data.Chain
 import cats.effect.IO
-import com.fasterxml.jackson.core.JsonToken
+import tools.jackson.core.JsonToken
 import fs2.Chunk
 import fs2.Pipe
 import lobster.RequestID

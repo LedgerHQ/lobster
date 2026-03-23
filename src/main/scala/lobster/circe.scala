@@ -40,9 +40,6 @@ given (using parserMode: ParserMode): Decoder[WireRequest] = parserMode match
 given Encoder[JrpcError] = deriveEncoder[JrpcError].mapJson(_.dropNullValues)
 given Decoder[JrpcError] = deriveDecoder[JrpcError]
 
-given Encoder[WireResponse] = deriveEncoder[WireResponse].mapJson(_.dropNullValues)
-given Decoder[WireResponse] = deriveDecoder[WireResponse]
-
 given Encoder[RequestBody] = Encoder.instance: body =>
   if body.shape == Shape.Single
   then body.values.head.asJson

@@ -13,8 +13,6 @@ import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
 import fs2.Chunk
 import fs2.Stream
-import fs2.data.json.Token
-import fs2.data.json.circe.*
 import io.circe.Json
 import lobster.*
 import lobster.circe.given
@@ -30,10 +28,10 @@ import scribe.cats.io.*
 
 object LobsterServer {
 
-  private def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, WireResponse] =
-    Stream.emits(body.toList).map(req => lobster.WireResponse(req.id, None, Some(error)))
+  private def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, LazyResponse] =
+    Stream.emits(body.toList).map(req => LazyResponse.errorResponse(req.id, error))
 
-  private def unavailable(body: RequestBody): Stream[IO, WireResponse] =
+  private def unavailable(body: RequestBody): Stream[IO, LazyResponse] =
     errorResponse(body, JrpcError(-32603, "No remote available", None))
 
   private inline def logRequestBody(inline log: String => IO[Unit])(uri: String, body: RequestBody): IO[Unit] =
@@ -48,7 +46,7 @@ object LobsterServer {
   private def logRequestBodyWarn(uri: String, body: RequestBody): IO[Unit] =
     logRequestBody(warn)(uri, body)
 
-  private def logResponse(uri: String, body: RequestBody): LazyResponse[IO] => IO[Unit] = response =>
+  private def logResponse(uri: String, body: RequestBody): LazyResponse => IO[Unit] = response =>
     import response.*
     if errored
     then warn(s"[${body.fingerprint}] <-x $uri $id errored")
@@ -69,7 +67,7 @@ object LobsterServer {
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     warn(s"[${body.fingerprint}] [?] $uri No remote available")
 
-  private def onErrorEmitFailure(body: RequestBody)(error: Throwable): Stream[IO, WireResponse] =
+  private def onErrorEmitFailure(body: RequestBody)(error: Throwable): Stream[IO, LazyResponse] =
     Stream.eval {
       IO.delay {
         val errorName         = error.getClass.getName
@@ -82,16 +80,12 @@ object LobsterServer {
           "stack"       -> Json.fromValues(errorStackTrimmed.map(Json.fromString))
         )
 
-        WireResponse(
+        LazyResponse.errorResponse(
           id = RequestID.Txt("__lobster_internal_error__"),
-          result = None,
-          error = Some(JrpcError(-32603, errorName, Some(details)))
+          error = JrpcError(-32603, errorName, Some(details))
         )
       }.flatTap(_ => warn(s"[${body.fingerprint}] [!] Stream failed", error))
     }
-
-  private def onErrorEmitTokens(body: RequestBody)(error: Throwable): Stream[IO, Token] =
-    onErrorEmitFailure(body)(error).through(fs2.data.json.codec.serialize)
 
   private val jsonBytesEncoder = EntityEncoder
     .streamEncoder[IO, Chunk[Byte]]
@@ -117,23 +111,21 @@ object LobsterServer {
               case RouteResult.Found(lobster.HttpResponse(status, response)) =>
                 val body = response
                   .evalTap(logResponse(uri, request))
-                  .through(streams.repackObjects)
-                  .handleErrorWith(onErrorEmitTokens(request))
+                  .handleErrorWith(onErrorEmitFailure(request))
                   .through(streams.encode(request.shape))
                   .prefetch
                   .onFinalizeCase(logBodyCompleted(uri, request))
 
                 Response[IO](status)
-                  .withEntity(body.chunks)(using jsonBytesEncoder)
+                  .withEntity(body)(using jsonBytesEncoder)
 
               case RouteResult.NotFound =>
                 val body = Stream.eval(logUnavailable(uri, request)) >>
                   unavailable(request)
-                    .through(fs2.data.json.codec.serialize)
                     .through(streams.encode(request.shape))
 
                 Response[IO](Status.ServiceUnavailable)
-                  .withEntity(body.chunks)(using jsonBytesEncoder)
+                  .withEntity(body)(using jsonBytesEncoder)
             }
         }
         // Catch decoding errors for RequestBody and return a Bad Request empty response
