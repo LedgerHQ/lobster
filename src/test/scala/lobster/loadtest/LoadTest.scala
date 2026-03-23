@@ -7,45 +7,40 @@ package lobster.loadtest
 import cats.effect.IO
 import cats.effect.Resource
 import com.comcast.ip4s.*
-import com.dimafeng.testcontainers.GenericContainer
-import com.dimafeng.testcontainers.GenericContainer.FileSystemBind
 import fs2.io.file.Files
 import fs2.io.file.Path
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import lobster.*
-import lobster.desc.*
+import lobster.remotes.Failover
+import lobster.remotes.Fallback
 import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.headers.`Content-Type`
-import org.testcontainers.DockerClientFactory
-import org.testcontainers.Testcontainers
-import org.testcontainers.containers.BindMode
 import scala.concurrent.duration.*
+import scala.sys.process.*
 
 /**
- * Local-only load test suite
+ * Local-only load test suite.
  * Use it to validate performance and behaviour before and after refactors.
  *
- * Setup: two MockJsonRpcBackend instances wired into a Lobster instance
- * with the following topology:
- * Switch
- * ├── (ignored)
- * └── FallBack
- *       ├── Failover
- *       │     ├── primary
- *       │     └── secondary
- *       └── secondary
+ * Setup: two in-memory MockJsonRpcBackend instances wired directly into a Lobster
+ * instance — no TCP loopback between Lobster and the backends. Only the k6 →
+ * Lobster leg (k6 runs in Docker) uses real networking, which is the path under test.
  *
- * After warmup, load: k6 fires 500 requests/s for 500s with small & large responses.
- * JVM metrics are sampled in parallel and all results are written to `loadtest-results/<timestamp>/`.
+ * Topology:
+ *   FallBack
+ *     ├── Failover
+ *     │     ├── backend1 (primary)
+ *     │     └── backend2 (secondary)
+ *     └── backend2 (secondary)
  *
  * Three scenarios run in sequence:
- *   - `backend-healthy`   — both backends up; all traffic resolved by primary.
- *   - `backend-unhealthy` — primary marked unhealthy; failover transparently
- *     routes all traffic to secondary.
- *   - `backend-rpc-error` — primary returns RPC-level errors; fallback chain
- *     absorbs them and serves traffic from secondary.
+ *   - `backend-healthy`   — both backends up; all traffic resolved by backend1.
+ *   - `backend-unhealthy` — backend1 marked unhealthy; FallBack transparently
+ *     routes all traffic to backend2.
+ *   - `backend-rpc-error` — backend1 returns RPC-level errors; Failover absorbs
+ *     them and retries with backend2.
  */
 class LoadTest extends munit.CatsEffectSuite:
 
@@ -56,62 +51,23 @@ class LoadTest extends munit.CatsEffectSuite:
 
   private val healthCheckSettleTime = 3.seconds
 
-  private def topology(port1: Int, port2: Int): TopologyDesc.Simple =
-    val primary = RemoteDesc.Endpoint(
-      "primary",
-      s"http://localhost:$port1",
-      healthDesc = HealthCheckDesc.Periodic(
-        HealthCheckActionDesc.CheckHttp("/health"),
-        period = 2.seconds
-      )
-    )
-    val secondary = RemoteDesc.Endpoint(
-      "secondary",
-      s"http://localhost:$port2",
-      healthDesc = HealthCheckDesc.AlwaysEnabled
-    )
-
-    val refs: Map[String, RemoteDesc] = Map(
-      "primary"   -> primary,
-      "secondary" -> secondary,
-      "failover"  -> RemoteDesc.Failover(
-        primary = RemoteDesc.Ref("primary"),
-        fallback = RemoteDesc.Ref("secondary")
-      ),
-      "fallback_chain" -> RemoteDesc.FallBack(
-        primary = RemoteDesc.Ref("failover"),
-        fallback = RemoteDesc.Ref("secondary")
-      )
-    )
-
-    val root = RemoteDesc.Switch(
-      remotes = List(
-        SwitchBranch(RpcMethod("eth_blockNumber"), RemoteDesc.Ref("fallback_chain")),
-        SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("fallback_chain"))
-      ),
-      default = RemoteDesc.Ref("fallback_chain")
-    )
-
-    TopologyDesc.Simple(refs, root)
-
   private val lobsterFixture = ResourceSuiteLocalFixture(
     "lobster",
     for
-      backend1 <- MockJsonRpcBackend.start("backend-1", 19001)
-      _        <- MockJsonRpcBackend.start("backend-2", 19002)
+      backend1 <- MockJsonRpcBackend.make("backend-1")
+      backend2 <- MockJsonRpcBackend.make("backend-2")
+
+      failover      = Failover(backend1, backend2)
+      fallbackChain = Fallback(failover, backend2)
 
       lobsterPort = 19082
       adminPort   = 19182
 
-      desc = LobsterDesc(
-        remote = topology(backend1.port, 19002),
-        port = Port.fromInt(lobsterPort).get,
-        adminPort = Port.fromInt(adminPort).get,
-        telemetry = Telemetry.Enabled.No,
-        log = scribe.Level.Warn
-      )
-
-      _ <- Lobster.of(desc).background
+      _ <- Resource.eval(Lobster.initializeLogging(scribe.Level.Warn))
+      _ <- LobsterServer
+        .singleEntrypoint(host"0.0.0.0", Port.fromInt(lobsterPort).get, fallbackChain, ParserMode.Lenient)
+      _ <- LobsterServer
+        .singleAdmin(host"0.0.0.0", Port.fromInt(adminPort).get, fallbackChain)
       _ <- Resource.eval(waitForLobster(adminPort))
       _ <- Resource.eval(warmupAllPaths(backend1, lobsterPort))
       _ <- Resource.eval(gcForceRun)
@@ -139,20 +95,21 @@ class LoadTest extends munit.CatsEffectSuite:
 
         retry(30)
 
-  private def k6(lobsterPort: Int): Resource[IO, GenericContainer] =
-    Resource.make(
-      IO.blocking {
-        Testcontainers.exposeHostPorts(lobsterPort)
-        val container = GenericContainer(
-          dockerImage = "grafana/k6:latest",
-          command = Seq("run", "--no-usage-report", "/home/k6/test.js"),
-          env = Map("TARGET_URL" -> s"http://host.testcontainers.internal:$lobsterPort"),
-          classpathResourceMapping = Seq(FileSystemBind("k6/load.js", "/home/k6/test.js", BindMode.READ_ONLY))
-        )
-        container.start()
-        container
-      }
-    )(k6 => IO.blocking(k6.stop()))
+  private def runK6Script(lobsterPort: Int): IO[(Int, String)] =
+    IO.blocking {
+      val scriptPath = getClass.getResource("/k6/load.js").getFile
+      val output     = new StringBuilder
+      val logger     = ProcessLogger(
+        line => output.append(line).append("\n"),
+        line => output.append(line).append("\n")
+      )
+      val exitCode = Process(
+        Seq("k6", "run", "--no-usage-report", scriptPath),
+        None,
+        "TARGET_URL" -> s"http://localhost:$lobsterPort"
+      ) ! logger
+      (exitCode, output.toString)
+    }
 
   private def gcForceRun: IO[Unit] =
     IO.blocking(System.gc()) *> IO.sleep(2.seconds)
@@ -193,34 +150,23 @@ class LoadTest extends munit.CatsEffectSuite:
 
   private def runK6(lobsterPort: Int, scenario: String): IO[Unit] =
     val jvmCsvPath = Path(s"loadtest-results/$runTimestamp/jvm-metrics.csv")
+    val dir        = Path(s"loadtest-results/$runTimestamp")
+    val filePath   = Path(s"loadtest-results/$runTimestamp/$scenario.txt")
     gcForceRun *>
       JvmProfileRecorder
         .record(jvmCsvPath, scenario)
         .use: _ =>
-          k6(lobsterPort).use { k6 =>
-            for
-              (statusCode, logs) <- IO.blocking {
-                val statusCode = DockerClientFactory
-                  .instance()
-                  .client()
-                  .waitContainerCmd(k6.containerId)
-                  .start()
-                  .awaitStatusCode()
-                val logs = k6.container.getLogs()
-                (statusCode, logs)
-              }
-              dir      = Path(s"loadtest-results/$runTimestamp")
-              filePath = Path(s"loadtest-results/$runTimestamp/$scenario.txt")
-              _ <- Files[IO].createDirectories(dir, None)
-              _ <- fs2.Stream
-                .emit(logs)
-                .through(fs2.text.utf8.encode)
-                .through(Files[IO].writeAll(filePath))
-                .compile
-                .drain
-              _ <- IO.blocking(assert(statusCode == 0, s"K6 exited with code $statusCode\n$logs"))
-            yield ()
-          }
+          for
+            (exitCode, logs) <- runK6Script(lobsterPort)
+            _                <- Files[IO].createDirectories(dir, None)
+            _                <- fs2.Stream
+              .emit(logs)
+              .through(fs2.text.utf8.encode)
+              .through(Files[IO].writeAll(filePath))
+              .compile
+              .drain
+            _ <- IO(assert(exitCode == 0, s"k6 exited with code $exitCode\n$logs"))
+          yield ()
 
   test("load: all backends healthy".tag(munit.Tag("loadtest"))) {
     val (backend1, lobsterPort) = lobsterFixture()
