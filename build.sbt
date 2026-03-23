@@ -27,15 +27,15 @@ val fs2Version    = "3.12.2"
 val otel4sVersion = "0.16.1"
 val scribeVersion = "3.18.0"
 
-val jacksonVersion  = "2.17.3"
+val jacksonVersion = "2.17.3"
 
 lazy val pipeline = (project in file("modules/pipeline"))
   .dependsOn(root, jsonrpcScanner)
   .settings(
     name := "lobster-pipeline",
     libraryDependencies ++= Seq(
-      "org.scalameta"  %% "munit"             % munitVersion % Test,
-      "org.typelevel"  %% "munit-cats-effect" % "2.1.0"      % Test
+      "org.scalameta" %% "munit"             % munitVersion % Test,
+      "org.typelevel" %% "munit-cats-effect" % "2.1.0"      % Test
     )
   )
 
@@ -45,9 +45,9 @@ lazy val jsonrpcScanner = (project in file("modules/jsonrpc-scanner"))
     name           := "lobster-jsonrpc-scanner",
     publish / skip := true,
     libraryDependencies ++= Seq(
-      "com.fasterxml.jackson.core" % "jackson-core"        % jacksonVersion,
-      "org.scalameta"             %% "munit"                % munitVersion % Test,
-      "org.typelevel"             %% "munit-cats-effect"    % "2.1.0"      % Test
+      "com.fasterxml.jackson.core" % "jackson-core"      % jacksonVersion,
+      "org.scalameta"             %% "munit"             % munitVersion % Test,
+      "org.typelevel"             %% "munit-cats-effect" % "2.1.0"      % Test
     )
   )
 
@@ -105,7 +105,7 @@ lazy val root = (project in file("."))
       "io.circe"          %% "circe-parser"               % circeVersion % Test,
       "org.http4s"        %% "http4s-circe"               % http4sVersion,
       "org.scalameta"     %% "munit"                      % munitVersion % Test,
-      "org.typelevel"     %% "munit-cats-effect"          % "2.1.0"      % Test,
+      "org.typelevel"     %% "munit-cats-effect"          % "2.2.0"      % Test,
       "org.typelevel"     %% "cats-effect"                % "3.7.0",
       "org.typelevel"     %% "cats-effect-testkit"        % "3.7.0"      % Test,
       "co.fs2"            %% "fs2-core"                   % fs2Version,
