@@ -17,9 +17,9 @@ export const options = {
   scenarios: {
     constant_load: {
       executor: "ramping-arrival-rate",
-      startRate: 50,
+      startRate: 5,
       stages: [
-        { target: 50, duration: "300s" },
+        { target: 250, duration: "300s" },
       ],
       preAllocatedVUs: 500,
       maxVUs: 500,
