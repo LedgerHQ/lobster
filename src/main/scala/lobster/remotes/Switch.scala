@@ -26,13 +26,13 @@ class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: IO[
       .parTraverse: (remote, batch) =>
         remote(req.copy(body = batch)).tupleLeft(batch)
       .map: responses =>
-        val streams = fs2.Stream.emits(responses).map { (batch, response) =>
+        val bodies = fs2.Stream.emits(responses).map { (batch, response) =>
           response match
             case RouteResult.NotFound        => Switch.onRemoteNotFound(batch)
             case RouteResult.Found(response) => response.body
         }
 
-        RouteResult.Found(HttpResponse(Status.Ok, streams.parJoinUnbounded))
+        RouteResult.Found(HttpResponse(Status.Ok, bodies.parJoinUnbounded))
 
   def apply(req: HttpRequest): IO[RouteResult] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
@@ -51,13 +51,9 @@ class QueryParamSwitch(param: QueryParamMatch, matched: Remote, otherwise: Remot
   override def healthCheck: IO[Boolean] = check
 
 object Switch:
-  def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, LazyResponse[IO]] =
-    val message = "switch predicate did not found an available remote"
-    val error   = JrpcError(-32603, message, None)
-    fs2.Stream
-      .emits(batch.toList)
-      .map(req => WireResponse(req.id, None, Some(error)))
-      .through(LazyResponse.fromWireResponses)
+  def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, LazyResponse] =
+    val error = JrpcError(-32603, "switch predicate did not found an available remote", None)
+    fs2.Stream.emits(batch.toList).map(req => LazyResponse.errorResponse(req.id, error))
 
   def queryParam(param: QueryParamMatch, whenMatch: Remote, otherwise: Remote, healthMode: SwitchHealthMode): Remote =
     val remotes = Set(whenMatch, otherwise)
