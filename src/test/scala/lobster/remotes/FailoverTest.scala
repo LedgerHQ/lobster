@@ -62,10 +62,10 @@ class FailoverTest extends munit.CatsEffectSuite {
       CompletedResponse(
         Status.Ok,
         HashSet(
-          WireResponse(RequestID.Num(1), Some(1.asJson), None),
-          WireResponse(RequestID.Num(2), Some(2.asJson), None),
-          WireResponse(RequestID.Num(3), Some(1.asJson), None),
-          WireResponse(RequestID.Num(4), Some(2.asJson), None)
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 1.asJson, "result" -> 1.asJson),
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 2.asJson, "result" -> 2.asJson),
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 3.asJson, "result" -> 1.asJson),
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 4.asJson, "result" -> 2.asJson)
         )
       )
     )
@@ -82,11 +82,18 @@ object FailoverTest:
   def jrpcError(data: Json): Option[JrpcError] =
     JrpcError(1, "fake", data.some).some
 
+  private def mkLazy(id: RequestID, result: Json): LazyResponse =
+    val idJson = id match
+      case RequestID.Num(v) => v.asJson
+      case RequestID.Txt(v) => v.asJson
+    val json  = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> idJson, "result" -> result)
+    val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
+    LazyResponse(errored = false, id = id, raw = cats.data.Chain(bytes))
+
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
     override def apply(req: HttpRequest): IO[RouteResult] =
-      val wire = WireResponse(RequestID.Num(i), None, jrpcError(Json.Null))
-      val body = Stream(LazyResponse.fromWireResponse[IO](wire))
+      val body = Stream(LazyResponse.errorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
@@ -95,16 +102,12 @@ object FailoverTest:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
     override def apply(req: HttpRequest): IO[RouteResult] =
-      val wires = req.body.toList.map { req =>
+      val responses = req.body.toList.map { req =>
         req.id match
-          case RequestID.Num(id) if id % 2 == 0 =>
-            WireResponse(req.id, None, jrpcError(Json.Null))
-          case _ =>
-            WireResponse(req.id, Some(i.asJson), None) // jrpcError(Json.Null))
+          case RequestID.Num(id) if id % 2 == 0 => LazyResponse.errorResponse(req.id, jrpcError(Json.Null).get)
+          case _ => mkLazy(req.id, i.asJson)
       }
-
-      val body = Stream.emits(wires).map(LazyResponse.fromWireResponse[IO])
-      IO.pure(RouteResult.Found(HttpResponse(Status.Ok, body)))
+      IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
 
@@ -113,17 +116,12 @@ object FailoverTest:
 
     override def apply(req: HttpRequest): IO[RouteResult] =
       IO.delay(println(s"$this got request with body: ${req.body}")) *> {
-        val wires = req.body.toList.map { req =>
+        val responses = req.body.toList.map { req =>
           req.id match
-            case RequestID.Num(id) if id % 2 == 1 =>
-              WireResponse(req.id, None, jrpcError(Json.Null))
-            case _ =>
-              WireResponse(req.id, Some(s"remote $i".asJson), None)
+            case RequestID.Num(id) if id % 2 == 1 => LazyResponse.errorResponse(req.id, jrpcError(Json.Null).get)
+            case _ => mkLazy(req.id, s"remote $i".asJson)
         }
-
-        val body = Stream.emits(wires).map(LazyResponse.fromWireResponse[IO])
-
-        IO.pure(RouteResult.Found(HttpResponse(Status.Ok, body)))
+        IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
       }
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)

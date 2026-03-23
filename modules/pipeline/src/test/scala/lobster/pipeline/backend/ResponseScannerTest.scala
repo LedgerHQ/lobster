@@ -92,8 +92,7 @@ class ResponseScannerTest extends CatsEffectSuite:
   // ── Multiple responses in stream ──────────────────────────────────
 
   test("two responses concatenated in stream") {
-    for
-      responses <- scan(
+    for responses <- scan(
         """{"id":1,"result":"first","jsonrpc":"2.0"}""" +
           """{"id":2,"result":"second","jsonrpc":"2.0"}"""
       )
@@ -106,8 +105,7 @@ class ResponseScannerTest extends CatsEffectSuite:
   }
 
   test("two responses, one success one error") {
-    for
-      responses <- scan(
+    for responses <- scan(
         """{"id":1,"result":"ok","jsonrpc":"2.0"}""" +
           """{"id":2,"error":{"code":-1},"jsonrpc":"2.0"}"""
       )
@@ -136,8 +134,7 @@ class ResponseScannerTest extends CatsEffectSuite:
   }
 
   test("two responses split across small chunks") {
-    for
-      responses <- scanChunked(
+    for responses <- scanChunked(
         """{"id":1,"result":"first","jsonrpc":"2.0"}""" +
           """{"id":2,"result":"second","jsonrpc":"2.0"}""",
         size = 5

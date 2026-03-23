@@ -6,8 +6,10 @@ package lobster
 package remotes
 
 import _root_.scribe.cats.io.*
+import cats.data.Chain
 import cats.effect.IO
 import cats.syntax.all.*
+import fs2.Chunk
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
@@ -20,15 +22,27 @@ import scala.util.control.NonFatal
 class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Version) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
+  private def patchJsonRPCV1(response: LazyResponse): LazyResponse =
+    response.raw.uncons match
+      case None                     => response
+      case Some((firstChunk, tail)) =>
+        // Remove the bare `{` from the first chunk and prepend the canonical opening
+        val rawWithVersion = Chain(
+          Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8")),
+          firstChunk.drop(1)
+        ) ++ tail
+        response.copy(raw = rawWithVersion)
+
+  private def applyJsonRPCVersionPatch: LazyResponse => LazyResponse =
+    version match
+      case Version.V1 => patchJsonRPCV1
+      case Version.V2 => identity
+
   private def makeError(status: Status, req: HttpRequest, data: Json) =
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
       status,
-      fs2.Stream
-        .emits(req.body.toList)
-        .map: req =>
-          val wire = WireResponse(req.id, None, error = error.some)
-          LazyResponse.fromWireResponse[IO](wire)
+      fs2.Stream.emits(req.body.toList).map(r => LazyResponse.errorResponse(r.id, error))
     )
 
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
@@ -36,9 +50,8 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
 
     val run = client.run(request).allocated.map { (response, release) =>
       val rpcs = response.body
-        .through(streams.decode(req.body.shape))
-        .through(streams.patchRPCVersion(version))
-        .through(streams.extractObjects[IO])
+        .through(LazyResponse.scan)
+        .map(applyJsonRPCVersionPatch)
         .onFinalize(release)
       HttpResponse(response.status, rpcs)
     }
