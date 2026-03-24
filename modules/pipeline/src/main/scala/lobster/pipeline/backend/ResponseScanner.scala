@@ -2,13 +2,13 @@ package lobster.pipeline.backend
 
 import cats.data.Chain
 import cats.effect.IO
-import tools.jackson.core.JsonToken
 import fs2.Chunk
 import fs2.Pipe
 import lobster.RequestID
 import lobster.jsonrpc.scanner.JsonObjectDecoder
 import lobster.jsonrpc.scanner.JsonTokenReader
 import lobster.jsonrpc.scanner.NonBlockingJsonScanner
+import tools.jackson.core.JsonToken
 
 object ResponseScanner:
 

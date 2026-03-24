@@ -22,18 +22,20 @@ import scala.util.control.NonFatal
 class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Version) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
-  private val jsonrpcOpeningChunk: Chunk[Byte] = Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8"))
-
-  private def patchV1(response: LazyResponse): LazyResponse =
+  private def patchJsonRPCV1(response: LazyResponse): LazyResponse =
     response.raw.uncons match
       case None                     => response
       case Some((firstChunk, tail)) =>
-        val newRaw = Chain(jsonrpcOpeningChunk, firstChunk.drop(1)) ++ tail
-        response.copy(raw = newRaw)
+        // Remove the bare `{` from the first chunk and prepend the canonical opening
+        val rawWithVersion = Chain(
+          Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8")),
+          firstChunk.drop(1)
+        ) ++ tail
+        response.copy(raw = rawWithVersion)
 
-  private def applyVersionPatch: LazyResponse => LazyResponse =
+  private def applyJsonRPCVersionPatch: LazyResponse => LazyResponse =
     version match
-      case Version.V1 => patchV1
+      case Version.V1 => patchJsonRPCV1
       case Version.V2 => identity
 
   private def makeError(status: Status, req: HttpRequest, data: Json) =
@@ -49,7 +51,7 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     val run = client.run(request).allocated.map { (response, release) =>
       val rpcs = response.body
         .through(LazyResponse.scan)
-        .map(applyVersionPatch)
+        .map(applyJsonRPCVersionPatch)
         .onFinalize(release)
       HttpResponse(response.status, rpcs)
     }
