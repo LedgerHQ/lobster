@@ -31,7 +31,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
       val bytes = rawBytes.iterator.flatMap(_.iterator).toArray
       Obj(acc.id, acc.name, new String(bytes, StandardCharsets.UTF_8))
 
-  private val objPipe: fs2.Pipe[IO, Byte, Obj] =
+  private def objPipe: fs2.Pipe[IO, Byte, Obj] =
     NonBlockingJsonScanner.pipe[IO, ObjAcc, Obj]
 
   private def scan(json: String): IO[List[Obj]] =
