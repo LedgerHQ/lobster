@@ -148,7 +148,7 @@ class IntegrationTest extends munit.CatsEffectSuite:
 
   private def assertLogsResult(json: Json): Unit =
     val entries = json.hcursor.downField("result").as[List[Json]].fold(e => fail(e.message), identity)
-    assertEquals(entries.size, 200)
+    assertEquals(entries.size, 1000)
 
   // eth_getLogs uses id=1 to match the mock's hardcoded pre-built response id
   private val smallRequest =

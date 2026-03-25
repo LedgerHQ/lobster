@@ -71,7 +71,12 @@ lazy val root = (project in file("."))
     buildInfoPackage := "lobster",
     Test / parallelExecution := true, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
     Test / fork := true,
-    Test / javaOptions ++= Seq("-Xms512m", "-Xmx2g", "-XX:+AlwaysPreTouch"),
+    Test / javaOptions ++= Seq(
+      "-Xms512m",
+      "-Xmx2g",
+      "-XX:+AlwaysPreTouch",
+      "-Xlog:gc*:file=target/gc.log:time,uptime,level,tags"
+    ),
     Test / envVars := Map("RELEASE_NAME" -> name.value),
     Test / testOptions ++= (if (sys.env.contains("GITHUB_ACTIONS"))
                               Seq(Tests.Argument(new TestFramework("munit.Framework"), "--exclude-tags=loadtest"))

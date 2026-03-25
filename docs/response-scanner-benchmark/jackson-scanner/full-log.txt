@@ -1,0 +1,613 @@
+cdeschamps@sbx-sbg3-backend-01:~/lobster$ sbt "testOnly lobster.loadtest.LoadTest"
+[info] welcome to sbt 1.12.8 (Ubuntu Java 21.0.10)
+[info] loading settings for project lobster-build from plugins.sbt...
+[info] loading project definition from /home/cdeschamps/lobster/project
+[info] loading settings for project root from build.sbt...
+[info] set current project to lobster (in build file:/home/cdeschamps/lobster/)
+[info] compiling 4 Scala sources to /home/cdeschamps/lobster/modules/jsonrpc-scanner/target/scala-3.8.2/classes ...
+[info] compiling 29 Scala sources to /home/cdeschamps/lobster/target/scala-3.8.2/classes ...
+[info] compiling 30 Scala sources to /home/cdeschamps/lobster/target/scala-3.8.2/test-classes ...
+2026.03.27 12:36:57:143 io-compute-15 INFO org.http4s.ember.server.EmberServerBuilderCompanionPlatform
+Ember-Server service bound to address: [::]:19083
+Ember-Server service bound to address: [::]:19084
+
+============================================================================
+=== JVM Profile: backend-healthy ===
+============================================================================
+
+  Heap Used [MB, max: 1726]
+1726 │                                                                    
+     │                                                                    
+     │                                     ██ ████   █               █ █  
+     │                       █  █    ██ ██ █████████████████████ ██ ██████
+     │    ██████  █ █ ████████████████████████████████████████████████████
+     │█ ██████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  Young Gen (Eden+Survivor) [MB, max: 1063]
+1063 │                                                                    
+     │                                                                    
+     │                                      █   ██                        
+     │                          █           ██  █████████ ██         █  ██
+     │                  █ █  ███████  █████████████████████████  ██ ██████
+     │█ ██████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  Old Gen (Tenured) [MB, max: 752]
+ 752 │                                                                    
+     │                                                          █         
+     │                                      ██  ██ ██ ████████████ ████ ██
+     │                  ███████ ██████████████████████████████████████████
+     │    ████████████████████████████████████████████████████████████████
+     │█ ██████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  CPU Load [%, max: 42]
+  42 │                                                                    
+     │                               ██████ ████████ █████████████████ ███
+     │                     ███████████████████████████████████████████████
+     │            ████████████████████████████████████████████████████████
+     │        ████████████████████████████████████████████████████████████
+     │   █████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+============================================================================
+
+--- Heap Histogram (top 100): backend-healthy ---
+1097763:
+ num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+   1:         74253       22120952  [B (java.base@21.0.10)
+   2:         68556        1645344  java.lang.String (java.base@21.0.10)
+   3:         11277        1333376  java.lang.Class (java.base@21.0.10)
+   4:         13859        1020512  [Ljava.lang.Object; (java.base@21.0.10)
+   5:         22910         733120  java.util.concurrent.ConcurrentHashMap$Node (java.base@21.0.10)
+   6:          4508         585880  [I (java.base@21.0.10)
+   7:         27143         434288  java.lang.Object (java.base@21.0.10)
+   8:         10427         417080  java.util.LinkedHashMap$Entry (java.base@21.0.10)
+   9:           266         402688  [Ljava.util.concurrent.ConcurrentHashMap$Node; (java.base@21.0.10)
+  10:          1704         377456  [Ljava.util.HashMap$Node; (java.base@21.0.10)
+  11:          6331         303888  java.lang.invoke.MemberName (java.base@21.0.10)
+  12:          9421         301472  cats.effect.unsafe.WeakBag$Entry
+  13:          8845         283040  java.util.HashMap$Node (java.base@21.0.10)
+  14:          2212         234720  [Ljdk.internal.vm.FillerElement; (java.base@21.0.10)
+  15:            56         230272  [Ljava.nio.ByteBuffer; (java.base@21.0.10)
+  16:          4967         198680  java.lang.invoke.MethodType (java.base@21.0.10)
+  17:          5046         161472  jdk.internal.util.WeakReferenceKey (java.base@21.0.10)
+  18:          6591         158184  scala.collection.immutable.$colon$colon
+  19:          4080         131752  [Ljava.lang.Class; (java.base@21.0.10)
+  20:          8001         128016  io.circe.Json$JString
+  21:           582         120272  [J (java.base@21.0.10)
+  22:          2283         109584  sun.nio.ch.SelectionKeyImpl (java.base@21.0.10)
+  23:          4287         102888  java.lang.invoke.ResolvedMethodName (java.base@21.0.10)
+  24:            94          97760  [Lcats.effect.unsafe.WeakBag$Entry;
+  25:          2284          91360  java.util.TreeMap$Entry (java.base@21.0.10)
+  26:          2250          90000  java.lang.ref.SoftReference (java.base@21.0.10)
+  27:          2247          89880  org.http4s.MediaType
+  28:          2090          83600  sun.util.locale.LocaleObjectCache$CacheEntry (java.base@21.0.10)
+  29:           996          75696  [Ljava.lang.ref.SoftReference; (java.base@21.0.10)
+  30:           247          75632  [C (java.base@21.0.10)
+  31:          1573          75504  java.lang.invoke.DirectMethodHandle$Constructor (java.base@21.0.10)
+  32:          1055          67520  java.util.LinkedHashMap (java.base@21.0.10)
+  33:          1536          61440  java.lang.invoke.DirectMethodHandle (java.base@21.0.10)
+  34:          2452          58848  scala.Tuple2
+  35:           390          56040  [Ljava.lang.ClassValue$Entry; (java.base@21.0.10)
+  36:          2283          54792  cats.effect.unsafe.SelectorSystem$Callbacks
+  37:           612          53856  java.lang.reflect.Method (java.base@21.0.10)
+  38:          1508          53688  [Ljava.lang.String; (java.base@21.0.10)
+  39:          1663          53216  sun.security.util.ObjectIdentifier (java.base@21.0.10)
+  40:            49          49976  [Ljava.lang.Runnable; (java.base@21.0.10)
+  41:          1500          48000  java.lang.invoke.LambdaForm$Name (java.base@21.0.10)
+  42:          2850          45600  java.lang.Integer (java.base@21.0.10)
+  43:          1061          42440  sun.security.util.DerInputStream (java.base@21.0.10)
+  44:           513          41680  [Ljava.util.WeakHashMap$Entry; (java.base@21.0.10)
+  45:          1538          36912  cats.effect.IO$Delay
+  46:           736          35328  java.util.HashMap (java.base@21.0.10)
+  47:           549          35136  java.util.concurrent.ConcurrentHashMap (java.base@21.0.10)
+  48:           877          35080  java.math.BigInteger (java.base@21.0.10)
+  49:          1063          34016  sun.util.locale.BaseLocale (java.base@21.0.10)
+  50:          1061          33952  sun.security.util.DerValue (java.base@21.0.10)
+  51:          1044          33408  sun.util.locale.BaseLocale$Key (java.base@21.0.10)
+  52:           810          32400  scala.collection.immutable.BitmapIndexedMapNode
+  53:           387          32176  [S (java.base@21.0.10)
+  54:           780          31200  java.lang.invoke.DirectMethodHandle$Special (java.base@21.0.10)
+  55:           400          28800  java.lang.reflect.Constructor (java.base@21.0.10)
+  56:           106          28216  [Ljava.nio.channels.SelectionKey; (java.base@21.0.10)
+  57:           877          28064  java.util.concurrent.locks.ReentrantLock$NonfairSync (java.base@21.0.10)
+  58:           120          27192  [Ljava.lang.invoke.MethodHandle; (java.base@21.0.10)
+  59:           538          25824  org.http4s.ParseFailure
+  60:          1061          25464  [Lsun.security.x509.AVA; (java.base@21.0.10)
+  61:          1061          25464  sun.security.x509.AVA (java.base@21.0.10)
+  62:          1061          25464  sun.security.x509.RDN (java.base@21.0.10)
+  63:           316          25280  [Lcats.effect.tracing.TracingEvent;
+  64:           474          25160  [Ljava.lang.invoke.LambdaForm$Name; (java.base@21.0.10)
+  65:           522          25056  java.lang.StackTraceElement (java.base@21.0.10)
+  66:           389          24896  java.lang.ClassValue$ClassValueMap (java.base@21.0.10)
+  67:          1016          24384  cats.effect.IO$FlatMap
+  68:          1005          24120  java.util.LinkedHashMap$LinkedEntrySet (java.base@21.0.10)
+  69:           316          22752  cats.effect.IOFiber
+  70:           469          22512  java.lang.invoke.LambdaForm (java.base@21.0.10)
+  71:            48          21888  cats.effect.unsafe.LocalQueue
+  72:           338          21632  sun.security.ssl.CipherSuite (java.base@21.0.10)
+  73:           537          21480  java.util.WeakHashMap$Entry (java.base@21.0.10)
+  74:           664          21248  fs2.Chunk$ArraySlice
+  75:           885          21240  cats.effect.kernel.SyncRef
+  76:           656          20992  java.lang.invoke.MethodTypeForm (java.base@21.0.10)
+  77:           637          20384  java.lang.ref.ReferenceQueue (java.base@21.0.10)
+  78:          1223          19568  java.util.concurrent.atomic.AtomicReference (java.base@21.0.10)
+  79:           468          18720  java.lang.invoke.BoundMethodHandle$Species_L (java.base@21.0.10)
+  80:           384          18432  java.lang.invoke.MethodHandleImpl$AsVarargsCollector (java.base@21.0.10)
+  81:          1120          17920  scala.Some
+  82:           267          17088  java.security.Provider$Service (java.base@21.0.10)
+  83:           693          16632  java.security.Provider$ServiceKey (java.base@21.0.10)
+  84:          1005          16080  scala.collection.immutable.Vector1
+  85:          1002          16032  io.circe.Json$JArray
+  86:          1000          16000  io.circe.Json$JObject
+  87:          1000          16000  io.circe.JsonObject$LinkedHashMapJsonObject
+  88:           647          15528  java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject (java.base@21.0.10)
+  89:           485          15520  fs2.internal.Scope
+  90:           632          15168  cats.effect.ArrayStack
+  91:           605          14520  cats.effect.IO$IOCont
+  92:           363          14520  cats.effect.tracing.TracingEvent$StackTrace
+  93:           604          14496  cats.effect.CallbackStack
+  94:           298          14304  sun.security.x509.X500Name (java.base@21.0.10)
+  95:           877          14032  java.util.concurrent.locks.ReentrantLock (java.base@21.0.10)
+  96:           571          13704  cats.effect.IO$Uncancelable
+  97:            48          13568  [Lcats.effect.unsafe.TimerHeap$Node;
+  98:           403          12896  java.lang.ClassValue$Entry (java.base@21.0.10)
+  99:           399          12768  fs2.internal.InterruptContext
+
+============================================================================
+=== JVM Profile: backend-unhealthy ===
+============================================================================
+
+  Heap Used [MB, max: 1799]
+1799 │                                                                    
+     │                                                                    
+     │                                         █ █   █ █                  
+     │                      █████ █  █ ██ ████████ ████████████ ███  ████ 
+     │            ████████████████████████████████████████████████████████
+     │ ███████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  Young Gen (Eden+Survivor) [MB, max: 1126]
+1126 │                                                                    
+     │                                                                    
+     │                                                                    
+     │                                    ██ █ ███   █          █ █  ██   
+     │                       ████ █████  █████████████ ███ ████████ ██████
+     │   █   █ █  ████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  Old Gen (Tenured) [MB, max: 716]
+ 716 │                                                                    
+     │                     ██                        █   █                
+     │                ███████████████████████████████████████████████  ███
+     │           █████████████████████████████████████████████████████████
+     │    ████████████████████████████████████████████████████████████████
+     │  ██████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  CPU Load [%, max: 37]
+  37 │                                                                    
+     │                        ████████████████████████████████████████████
+     │                  ██████████████████████████████████████████████████
+     │             ███████████████████████████████████████████████████████
+     │         ███████████████████████████████████████████████████████████
+     │   █████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+============================================================================
+
+--- Heap Histogram (top 100): backend-unhealthy ---
+1097763:
+ num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+   1:         74369       22715968  [B (java.base@21.0.10)
+   2:         68664        1647936  java.lang.String (java.base@21.0.10)
+   3:         11296        1335560  java.lang.Class (java.base@21.0.10)
+   4:         13920        1027008  [Ljava.lang.Object; (java.base@21.0.10)
+   5:         23388         748416  java.util.concurrent.ConcurrentHashMap$Node (java.base@21.0.10)
+   6:          4532         586856  [I (java.base@21.0.10)
+   7:         27169         434704  java.lang.Object (java.base@21.0.10)
+   8:         10454         418160  java.util.LinkedHashMap$Entry (java.base@21.0.10)
+   9:           267         402768  [Ljava.util.concurrent.ConcurrentHashMap$Node; (java.base@21.0.10)
+  10:          1707         377888  [Ljava.util.HashMap$Node; (java.base@21.0.10)
+  11:          2310         321088  [Ljdk.internal.vm.FillerElement; (java.base@21.0.10)
+  12:          9821         314272  cats.effect.unsafe.WeakBag$Entry
+  13:          6344         304512  java.lang.invoke.MemberName (java.base@21.0.10)
+  14:          9347         299104  java.util.HashMap$Node (java.base@21.0.10)
+  15:            52         213824  [Ljava.nio.ByteBuffer; (java.base@21.0.10)
+  16:          4984         199360  java.lang.invoke.MethodType (java.base@21.0.10)
+  17:          4994         159808  jdk.internal.util.WeakReferenceKey (java.base@21.0.10)
+  18:          6602         158448  scala.collection.immutable.$colon$colon
+  19:          2785         133680  sun.nio.ch.SelectionKeyImpl (java.base@21.0.10)
+  20:          4094         132184  [Ljava.lang.Class; (java.base@21.0.10)
+  21:          8001         128016  io.circe.Json$JString
+  22:           582         120272  [J (java.base@21.0.10)
+  23:          4296         103104  java.lang.invoke.ResolvedMethodName (java.base@21.0.10)
+  24:            90          93600  [Lcats.effect.unsafe.WeakBag$Entry;
+  25:          2284          91360  java.util.TreeMap$Entry (java.base@21.0.10)
+  26:          2250          90000  java.lang.ref.SoftReference (java.base@21.0.10)
+  27:          2247          89880  org.http4s.MediaType
+  28:          2090          83600  sun.util.locale.LocaleObjectCache$CacheEntry (java.base@21.0.10)
+  29:           996          75696  [Ljava.lang.ref.SoftReference; (java.base@21.0.10)
+  30:          1577          75696  java.lang.invoke.DirectMethodHandle$Constructor (java.base@21.0.10)
+  31:           247          75632  [C (java.base@21.0.10)
+  32:          1058          67712  java.util.LinkedHashMap (java.base@21.0.10)
+  33:          2785          66840  cats.effect.unsafe.SelectorSystem$Callbacks
+  34:          1538          61520  java.lang.invoke.DirectMethodHandle (java.base@21.0.10)
+  35:          2468          59232  scala.Tuple2
+  36:           390          56040  [Ljava.lang.ClassValue$Entry; (java.base@21.0.10)
+  37:           612          53856  java.lang.reflect.Method (java.base@21.0.10)
+  38:          1508          53688  [Ljava.lang.String; (java.base@21.0.10)
+  39:          3352          53632  java.lang.Integer (java.base@21.0.10)
+  40:          1663          53216  sun.security.util.ObjectIdentifier (java.base@21.0.10)
+  41:            49          49976  [Ljava.lang.Runnable; (java.base@21.0.10)
+  42:          1500          48000  java.lang.invoke.LambdaForm$Name (java.base@21.0.10)
+  43:          1061          42440  sun.security.util.DerInputStream (java.base@21.0.10)
+  44:           513          41680  [Ljava.util.WeakHashMap$Entry; (java.base@21.0.10)
+  45:          1648          39552  cats.effect.IO$Delay
+  46:           739          35472  java.util.HashMap (java.base@21.0.10)
+  47:           877          35080  java.math.BigInteger (java.base@21.0.10)
+  48:           548          35072  java.util.concurrent.ConcurrentHashMap (java.base@21.0.10)
+  49:          1063          34016  sun.util.locale.BaseLocale (java.base@21.0.10)
+  50:          1061          33952  sun.security.util.DerValue (java.base@21.0.10)
+  51:          1044          33408  sun.util.locale.BaseLocale$Key (java.base@21.0.10)
+  52:           810          32400  scala.collection.immutable.BitmapIndexedMapNode
+  53:           387          32176  [S (java.base@21.0.10)
+  54:           783          31320  java.lang.invoke.DirectMethodHandle$Special (java.base@21.0.10)
+  55:           400          28800  java.lang.reflect.Constructor (java.base@21.0.10)
+  56:           107          28600  [Ljava.nio.channels.SelectionKey; (java.base@21.0.10)
+  57:           875          28000  java.util.concurrent.locks.ReentrantLock$NonfairSync (java.base@21.0.10)
+  58:           342          27360  [Lcats.effect.tracing.TracingEvent;
+  59:           120          27192  [Ljava.lang.invoke.MethodHandle; (java.base@21.0.10)
+  60:          1090          26160  cats.effect.IO$FlatMap
+  61:           538          25824  org.http4s.ParseFailure
+  62:          1061          25464  [Lsun.security.x509.AVA; (java.base@21.0.10)
+  63:          1061          25464  sun.security.x509.AVA (java.base@21.0.10)
+  64:          1061          25464  sun.security.x509.RDN (java.base@21.0.10)
+  65:           474          25160  [Ljava.lang.invoke.LambdaForm$Name; (java.base@21.0.10)
+  66:           522          25056  java.lang.StackTraceElement (java.base@21.0.10)
+  67:           389          24896  java.lang.ClassValue$ClassValueMap (java.base@21.0.10)
+  68:           342          24624  cats.effect.IOFiber
+  69:          1005          24120  java.util.LinkedHashMap$LinkedEntrySet (java.base@21.0.10)
+  70:           961          23064  cats.effect.kernel.SyncRef
+  71:           469          22512  java.lang.invoke.LambdaForm (java.base@21.0.10)
+  72:            48          21888  cats.effect.unsafe.LocalQueue
+  73:           338          21632  sun.security.ssl.CipherSuite (java.base@21.0.10)
+  74:           537          21480  java.util.WeakHashMap$Entry (java.base@21.0.10)
+  75:           664          21248  fs2.Chunk$ArraySlice
+  76:           656          20992  java.lang.invoke.MethodTypeForm (java.base@21.0.10)
+  77:          1303          20848  java.util.concurrent.atomic.AtomicReference (java.base@21.0.10)
+  78:           633          20256  java.lang.ref.ReferenceQueue (java.base@21.0.10)
+  79:          1207          19312  scala.Some
+  80:           469          18760  java.lang.invoke.BoundMethodHandle$Species_L (java.base@21.0.10)
+  81:           384          18432  java.lang.invoke.MethodHandleImpl$AsVarargsCollector (java.base@21.0.10)
+  82:           267          17088  java.security.Provider$Service (java.base@21.0.10)
+  83:           527          16864  fs2.internal.Scope
+  84:           693          16632  java.security.Provider$ServiceKey (java.base@21.0.10)
+  85:           684          16416  cats.effect.ArrayStack
+  86:          1005          16080  scala.collection.immutable.Vector1
+  87:          1002          16032  io.circe.Json$JArray
+  88:          1000          16000  io.circe.Json$JObject
+  89:          1000          16000  io.circe.JsonObject$LinkedHashMapJsonObject
+  90:           643          15432  java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject (java.base@21.0.10)
+  91:           635          15240  cats.effect.IO$IOCont
+  92:           634          15216  cats.effect.CallbackStack
+  93:            48          15104  [Lcats.effect.unsafe.TimerHeap$Node;
+  94:           619          14856  cats.effect.IO$Uncancelable
+  95:           363          14520  cats.effect.tracing.TracingEvent$StackTrace
+  96:           298          14304  sun.security.x509.X500Name (java.base@21.0.10)
+  97:           875          14000  java.util.concurrent.locks.ReentrantLock (java.base@21.0.10)
+  98:           435          13920  fs2.internal.InterruptContext
+  99:           240          13440  fs2.Pull$ViewRunner$1
+
+============================================================================
+=== JVM Profile: backend-rpc-error ===
+============================================================================
+
+  Heap Used [MB, max: 1958]
+1958 │                                                                    
+     │                                                                    
+     │                                       ███            █ █           
+     │                   █                █  ██████ ██████ █████  ███   ██
+     │             █ █   ████████████████████████████████████████████ ████
+     │    ████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  Young Gen (Eden+Survivor) [MB, max: 1121]
+1121 │                                                                    
+     │                                                                    
+     │                                                                    
+     │                                              █ █        █          
+     │                   █                █ ████ ████████████████ █     ██
+     │            ███    ██████████ ██████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  Old Gen (Tenured) [MB, max: 1560]
+1560 │                                                                    
+     │                                                                    
+     │                                                                    
+     │                                       ████                         
+     │                   █        ██  ███ ███████████████████████ █     ██
+     │    ████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  CPU Load [%, max: 53]
+  53 │                                                                    
+     │                                                                    
+     │                                 █████████ ████████████████████  ███
+     │                  ██████████████████████████████████████████████████
+     │          ██ ███████████████████████████████████████████████████████
+     │     ███████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+============================================================================
+
+--- Heap Histogram (top 100): backend-rpc-error ---
+1097763:
+ num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+   1:         74892       40133480  [B (java.base@21.0.10)
+   2:         68714        1649136  java.lang.String (java.base@21.0.10)
+   3:         11267        1332080  java.lang.Class (java.base@21.0.10)
+   4:         15326        1152736  [Ljava.lang.Object; (java.base@21.0.10)
+   5:         27875         892000  java.util.concurrent.ConcurrentHashMap$Node (java.base@21.0.10)
+   6:          5299         612816  [I (java.base@21.0.10)
+   7:         27631         442096  java.lang.Object (java.base@21.0.10)
+   8:         13476         431232  cats.effect.unsafe.WeakBag$Entry
+   9:         12715         406880  java.util.HashMap$Node (java.base@21.0.10)
+  10:           263         402448  [Ljava.util.concurrent.ConcurrentHashMap$Node; (java.base@21.0.10)
+  11:          9254         370160  java.util.LinkedHashMap$Entry (java.base@21.0.10)
+  12:          2342         365784  [Ljdk.internal.vm.FillerElement; (java.base@21.0.10)
+  13:          1692         359728  [Ljava.util.HashMap$Node; (java.base@21.0.10)
+  14:          7283         349584  sun.nio.ch.SelectionKeyImpl (java.base@21.0.10)
+  15:          6290         301920  java.lang.invoke.MemberName (java.base@21.0.10)
+  16:            54         222048  [Ljava.nio.ByteBuffer; (java.base@21.0.10)
+  17:          4979         199160  java.lang.invoke.MethodType (java.base@21.0.10)
+  18:          7283         174792  cats.effect.unsafe.SelectorSystem$Callbacks
+  19:          6898         165552  scala.collection.immutable.$colon$colon
+  20:          4988         159616  jdk.internal.util.WeakReferenceKey (java.base@21.0.10)
+  21:          4089         131944  [Ljava.lang.Class; (java.base@21.0.10)
+  22:          5450         130800  cats.effect.IO$Delay
+  23:            96         130560  [Lcats.effect.unsafe.WeakBag$Entry;
+  24:          8001         128016  io.circe.Json$JString
+  25:          7850         125600  java.lang.Integer (java.base@21.0.10)
+  26:           582         120272  [J (java.base@21.0.10)
+  27:          4248         101952  java.lang.invoke.ResolvedMethodName (java.base@21.0.10)
+  28:          3830          91920  cats.effect.IO$FlatMap
+  29:          2284          91360  java.util.TreeMap$Entry (java.base@21.0.10)
+  30:          2250          90000  java.lang.ref.SoftReference (java.base@21.0.10)
+  31:          2247          89880  org.http4s.MediaType
+  32:          1109          88720  [Lcats.effect.tracing.TracingEvent;
+  33:          2090          83600  sun.util.locale.LocaleObjectCache$CacheEntry (java.base@21.0.10)
+  34:          1109          79848  cats.effect.IOFiber
+  35:          3202          76848  cats.effect.kernel.SyncRef
+  36:           247          75632  [C (java.base@21.0.10)
+  37:          1571          75408  java.lang.invoke.DirectMethodHandle$Constructor (java.base@21.0.10)
+  38:           982          74632  [Ljava.lang.ref.SoftReference; (java.base@21.0.10)
+  39:          2940          70560  scala.Tuple2
+  40:          4219          67504  java.util.concurrent.atomic.AtomicReference (java.base@21.0.10)
+  41:          1044          66816  java.util.LinkedHashMap (java.base@21.0.10)
+  42:          1538          61520  java.lang.invoke.DirectMethodHandle (java.base@21.0.10)
+  43:          3804          60864  scala.Some
+  44:          1765          56480  fs2.internal.Scope
+  45:           390          56040  [Ljava.lang.ClassValue$Entry; (java.base@21.0.10)
+  46:           222          55424  [Ljava.nio.channels.SelectionKey; (java.base@21.0.10)
+  47:           612          53856  java.lang.reflect.Method (java.base@21.0.10)
+  48:          2218          53232  cats.effect.ArrayStack
+  49:          1663          53216  sun.security.util.ObjectIdentifier (java.base@21.0.10)
+  50:            49          49976  [Ljava.lang.Runnable; (java.base@21.0.10)
+  51:          2077          49848  cats.effect.IO$IOCont
+  52:          2076          49824  cats.effect.CallbackStack
+  53:          2035          48840  cats.effect.IO$Uncancelable
+  54:          1496          47872  fs2.internal.InterruptContext
+  55:           830          46480  fs2.Pull$ViewRunner$1
+  56:          1061          42440  sun.security.util.DerInputStream (java.base@21.0.10)
+  57:          1318          42176  java.lang.invoke.LambdaForm$Name (java.base@21.0.10)
+  58:           513          41680  [Ljava.util.WeakHashMap$Entry; (java.base@21.0.10)
+  59:          1610          38640  cats.effect.IO$EvalOn
+  60:          1594          38256  fs2.internal.Scope$State$Open
+  61:           672          37632  fs2.Pull$FlatMapR$1
+  62:          2290          36640  cats.effect.kernel.Unique$Token
+  63:          1093          35640  [Ljava.lang.String; (java.base@21.0.10)
+  64:          1111          35552  java.util.concurrent.locks.ReentrantLock$NonfairSync (java.base@21.0.10)
+  65:          1109          35488  cats.effect.tracing.RingBuffer
+  66:          1108          35456  cats.effect.ContState
+  67:           877          35080  java.math.BigInteger (java.base@21.0.10)
+  68:           547          35008  java.util.concurrent.ConcurrentHashMap (java.base@21.0.10)
+  69:           727          34896  java.util.HashMap (java.base@21.0.10)
+  70:          2177          34832  java.util.concurrent.atomic.AtomicBoolean (java.base@21.0.10)
+  71:          1419          34056  fs2.Pull$InScope
+  72:          1063          34016  sun.util.locale.BaseLocale (java.base@21.0.10)
+  73:          1061          33952  sun.security.util.DerValue (java.base@21.0.10)
+  74:          1044          33408  sun.util.locale.BaseLocale$Key (java.base@21.0.10)
+  75:          2076          33216  cats.effect.IO$$anon$4
+  76:           810          32400  scala.collection.immutable.BitmapIndexedMapNode
+  77:          1344          32256  fs2.Pull$$anon$1
+  78:           387          32176  [S (java.base@21.0.10)
+  79:           783          31320  java.lang.invoke.DirectMethodHandle$Special (java.base@21.0.10)
+  80:           967          30944  cats.effect.IODeferred
+  81:          1933          30928  cats.data.Chain$Singleton
+  82:           394          28368  java.lang.reflect.Constructor (java.base@21.0.10)
+  83:           490          27440  fs2.Pull$$$Lambda/0x0000749c203aa8e0
+  84:           120          27192  [Ljava.lang.invoke.MethodHandle; (java.base@21.0.10)
+  85:          1108          26592  cats.effect.IOFiber$$Lambda/0x0000749c20245530
+  86:          1099          26376  fs2.Pull$$anon$8
+  87:          1090          26160  fs2.Pull$BindBind
+  88:           538          25824  org.http4s.ParseFailure
+  89:          1061          25464  [Lsun.security.x509.AVA; (java.base@21.0.10)
+  90:          1061          25464  sun.security.x509.AVA (java.base@21.0.10)
+  91:          1061          25464  sun.security.x509.RDN (java.base@21.0.10)
+  92:           522          25056  java.lang.StackTraceElement (java.base@21.0.10)
+  93:           389          24896  java.lang.ClassValue$ClassValueMap (java.base@21.0.10)
+  94:           218          24416  sun.nio.ch.SocketChannelImpl (java.base@21.0.10)
+  95:          1005          24120  java.util.LinkedHashMap$LinkedEntrySet (java.base@21.0.10)
+  96:           967          23208  cats.effect.IODeferred$$Lambda/0x0000749c20344b80
+  97:           423          22480  [Ljava.lang.invoke.LambdaForm$Name; (java.base@21.0.10)
+  98:            48          21888  cats.effect.unsafe.LocalQueue
+  99:           338          21632  sun.security.ssl.CipherSuite (java.base@21.0.10)
+
+============================================================================
+=== JVM Profile: backend-partial-rpc-error ===
+============================================================================
+
+  Heap Used [MB, max: 2028]
+2028 │                                                                    
+     │                                                                    
+     │                                                                    
+     │                              █  ██                     █     ██    
+     │     █     ██ █ ██████ █████████████████  █████████ ███████  ███ ██ 
+     │ ███████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  Young Gen (Eden+Survivor) [MB, max: 950]
+ 950 │                                                                    
+     │                                                                    
+     │                                                                    
+     │                                                        █     █     
+     │           █    █ ███     ███ █ ███ █ █  █             ███    ██  █ 
+     │  ██████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  Old Gen (Tenured) [MB, max: 1445]
+1445 │                                                                    
+     │                                                                    
+     │                                                                    
+     │                                                              ██    
+     │                  ███████████ █ ██  ████  ████████████████   ███  █ 
+     │   █████████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+
+  CPU Load [%, max: 75]
+  75 │                                                                    
+     │                                                                    
+     │                                                                    
+     │                             █  ███     █              ████   █████ 
+     │                  ██████████████████████████████████████████████████
+     │      ██████████████████████████████████████████████████████████████
+   0 │████████████████████████████████████████████████████████████████████
+     └────────────────────────────────────────────────────────────────────→ time
+============================================================================
+
+--- Heap Histogram (top 100): backend-partial-rpc-error ---
+1097763:
+ num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+   1:         74738       32759408  [B (java.base@21.0.10)
+   2:         68748        1649952  java.lang.String (java.base@21.0.10)
+   3:         11267        1332080  java.lang.Class (java.base@21.0.10)
+   4:         14663        1102192  [Ljava.lang.Object; (java.base@21.0.10)
+   5:         26143         836576  java.util.concurrent.ConcurrentHashMap$Node (java.base@21.0.10)
+   6:          4974         602008  [I (java.base@21.0.10)
+   7:         27477         439632  java.lang.Object (java.base@21.0.10)
+   8:         13497         431904  cats.effect.unsafe.WeakBag$Entry
+   9:           263         402448  [Ljava.util.concurrent.ConcurrentHashMap$Node; (java.base@21.0.10)
+  10:          2342         370192  [Ljdk.internal.vm.FillerElement; (java.base@21.0.10)
+  11:          9254         370160  java.util.LinkedHashMap$Entry (java.base@21.0.10)
+  12:          1692         359728  [Ljava.util.HashMap$Node; (java.base@21.0.10)
+  13:         10981         351392  java.util.HashMap$Node (java.base@21.0.10)
+  14:          6290         301920  java.lang.invoke.MemberName (java.base@21.0.10)
+  15:          5549         266352  sun.nio.ch.SelectionKeyImpl (java.base@21.0.10)
+  16:            60         246720  [Ljava.nio.ByteBuffer; (java.base@21.0.10)
+  17:          4979         199160  java.lang.invoke.MethodType (java.base@21.0.10)
+  18:          6774         162576  scala.collection.immutable.$colon$colon
+  19:          4988         159616  jdk.internal.util.WeakReferenceKey (java.base@21.0.10)
+  20:            99         133680  [Lcats.effect.unsafe.WeakBag$Entry;
+  21:          5549         133176  cats.effect.unsafe.SelectorSystem$Callbacks
+  22:          4089         131944  [Ljava.lang.Class; (java.base@21.0.10)
+  23:          8001         128016  io.circe.Json$JString
+  24:           582         120272  [J (java.base@21.0.10)
+  25:          4248         101952  java.lang.invoke.ResolvedMethodName (java.base@21.0.10)
+  26:          6116          97856  java.lang.Integer (java.base@21.0.10)
+  27:          3871          92904  cats.effect.IO$Delay
+  28:          2284          91360  java.util.TreeMap$Entry (java.base@21.0.10)
+  29:          2250          90000  java.lang.ref.SoftReference (java.base@21.0.10)
+  30:          2247          89880  org.http4s.MediaType
+  31:          2090          83600  sun.util.locale.LocaleObjectCache$CacheEntry (java.base@21.0.10)
+  32:           247          75632  [C (java.base@21.0.10)
+  33:          1571          75408  java.lang.invoke.DirectMethodHandle$Constructor (java.base@21.0.10)
+  34:           982          74632  [Ljava.lang.ref.SoftReference; (java.base@21.0.10)
+  35:          1044          66816  java.util.LinkedHashMap (java.base@21.0.10)
+  36:          2740          65760  scala.Tuple2
+  37:          2701          64824  cats.effect.IO$FlatMap
+  38:           784          62720  [Lcats.effect.tracing.TracingEvent;
+  39:          1538          61520  java.lang.invoke.DirectMethodHandle (java.base@21.0.10)
+  40:           784          56448  cats.effect.IOFiber
+  41:           390          56040  [Ljava.lang.ClassValue$Entry; (java.base@21.0.10)
+  42:          2252          54048  cats.effect.kernel.SyncRef
+  43:           612          53856  java.lang.reflect.Method (java.base@21.0.10)
+  44:          1663          53216  sun.security.util.ObjectIdentifier (java.base@21.0.10)
+  45:            49          49976  [Ljava.lang.Runnable; (java.base@21.0.10)
+  46:          3015          48240  java.util.concurrent.atomic.AtomicReference (java.base@21.0.10)
+  47:           182          46512  [Ljava.nio.channels.SelectionKey; (java.base@21.0.10)
+  48:          2707          43312  scala.Some
+  49:          1061          42440  sun.security.util.DerInputStream (java.base@21.0.10)
+  50:          1318          42176  java.lang.invoke.LambdaForm$Name (java.base@21.0.10)
+  51:           513          41680  [Ljava.util.WeakHashMap$Entry; (java.base@21.0.10)
+  52:          1240          39680  fs2.internal.Scope
+  53:          1568          37632  cats.effect.ArrayStack
+  54:          1498          35952  cats.effect.IO$IOCont
+  55:          1497          35928  cats.effect.CallbackStack
+  56:          1093          35640  [Ljava.lang.String; (java.base@21.0.10)
+  57:           550          35200  java.util.concurrent.ConcurrentHashMap (java.base@21.0.10)
+  58:           877          35080  java.math.BigInteger (java.base@21.0.10)
+  59:           727          34896  java.util.HashMap (java.base@21.0.10)
+  60:          1435          34440  cats.effect.IO$Uncancelable
+  61:          1063          34016  sun.util.locale.BaseLocale (java.base@21.0.10)
+  62:          1061          33952  sun.security.util.DerValue (java.base@21.0.10)
+  63:          1046          33472  fs2.internal.InterruptContext
+  64:          1044          33408  sun.util.locale.BaseLocale$Key (java.base@21.0.10)
+  65:          1034          33088  java.util.concurrent.locks.ReentrantLock$NonfairSync (java.base@21.0.10)
+  66:           580          32480  fs2.Pull$ViewRunner$1
+  67:           810          32400  scala.collection.immutable.BitmapIndexedMapNode
+  68:           387          32176  [S (java.base@21.0.10)
+  69:           783          31320  java.lang.invoke.DirectMethodHandle$Special (java.base@21.0.10)
+  70:           394          28368  java.lang.reflect.Constructor (java.base@21.0.10)
+  71:          1135          27240  cats.effect.IO$EvalOn
+  72:           120          27192  [Ljava.lang.invoke.MethodHandle; (java.base@21.0.10)
+  73:          1119          26856  fs2.internal.Scope$State$Open
+  74:           472          26432  fs2.Pull$FlatMapR$1
+  75:          1615          25840  cats.effect.kernel.Unique$Token
+  76:           538          25824  org.http4s.ParseFailure
+  77:          1601          25616  java.util.concurrent.atomic.AtomicBoolean (java.base@21.0.10)
+  78:          1061          25464  [Lsun.security.x509.AVA; (java.base@21.0.10)
+  79:          1061          25464  sun.security.x509.AVA (java.base@21.0.10)
+  80:          1061          25464  sun.security.x509.RDN (java.base@21.0.10)
+  81:           784          25088  cats.effect.tracing.RingBuffer
+  82:           783          25056  cats.effect.ContState
+  83:           522          25056  java.lang.StackTraceElement (java.base@21.0.10)
+  84:           389          24896  java.lang.ClassValue$ClassValueMap (java.base@21.0.10)
+  85:          1005          24120  java.util.LinkedHashMap$LinkedEntrySet (java.base@21.0.10)
+  86:          1497          23952  cats.effect.IO$$anon$4
+  87:           994          23856  fs2.Pull$InScope
+  88:           713          22816  cats.effect.IODeferred
+  89:           944          22656  fs2.Pull$$anon$1
+  90:           423          22480  [Ljava.lang.invoke.LambdaForm$Name; (java.base@21.0.10)
+  91:            48          21888  cats.effect.unsafe.LocalQueue
+  92:          1358          21728  cats.data.Chain$Singleton
+  93:           338          21632  sun.security.ssl.CipherSuite (java.base@21.0.10)
+  94:           537          21480  java.util.WeakHashMap$Entry (java.base@21.0.10)
+  95:           664          21248  fs2.Chunk$ArraySlice
+  96:           649          20768  java.lang.invoke.MethodTypeForm (java.base@21.0.10)
+  97:           642          20544  java.lang.ref.ReferenceQueue (java.base@21.0.10)
+  98:           418          20064  java.lang.invoke.LambdaForm (java.base@21.0.10)
+  99:           178          19936  sun.nio.ch.SocketChannelImpl (java.base@21.0.10)
+Test run lobster.loadtest.LoadTest started
+lobster.loadtest.LoadTest: finished 1673.039s
+Test run lobster.loadtest.LoadTest finished: 0 failed, 0 ignored, 4 total 1673.046s
+[info] Passed: Total 4, Failed 0, Errors 0, Passed 4
+[success] Total time: 1691 s (0:28:11.0), completed Mar 27, 2026, 1:04:50 PM

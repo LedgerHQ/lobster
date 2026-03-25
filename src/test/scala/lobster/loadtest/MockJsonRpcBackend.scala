@@ -13,70 +13,56 @@ import io.circe.*
 import io.circe.parser.parse as parseJson
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.ConcurrentHashMap
-import lobster.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityEncoder.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
 import org.http4s.server.Router
+import scala.concurrent.duration.*
 
-final case class BackendState(healthy: Boolean, rpcError: Boolean)
+final case class BackendState(healthy: Boolean, rpcError: Boolean, partialRpcError: Boolean)
 
 final class MockJsonRpcBackend private (
     val name: String,
-    private[loadtest] val state: Ref[IO, BackendState]
-) extends Remote:
+    private[loadtest] val state: Ref[IO, BackendState],
+    private[loadtest] val backendLatency: FiniteDuration
+):
 
-  def setHealthy(value: Boolean): IO[Unit]  = state.update(_.copy(healthy = value))
-  def setRpcError(value: Boolean): IO[Unit] = state.update(_.copy(rpcError = value))
-  def reset: IO[Unit]                       = state.set(BackendState(healthy = true, rpcError = false))
-
-  override def healthCheck: IO[Boolean] = state.get.map(_.healthy)
-
-  override def apply(req: HttpRequest): IO[RouteResult] =
-    state.get.map: s =>
-      val responses = req.body.values.toList.map(MockJsonRpcBackend.respond(_, s, name))
-      RouteResult.Found(HttpResponse(Status.Ok, fs2.Stream.emits(responses)))
+  def setHealthy(value: Boolean): IO[Unit]         = state.update(_.copy(healthy = value))
+  def setRpcError(value: Boolean): IO[Unit]        = state.update(_.copy(rpcError = value))
+  def setPartialRpcError(value: Boolean): IO[Unit] = state.update(_.copy(partialRpcError = value))
+  def reset: IO[Unit] = state.set(BackendState(healthy = true, rpcError = false, partialRpcError = false))
 
 object MockJsonRpcBackend:
 
-  // ~1 MB pre-computed eth_getLogs result body — built once, shared across requests
+  // ~5 MB pre-computed eth_getLogs response — built once, shared across requests
   private val hexData = "ab" * 2500
   private val entry   =
     s"""{"address":"0x${"a1" * 20}","topics":["0x${"b2" * 32}"],"data":"0x$hexData","blockNumber":"0x134e82a","transactionHash":"0x${"c3" * 32}","logIndex":"0x0","blockHash":"0x${"d4" * 32}","transactionIndex":"0x0","removed":false}"""
-  private val largeLogsResult = s"[${Seq.fill(200)(entry).mkString(",")}]"
+  private val largeLogsResult = s"[${Seq.fill(1000)(entry).mkString(",")}]"
+
+  // Parsed once; used in the batch path to compose a response with the actual
+  // request id (rather than a hardcoded value). Sharing the large Json tree
+  // avoids re-allocating the result per request.
+  private val largeLogsResultJson: Json = parseJson(largeLogsResult).getOrElse(Json.Null)
 
   private val largeLogsResponseStr: String =
     s"""{"jsonrpc":"2.0","result":$largeLogsResult,"id":1}"""
 
-  private val largeLogsResponseChunk: fs2.Chunk[Byte] =
-    fs2.Chunk.array(largeLogsResponseStr.getBytes(StandardCharsets.UTF_8))
+  // Backing bytes pre-sliced into 8 KB chunks to simulate TCP fragmentation
+  private val networkChunkSize = 8 * 1024
 
-  private val largeLogsResponseJson: Json =
-    parseJson(largeLogsResponseStr).getOrElse(Json.Null)
+  private val largeLogsResponseBytes: Array[Byte] =
+    largeLogsResponseStr.getBytes(StandardCharsets.UTF_8)
 
-  private val largeLogsResultJson: Json =
-    parseJson(largeLogsResult).getOrElse(Json.Null)
-
-  // Cached per RequestID to avoid per-request allocation in the in-memory Remote path
-  private val responseCache = new ConcurrentHashMap[RequestID, LazyResponse]()
-
-  private def buildLargeLogsResponse(id: RequestID): LazyResponse =
-    val idJson = id match
-      case RequestID.Num(v) => io.circe.Json.fromInt(v)
-      case RequestID.Txt(v) => io.circe.Json.fromString(v)
-    val json = io.circe.Json.obj(
-      "jsonrpc" -> io.circe.Json.fromString("2.0"),
-      "id"      -> idJson,
-      "result"  -> largeLogsResultJson
+  private val largeLogsResponseSlices: IndexedSeq[fs2.Chunk.ArraySlice[Byte]] =
+    (0 until largeLogsResponseBytes.length by networkChunkSize).map(offset =>
+      fs2.Chunk.ArraySlice(largeLogsResponseBytes, offset, networkChunkSize.min(largeLogsResponseBytes.length - offset))
     )
-    val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
-    LazyResponse(errored = false, id = id, raw = cats.data.Chain(bytes))
 
-  private def largeLogsResponse(id: RequestID): LazyResponse =
-    responseCache.computeIfAbsent(id, buildLargeLogsResponse)
+  private val largeLogsChunkedBodyStream: fs2.Stream[fs2.Pure, Byte] =
+    fs2.Stream.emits(largeLogsResponseSlices).flatMap(fs2.Stream.chunk)
 
   private def smallResult(method: String, backendName: String): Json =
     method match
@@ -95,23 +81,6 @@ object MockJsonRpcBackend:
         )
       case _ => Json.fromString("0x134e82a")
 
-  def respond(req: WireRequest, s: BackendState, backendName: String): LazyResponse =
-    if s.rpcError then LazyResponse.errorResponse(req.id, JrpcError(-32000, "backend error (simulated)", None))
-    else
-      req.method.value match
-        case "eth_getLogs" => largeLogsResponse(req.id)
-        case other         =>
-          val idJson = req.id match
-            case RequestID.Num(v) => io.circe.Json.fromInt(v)
-            case RequestID.Txt(v) => io.circe.Json.fromString(v)
-          val json = io.circe.Json.obj(
-            "jsonrpc" -> io.circe.Json.fromString("2.0"),
-            "id"      -> idJson,
-            "result"  -> smallResult(other, backendName)
-          )
-          val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
-          LazyResponse(errored = false, id = req.id, raw = cats.data.Chain(bytes))
-
   private def handleMethodJson(method: String, id: Json, s: BackendState, backendName: String): IO[Json] =
     IO.pure:
       if s.rpcError then
@@ -123,7 +92,8 @@ object MockJsonRpcBackend:
       else Json.obj("jsonrpc" -> "2.0".asJson, "result" -> smallResult(method, backendName), "id" -> id)
 
   private def httpRoutes(backend: MockJsonRpcBackend): HttpRoutes[IO] =
-    val state = backend.state
+    val state   = backend.state
+    val latency = backend.backendLatency
     HttpRoutes.of[IO] {
       case GET -> Root / "health" =>
         state.get.flatMap: s =>
@@ -148,7 +118,7 @@ object MockJsonRpcBackend:
             state.update(_.copy(rpcError = v)) *> Ok("")
 
       case req @ POST -> Root =>
-        req
+        IO.sleep(latency) *> req
           .as[String]
           .flatMap: raw =>
             val trimmed = raw.trim
@@ -160,9 +130,29 @@ object MockJsonRpcBackend:
                     val responses = requests.toList.traverse: r =>
                       val method = r.hcursor.get[String]("method").getOrElse("")
                       val id     = r.hcursor.get[Json]("id").getOrElse(Json.Null)
-                      if method == "eth_getLogs" && !s.rpcError then IO.pure(largeLogsResponseJson)
+                      if method == "eth_getLogs" && !s.rpcError && !s.partialRpcError then
+                        // Use the actual request id so that Failover's req.byID(lr.id)
+                        // lookup resolves the correct WireRequest for potential retries.
+                        IO.pure(Json.obj("jsonrpc" -> "2.0".asJson, "result" -> largeLogsResultJson, "id" -> id))
+                      else if method == "eth_getLogs" && s.partialRpcError && !s.rpcError then
+                        IO.pure(
+                          Json.obj(
+                            "jsonrpc" -> "2.0".asJson,
+                            "error"   -> Json
+                              .obj("code" -> (-32000).asJson, "message" -> "backend error (simulated)".asJson),
+                            "id" -> id
+                          )
+                        )
                       else handleMethodJson(method, id, s, backend.name)
-                    responses.flatMap(rs => Ok(Json.arr(rs*)))
+                    // Serialize to bytes and stream in 8 KB chunks — same TCP fragmentation
+                    // behaviour as the single-request eth_getLogs path.
+                    responses.map: rs =>
+                      val bytes  = Json.arr(rs*).noSpaces.getBytes(StandardCharsets.UTF_8)
+                      val slices = (0 until bytes.length by networkChunkSize).map: offset =>
+                        fs2.Chunk.ArraySlice(bytes, offset, networkChunkSize.min(bytes.length - offset))
+                      Response[IO](Status.Ok)
+                        .withBodyStream(fs2.Stream.emits(slices).flatMap(fs2.Stream.chunk).covary[IO])
+                        .withContentType(`Content-Type`(MediaType.application.json))
                 case Left(_) =>
                   Ok(
                     Json.arr(
@@ -179,11 +169,20 @@ object MockJsonRpcBackend:
                   val method = obj.hcursor.get[String]("method").getOrElse("")
                   val id     = obj.hcursor.get[Json]("id").getOrElse(Json.Null)
                   state.get.flatMap: s =>
-                    if method == "eth_getLogs" && !s.rpcError then
+                    if method == "eth_getLogs" && !s.rpcError && !s.partialRpcError then
                       IO.pure(
                         Response[IO](Status.Ok)
-                          .withBodyStream(fs2.Stream.chunk(largeLogsResponseChunk))
+                          .withBodyStream(largeLogsChunkedBodyStream.covary[IO])
                           .withContentType(`Content-Type`(MediaType.application.json))
+                      )
+                    else if method == "eth_getLogs" && s.partialRpcError && !s.rpcError then
+                      Ok(
+                        Json.obj(
+                          "jsonrpc" -> "2.0".asJson,
+                          "error"   -> Json
+                            .obj("code" -> (-32000).asJson, "message" -> "backend error (simulated)".asJson),
+                          "id" -> id
+                        )
                       )
                     else handleMethodJson(method, id, s, backend.name).flatMap(Ok(_))
                 case Left(_) =>
@@ -196,21 +195,16 @@ object MockJsonRpcBackend:
                   )
     }
 
-  /**
-   * In-memory Remote — zero network overhead, for load tests.
-   */
-  def make(name: String): Resource[IO, MockJsonRpcBackend] =
-    Resource
-      .eval(Ref.of[IO, BackendState](BackendState(healthy = true, rpcError = false)))
-      .map(state => new MockJsonRpcBackend(name, state))
-
-  /**
-   * HTTP Ember server — real TCP, for integration tests that go through LobsterDesc.
-   */
-  def start(serverName: String, serverPort: Int): Resource[IO, MockJsonRpcBackend] =
+  def start(
+      serverName: String,
+      serverPort: Int,
+      backendLatency: FiniteDuration = Duration.Zero
+  ): Resource[IO, MockJsonRpcBackend] =
     for
-      state <- Resource.eval(Ref.of[IO, BackendState](BackendState(healthy = true, rpcError = false)))
-      backend = new MockJsonRpcBackend(serverName, state)
+      state <- Resource.eval(
+        Ref.of[IO, BackendState](BackendState(healthy = true, rpcError = false, partialRpcError = false))
+      )
+      backend = new MockJsonRpcBackend(serverName, state, backendLatency)
       _ <- EmberServerBuilder
         .default[IO]
         .withHost(host"0.0.0.0")
