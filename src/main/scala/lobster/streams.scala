@@ -21,5 +21,9 @@ def encode(shape: Shape): Pipe[IO, LazyResponse, Chunk[Byte]] =
       val comma = Chunk.array(",".getBytes("UTF-8"))
       val close = Chunk.array("]".getBytes("UTF-8"))
       responses =>
-        responses.flatMap(emit).cons1(open).intersperse(comma) ++
-          Stream.emit(close)
+        responses
+          .map(emit)
+          .intersperse(Stream.emit(comma))
+          .flatten
+          .cons1(open)
+          .append(Stream.emit(close))

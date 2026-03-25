@@ -561,33 +561,41 @@ The two contenders (Jackson scanner and split+jsoniter) present a clear throughp
 == Executive Summary
 
 #callout()[
-  The Jackson-based scanner (new architecture) was deployed end-to-end in a full integration
-  load test against a realistic mock backend and compared to the fs2-data-based pipeline
-  (old architecture). Both were exercised under an identical k6 constant-load scenario targeting
-  *250 iterations/s for 5 minutes* across three failure modes.
+  The Jackson-based scanner (#code[feat/scanner-integration]) was compared end-to-end against
+  the fs2-data-based pipeline (#code[main]) under an identical k6 constant-load scenario
+  targeting *200 iterations/s for 6 min 40 s* across four backend failure modes, using a
+  realistic mock serving ~5 MB #code[eth_getLogs] responses in 8 KB chunks.
 
   #v(4pt)
-  *Representative result — backend-healthy scenario (65 KB chunks):*
+  *Representative result — backend-healthy scenario:*
 
   #v(4pt)
   #table(
-    columns: (auto, auto, auto, auto, auto),
-    align: (left, center, center, center, center),
+    columns: (auto, auto, auto, auto, auto, auto),
+    align: (left, center, center, center, center, center),
     stroke: 0.5pt + luma(180),
     inset: 7pt,
     fill: (x, y) => if y == 0 { rgb("#e2e8f0") } else { none },
-    table.header([*Architecture*], [*avg latency*], [*p95*], [*max*], [*CPU avg*]),
-    [*Jackson (new)*], [*2.77 ms*], [*5.06 ms*], [*20.8 ms*], [*4.9 %*],
-    [fs2 (old)],       [21.08 ms],  [31.41 ms],  [99.6 ms],   [9.2 %],
+    table.header([*Architecture*], [*avg*], [*median*], [*p95*], [*max*], [*CPU max*]),
+    [*Jackson (new)*], [*65 ms*], [*13 ms*], [*178 ms*], [*388 ms*], [*42 %*],
+    [fs2 (old)],       [77 ms],   [17 ms],   [198 ms],   [1 440 ms], [83 %],
   )
   #v(4pt)
 
-  - *Latency:* Jackson is *7–9× faster* end-to-end across all three scenarios
-  - *CPU:* ~50% lower average CPU consumption
-  - *Heap:* up to 43% smaller peak heap, 22% less committed memory
-  - *GC:* 20–25% less total GC time; more frequent but shorter collections
-  - *Concurrency:* Jackson needs at most *2 concurrent requests* in flight vs up to *15* for fs2
-    to sustain the same 250 iter/s — a direct consequence of Little's Law
+  - *Latency (avg):* Jackson is 1.2–2.2× faster depending on the scenario
+  - *Latency (tail):* p95 up to *2.8× lower*, max up to *5.5× lower* — driven by near-elimination of GC evacuation failures
+  - *CPU:* peak 2× lower (42 % vs 83 %); average ~25 % lower
+  - *Old Gen:* peak up to 60 % smaller (752 MB vs 1 870 MB on #code[backend-healthy])
+  - *GC:* ~58 % fewer GC events and ~57–75 % less cumulative GC time per scenario
+  - *GC evacuation failures:* *27 vs 1 470* across the full run — a *54× reduction*
+]
+
+#callout(color: rgb("#d97706"))[
+  *Why avg latency is in the tens of milliseconds rather than single digits:*
+  the mock backend streams ~5 MB #code[eth_getLogs] responses in 8 KB chunks. Both versions
+  spend most of that time on I/O and TCP reassembly, not on scanning. The scanner difference
+  surfaces in CPU headroom, Old Gen pressure, and — critically — in the tail latencies caused
+  by GC evacuation failures.
 ]
 
 == Test Methodology
@@ -601,26 +609,28 @@ The two contenders (Jackson scanner and split+jsoniter) present a clear throughp
   inset: 8pt,
   fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
   table.header([*Parameter*], [*Value*]),
-  [Load generator],       [k6 — #code[constant_load] arrival-rate scenario],
-  [Target rate],          [250 iterations/s, ramp over 1 stage],
-  [Duration],             [5 minutes (+ 30 s graceful stop)],
-  [Max VUs],              [500 pre-allocated],
-  [Total iterations],     [38 248 per run],
-  [Error rate],           [0 % in all runs],
-  [Scenarios],            [3 — #code[backend-healthy], #code[backend-unhealthy], #code[backend-rpc-error]],
-  [Mock backend],         [In-process #code[MockJsonRpcBackend] (Scala, Cats Effect)],
-  [JVM profiling],        [#code[JvmProfileRecorder] — heap, GC count/time, CPU, threads @ 500 ms],
-  [Architectures],        [*fs2-data pipeline* (old) vs *Jackson #code[NonBlockingByteArrayParser]* (new)],
+  [Load generator],     [k6 — #code[constant_load] arrival-rate scenario],
+  [Target rate],        [200 iterations/s, 2-stage ramp (0 → 200 over 3 min 20 s, then steady)],
+  [Duration],           [6 min 40 s (+ 30 s graceful stop)],
+  [Max VUs],            [500 pre-allocated],
+  [Total iterations],   [≈ 60 499 per scenario run],
+  [Error rate],         [0 % in all runs (all checks passed)],
+  [Scenarios],          [4 — #code[backend-healthy], #code[backend-unhealthy], #code[backend-rpc-error], #code[backend-partial-rpc-error]],
+  [Mock payload],       [~5 MB #code[eth_getLogs] JSON-RPC response streamed in 8 KB chunks],
+  [JVM heap],           [2 048 MB max, G1GC, Java 21.0.10],
+  [JVM profiling],      [#code[JvmProfileRecorder] — heap / Old Gen / GC count / GC time / CPU @ 500 ms, GC log],
+  [Branches],           [*old:* #code[main] (fs2-data-json) — *new:* #code[feat/scanner-integration] (Jackson)],
 )
 
 #v(0.4em)
 
 #callout(color: rgb("#94a3b8"))[
   *Scenario semantics:*
-  #code[backend-healthy] — all upstream responses succeed;
-  #code[backend-unhealthy] — upstream returns HTTP errors triggering failover logic;
-  #code[backend-rpc-error] — upstream returns well-formed JSON-RPC error objects.
-  All three run the full proxy pipeline, including response scanning.
+  #code[backend-healthy] — all upstream responses succeed with large result bodies;
+  #code[backend-unhealthy] — upstream returns HTTP errors, triggering failover logic;
+  #code[backend-rpc-error] — all upstream responses are well-formed JSON-RPC error objects;
+  #code[backend-partial-rpc-error] — ~50 % of requests return JSON-RPC errors, rest succeed.
+  All four scenarios run the full proxy pipeline including response scanning and routing.
 ]
 
 == HTTP Latency Results
@@ -635,9 +645,9 @@ The two contenders (Jackson scanner and split+jsoniter) present a clear throughp
   stroke: 0.5pt + luma(180),
   inset: 7pt,
   fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
-  table.header([*Arch*], [*avg*], [*min*], [*p50*], [*p90*], [*p95*], [*max*]),
-  [*Jackson*], [*2.77 ms*], [*1.22 ms*], [*2.33 ms*], [*4.71 ms*], [*5.06 ms*], [*20.8 ms*],
-  [fs2],       [21.08 ms],  [9.27 ms],   [18.82 ms],  [26.86 ms],  [31.41 ms],  [99.6 ms],
+  table.header([*Arch*], [*avg*], [*min*], [*median*], [*p90*], [*p95*], [*max*]),
+  [*Jackson*], [*65 ms*],  [*11 ms*], [*13 ms*], [*164 ms*], [*178 ms*], [*388 ms*],
+  [fs2],       [77 ms],    [11 ms],   [17 ms],   [156 ms],   [198 ms],   [1 440 ms],
 )
 
 ==== backend-unhealthy
@@ -648,9 +658,9 @@ The two contenders (Jackson scanner and split+jsoniter) present a clear throughp
   stroke: 0.5pt + luma(180),
   inset: 7pt,
   fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
-  table.header([*Arch*], [*avg*], [*min*], [*p50*], [*p90*], [*p95*], [*max*]),
-  [*Jackson*], [*2.51 ms*], [*0.98 ms*], [*2.07 ms*], [*4.69 ms*], [*5.06 ms*], [*16.8 ms*],
-  [fs2],       [21.9 ms],   [8.9 ms],    [18.16 ms],  [30.8 ms],   [44.19 ms],  [91.3 ms],
+  table.header([*Arch*], [*avg*], [*min*], [*median*], [*p90*], [*p95*], [*max*]),
+  [*Jackson*], [*59 ms*],  [*11 ms*], [*12 ms*], [*154 ms*], [*167 ms*], [*235 ms*],
+  [fs2],       [72 ms],    [11 ms],   [16 ms],   [154 ms],   [187 ms],   [1 300 ms],
 )
 
 ==== backend-rpc-error
@@ -661,42 +671,66 @@ The two contenders (Jackson scanner and split+jsoniter) present a clear throughp
   stroke: 0.5pt + luma(180),
   inset: 7pt,
   fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
-  table.header([*Arch*], [*avg*], [*min*], [*p50*], [*p90*], [*p95*], [*max*]),
-  [*Jackson*], [*2.85 ms*], [*1.12 ms*], [*2.40 ms*], [*4.78 ms*], [*5.12 ms*], [*21.3 ms*],
-  [fs2],       [21.79 ms],  [9.3 ms],    [18.58 ms],  [29.36 ms],  [37.46 ms],  [90.7 ms],
+  table.header([*Arch*], [*avg*], [*min*], [*median*], [*p90*], [*p95*], [*max*]),
+  [*Jackson*], [*128 ms*], [*22 ms*], [*89 ms*],  [*238 ms*], [*290 ms*], [*1 190 ms*],
+  [fs2],       [228 ms],   [22 ms],   [136 ms],   [550 ms],   [800 ms],   [2 080 ms],
+)
+
+==== backend-partial-rpc-error
+
+#table(
+  columns: (auto, auto, auto, auto, auto, auto, auto),
+  align: (left, center, center, center, center, center, center),
+  stroke: 0.5pt + luma(180),
+  inset: 7pt,
+  fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
+  table.header([*Arch*], [*avg*], [*min*], [*median*], [*p90*], [*p95*], [*max*]),
+  [*Jackson*], [*83 ms*],  [*11 ms*], [*17 ms*],  [*209 ms*], [*235 ms*], [*727 ms*],
+  [fs2],       [179 ms],   [11 ms],   [71 ms],    [505 ms],   [748 ms],   [2 080 ms],
 )
 
 #v(0.3em)
 
 #callout(color: rgb("#2563eb"))[
-  *Jackson wins all 3 scenarios by 7–9×.* Latency distribution is extremely tight for Jackson
-  (p95 ≈ 5 ms, max under 21 ms) while fs2 shows p95 up to 44 ms and max approaching 100 ms.
-  The gap on #code[backend-unhealthy] is especially notable: p95 8.7× lower, max 5.4× lower.
+  *Tail latency is where the gap is largest.* On #code[backend-healthy], the median is only
+  4 ms apart (13 ms vs 17 ms), but the max is *3.7× lower* (388 ms vs 1 440 ms). On error
+  scenarios, the divergence grows: on #code[backend-rpc-error], p95 is *2.8× lower* (290 ms
+  vs 800 ms) and on #code[backend-unhealthy] the max is *5.5× lower* (235 ms vs 1 300 ms).
+  These spikes in the old pipeline correlate directly with GC evacuation failures (see §GC Pressure).
 ]
 
-=== Concurrency Comparison (VUs in flight at 250 iter/s)
+=== Concurrency in Flight at 200 iter/s
 
-By Little's Law, concurrency = throughput × latency. Lower in-flight VUs means the pipeline
-handles each request faster and keeps the connection pool leaner.
+By Little's Law, average concurrency = throughput × avg latency. The table below shows the
+*peak VUs* observed during the steady-state phase — a proxy for worst-case queue depth.
 
 #table(
-  columns: (auto, auto, auto),
-  align: (left, center, center),
+  columns: (auto, auto, auto, auto),
+  align: (left, center, center, center),
   stroke: 0.5pt + luma(180),
   inset: 7pt,
   fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
-  table.header([*Scenario*], [*Jackson max VUs*], [*fs2 max VUs*]),
-  [backend-healthy],   [*2*], [11],
-  [backend-unhealthy], [*2*], [15],
-  [backend-rpc-error], [*2*], [13],
+  table.header([*Scenario*], [*Jackson peak VUs*], [*fs2 peak VUs*], [*Ratio*]),
+  [backend-healthy],           [*30*],  [100], [3.3×],
+  [backend-unhealthy],         [*20*],  [95],  [4.8×],
+  [backend-rpc-error],         [129],   [139], [1.1×],
+  [backend-partial-rpc-error], [*54*],  [127], [2.4×],
 )
 
 #v(0.3em)
 
-==== Max concurrent VUs — backend-unhealthy
+==== Peak VUs — backend-unhealthy
 
-#bar-row("fs2 (old)",        15, 15, rgb("#ef4444"), unit: " VUs")
-#bar-row("Jackson (new)",     2, 15, rgb("#2563eb"), unit: " VUs")
+#bar-row("fs2 (old)",         95, 95, rgb("#ef4444"), unit: " VUs")
+#bar-row("Jackson (new)",     20, 95, rgb("#2563eb"), unit: " VUs")
+
+#callout(color: rgb("#94a3b8"))[
+  *Why rpc-error shows similar concurrency for both versions:*
+  in this scenario, every request involves JSON-RPC error handling and retry logic on top of
+  scanning, which dominates the latency regardless of scanner choice. The scanner improvement
+  still reduces avg latency by 1.78× and p95 by 2.8×, but the absolute latencies (128 ms vs
+  228 ms) are high enough to keep many requests in flight simultaneously.
+]
 
 == JVM Metrics
 
@@ -708,68 +742,94 @@ handles each request faster and keeps the connection pool leaner.
   stroke: 0.5pt + luma(180),
   inset: 7pt,
   fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
-  table.header([*Scenario*], [*Arch*], [*avg CPU*], [*max CPU*], [*Reduction*]),
+  table.header([*Scenario*], [*Arch*], [*avg CPU*], [*peak CPU*], [*Reduction (peak)*]),
   [backend-healthy],
     [*Jackson*\ fs2],
-    [*4.9 %*\ 9.2 %],
-    [*12.2 %*\ 19.9 %],
-    [−47 % avg\ −39 % max],
+    [*25.5 %*\ 33.6 %],
+    [*42 %*\ 83 %],
+    [−49 %],
   [backend-unhealthy],
     [*Jackson*\ fs2],
-    [*4.5 %*\ 8.9 %],
-    [*12.5 %*\ 19.8 %],
-    [−49 % avg\ −37 % max],
+    [*24.6 %*\ 33.6 %],
+    [*37 %*\ 79 %],
+    [−53 %],
   [backend-rpc-error],
     [*Jackson*\ fs2],
-    [*5.0 %*\ 9.2 %],
-    [*13.1 %*\ 20.3 %],
-    [−46 % avg\ −35 % max],
+    [*25.9 %*\ 38.4 %],
+    [*53 %*\ 83 %],
+    [−36 %],
+  [backend-partial-rpc-error],
+    [*Jackson*\ fs2],
+    [*26.6 %*\ 37.6 %],
+    [*75 %*\ 82 %],
+    [−9 %],
 )
 
-==== Average CPU — backend-healthy
+#v(0.3em)
 
-#bar-row("fs2 (old)",      9.2, 9.2, rgb("#ef4444"), unit: " %")
-#bar-row("Jackson (new)",  4.9, 9.2, rgb("#2563eb"), unit: " %")
+==== Peak CPU — backend-healthy
 
-=== Heap Usage
+#bar-row("fs2 (old)",        83, 83, rgb("#ef4444"), unit: " %")
+#bar-row("Jackson (new)",    42, 83, rgb("#2563eb"), unit: " %")
+
+#callout(color: rgb("#94a3b8"))[
+  The 200× allocation reduction measured in JMH directly translates to CPU savings: less
+  allocation means less GC work, which means fewer OS scheduling interruptions. On the two
+  healthy scenarios (steady large-body streaming), peak CPU drops by ~50 %. On the error
+  scenarios, the gap narrows because application-level error handling (retry logic, failover
+  routing) becomes a larger fraction of total CPU time.
+]
+
+=== Heap & Old Generation
 
 #table(
-  columns: (auto, auto, auto, auto, auto),
-  align: (left, left, center, center, center),
+  columns: (auto, auto, auto, auto, auto, auto),
+  align: (left, left, center, center, center, center),
   stroke: 0.5pt + luma(180),
   inset: 7pt,
   fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
-  table.header([*Scenario*], [*Arch*], [*heap avg (MB)*], [*heap max (MB)*], [*committed avg (MB)*]),
+  table.header([*Scenario*], [*Arch*], [*heap avg*], [*heap max*], [*Old Gen avg*], [*Old Gen max*]),
   [backend-healthy],
     [*Jackson*\ fs2],
-    [*373*\ 364],
-    [*735*\ 1 281],
-    [*857*\ 1 104],
+    [*735 MB*\ 774 MB],
+    [*1 726 MB*\ 1 940 MB],
+    [*382 MB*\ 422 MB],
+    [*752 MB*\ 1 870 MB],
   [backend-unhealthy],
     [*Jackson*\ fs2],
-    [*360*\ 495],
-    [*703*\ 944],
-    [*873*\ 795],
+    [*733 MB*\ 763 MB],
+    [*1 799 MB*\ 2 026 MB],
+    [*406 MB*\ 395 MB],
+    [*716 MB*\ 1 916 MB],
   [backend-rpc-error],
     [*Jackson*\ fs2],
-    [*376*\ 441],
-    [*753*\ 973],
-    [*900*\ 934],
+    [*728 MB*\ 948 MB],
+    [*1 958 MB*\ 2 024 MB],
+    [*454 MB*\ 679 MB],
+    [*1 560 MB*\ 1 935 MB],
+  [backend-partial-rpc-error],
+    [*Jackson*\ fs2],
+    [*648 MB*\ 961 MB],
+    [*2 028 MB*\ 2 000 MB],
+    [*411 MB*\ 682 MB],
+    [*1 445 MB*\ 1 986 MB],
 )
 
 #v(0.3em)
 
 #callout(color: rgb("#16a34a"))[
-  Peak heap is *43% smaller* with Jackson on #code[backend-healthy] (735 vs 1 281 MB), *26%*
-  smaller on #code[backend-unhealthy]. The wide heap swing visible in fs2 (#code[backend-healthy]
-  max of 1 281 MB vs avg of 364 MB) points to large transient allocations from full-stream
-  tokenisation, consistent with the JMH findings in Part I.
+  *Heap avg and max are similar for both* on the healthy scenario — both versions keep the
+  same ~5 MB response bodies alive while streaming, so the live set is comparable. The
+  difference appears in the *Old Gen*: Jackson peaks at only 752 MB vs 1 870 MB for fs2 on
+  #code[backend-healthy] (*−60 %*). This is the JMH allocation result manifesting in vivo:
+  fs2-data's intermediate token objects survive Young GC and promote into the Old Gen,
+  saturating it and eventually causing evacuation failures.
 ]
 
-==== Peak heap — backend-healthy
+==== Old Gen peak — backend-healthy
 
-#bar-row("fs2 (old)",        1281, 1281, rgb("#ef4444"), unit: " MB")
-#bar-row("Jackson (new)",     735, 1281, rgb("#2563eb"), unit: " MB")
+#bar-row("fs2 (old)",        1870, 1870, rgb("#ef4444"), unit: " MB")
+#bar-row("Jackson (new)",     752, 1870, rgb("#2563eb"), unit: " MB")
 
 === GC Pressure
 
@@ -779,49 +839,84 @@ handles each request faster and keeps the connection pool leaner.
   stroke: 0.5pt + luma(180),
   inset: 7pt,
   fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
-  table.header([*Scenario*], [*Arch*], [*GC time avg (ms)*], [*GC count avg*]),
+  table.header([*Scenario*], [*Arch*], [*GC events (delta)*], [*GC time (delta)*]),
   [backend-healthy],
     [*Jackson*\ fs2],
-    [*3 316*\ 4 173],
-    [1 396\ 1 579],
+    [*2 690*\ 6 446],
+    [*19 s*\ 44 s],
   [backend-unhealthy],
     [*Jackson*\ fs2],
-    [*12 468*\ 15 778],
-    [5 469\ 3 895],
+    [*2 572*\ 6 538],
+    [*10 s*\ 43 s],
   [backend-rpc-error],
     [*Jackson*\ fs2],
-    [*21 480*\ 28 741],
-    [9 524\ 5 781],
+    [*4 648*\ 10 958],
+    [*51 s*\ 122 s],
+  [backend-partial-rpc-error],
+    [*Jackson*\ fs2],
+    [*5 150*\ 10 610],
+    [*43 s*\ 109 s],
 )
 
 #v(0.3em)
 
-#callout(color: rgb("#94a3b8"))[
-  *Total GC time is 20–25% lower* with Jackson in all scenarios. Jackson shows higher GC event
-  counts in the error scenarios (#code[backend-unhealthy] and #code[backend-rpc-error]) but
-  lower total GC time — consistent with more frequent but shorter incremental collections
-  (G1GC minor pauses) rather than fewer but longer stop-the-world events.
-  This is a preferable GC profile for a low-latency proxy.
-]
-
 ==== Total GC time — backend-rpc-error
 
-#bar-row("fs2 (old)",       28741, 28741, rgb("#ef4444"), unit: " ms")
-#bar-row("Jackson (new)",   21480, 28741, rgb("#2563eb"), unit: " ms")
+#bar-row("fs2 (old)",       122, 122, rgb("#ef4444"), unit: " s")
+#bar-row("Jackson (new)",    51, 122, rgb("#2563eb"), unit: " s")
+
+#callout(color: rgb("#ef4444"))[
+  *Evacuation Failures — the root cause of latency spikes*
+
+  #v(4pt)
+  A G1GC evacuation failure occurs when the Old Gen is full and the GC cannot move live
+  objects out of a Young region during a minor pause. This forces a full stop-the-world
+  collection, causing pauses of 50–90 ms that directly produce the latency spikes visible
+  in the max column above.
+
+  #v(4pt)
+  #table(
+    columns: (auto, auto, auto),
+    align: (left, center, center),
+    stroke: 0.5pt + luma(180),
+    inset: 7pt,
+    fill: (x, y) => if y == 0 { rgb("#e2e8f0") } else { none },
+    table.header([*Architecture*], [*Evacuation Failures (full run)*], [*Ratio*]),
+    [*Jackson (new)*], [*27*],    [*1×*],
+    [fs2 (old)],       [1 470],   [54×],
+  )
+  #v(4pt)
+
+  The Old Gen stays comfortably below the heap ceiling with Jackson (peak 752–1 560 MB out
+  of 2 048 MB), so G1 can always evacuate. With fs2, promoted scanner objects push the Old
+  Gen to 1 870–1 986 MB — within a few hundred MB of the 2 048 MB heap limit — causing
+  near-constant evacuation pressure throughout the run.
+]
 
 == Analysis & Conclusion
 
-=== Latency Speedup Summary
+=== Improvement Summary
 
-#bar-row("backend-unhealthy  (8.7×)", 8.7, 9.0, rgb("#2563eb"), unit: "×")
-#bar-row("backend-healthy    (7.6×)", 7.6, 9.0, rgb("#2563eb"), unit: "×")
-#bar-row("backend-rpc-error  (7.6×)", 7.6, 9.0, rgb("#2563eb"), unit: "×")
+#table(
+  columns: (auto, auto, auto),
+  align: (left, center, center),
+  stroke: 0.5pt + luma(180),
+  inset: 7pt,
+  fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
+  table.header([*Metric*], [*Improvement (avg across scenarios)*], [*Best case*]),
+  [avg latency],          [−40 %], [−53 % (#code[partial-rpc-error])],
+  [p95 latency],          [−55 %], [−69 % (#code[partial-rpc-error])],
+  [max latency],          [−63 %], [−82 % (#code[backend-unhealthy])],
+  [peak CPU],             [−37 %], [−53 % (#code[backend-unhealthy])],
+  [Old Gen peak],         [−42 %], [−60 % (#code[backend-healthy])],
+  [GC event count],       [−58 %], [−61 % (#code[backend-unhealthy])],
+  [GC time],              [−62 %], [−75 % (#code[backend-unhealthy])],
+  [Evacuation Failures],  [−98 %], [−98 % (full run)],
+)
 
 #v(0.4em)
 
 === Convergence with JMH Findings
-
-The micro-benchmark results from Part I translate directly into production behaviour:
 
 #table(
   columns: (auto, 1fr, 1fr),
@@ -830,32 +925,49 @@ The micro-benchmark results from Part I translate directly into production behav
   inset: 8pt,
   fill: (x, y) => if y == 0 { rgb("#f0f4f8") } else { none },
   table.header([*Dimension*], [*JMH finding (Part I)*], [*Load test observation (Part II)*]),
-  [Throughput],    [Jackson 3–4× faster on trace/10×64K],          [7–9× lower end-to-end latency (includes network, dispatch overhead)],
-  [Allocation],    [Jackson 310× less than fs2; 10% more than split+jsoniter], [43% smaller peak heap, 22% less committed memory],
-  [GC],            [fs2 triggers 150–246 cycles vs near-zero for Jackson], [fs2 accumulates 20–25% more total GC time under sustained load],
-  [CPU],           [not measured in JMH],                           [Jackson uses ~50% less CPU across all scenarios],
+  [Throughput],
+    [Jackson 3–4× faster on #code[trace/10×64K]],
+    [avg latency 1.2–2.2× lower; tail latency 3–5× lower],
+  [Allocation],
+    [310× less than fs2-data on #code[trace] payloads],
+    [Old Gen 42–60 % smaller; heap avg comparable (live response bodies dominate)],
+  [GC],
+    [fs2-data triggers 150–246 GC cycles vs near-zero for Jackson (per JMH run)],
+    [58 % fewer GC events, 62 % less GC time, 54× fewer evacuation failures],
+  [CPU],
+    [not measured directly in JMH],
+    [peak CPU 2× lower on healthy scenarios; avg ~25 % lower overall],
 )
 
 #v(0.3em)
 
+#callout(color: rgb("#94a3b8"))[
+  *Why the JMH "200× fewer allocations" does not show a 200× heap reduction:*
+  the load test heap is dominated by in-flight response bodies (~5 MB × concurrent requests),
+  which are identical for both implementations. Scanner allocation disappears quickly in the
+  Young Gen and is invisible in heap snapshots. It manifests instead as CPU time, GC frequency,
+  Old Gen promotion pressure, and — at the extreme — evacuation failures.
+]
+
 === Final Assessment
 
 #callout(color: rgb("#2563eb"))[
-  *The Jackson Non-Blocking Scanner delivers its JMH throughput advantage end-to-end.*
+  *The Jackson Non-Blocking Scanner delivers its JMH advantage end-to-end.*
 
   #v(6pt)
-  Under a sustained 250 iter/s load, the Jackson-based pipeline processes each request in
-  ~3 ms versus ~21 ms for the fs2-data pipeline — a consistent *7–9× latency reduction*
-  across all three backend failure modes. This translates to:
+  Under sustained 200 iter/s load with ~5 MB blockchain responses, the Jackson pipeline
+  consistently outperforms fs2-data across all four failure modes:
 
   #v(4pt)
-  - 7–8× fewer concurrent connections required to sustain the same throughput
-  - ~50% less CPU headroom consumed, leaving more capacity for burst handling
-  - Up to 43% smaller peak heap, reducing GC pause risk under memory pressure
-  - 20–25% less cumulative GC time, with a healthier incremental collection pattern
+  - Average latency *1.2–2.2×* lower; tail latency (p95 / max) *2–5× lower*
+  - Peak CPU *2× lower* on steady scenarios, freeing capacity for burst handling
+  - Old Gen kept well below heap ceiling (752 MB vs 1 870 MB on #code[backend-healthy])
+    — *54× fewer GC evacuation failures*, eliminating the primary source of latency spikes
+  - 58 % fewer GC events and 62 % less cumulative GC time across all scenarios
 
   #v(4pt)
-  The fs2-data pipeline's end-to-end latency (avg 21 ms, p95 up to 44 ms, max ~100 ms)
-  is a direct consequence of the full-stream tokenisation cost documented in Part I.
-  Eliminating that allocation pressure removes the dominant latency source.
+  The fs2-data pipeline's latency spikes (max up to 2.08 s on error scenarios) are caused
+  by GC evacuation failures triggered when intermediate tokenisation objects fill the Old Gen.
+  Removing that allocation pressure is what makes the Jackson scanner a fundamentally more
+  stable choice for a latency-sensitive JSON-RPC proxy.
 ]

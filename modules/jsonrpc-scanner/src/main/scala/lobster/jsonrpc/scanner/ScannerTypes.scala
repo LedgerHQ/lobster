@@ -1,13 +1,94 @@
 package lobster.jsonrpc.scanner
 
+import scala.annotation.switch
+import tools.jackson.core.JsonToken
+import tools.jackson.core.JsonTokenId.*
+
 final class JsonScanException(message: String) extends RuntimeException(message)
 
 /**
- * Two-state machine: [[AwaitTopLevel]] before a root object is entered, [[InRootObject]] while inside one.
+ * State machine for the JSON object scanner.
  */
-private type ScanState = Int
-private inline val AwaitTopLevel = 0
-private inline val InRootObject  = 1
+private sealed abstract class ScanState:
+  def computeKey(token: JsonToken): Int
+
+/**
+ * State machine keys.
+ */
+private object ScanState:
+  inline val START_OBJECT_AWAIT_TOP_LEVEL        = 0
+  inline val START_OBJECT_IN_OBJECT              = 1
+  inline val START_OBJECT_IN_OBJECT_HAS_PREV_KEY = 2
+  inline val START_OBJECT_IN_OBJECT_SKIPPING     = 3
+  inline val END_OBJECT_IN_OBJECT                = 5
+  inline val END_OBJECT_IN_OBJECT_SKIPPING       = 7
+  inline val START_ARRAY_AWAIT_TOP_LEVEL         = 8
+  inline val START_ARRAY_IN_OBJECT               = 9
+  inline val START_ARRAY_IN_OBJECT_HAS_PREV_KEY  = 10
+  inline val START_ARRAY_IN_OBJECT_SKIPPING      = 11
+  inline val END_ARRAY_AWAIT_TOP_LEVEL           = 12
+  inline val END_ARRAY_IN_OBJECT_SKIPPING        = 15
+  inline val PROPERTY_NAME_IN_OBJECT             = 17
+  inline val PROPERTY_NAME_IN_OBJECT_SKIPPING    = 19
+  inline val VALUE_AWAIT_TOP_LEVEL               = 20
+  inline val VALUE_IN_OBJECT_HAS_PREV_KEY        = 22
+  inline val VALUE_IN_OBJECT_SKIPPING            = 23
+  inline val NOT_AVAILABLE                       = 24
+  inline val MALFORMED_JSON                      = 25
+
+import ScanState.*
+
+/**
+ * Waiting for the opening `{` of a root-level JSON object. stateKey = 0b000
+ */
+private case object AwaitTopLevel extends ScanState:
+  def computeKey(token: JsonToken): Int = (token.id(): @switch) match
+    case ID_NOT_AVAILABLE | ID_NO_TOKEN => NOT_AVAILABLE
+    case ID_START_OBJECT                => START_OBJECT_AWAIT_TOP_LEVEL
+    case ID_END_OBJECT                  => MALFORMED_JSON
+    case ID_START_ARRAY                 => START_ARRAY_AWAIT_TOP_LEVEL
+    case ID_END_ARRAY                   => END_ARRAY_AWAIT_TOP_LEVEL
+    case ID_PROPERTY_NAME               => MALFORMED_JSON
+    case _                              => VALUE_AWAIT_TOP_LEVEL
+
+/**
+ * Inside a root object, no pending field key, not skipping. stateKey = 0b100
+ */
+private case object InObject extends ScanState:
+  def computeKey(token: JsonToken): Int = (token.id(): @switch) match
+    case ID_NOT_AVAILABLE | ID_NO_TOKEN => NOT_AVAILABLE
+    case ID_START_OBJECT                => START_OBJECT_IN_OBJECT
+    case ID_END_OBJECT                  => END_OBJECT_IN_OBJECT
+    case ID_START_ARRAY                 => START_ARRAY_IN_OBJECT
+    case ID_END_ARRAY                   => MALFORMED_JSON
+    case ID_PROPERTY_NAME               => PROPERTY_NAME_IN_OBJECT
+    case _                              => MALFORMED_JSON
+
+/**
+ * Inside a root object with a buffered field name awaiting its value. stateKey = 0b101
+ */
+private case object InObjectHasPrevKey extends ScanState:
+  def computeKey(token: JsonToken): Int = (token.id(): @switch) match
+    case ID_NOT_AVAILABLE | ID_NO_TOKEN => NOT_AVAILABLE
+    case ID_START_OBJECT                => START_OBJECT_IN_OBJECT_HAS_PREV_KEY
+    case ID_END_OBJECT                  => MALFORMED_JSON
+    case ID_START_ARRAY                 => START_ARRAY_IN_OBJECT_HAS_PREV_KEY
+    case ID_END_ARRAY                   => MALFORMED_JSON
+    case ID_PROPERTY_NAME               => MALFORMED_JSON
+    case _                              => VALUE_IN_OBJECT_HAS_PREV_KEY
+
+/**
+ * Inside a root object, skipping a nested structure tracked by [[DepthToSkip]]. stateKey = 0b110
+ */
+private case object InObjectSkipping extends ScanState:
+  def computeKey(token: JsonToken): Int = (token.id(): @switch) match
+    case ID_NOT_AVAILABLE | ID_NO_TOKEN => NOT_AVAILABLE
+    case ID_START_OBJECT                => START_OBJECT_IN_OBJECT_SKIPPING
+    case ID_END_OBJECT                  => END_OBJECT_IN_OBJECT_SKIPPING
+    case ID_START_ARRAY                 => START_ARRAY_IN_OBJECT_SKIPPING
+    case ID_END_ARRAY                   => END_ARRAY_IN_OBJECT_SKIPPING
+    case ID_PROPERTY_NAME               => PROPERTY_NAME_IN_OBJECT_SKIPPING
+    case _                              => VALUE_IN_OBJECT_SKIPPING
 
 /**
  * Nesting depth of JSON structures needing to be skipped.
