@@ -22,13 +22,13 @@ object Fixtures {
     val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
     override def apply(req: HttpRequest): IO[RouteResult] =
-      val responses = req.body.toList.map { r =>
+      val responses = req.body.toList.flatMap { r =>
         val idJson = r.id match
           case RequestID.Num(v) => v.asJson
           case RequestID.Txt(v) => v.asJson
         val json  = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> idJson, "result" -> i.asJson)
         val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
-        LazyResponse(errored = false, id = r.id, raw = cats.data.Chain(bytes))
+        List(ResponseFrame.BodyEnd(bytes, Some(r.id)))
       }
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
 

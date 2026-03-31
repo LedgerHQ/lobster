@@ -82,18 +82,18 @@ object FailoverTest:
   def jrpcError(data: Json): Option[JrpcError] =
     JrpcError(1, "fake", data.some).some
 
-  private def mkLazy(id: RequestID, result: Json): LazyResponse =
+  private def mkFrames(id: RequestID, result: Json): List[ResponseFrame] =
     val idJson = id match
       case RequestID.Num(v) => v.asJson
       case RequestID.Txt(v) => v.asJson
     val json  = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> idJson, "result" -> result)
     val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
-    LazyResponse(errored = false, id = id, raw = cats.data.Chain(bytes))
+    List(ResponseFrame.BodyEnd(bytes, Some(id)))
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
     override def apply(req: HttpRequest): IO[RouteResult] =
-      val body = Stream(LazyResponse.errorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
+      val body = Stream(ResponseFrame.errorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
@@ -102,10 +102,10 @@ object FailoverTest:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
     override def apply(req: HttpRequest): IO[RouteResult] =
-      val responses = req.body.toList.map { req =>
+      val responses = req.body.toList.flatMap { req =>
         req.id match
-          case RequestID.Num(id) if id % 2 == 0 => LazyResponse.errorResponse(req.id, jrpcError(Json.Null).get)
-          case _ => mkLazy(req.id, i.asJson)
+          case RequestID.Num(id) if id % 2 == 0 => List(ResponseFrame.errorResponse(req.id, jrpcError(Json.Null).get))
+          case _ => mkFrames(req.id, i.asJson)
       }
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
 
@@ -116,10 +116,10 @@ object FailoverTest:
 
     override def apply(req: HttpRequest): IO[RouteResult] =
       IO.delay(println(s"$this got request with body: ${req.body}")) *> {
-        val responses = req.body.toList.map { req =>
+        val responses = req.body.toList.flatMap { req =>
           req.id match
-            case RequestID.Num(id) if id % 2 == 1 => LazyResponse.errorResponse(req.id, jrpcError(Json.Null).get)
-            case _ => mkLazy(req.id, s"remote $i".asJson)
+            case RequestID.Num(id) if id % 2 == 1 => List(ResponseFrame.errorResponse(req.id, jrpcError(Json.Null).get))
+            case _ => mkFrames(req.id, s"remote $i".asJson)
         }
         IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
       }

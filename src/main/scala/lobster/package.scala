@@ -68,5 +68,5 @@ final case class HttpRequest(
 
 final case class HttpResponse(
     status: Status,
-    body: Stream[IO, LazyResponse]
+    body: Stream[IO, ResponseFrame]
 )

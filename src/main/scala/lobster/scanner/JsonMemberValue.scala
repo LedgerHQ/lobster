@@ -1,4 +1,4 @@
-package lobster.jsonrpc.scanner
+package lobster.scanner
 
 import tools.jackson.core.JsonParser
 

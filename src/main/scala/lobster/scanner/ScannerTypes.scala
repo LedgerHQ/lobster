@@ -1,4 +1,4 @@
-package lobster.jsonrpc.scanner
+package lobster.scanner
 
 import scala.annotation.switch
 import tools.jackson.core.JsonToken
@@ -9,13 +9,13 @@ final class JsonScanException(message: String) extends RuntimeException(message)
 /**
  * State machine for the JSON object scanner.
  */
-private sealed abstract class ScanState:
+private[lobster] sealed abstract class ScanState:
   def computeKey(token: JsonToken): Int
 
 /**
  * State machine keys.
  */
-private object ScanState:
+private[lobster] object ScanState:
   inline val START_OBJECT_AWAIT_TOP_LEVEL        = 0
   inline val START_OBJECT_IN_OBJECT              = 1
   inline val START_OBJECT_IN_OBJECT_HAS_PREV_KEY = 2
@@ -41,7 +41,7 @@ import ScanState.*
 /**
  * Waiting for the opening `{` of a root-level JSON object. stateKey = 0b000
  */
-private case object AwaitTopLevel extends ScanState:
+private[lobster] case object AwaitTopLevel extends ScanState:
   def computeKey(token: JsonToken): Int = (token.id(): @switch) match
     case ID_NOT_AVAILABLE | ID_NO_TOKEN => NOT_AVAILABLE
     case ID_START_OBJECT                => START_OBJECT_AWAIT_TOP_LEVEL
@@ -54,7 +54,7 @@ private case object AwaitTopLevel extends ScanState:
 /**
  * Inside a root object, no pending field key, not skipping. stateKey = 0b100
  */
-private case object InObject extends ScanState:
+private[lobster] case object InObject extends ScanState:
   def computeKey(token: JsonToken): Int = (token.id(): @switch) match
     case ID_NOT_AVAILABLE | ID_NO_TOKEN => NOT_AVAILABLE
     case ID_START_OBJECT                => START_OBJECT_IN_OBJECT
@@ -67,7 +67,7 @@ private case object InObject extends ScanState:
 /**
  * Inside a root object with a buffered field name awaiting its value. stateKey = 0b101
  */
-private case object InObjectHasPrevKey extends ScanState:
+private[lobster] case object InObjectHasPrevKey extends ScanState:
   def computeKey(token: JsonToken): Int = (token.id(): @switch) match
     case ID_NOT_AVAILABLE | ID_NO_TOKEN => NOT_AVAILABLE
     case ID_START_OBJECT                => START_OBJECT_IN_OBJECT_HAS_PREV_KEY
@@ -80,7 +80,7 @@ private case object InObjectHasPrevKey extends ScanState:
 /**
  * Inside a root object, skipping a nested structure tracked by [[DepthToSkip]]. stateKey = 0b110
  */
-private case object InObjectSkipping extends ScanState:
+private[lobster] case object InObjectSkipping extends ScanState:
   def computeKey(token: JsonToken): Int = (token.id(): @switch) match
     case ID_NOT_AVAILABLE | ID_NO_TOKEN => NOT_AVAILABLE
     case ID_START_OBJECT                => START_OBJECT_IN_OBJECT_SKIPPING
@@ -94,8 +94,8 @@ private case object InObjectSkipping extends ScanState:
  * Nesting depth of JSON structures needing to be skipped.
  * Zero means no need to skip.
  */
-private opaque type DepthToSkip = Int
-private object DepthToSkip:
+private[lobster] opaque type DepthToSkip = Int
+private[lobster] object DepthToSkip:
   inline def zero: DepthToSkip          = 0
   inline def apply(n: Int): DepthToSkip = n
   extension (d: DepthToSkip)
@@ -106,8 +106,8 @@ private object DepthToSkip:
 /**
  * The most-recently-seen field name inside a root object.
  */
-private opaque type PreviousKey = Option[String]
-private object PreviousKey:
+private[lobster] opaque type PreviousKey = Option[String]
+private[lobster] object PreviousKey:
   inline def absent: PreviousKey          = scala.None
   inline def of(key: String): PreviousKey = scala.Some(key)
   extension (k: PreviousKey)
@@ -117,8 +117,8 @@ private object PreviousKey:
 /**
  * Offset in a chunk of bytes.
  */
-private opaque type BytesOffset = Long
-private object BytesOffset:
+private[lobster] opaque type BytesOffset = Long
+private[lobster] object BytesOffset:
   inline def zero: BytesOffset           = 0L
   inline def apply(n: Long): BytesOffset = n
   extension (s: BytesOffset)

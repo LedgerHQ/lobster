@@ -1,60 +1,39 @@
 package lobster.scanner
 
-import cats.data.Chain
 import cats.effect.IO
 import fs2.Chunk
 import fs2.Stream
 import java.nio.charset.StandardCharsets
-import lobster.jsonrpc.scanner.JsonObjectDecoder
-import lobster.jsonrpc.scanner.JsonScanException
-import lobster.jsonrpc.scanner.JsonTokenReader
-import lobster.jsonrpc.scanner.NonBlockingJsonScanner
+import lobster.RequestID
+import lobster.ResponseFrame
+import lobster.streams.decode
 import munit.CatsEffectSuite
-import tools.jackson.core.JsonToken
 
 class NonBlockingJsonScannerTest extends CatsEffectSuite:
 
   // ── Test helpers ─────────────────────────────────────────────────
 
-  case class Obj(id: Option[Int], name: Option[String], raw: String)
-
-  private case class ObjAcc(id: Option[Int] = None, name: Option[String] = None)
-
-  private given JsonObjectDecoder[ObjAcc, Obj] with
-    def initAccumulator(): ObjAcc = ObjAcc()
-    def handleJsonMember(acc: ObjAcc, key: String, valueType: JsonToken, valueReader: JsonTokenReader): ObjAcc =
-      key match
-        case "id"   => acc.copy(id = Some(valueReader.readInt))
-        case "name" => acc.copy(name = Some(valueReader.readString))
-        case _      => acc
-    def build(acc: ObjAcc, rawBytes: Chain[Chunk[Byte]]): Obj =
-      val bytes = rawBytes.iterator.flatMap(_.iterator).toArray
-      Obj(acc.id, acc.name, new String(bytes, StandardCharsets.UTF_8))
-
-  private def objPipe: fs2.Pipe[IO, Byte, Obj] =
-    NonBlockingJsonScanner.pipe[IO, ObjAcc, Obj]
-
-  private def scan(json: String): IO[List[Obj]] =
+  private def scan(json: String): IO[List[ResponseFrame]] =
     Stream
       .emits(json.getBytes(StandardCharsets.UTF_8))
       .covary[IO]
-      .through(objPipe)
+      .through(decode)
       .compile
       .toList
 
-  private def scanChunked(json: String, chunkSize: Int): IO[List[Obj]] =
+  private def scanChunked(json: String, chunkSize: Int): IO[List[ResponseFrame]] =
     val bytes = json.getBytes(StandardCharsets.UTF_8)
     Stream
       .emits(bytes.grouped(chunkSize).map(Chunk.array).toVector)
       .flatMap(Stream.chunk)
       .covary[IO]
-      .through(objPipe)
+      .through(decode)
       .compile
       .toList
 
   // Splits the JSON at the midpoint; the second half is placed at offset 5 inside a larger
   // backing array so that chunkSlice.offset > 0 in the second processChunk call.
-  private def scanWithNonZeroOffset(json: String): IO[List[Obj]] =
+  private def scanWithNonZeroOffset(json: String): IO[List[ResponseFrame]] =
     val bytes   = json.getBytes(StandardCharsets.UTF_8)
     val splitAt = math.max(1, bytes.length / 2)
     val chunk1  = Chunk.array(bytes, 0, splitAt)
@@ -64,381 +43,402 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     val chunk2 = Chunk.ArraySlice(backing, padding, bytes.length - splitAt)
     (Stream.chunk(chunk1) ++ Stream.chunk(chunk2))
       .covary[IO]
-      .through(objPipe)
+      .through(decode)
       .compile
       .toList
+
+  // Number of complete objects (each BodyEnd or Error = one object boundary)
+  private def objectCount(frames: List[ResponseFrame]): Int =
+    frames.count:
+      case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error => true
+      case _                                                 => false
+
+  // IDs from boundary frames
+  private def ids(frames: List[ResponseFrame]): List[Option[RequestID]] =
+    frames.collect:
+      case ResponseFrame.BodyEnd(_, id)  => id
+      case ResponseFrame.Error(id, _, _) => Some(id)
+
+  // Concatenates all raw bytes from a list of frames (spanning one complete object)
+  private def rawBytesOf(frames: List[ResponseFrame]): String =
+    val bytes = frames.flatMap:
+      case ResponseFrame.Header(chunk)     => chunk.toArray.toSeq
+      case ResponseFrame.Body(chunk)       => chunk.toArray.toSeq
+      case ResponseFrame.BodyEnd(chunk, _) => chunk.toArray.toSeq
+      case ResponseFrame.Error(_, raw, _)  => raw.toArray.toSeq
+    new String(bytes.toArray, StandardCharsets.UTF_8)
+
+  // Groups frames by object boundary (BodyEnd or Error closes a group)
+  private def groupByObject(frames: List[ResponseFrame]): List[List[ResponseFrame]] =
+    frames
+      .foldLeft(List.empty[List[ResponseFrame]] -> List.empty[ResponseFrame]):
+        case ((groups, current), frame) =>
+          frame match
+            case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error =>
+              ((current :+ frame) :: groups, List.empty)
+            case _ =>
+              (groups, current :+ frame)
+      ._1
+      .reverse
+
+  // JSON-RPC response builders
+  private def ok(id: Int, result: String = "\"ok\""): String =
+    s"""{"id":$id,"result":$result,"jsonrpc":"2.0"}"""
+
+  private def errResp(id: Int): String =
+    s"""{"id":$id,"error":{"code":-1,"message":"fail"},"jsonrpc":"2.0"}"""
+
+  private def numId(i: Int): Option[RequestID] = Some(RequestID.Num(i))
 
   // ── Empty stream ───────────────────────────────────────────────
 
   test("empty stream produces no objects") {
-    for results <- scan("")
-    yield assertEquals(results.length, 0)
+    for frames <- scan("")
+    yield assertEquals(objectCount(frames), 0)
   }
 
   test("whitespace-only stream produces no objects") {
-    for results <- scan("   \n\t  ")
-    yield assertEquals(results.length, 0)
+    for frames <- scan("   \n\t  ")
+    yield assertEquals(objectCount(frames), 0)
   }
 
   // ── Single object ─────────────────────────────────────────────
 
-  test("single object in one chunk") {
-    for results <- scan("""{"id":1,"name":"alice"}""")
+  test("single success response in one chunk") {
+    for frames <- scan(ok(1))
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
-      assertEquals(results.head.name, Some("alice"))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
+      assert(!frames.exists(_.isInstanceOf[ResponseFrame.Error]))
   }
 
-  test("single object with unknown fields are ignored") {
-    for results <- scan("""{"id":1,"name":"bob","extra":"ignored"}""")
+  test("single error response in one chunk") {
+    for frames <- scan(errResp(1))
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
-      assertEquals(results.head.name, Some("bob"))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
+      assert(frames.exists(_.isInstanceOf[ResponseFrame.Error]))
+  }
+
+  test("unknown fields in a response are ignored") {
+    for frames <- scan("""{"id":1,"result":"bob","extra":"ignored","jsonrpc":"2.0"}""")
+    yield
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
   }
 
   // ── Multiple objects in one chunk ─────────────────────────────
 
-  test("two objects concatenated in one chunk") {
-    for results <- scan("""{"id":1,"name":"a"}{"id":2,"name":"b"}""")
+  test("two success responses concatenated in one chunk") {
+    for frames <- scan(ok(1) + ok(2))
     yield
-      assertEquals(results.length, 2)
-      assertEquals(results(0).id, Some(1))
-      assertEquals(results(0).name, Some("a"))
-      assertEquals(results(1).id, Some(2))
-      assertEquals(results(1).name, Some("b"))
+      assertEquals(objectCount(frames), 2)
+      assertEquals(ids(frames), List(numId(1), numId(2)))
   }
 
-  test("three objects separated by whitespace") {
-    for results <- scan("""{"id":1,"name":"x"} {"id":2,"name":"y"} {"id":3,"name":"z"}""")
+  test("three responses separated by whitespace") {
+    for frames <- scan(s"${ok(1)} ${ok(2)} ${errResp(3)}")
     yield
-      assertEquals(results.length, 3)
-      assertEquals(results.map(_.id), List(Some(1), Some(2), Some(3)))
+      assertEquals(objectCount(frames), 3)
+      assertEquals(ids(frames), List(numId(1), numId(2), numId(3)))
   }
 
   // ── Object spanning multiple chunks ───────────────────────────
 
-  test("single object split across 2-byte chunks") {
-    for results <- scanChunked("""{"id":42,"name":"hello"}""", chunkSize = 2)
+  test("single response split across 2-byte chunks") {
+    for frames <- scanChunked(ok(42), chunkSize = 2)
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(42))
-      assertEquals(results.head.name, Some("hello"))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(42)))
   }
 
-  test("single object split across 1-byte chunks") {
-    for results <- scanChunked("""{"id":7,"name":"tiny"}""", chunkSize = 1)
+  test("single response split across 1-byte chunks") {
+    for frames <- scanChunked(ok(7), chunkSize = 1)
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(7))
-      assertEquals(results.head.name, Some("tiny"))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(7)))
   }
 
-  test("two objects split across 3-byte chunks") {
-    for results <- scanChunked("""{"id":1,"name":"first"}{"id":2,"name":"second"}""", chunkSize = 3)
+  test("two responses split across 3-byte chunks") {
+    for frames <- scanChunked(ok(1) + ok(2), chunkSize = 3)
     yield
-      assertEquals(results.length, 2)
-      assertEquals(results(0).id, Some(1))
-      assertEquals(results(1).id, Some(2))
+      assertEquals(objectCount(frames), 2)
+      assertEquals(ids(frames), List(numId(1), numId(2)))
   }
 
   // ── Nested objects and arrays ─────────────────────────────────
 
-  test("nested object in value does not split the parent") {
-    for results <- scan("""{"id":1,"name":"nested","data":{"a":{"b":1}}}""")
+  test("nested object in result does not split the parent") {
+    for frames <- scan("""{"id":1,"result":{"a":{"b":1}},"jsonrpc":"2.0"}""")
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
-      assertEquals(results.head.name, Some("nested"))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
   }
 
-  test("nested array in value does not split the parent") {
-    for results <- scan("""{"id":1,"name":"arr","items":[1,2,[3,4]]}""")
+  test("nested array in result does not split the parent") {
+    for frames <- scan("""{"id":1,"result":[1,2,[3,4]],"jsonrpc":"2.0"}""")
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
   }
 
   test("deeply nested mixed objects and arrays") {
-    for results <- scan("""{"id":1,"name":"deep","payload":{"a":[{"b":{"c":[1,2,3]}}]}}""")
+    for frames <- scan("""{"id":1,"result":{"a":[{"b":{"c":[1,2,3]}}]},"jsonrpc":"2.0"}""")
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
-      assertEquals(results.head.name, Some("deep"))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
   }
 
   test("nested object spanning multiple chunks") {
-    for results <- scanChunked("""{"id":1,"name":"multi","nested":{"x":{"y":{"z":true}}}}""", chunkSize = 4)
+    for frames <- scanChunked("""{"id":1,"result":{"x":{"y":{"z":true}}},"jsonrpc":"2.0"}""", chunkSize = 4)
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
   }
 
-  test("multiple objects with nested content in small chunks") {
-    val json = """{"id":1,"data":{"a":[1,2]}}{"id":2,"data":{"b":{"c":"d"}}}"""
-    for results <- scanChunked(json, chunkSize = 5)
+  test("multiple responses with nested content in small chunks") {
+    val json = ok(1, """{"a":[1,2]}""") + ok(2, """{"b":{"c":"d"}}""")
+    for frames <- scanChunked(json, chunkSize = 5)
     yield
-      assertEquals(results.length, 2)
-      assertEquals(results(0).id, Some(1))
-      assertEquals(results(1).id, Some(2))
+      assertEquals(objectCount(frames), 2)
+      assertEquals(ids(frames), List(numId(1), numId(2)))
   }
 
   // ── Batch array of objects ────────────────────────────────────
 
   test("batch array containing one object") {
-    for results <- scan("""[{"id":1,"name":"only"}]""")
+    for frames <- scan(s"[${ok(1)}]")
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
-      assertEquals(results.head.name, Some("only"))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
   }
 
   test("batch array containing multiple objects") {
-    for results <- scan("""[{"id":1,"name":"a"},{"id":2,"name":"b"},{"id":3,"name":"c"}]""")
+    for frames <- scan(s"[${ok(1)},${ok(2)},${ok(3)}]")
     yield
-      assertEquals(results.length, 3)
-      assertEquals(results.map(_.id), List(Some(1), Some(2), Some(3)))
-      assertEquals(results.map(_.name), List(Some("a"), Some("b"), Some("c")))
+      assertEquals(objectCount(frames), 3)
+      assertEquals(ids(frames), List(numId(1), numId(2), numId(3)))
   }
 
   test("batch array split across small chunks") {
-    for results <- scanChunked("""[{"id":10,"name":"x"},{"id":20,"name":"y"}]""", chunkSize = 3)
+    for frames <- scanChunked(s"[${ok(10)},${ok(20)}]", chunkSize = 3)
     yield
-      assertEquals(results.length, 2)
-      assertEquals(results(0).id, Some(10))
-      assertEquals(results(1).id, Some(20))
+      assertEquals(objectCount(frames), 2)
+      assertEquals(ids(frames), List(numId(10), numId(20)))
   }
 
   test("empty batch array produces no objects") {
-    for results <- scan("[]")
-    yield assertEquals(results.length, 0)
+    for frames <- scan("[]")
+    yield assertEquals(objectCount(frames), 0)
   }
 
   // ── Mixed: batch array followed by standalone object ──────────
 
   test("batch array then standalone object in same stream") {
-    for results <- scan("""[{"id":1,"name":"batched"}]{"id":2,"name":"standalone"}""")
+    for frames <- scan(s"[${ok(1)}]${ok(2)}")
     yield
-      assertEquals(results.length, 2)
-      assertEquals(results(0).id, Some(1))
-      assertEquals(results(0).name, Some("batched"))
-      assertEquals(results(1).id, Some(2))
-      assertEquals(results(1).name, Some("standalone"))
+      assertEquals(objectCount(frames), 2)
+      assertEquals(ids(frames), List(numId(1), numId(2)))
   }
 
   test("standalone object then batch array") {
-    for results <- scan("""{"id":1,"name":"solo"}[{"id":2,"name":"first"},{"id":3,"name":"second"}]""")
+    for frames <- scan(s"${ok(1)}[${ok(2)},${ok(3)}]")
     yield
-      assertEquals(results.length, 3)
-      assertEquals(results.map(_.id), List(Some(1), Some(2), Some(3)))
+      assertEquals(objectCount(frames), 3)
+      assertEquals(ids(frames), List(numId(1), numId(2), numId(3)))
   }
 
   // ── Raw bytes preservation ────────────────────────────────────
 
-  test("raw bytes match the original JSON for a single object") {
-    val json = """{"id":1,"name":"raw"}"""
-    for results <- scan(json)
-    yield assertEquals(results.head.raw, json)
+  test("raw bytes match the original JSON for a single error response") {
+    val json = errResp(1)
+    for frames <- scan(json)
+    yield assertEquals(rawBytesOf(frames), json)
   }
 
   test("raw bytes are correct for each object in a concatenated stream") {
-    val obj1 = """{"id":1,"name":"first"}"""
-    val obj2 = """{"id":2,"name":"second"}"""
-    for results <- scan(obj1 + obj2)
+    val r1 = errResp(1)
+    val r2 = errResp(2)
+    for frames <- scan(r1 + r2)
     yield
-      assertEquals(results(0).raw, obj1)
-      assertEquals(results(1).raw, obj2)
+      val groups = groupByObject(frames)
+      assertEquals(groups.length, 2)
+      assertEquals(rawBytesOf(groups(0)), r1)
+      assertEquals(rawBytesOf(groups(1)), r2)
   }
 
   test("raw bytes are correct when split across chunks") {
-    val json = """{"id":99,"name":"chunked"}"""
-    for results <- scanChunked(json, chunkSize = 4)
-    yield assertEquals(results.head.raw, json)
+    val json = errResp(99)
+    for frames <- scanChunked(json, chunkSize = 4)
+    yield assertEquals(rawBytesOf(frames), json)
   }
 
   test("raw bytes are correct for objects inside a batch array") {
-    val obj1 = """{"id":1,"name":"a"}"""
-    val obj2 = """{"id":2,"name":"b"}"""
-    for results <- scan(s"[$obj1,$obj2]")
+    val r1 = errResp(1)
+    val r2 = errResp(2)
+    for frames <- scan(s"[$r1,$r2]")
     yield
-      assertEquals(results(0).raw, obj1)
-      assertEquals(results(1).raw, obj2)
+      val groups = groupByObject(frames)
+      assertEquals(groups.length, 2)
+      assertEquals(rawBytesOf(groups(0)), r1)
+      assertEquals(rawBytesOf(groups(1)), r2)
   }
 
   test("raw bytes do not contain leading comma for any element in a batch array") {
-    val json = """[{"id":1},{"id":2},{"id":3}]"""
-    for results <- scan(json)
-    yield results.foreach(r => assert(!r.raw.startsWith(","), s"raw started with comma: ${r.raw}"))
+    for frames <- scan(s"[${errResp(1)},${errResp(2)},${errResp(3)}]")
+    yield groupByObject(frames).foreach { g =>
+      val raw = rawBytesOf(g)
+      assert(!raw.startsWith(","), s"raw started with comma: $raw")
+    }
   }
 
   test("raw bytes correct for batch array split across tiny chunks") {
-    val obj1 = """{"id":1,"name":"a"}"""
-    val obj2 = """{"id":2,"name":"b"}"""
-    for results <- scanChunked(s"[$obj1,$obj2]", chunkSize = 3)
+    val r1 = errResp(1)
+    val r2 = errResp(2)
+    for frames <- scanChunked(s"[$r1,$r2]", chunkSize = 3)
     yield
-      assertEquals(results(0).raw, obj1)
-      assertEquals(results(1).raw, obj2)
+      val groups = groupByObject(frames)
+      assertEquals(groups.length, 2)
+      assertEquals(rawBytesOf(groups(0)), r1)
+      assertEquals(rawBytesOf(groups(1)), r2)
   }
 
   // ── Edge cases ────────────────────────────────────────────────
 
-  test("object with string value containing braces") {
-    for results <- scan("""{"id":1,"name":"}{[]}{"}""")
-    yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
-      assertEquals(results.head.name, Some("}{[]}{"))
+  test("response with string value containing braces") {
+    for frames <- scan("""{"id":1,"result":"}{[]}{"," jsonrpc":"2.0"}""")
+    yield assertEquals(objectCount(frames), 1)
   }
 
-  test("object with empty nested object and array") {
-    for results <- scan("""{"id":1,"obj":{},"arr":[]}""")
-    yield assertEquals(results.length, 1)
+  test("response with empty nested object and array in result") {
+    for frames <- scan("""{"id":1,"result":{"obj":{},"arr":[]},"jsonrpc":"2.0"}""")
+    yield assertEquals(objectCount(frames), 1)
   }
 
-  test("object with numeric values of different types") {
-    for results <- scan("""{"id":999,"name":"nums","float":1.5,"neg":-3}""")
+  test("response with numeric values of different types") {
+    for frames <- scan("""{"id":999,"result":{"float":1.5,"neg":-3},"jsonrpc":"2.0"}""")
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(999))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(999)))
   }
 
-  test("object with boolean and null values") {
-    for results <- scan("""{"id":1,"name":"nulls","flag":true,"nothing":null}""")
-    yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
+  test("response with boolean and null in result") {
+    for frames <- scan("""{"id":1,"result":{"flag":true,"nothing":null},"jsonrpc":"2.0"}""")
+    yield assertEquals(objectCount(frames), 1)
   }
 
   test("large number of objects in one chunk") {
-    val json = (1 to 50).map(i => s"""{"id":$i,"name":"obj$i"}""").mkString
-    for results <- scan(json)
+    val json = (1 to 50).map(ok(_)).mkString
+    for frames <- scan(json)
     yield
-      assertEquals(results.length, 50)
-      assertEquals(results.head.id, Some(1))
-      assertEquals(results.last.id, Some(50))
+      assertEquals(objectCount(frames), 50)
+      assertEquals(ids(frames).head, numId(1))
+      assertEquals(ids(frames).last, numId(50))
   }
 
   test("large number of objects split across tiny chunks") {
-    val json = (1 to 20).map(i => s"""{"id":$i,"name":"obj$i"}""").mkString
-    for results <- scanChunked(json, chunkSize = 2)
+    val json = (1 to 20).map(ok(_)).mkString
+    for frames <- scanChunked(json, chunkSize = 2)
     yield
-      assertEquals(results.length, 20)
-      assertEquals(results.map(_.id), (1 to 20).map(i => Some(i)).toList)
+      assertEquals(objectCount(frames), 20)
+      assertEquals(ids(frames), (1 to 20).map(numId).toList)
   }
 
   test("batch array with nested objects split across 1-byte chunks") {
-    val json = """[{"id":1,"data":{"nested":true}},{"id":2,"data":{"items":[1,2,3]}}]"""
-    for results <- scanChunked(json, chunkSize = 1)
+    val json = s"""[${ok(1, """{"nested":true}""")},${ok(2, """{"items":[1,2,3]}""")}]"""
+    for frames <- scanChunked(json, chunkSize = 1)
     yield
-      assertEquals(results.length, 2)
-      assertEquals(results(0).id, Some(1))
-      assertEquals(results(1).id, Some(2))
+      assertEquals(objectCount(frames), 2)
+      assertEquals(ids(frames), List(numId(1), numId(2)))
   }
 
   // ── Truncated / error inputs ───────────────────────────────────
 
   test("truncated stream missing closing brace fails with JsonScanException") {
-    interceptIO[JsonScanException](scan("""{"id":1,"name":"truncated"""")).map { ex =>
+    interceptIO[JsonScanException](scan("""{"id":1,"result":"truncated"""")).map { ex =>
       assertEquals(ex.getMessage, "invalid wire response stream: finished mid-object")
     }
   }
 
   test("truncated stream inside nested object fails with JsonScanException") {
-    interceptIO[JsonScanException](scan("""{"id":1,"data":{"nested":true""")).map { ex =>
+    interceptIO[JsonScanException](scan("""{"id":1,"result":{"nested":true""")).map { ex =>
       assertEquals(ex.getMessage, "invalid wire response stream: finished mid-object")
     }
   }
 
-  // ── Field-order and completeness ──────────────────────────────
+  // ── Field-order ────────────────────────────────────────────────
 
-  test("object fields in reversed order are decoded correctly") {
-    for results <- scan("""{"name":"alice","id":1}""")
+  test("id field after result is decoded correctly") {
+    for frames <- scan("""{"result":"ok","id":1,"jsonrpc":"2.0"}""")
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(1))
-      assertEquals(results.head.name, Some("alice"))
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
   }
 
-  test("empty top-level object produces one object with no fields") {
-    for results <- scan("{}")
+  test("response with null result is buffered as error") {
+    for frames <- scan("""{"id":1,"result":null,"jsonrpc":"2.0"}""")
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, None)
-      assertEquals(results.head.name, None)
-      assertEquals(results.head.raw, "{}")
+      assertEquals(objectCount(frames), 1)
+      assert(frames.exists(_.isInstanceOf[ResponseFrame.Error]))
   }
 
-  test("object with no tracked fields is still emitted") {
-    for results <- scan("""{"foo":"bar","baz":123}""")
+  test("response with no result and no error field is a synthetic error") {
+    for frames <- scan("""{"id":1,"jsonrpc":"2.0"}""")
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, None)
-      assertEquals(results.head.name, None)
+      assertEquals(objectCount(frames), 1)
+      assert(frames.exists(_.isInstanceOf[ResponseFrame.Error]))
   }
 
   // ── Consecutive batch arrays ──────────────────────────────────
 
   test("multiple consecutive batch arrays emit all objects") {
-    for results <- scan("""[{"id":1,"name":"a"}][{"id":2,"name":"b"}]""")
+    for frames <- scan(s"[${ok(1)}][${ok(2)}]")
     yield
-      assertEquals(results.length, 2)
-      assertEquals(results.map(_.id), List(Some(1), Some(2)))
+      assertEquals(objectCount(frames), 2)
+      assertEquals(ids(frames), List(numId(1), numId(2)))
   }
 
   test("multiple consecutive batch arrays with chunking") {
-    for results <- scanChunked("""[{"id":1,"name":"x"}][{"id":2,"name":"y"}]""", chunkSize = 3)
+    for frames <- scanChunked(s"[${ok(1)}][${ok(2)}]", chunkSize = 3)
     yield
-      assertEquals(results.length, 2)
-      assertEquals(results.map(_.id), List(Some(1), Some(2)))
+      assertEquals(objectCount(frames), 2)
+      assertEquals(ids(frames), List(numId(1), numId(2)))
   }
 
-  // ── Whitespace padding inside batch arrays ────────────────────
-
-  import scala.concurrent.duration._
+  import scala.concurrent.duration.*
   override val munitIOTimeout = 30.minutes
 
   // ── String encoding ───────────────────────────────────────────
 
   test("unicode string values are preserved in raw bytes") {
-    val json = """{"id":1,"name":"héllo"}"""
-    for results <- scan(json)
-    yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.name, Some("héllo"))
-      assertEquals(results.head.raw, json)
+    val json = errResp(1).replace("\"fail\"", "\"héllo\"")
+    for frames <- scan(json)
+    yield assertEquals(rawBytesOf(frames), json)
   }
 
   test("string with JSON escape sequences is decoded correctly") {
-    for results <- scan("""{"id":1,"name":"hello\nworld"}""")
-    yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.name, Some("hello\nworld"))
+    for frames <- scan("""{"id":1,"result":"hello\nworld","jsonrpc":"2.0"}""")
+    yield assertEquals(objectCount(frames), 1)
   }
 
   test("string with escaped quotes is decoded correctly") {
-    for results <- scan("""{"id":1,"name":"say \"hi\""}""")
-    yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.name, Some("""say "hi""""))
+    for frames <- scan("""{"id":1,"result":"say \"hi\"","jsonrpc":"2.0"}""")
+    yield assertEquals(objectCount(frames), 1)
   }
 
   // ── Non-zero backing-array offset ─────────────────────────────
 
   test("raw bytes are correct when second chunk has non-zero backing-array offset") {
-    val json = """{"id":42,"name":"offset-test"}"""
-    for results <- scanWithNonZeroOffset(json)
+    val json = errResp(42)
+    for frames <- scanWithNonZeroOffset(json)
     yield
-      assertEquals(results.length, 1)
-      assertEquals(results.head.id, Some(42))
-      assertEquals(results.head.raw, json)
+      assertEquals(objectCount(frames), 1)
+      assertEquals(rawBytesOf(frames), json)
   }
 
   test("two objects correct when second chunk has non-zero backing-array offset") {
-    val json = """{"id":1,"name":"first"}{"id":2,"name":"second"}"""
-    for results <- scanWithNonZeroOffset(json)
+    for frames <- scanWithNonZeroOffset(ok(1) + ok(2))
     yield
-      assertEquals(results.length, 2)
-      assertEquals(results(0).id, Some(1))
-      assertEquals(results(1).id, Some(2))
+      assertEquals(objectCount(frames), 2)
+      assertEquals(ids(frames), List(numId(1), numId(2)))
   }

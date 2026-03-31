@@ -16,6 +16,7 @@ import lobster.desc.HealthCheckDesc
 import lobster.desc.RemoteDesc
 import lobster.desc.TopologyDesc
 import lobster.remotes.*
+import lobster.streams.decode
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
@@ -38,10 +39,13 @@ class SimpleInterpreter(meter: Meter[IO]) {
         val base = Request[IO](Method.POST, uri).withEntity(request.asJson)
         client.run(base).use { response =>
           val jrpcOK = response.body
-            .through(LazyResponse.scan)
+            .through(decode)
+            .collect:
+              case _: ResponseFrame.BodyEnd => true
+              case _: ResponseFrame.Error   => false
             .compile
             .last
-            .map(_.exists(!_.errored))
+            .map(_.getOrElse(false))
 
           if response.status == Status.Ok
           then jrpcOK

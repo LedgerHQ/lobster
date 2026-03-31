@@ -40,7 +40,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   test("when remote returns 200") {
     sut(Http4sRemoteTest.okJrpc).use:
       case Some(HttpResponse(Status.Ok, body)) =>
-        body.through(LazyResponseTestSupport.toJson).compile.toList.flatMap { jsons =>
+        body.through(ResponseFrameTestSupport.toJson).compile.toList.flatMap { jsons =>
           IO {
             assert(jsons.nonEmpty, fail("expected a non-empty response"))
             assert(jsons.forall(_.hcursor.get[Int]("result").isRight), jsons)
@@ -65,7 +65,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   test("when remote returns a JsonRPC V1 response") {
     sut(Http4sRemoteTest.okJrpcV1, Version.V1).use:
       case Some(HttpResponse(Status.Ok, body)) =>
-        body.through(LazyResponseTestSupport.toJson).compile.toList.flatMap { jsons =>
+        body.through(ResponseFrameTestSupport.toJson).compile.toList.flatMap { jsons =>
           IO {
             assert(jsons.nonEmpty, fail("expected a non-empty response"))
             assert(jsons.forall(_.hcursor.get[Int]("result").isRight), jsons)

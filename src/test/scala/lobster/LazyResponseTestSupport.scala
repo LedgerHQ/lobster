@@ -6,57 +6,44 @@ package lobster
 
 import fs2.Chunk
 import fs2.Pipe
+import fs2.Pull
 import fs2.RaiseThrowable
 import fs2.Stream
 import io.circe.Json
 import io.circe.parser
 
 /**
- * Test-only utilities for decoding [[LazyResponse]] objects back to structured types.
+ * Test-only utilities for decoding [[ResponseFrame]] streams back to structured types.
  *
  * These methods allocate and should never be used in the main forwarding pipeline.
  */
-object LazyResponseTestSupport:
+object ResponseFrameTestSupport:
 
   /**
-   * Parses each [[LazyResponse]] raw bytes to [[io.circe.Json]].
-   * Only use this in tests for assertion purposes.
+   * Accumulates [[ResponseFrame.Header]], [[ResponseFrame.Body]], and [[ResponseFrame.BodyEnd]]
+   * bytes between object boundaries and parses each complete object to [[io.circe.Json]].
+   * Object boundaries are [[ResponseFrame.BodyEnd]] and [[ResponseFrame.Error]].
    */
-  def toJson[F[_]: RaiseThrowable]: Pipe[F, LazyResponse, Json] =
-    _.flatMap { response =>
-      val is     = ChainInputStream(response.raw)
-      val result = parser.parse(new String(is.readAllBytes(), "UTF-8"))
-      result match
-        case Right(json) => Stream.emit(json)
-        case Left(err)   => Stream.raiseError[F](err)
-    }
+  def toJson[F[_]: RaiseThrowable]: Pipe[F, ResponseFrame, Json] =
+    def go(s: Stream[F, ResponseFrame], acc: Chunk[Byte]): Pull[F, Json, Unit] =
+      s.pull.uncons1.flatMap:
+        case Some((frame, rest)) =>
+          frame match
+            case ResponseFrame.Header(bytes) =>
+              go(rest, acc ++ bytes)
+            case ResponseFrame.Body(bytes) =>
+              go(rest, acc ++ bytes)
+            case ResponseFrame.BodyEnd(bytes, _) =>
+              parseChunk(acc ++ bytes) match
+                case Right(json) => Pull.output1(json) >> go(rest, Chunk.empty)
+                case Left(err)   => Pull.raiseError[F](err)
+            case ResponseFrame.Error(_, raw, _) =>
+              parseChunk(raw) match
+                case Right(json) => Pull.output1(json) >> go(rest, Chunk.empty)
+                case Left(err)   => Pull.raiseError[F](err)
+        case None => Pull.done
 
-  /**
-   * A minimal [[java.io.InputStream]] backed by a [[cats.data.Chain]] of [[Chunk]]s.
-   * Iterates through chunks in order without extra allocation.
-   */
-  private[lobster] final class ChainInputStream(raw: cats.data.Chain[Chunk[Byte]]) extends java.io.InputStream:
-    private val chunks  = raw.iterator
-    private var current = Array.empty[Byte]
-    private var pos     = 0
+    stream => go(stream, Chunk.empty).stream
 
-    private def advance(): Boolean =
-      if chunks.hasNext then
-        current = chunks.next().toArray
-        pos = 0
-        true
-      else false
-
-    override def read(): Int =
-      while pos >= current.length do if !advance() then return -1
-      val b = current(pos) & 0xff
-      pos += 1
-      b
-
-    override def read(buf: Array[Byte], off: Int, len: Int): Int =
-      if len == 0 then return 0
-      while pos >= current.length do if !advance() then return -1
-      val n = math.min(len, current.length - pos)
-      System.arraycopy(current, pos, buf, off, n)
-      pos += n
-      n
+  private def parseChunk(raw: Chunk[Byte]): Either[io.circe.ParsingFailure, Json] =
+    parser.parse(new String(raw.toArray, "UTF-8"))

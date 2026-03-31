@@ -16,7 +16,7 @@ object CompletedResponse:
 
   def fromHttpResponse(response: HttpResponse): IO[CompletedResponse] =
     response.body
-      .through(LazyResponseTestSupport.toJson)
+      .through(ResponseFrameTestSupport.toJson)
       .compile
       .to(HashSet)
       .map(CompletedResponse(response.status, _))

@@ -32,23 +32,9 @@ val catsEffectVersion      = "3.7.0"
 val munitCatsEffectVersion = "2.2.0"
 val tomlVersion            = "0.3.0"
 
-lazy val jsonrpcScanner = (project in file("modules/jsonrpc-scanner"))
-  .settings(
-    name           := "lobster-jsonrpc-scanner",
-    publish / skip := true,
-    libraryDependencies ++= Seq(
-      "tools.jackson.core" % "jackson-core"      % jacksonVersion,
-      "org.typelevel"     %% "cats-core"         % catsCoreVersion,
-      "co.fs2"            %% "fs2-core"          % fs2Version,
-      "org.scalameta"     %% "munit"             % munitVersion           % Test,
-      "org.typelevel"     %% "munit-cats-effect" % munitCatsEffectVersion % Test
-    )
-  )
-
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
   .enablePlugins(JavaServerAppPackaging, DockerPlugin)
-  .dependsOn(jsonrpcScanner)
   .settings(
     name                          := "lobster",
     description                   := "Lobster is a jrpc proxy",
@@ -94,6 +80,8 @@ lazy val root = (project in file("."))
       case _                         => false
     },
     libraryDependencies ++= Seq(
+      "tools.jackson.core" % "jackson-core"        % jacksonVersion,
+      "org.typelevel"     %% "cats-core"           % catsCoreVersion,
       "org.http4s"        %% "http4s-core"         % http4sVersion,
       "org.http4s"        %% "http4s-client"       % http4sVersion,
       "org.http4s"        %% "http4s-server"       % http4sVersion,
@@ -116,15 +104,5 @@ lazy val root = (project in file("."))
       "com.outr"          %% "scribe-cats"         % scribeVersion,
       "com.outr"          %% "scribe-json-circe"   % scribeVersion,
       "com.indoorvivants" %% "toml"                % tomlVersion
-    )
-  )
-
-lazy val pipeline = (project in file("modules/pipeline"))
-  .dependsOn(root, jsonrpcScanner)
-  .settings(
-    name := "lobster-pipeline",
-    libraryDependencies ++= Seq(
-      "org.scalameta" %% "munit"             % munitVersion           % Test,
-      "org.typelevel" %% "munit-cats-effect" % munitCatsEffectVersion % Test
     )
   )

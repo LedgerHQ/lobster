@@ -12,26 +12,25 @@ import org.typelevel.otel4s.metrics.Meter
 case class Instrumented(name: String, instruments: Instruments, downstream: Remote) extends Remote {
   private val nameAttribute = Attribute("remote.name", name)
 
-  private def requestMetricsAttributes(req: WireRequest): Vector[Attribute[?]] =
-    Vector(
-      Attribute("method", req.method.value)
+  private def updateMetrics(req: HttpRequest, id: RequestID, errored: Boolean): IO[Unit] =
+    val attributes = Vector(
+      nameAttribute,
+      Attribute("method", req.byID.get(id).fold("unknown")(_.method.value)),
+      Attribute("success", !errored)
     )
-
-  private def responseMetricsAttributes(res: LazyResponse): Vector[Attribute[?]] =
-    Vector(Attribute("success", !res.errored))
-
-  private def updateMetrics(req: HttpRequest)(res: LazyResponse): IO[Unit] =
-    val attributes = Vector(nameAttribute)
-      .appendedAll(requestMetricsAttributes(req.byID(res.id)))
-      .appendedAll(responseMetricsAttributes(res))
-
     instruments.requestCount.inc(attributes*)
+
+  private def onFrame(req: HttpRequest)(frame: ResponseFrame): IO[Unit] =
+    frame match
+      case ResponseFrame.BodyEnd(_, Some(id)) => updateMetrics(req, id, errored = false)
+      case ResponseFrame.Error(id, _, _)      => updateMetrics(req, id, errored = true)
+      case _                                  => IO.unit
 
   def apply(req: HttpRequest): IO[RouteResult] =
     downstream(req).map {
       case RouteResult.Found(res) =>
         val updated = fs2.Stream.resource(instruments.recordBatch(nameAttribute))
-          >> res.body.evalTap(updateMetrics(req))
+          >> res.body.evalTap(onFrame(req))
         RouteResult.Found(res.copy(body = updated))
       case RouteResult.NotFound => RouteResult.NotFound
     }

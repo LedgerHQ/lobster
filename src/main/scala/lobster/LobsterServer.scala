@@ -28,10 +28,10 @@ import scribe.cats.io.*
 
 object LobsterServer {
 
-  private def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, LazyResponse] =
-    Stream.emits(body.toList).map(req => LazyResponse.errorResponse(req.id, error))
+  private def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, ResponseFrame] =
+    Stream.emits(body.toList).map(req => ResponseFrame.errorResponse(req.id, error))
 
-  private def unavailable(body: RequestBody): Stream[IO, LazyResponse] =
+  private def unavailable(body: RequestBody): Stream[IO, ResponseFrame] =
     errorResponse(body, JrpcError(-32603, "No remote available", None))
 
   private inline def logRequestBody(inline log: String => IO[Unit])(uri: String, body: RequestBody): IO[Unit] =
@@ -46,11 +46,11 @@ object LobsterServer {
   private def logRequestBodyWarn(uri: String, body: RequestBody): IO[Unit] =
     logRequestBody(warn)(uri, body)
 
-  private def logResponse(uri: String, body: RequestBody): LazyResponse => IO[Unit] = response =>
-    import response.*
-    if errored
-    then warn(s"[${body.fingerprint}] <-x $uri $id errored")
-    else debug(s"[${body.fingerprint}] <-- $uri $id")
+  private def logResponse(uri: String, body: RequestBody): ResponseFrame => IO[Unit] =
+    case ResponseFrame.BodyEnd(_, Some(id)) => debug(s"[${body.fingerprint}] <-- $uri $id")
+    case ResponseFrame.BodyEnd(_, None)     => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
+    case ResponseFrame.Error(id, _, _)      => warn(s"[${body.fingerprint}] <-x $uri $id errored")
+    case _                                  => IO.unit
 
   private def logBodyCompleted(uri: String, body: RequestBody): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
@@ -67,7 +67,7 @@ object LobsterServer {
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     warn(s"[${body.fingerprint}] [?] $uri No remote available")
 
-  private def onErrorEmitFailure(body: RequestBody)(error: Throwable): Stream[IO, LazyResponse] =
+  private def onErrorEmitFailure(body: RequestBody)(error: Throwable): Stream[IO, ResponseFrame] =
     Stream.eval {
       IO.delay {
         val errorName         = error.getClass.getName
@@ -80,7 +80,7 @@ object LobsterServer {
           "stack"       -> Json.fromValues(errorStackTrimmed.map(Json.fromString))
         )
 
-        LazyResponse.errorResponse(
+        ResponseFrame.errorResponse(
           id = RequestID.Txt("__lobster_internal_error__"),
           error = JrpcError(-32603, errorName, Some(details))
         )
