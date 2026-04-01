@@ -5,6 +5,7 @@
 package lobster
 
 import cats.effect.*
+import java.lang.management.ManagementFactory
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.metrics.Meter
@@ -24,7 +25,7 @@ object Telemetry:
   )
 
   enum Enabled:
-    case Yes, No
+    case Yes, No, LoadTest
 
   def enabled: Resource[IO, Meter[IO]] =
     OpenTelemetrySdk
@@ -40,10 +41,47 @@ object Telemetry:
   def disabled: Resource[IO, Meter[IO]] =
     Resource.pure(Meter.noop[IO])
 
-  def initialize(enabled: Enabled): Resource[IO, Meter[IO]] =
+  def loadTest(serviceNameOverride: Option[String]): Resource[IO, Meter[IO]] =
+    val effectiveName       = serviceNameOverride.getOrElse(serviceName)
+    val effectiveAttributes = Attributes(
+      Attribute("service.name", effectiveName),
+      Attribute("service.version", serviceversion)
+    )
+    OpenTelemetrySdk
+      .autoConfigured[IO]: builder =>
+        builder
+          .addExportersConfigurer(OtlpExportersAutoConfigure[IO])
+          .addResourceCustomizer: (resource, _) =>
+            val custom = TelemetryResource(effectiveAttributes)
+            resource.mergeUnsafe(custom)
+      .evalMap: base =>
+        base.sdk.meterProvider.get(effectiveName)
+      .flatMap(jvmMetrics(_).map(_ => Meter.noop[IO]))
+
+  private def jvmMetrics(meter: Meter[IO]): Resource[IO, Unit] =
+    val memory = ManagementFactory.getMemoryMXBean
+    val os     = ManagementFactory.getOperatingSystemMXBean
+      .asInstanceOf[com.sun.management.OperatingSystemMXBean]
+    for
+      _ <- meter
+        .observableGauge[Long]("jvm.memory.heap.used")
+        .withDescription("JVM heap memory used")
+        .withUnit("By")
+        .createWithCallback: obs =>
+          IO.delay(memory.getHeapMemoryUsage.getUsed).flatMap(obs.record(_))
+      _ <- meter
+        .observableGauge[Double]("jvm.cpu.recent_utilization")
+        .withDescription("Recent CPU utilization for the JVM process")
+        .withUnit("1")
+        .createWithCallback: obs =>
+          IO.delay(os.getProcessCpuLoad).flatMap(obs.record(_))
+    yield ()
+
+  def initialize(enabled: Enabled, serviceNameOverride: Option[String] = None): Resource[IO, Meter[IO]] =
     enabled match
-      case Enabled.Yes => Telemetry.enabled
-      case Enabled.No  => Telemetry.disabled
+      case Enabled.Yes      => Telemetry.enabled
+      case Enabled.No       => Telemetry.disabled
+      case Enabled.LoadTest => Telemetry.loadTest(serviceNameOverride)
 
 def initializeLogging(minimumLogLevel: scribe.Level): IO[Unit] =
   IO.delay {

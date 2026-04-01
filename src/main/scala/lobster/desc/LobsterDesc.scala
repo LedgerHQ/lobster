@@ -16,5 +16,6 @@ final case class LobsterDesc(
     adminPort: Port = port"18082",
     log: scribe.Level = scribe.Level.Info,
     telemetry: Telemetry.Enabled = Telemetry.Enabled.Yes,
+    telemetryServiceName: Option[String] = None, // Only used for load testing
     parsing: ParserMode = ParserMode.Strict
 )
