@@ -36,13 +36,6 @@ final case class WireRequest(
     jsonrpc: Option[String] = Some("2.0")
 )
 
-final case class WireResponse(
-    id: RequestID,
-    result: Option[Json],
-    error: Option[JrpcError],
-    jsonrpc: Option["2.0"] = Some("2.0")
-)
-
 enum Version:
   case V1, V2
 
@@ -75,5 +68,5 @@ final case class HttpRequest(
 
 final case class HttpResponse(
     status: Status,
-    body: Stream[IO, LazyResponse[IO]]
+    body: Stream[IO, ResponseFrame]
 )

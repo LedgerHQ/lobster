@@ -6,7 +6,6 @@ package lobster
 
 import cats.effect.IO
 import cats.effect.ResourceIO
-import cats.syntax.all.*
 import com.comcast.ip4s.Port
 import com.comcast.ip4s.host
 import fs2.Stream
@@ -23,13 +22,17 @@ object Fixtures {
     val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
     override def apply(req: HttpRequest): IO[RouteResult] =
-      val responses = req.body.toList.map(r => mkJrpcResponse(r, i))
-      IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses).map(LazyResponse.fromWireResponse))))
+      val responses = req.body.toList.flatMap { r =>
+        val idJson = r.id match
+          case RequestID.Num(v) => v.asJson
+          case RequestID.Txt(v) => v.asJson
+        val json  = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> idJson, "result" -> i.asJson)
+        val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
+        List(ResponseFrame.BodyEnd(bytes, Some(r.id)))
+      }
+      IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
-
-  def mkJrpcResponse(req: WireRequest, i: Int): WireResponse =
-    WireResponse(id = req.id, result = i.asJson.some, error = None)
 
   def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None): WireRequest =
     WireRequest(RequestID.Num(id), RpcMethod(method), params)

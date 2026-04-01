@@ -7,10 +7,11 @@ package lobster.remotes
 import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.all.*
+import io.circe.Json
+import io.circe.syntax.*
 import lobster.*
 import lobster.Fixtures.RemoteMock
 import lobster.Fixtures.mkJrpcRequest
-import lobster.Fixtures.mkJrpcResponse
 import munit.CatsEffectSuite
 import org.http4s.Status
 import scala.collection.immutable.HashSet
@@ -66,8 +67,8 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
       CompletedResponse(
         status = Status.Ok,
         body = HashSet(
-          mkJrpcResponse(r1, 1),
-          mkJrpcResponse(r2, 2)
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 1.asJson, "result" -> 1.asJson),
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 2.asJson, "result" -> 2.asJson)
         )
       )
     )

@@ -32,9 +32,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
       )
       response <- Resource.eval(remote(request).flatMap:
         case RouteResult.Found(res) =>
-          res.body.through(LazyResponse.toWireResponses).compile.toList.flatMap { items =>
-            IO.pure(Some(HttpResponse(res.status, fs2.Stream.emits(items).through(LazyResponse.fromWireResponses[IO]))))
-          }
+          res.body.compile.toList.map(items => Some(HttpResponse(res.status, fs2.Stream.emits(items))))
         case RouteResult.NotFound => IO.pure(None))
     } yield response
   }
@@ -42,11 +40,11 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   test("when remote returns 200") {
     sut(Http4sRemoteTest.okJrpc).use:
       case Some(HttpResponse(Status.Ok, body)) =>
-        body.through(LazyResponse.toWireResponses).compile.toList.flatMap { jrpcs =>
+        body.through(ResponseFrameTestSupport.toJson).compile.toList.flatMap { jsons =>
           IO {
-            assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
-            assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
-            assertEquals(jrpcs.head.id, RequestID.Num(1))
+            assert(jsons.nonEmpty, fail("expected a non-empty response"))
+            assert(jsons.forall(_.hcursor.get[Int]("result").isRight), jsons)
+            assertEquals(jsons.head.hcursor.get[Int]("id"), Right(1))
           }
         }
       case _ => fail("expected a 200 response")
@@ -67,13 +65,13 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   test("when remote returns a JsonRPC V1 response") {
     sut(Http4sRemoteTest.okJrpcV1, Version.V1).use:
       case Some(HttpResponse(Status.Ok, body)) =>
-        body.through(LazyResponse.toWireResponses).compile.toList.flatMap { jrpcs =>
+        body.through(ResponseFrameTestSupport.toJson).compile.toList.flatMap { jsons =>
           IO {
-            assert(jrpcs.nonEmpty, fail("expected a non-empty response"))
-            assert(jrpcs.forall(_.result.get.as[Int].isRight), body)
-            // V1 does not have a jsonrpc field but we patch it to "2.0" for compatibility
-            assert(jrpcs.forall(_.jsonrpc.contains("2.0")), body)
-            assertEquals(jrpcs.head.id, RequestID.Num(1))
+            assert(jsons.nonEmpty, fail("expected a non-empty response"))
+            assert(jsons.forall(_.hcursor.get[Int]("result").isRight), jsons)
+            // V1 does not have a jsonrpc field but we patch bytes to inject "2.0" for compatibility
+            assert(jsons.forall(_.hcursor.get[String]("jsonrpc").contains("2.0")), jsons)
+            assertEquals(jsons.head.hcursor.get[Int]("id"), Right(1))
           }
         }
       case _ => fail("expected a 200 response with V1 format")

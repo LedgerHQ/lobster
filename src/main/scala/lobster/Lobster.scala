@@ -31,7 +31,7 @@ object Lobster extends IOApp:
   def of(desc: LobsterDesc): IO[Unit] =
     (for {
       _     <- initializeLogging(desc.log).toResource
-      meter <- Telemetry.initialize(desc.telemetry)
+      meter <- Telemetry.initialize(desc.telemetry, desc.telemetryServiceName)
       _     <- desc.remote match
         case t: TopologyDesc.Simple =>
           for

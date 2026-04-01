@@ -1,6 +1,6 @@
-package lobster.jsonrpc.scanner
+package lobster.scanner
 
-import com.fasterxml.jackson.core.JsonParser
+import tools.jackson.core.JsonParser
 
 /**
  * Restricted JSON parser to read at the current position.
@@ -11,7 +11,7 @@ object JsonTokenReader:
 
   extension (v: JsonTokenReader)
     inline def readInt: Int               = v.getIntValue()
-    inline def readString: String         = v.getText()
+    inline def readString: String         = v.getString()
     inline def readLong: Long             = v.getLongValue()
     inline def readBoolean: Boolean       = v.getBooleanValue()
     inline def readDouble: Double         = v.getDoubleValue()

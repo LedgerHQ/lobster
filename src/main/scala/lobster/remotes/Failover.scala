@@ -7,6 +7,8 @@ package remotes
 
 import cats.effect.IO
 import cats.syntax.all.*
+import fs2.Chunk
+import fs2.Pull
 import fs2.Stream
 import scribe.cats.io.*
 
@@ -17,33 +19,47 @@ class Failover(primary: Remote, secondary: Remote) extends Remote:
 
   override def apply(req: HttpRequest): IO[RouteResult] =
     primary(req).map {
-
       case RouteResult.Found(response) =>
-        if response.status.isSuccess then
-          val body = response.body
-            .groupAdjacentBy(_.errored)
-            .map {
-              case (false, chunk) =>
-                Stream.chunk(chunk)
-              case (true, chunk) =>
-                val retries = chunk.map(res => req.byID(res.id))
-                Stream
-                  .eval(info(errorLog(retries.size)))
-                  .flatMap: _ =>
-                    val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
-                    val failover    = Stream.eval(secondary(failoverReq))
-
-                    failover.flatMap:
-                      case RouteResult.Found(resp) => resp.body
-                      case RouteResult.NotFound    => Stream.empty
-
-            }
-            .parJoinUnbounded
-
-          RouteResult.Found(response.copy(body = body))
+        if response.status.isSuccess then RouteResult.Found(response.copy(body = failoverErrors(response.body, req)))
         else RouteResult.Found(response)
       case RouteResult.NotFound => RouteResult.NotFound
     }
+
+  /**
+   * Walks the primary frame stream, forwarding success frames immediately and
+   * batching consecutive error for dispatch to the secondary.
+   */
+  private def failoverErrors(
+      body: Stream[IO, ResponseFrame],
+      req: HttpRequest
+  ): Stream[IO, ResponseFrame] =
+
+    def dispatchErrors(errors: List[ResponseFrame.Error]): Pull[IO, ResponseFrame, Unit] =
+      val retries = Chunk.from(errors.flatMap(e => req.byID.get(e.id)))
+      if retries.isEmpty then Pull.done
+      else
+        val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
+        Pull.eval(info(errorLog(retries.size))) >>
+          Stream
+            .eval(secondary(failoverReq))
+            .flatMap:
+              case RouteResult.Found(resp) => resp.body
+              case RouteResult.NotFound    => Stream.empty
+            .pull
+            .echo
+
+    def go(s: Stream[IO, ResponseFrame], errors: List[ResponseFrame.Error]): Pull[IO, ResponseFrame, Unit] =
+      s.pull.uncons1.flatMap:
+        case Some((e: ResponseFrame.Error, rest)) =>
+          go(rest, e :: errors)
+        case Some((frame, rest)) =>
+          val flush = if errors.nonEmpty then dispatchErrors(errors.reverse) else Pull.done
+          flush >> Pull.output1(frame) >> go(rest, Nil)
+        case None =>
+          if errors.nonEmpty then dispatchErrors(errors.reverse)
+          else Pull.done
+
+    go(body, Nil).stream
 
   override def healthCheck: IO[Boolean] =
     (primary.healthCheck, secondary.healthCheck)

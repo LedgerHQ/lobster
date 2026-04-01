@@ -8,9 +8,12 @@ package remotes
 import _root_.scribe.cats.io.*
 import cats.effect.IO
 import cats.syntax.all.*
+import fs2.Chunk
+import fs2.Pipe
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
+import lobster.streams.decode
 import org.http4s.*
 import org.http4s.circe.*
 import org.http4s.client.Client
@@ -20,15 +23,24 @@ import scala.util.control.NonFatal
 class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Version) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
+  private def patchJsonRpcV1Prefix(chunk: Chunk[Byte]): Chunk[Byte] =
+    if chunk.isEmpty then chunk else Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8")) ++ chunk.drop(1)
+
+  private def applyJsonRPCVersionPatch: Pipe[IO, ResponseFrame, ResponseFrame] =
+    version match
+      case Version.V1 =>
+        _.map:
+          case ResponseFrame.Header(chunk)         => ResponseFrame.Header(patchJsonRpcV1Prefix(chunk))
+          case ResponseFrame.Error(id, raw, false) => ResponseFrame.Error(id, patchJsonRpcV1Prefix(raw))
+          case frame: ResponseFrame.Error          => frame
+          case frame                               => frame
+      case Version.V2 => identity
+
   private def makeError(status: Status, req: HttpRequest, data: Json) =
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
       status,
-      fs2.Stream
-        .emits(req.body.toList)
-        .map: req =>
-          val wire = WireResponse(req.id, None, error = error.some)
-          LazyResponse.fromWireResponse[IO](wire)
+      fs2.Stream.emits(req.body.toList).map(r => ResponseFrame.errorResponse(r.id, error))
     )
 
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
@@ -36,18 +48,14 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
 
     val run = client.run(request).allocated.map { (response, release) =>
       val rpcs = response.body
-        .through(streams.decode(req.body.shape))
-        .through(streams.patchRPCVersion(version))
-        .through(streams.extractObjects[IO])
+        .through(decode)
+        .through(applyJsonRPCVersionPatch)
         .onFinalize(release)
       HttpResponse(response.status, rpcs)
     }
 
     run
       .handleErrorWith:
-        // here we retry a maximum of 5 times with a small delay for the dust to settle
-        // This could be greatly improved using a proper `Retry` remote
-        // Also this could be a Client[IO] middleware
         case NonFatal(e) =>
           def msg = s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)"
           if retries > 0
