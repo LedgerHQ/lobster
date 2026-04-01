@@ -7,6 +7,7 @@ package lobster.proxy
 import cats.effect.IO
 import cats.syntax.all.*
 import com.comcast.ip4s.Port
+import io.circe.Json
 import io.circe.syntax.*
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
@@ -72,14 +73,15 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       val ok = Fixtures.someJrpcRequest.copy(params = List(200).asJson.some)
       val r  = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(RequestBody.single(ok))
-      for _ <- client.run(r).use { response =>
-          response
-            .attemptAs[WireResponse]
-            .map(assertEquals(_, WireResponse(RequestID.Num(1), resultOk, None)))
-            .leftMap(e => fail(e.toString))
-            .value
+      client.run(r).use { response =>
+        response.as[Json].flatMap { json =>
+          IO {
+            assertEquals(json.hcursor.get[String]("result"), Right("ok"))
+            assert(json.hcursor.downField("error").focus.isEmpty)
+            assertEquals(json.hcursor.get[Int]("id"), Right(1))
+          }
         }
-      yield ()
+      }
   }
 
   test("when the remote returns 400 (with a jrpc body)") {
@@ -88,11 +90,14 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       val r  = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(RequestBody.single(ok))
       client.run(r).use { response =>
-        response
-          .attemptAs[WireResponse]
-          .map(assertEquals(_, WireResponse(RequestID.Num(1), None, resultKo)))
-          .leftMap(e => fail(e.toString))
-          .value
+        response.as[Json].flatMap { json =>
+          IO {
+            assertEquals(json.hcursor.downField("error").get[Int]("code"), Right(-32603))
+            assertEquals(json.hcursor.downField("error").get[String]("message"), Right("Internal error"))
+            assert(json.hcursor.downField("result").focus.isEmpty)
+            assertEquals(json.hcursor.get[Int]("id"), Right(1))
+          }
+        }
       }
   }
 
@@ -101,14 +106,16 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       val ok = Fixtures.someJrpcRequest.copy(params = List(500).asJson.some)
       val r  = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(RequestBody.single(ok))
-      for _ <- client.run(r).use { response =>
-          response
-            .attemptAs[WireResponse]
-            .map(assertEquals(_, WireResponse(RequestID.Num(1), None, resultKo)))
-            .leftMap(e => fail(e.toString))
-            .value
+      client.run(r).use { response =>
+        response.as[Json].flatMap { json =>
+          IO {
+            assertEquals(json.hcursor.downField("error").get[Int]("code"), Right(-32603))
+            assertEquals(json.hcursor.downField("error").get[String]("message"), Right("Internal error"))
+            assert(json.hcursor.downField("result").focus.isEmpty)
+            assertEquals(json.hcursor.get[Int]("id"), Right(1))
+          }
         }
-      yield ()
+      }
   }
 
   private def fakeNode = {
@@ -126,12 +133,12 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
                   .flatMap(i => Status.fromInt(i).toOption)
               )
               .getOrElse(Status.BadRequest)
-            val template = WireResponse(id, None, None)
-            val response =
-              if status.isSuccess then template.copy(result = resultOk) else template.copy(error = resultKo)
+            val body: Json =
+              if status.isSuccess then Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id.asJson, "result" -> resultOk.get)
+              else Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id.asJson, "error" -> resultKo.get.asJson)
 
-            IO.delay(println(response.asJson.noSpaces)) *>
-              Http4sResponse[IO](status = status).withEntity(response).pure
+            IO.delay(println(body.noSpaces)) *>
+              Http4sResponse[IO](status = status).withEntity(body).pure
           case _ => IO.pure(Http4sResponse[IO](status = Status.BadRequest)))
     HttpRoutes.of[IO]:
       case r =>

@@ -6,142 +6,189 @@ package lobster
 package streams
 
 import cats.effect.IO
-import diffson.circe.*
-import diffson.jsonmergepatch.JsonMergePatch
 import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
-import fs2.RaiseThrowable
 import fs2.Stream
-import fs2.data.json.JsonException
-import fs2.data.json.Token
-import fs2.data.json.circe.*
-import io.circe.Json
-import scala.annotation.tailrec
+import lobster.scanner.AwaitTopLevel
+import lobster.scanner.BytesOffset
+import lobster.scanner.JsonScanException
+import lobster.scanner.JsonTokenReader
+import lobster.scanner.NonBlockingJsonScanner
+import lobster.scanner.NonBlockingJsonScanner.Acc
+import lobster.scanner.NonBlockingJsonScanner.CutResult
+import tools.jackson.core.JsonToken
 
-def stripTopLevelArray[F[_]: RaiseThrowable]: Pipe[F, Token, Token] =
-  def trimPrefix(chunk: Chunk[Token]): Chunk[Token] =
-    if chunk.head == Some(Token.StartArray) then chunk.drop(1) else chunk
+/**
+ * Lifecycle phase for the current JSON object in the stream.
+ */
+private enum StreamState:
+  case Header(pending: Chunk[Byte])
+  case Body
 
-  def trimSuffix(chunk: Chunk[Token]): Chunk[Token] =
-    if chunk.last == Some(Token.EndArray) then chunk.dropRight(1) else chunk
+/**
+ * fs2 [[Pipe]] that incrementally scans a raw byte stream and emits [[ResponseFrame]]s.
+ */
+def decode: Pipe[IO, Byte, ResponseFrame] =
+  import JsonToken.*
 
-  tokens =>
-    tokens.chunks.zipWithPreviousAndNext.flatMap {
-      case (None, chunk, None)       => Stream.chunk(trimPrefix(trimSuffix(chunk)))
-      case (None, chunk, Some(_))    => Stream.chunk(trimPrefix(chunk))
-      case (Some(_), chunk, Some(_)) => Stream.chunk(chunk)
-      case (Some(_), chunk, None)    => Stream.chunk(trimSuffix(chunk))
-    }
+  def handleJsonMember(acc: Acc, key: String, valueType: JsonToken, valueReader: JsonTokenReader): Acc =
+    key match
+      case "id" =>
+        valueType match
+          case VALUE_NUMBER_INT => acc.copy(id = Some(RequestID.Num(valueReader.readInt)))
+          case VALUE_STRING     => acc.copy(id = Some(RequestID.Txt(valueReader.readString)))
+          case _                => acc
+      case "result" =>
+        if acc.resultNonNull.isDefined then acc
+        else if valueType == VALUE_NULL then acc.copy(resultNonNull = Some(false))
+        else acc.copy(resultNonNull = Some(true))
+      case "error" =>
+        if valueType != VALUE_NULL then acc.copy(errorNonNull = true)
+        else acc
+      case _ => acc
 
-private def unpack(shape: Shape): Pipe[IO, Token, Token] =
-  shape match
-    case Shape.Multiple => stripTopLevelArray
-    case Shape.Single   => identity
+  def isHeaderPassed(acc: Acc): Boolean = acc.resultNonNull.contains(true)
 
-private def repack(shape: Shape): Pipe[IO, Token, Token] =
-  shape match
-    case Shape.Multiple => fs2.data.json.wrap.asTopLevelArray
-    case Shape.Single   => identity
-
-def decode(shape: Shape): Pipe[IO, Byte, Token] =
-  _.through(fs2.text.utf8.decode).through(fs2.data.json.tokens).through(unpack(shape))
-
-def encode(shape: Shape): Pipe[IO, Token, Byte] =
-  _.through(repack(shape)).through(fs2.data.json.render.compact).through(fs2.text.utf8.encode)
-
-val patchV1toV2 = JsonMergePatch.Object(Map("jsonrpc" -> Json.fromString("2.0")))
-
-def patchRPCVersion(version: Version): Pipe[IO, Token, Token] =
-  version match
-    case Version.V1 => fs2.data.json.mergepatch.patch(patchV1toV2)
-    case Version.V2 => identity
-
-private[streams] enum CutResult:
-  case Done(at: Int, errored: Option[Boolean], id: Option[RequestID])
-  case Continue(depth: Int, previous: Option[Token], errored: Option[Boolean], id: Option[RequestID])
-
-private[streams] object CutResult:
-  val Reset: CutResult.Continue = Continue(0, None, None, None)
-
-def extractObjects[F[_]: RaiseThrowable]: Pipe[F, Token, LazyResponse[F]] =
-
-  def error(chunk: Chunk[Token], msg: String): JsonException =
-    val rendered = Stream.chunk(chunk).through(fs2.data.json.render.compact).compile.string
-    JsonException(s"$msg, context '$rendered'")
-
-  def computeCut(chunk: Chunk[Token], state: CutResult.Continue): CutResult =
-    val size = chunk.size
-
-    @tailrec
-    def loop(depth: Int, previous: Option[Token], errored: Option[Boolean], id: Option[RequestID], i: Int): CutResult =
-      if i < size then
-        val token = chunk(i)
-        // println(s"loop(depth=$depth, previous=$previous, errored=$errored, id=$id, i=$i) token=$token")
-        if depth == 1
-        then // we are in the top level layer of the object
-          val nextErrored = previous match
-            case Some(Token.Key("error")) =>
-              Some(token != Token.NullValue)
-            case Some(Token.Key("result")) =>
-              Some(token == Token.NullValue)
-            case _ => errored
-
-          token match
-            case Token.EndObject =>
-              // println(s"done(${i + 1}, $nextErrored, $id)")
-              CutResult.Done(i + 1, nextErrored, id)
-
-            case Token.StartObject =>
-              loop(depth + 1, Some(token), nextErrored, id, i + 1)
-
-            case Token.StringValue(str) if previous == Some(Token.Key("id")) =>
-              loop(depth, Some(token), nextErrored, Some(RequestID.Txt(str)), i + 1)
-
-            case Token.NumberValue(num) if previous == Some(Token.Key("id")) =>
-              loop(depth, Some(token), nextErrored, Some(RequestID.Num(num.toInt)), i + 1)
-
-            case _ =>
-              loop(depth, Some(token), nextErrored, id, i + 1)
-        else // inner object, so just keep track of depth
-          token match
-            case Token.StartObject => loop(depth + 1, Some(token), errored, id, i + 1)
-            case Token.EndObject   => loop(depth - 1, Some(token), errored, id, i + 1)
-            case _                 => loop(depth, Some(token), errored, id, i + 1)
-      else CutResult.Continue(depth, previous, errored, id)
-
-    loop(state.depth, state.previous, state.errored, state.id, 0)
+  val session      = NonBlockingJsonScanner.ScanSession(handleJsonMember)
+  val initialState = session.initialState
 
   def go(
-      stream: Stream[F, Token],
-      pending: Stream[F, Token],
+      stream: Stream[IO, Byte],
+      phase: StreamState,
       state: CutResult.Continue
-  ): Pull[F, LazyResponse[F], Unit] =
+  ): Pull[IO, ResponseFrame, Unit] =
     stream.pull.uncons.flatMap {
       case Some((head, tail)) =>
-        computeCut(head, state) match
-          case CutResult.Done(at, erroredOpt, idOpt) =>
-            (erroredOpt, idOpt) match
-              case (Some(errored), Some(id)) =>
-                val (current, next) = head.splitAt(at)
-                val response        = LazyResponse(errored, id, pending ++ Stream.chunk(current))
-                Pull.output1(response) >> go(Stream.chunk(next) ++ tail, Stream.empty, CutResult.Reset)
-              case (None, None) =>
-                Pull.raiseError(error(head, "invalid wire response: id missing and no result and/or no error"))
-              case (None, _) =>
-                Pull.raiseError(error(head, "invalid wire response: no result and/or no error"))
-              case (_, None) =>
-                Pull.raiseError(error(head, "invalid wire response: id missing"))
+        val chunkSlice = head.toArraySlice
+        session.feeder.feedInput(chunkSlice.values, chunkSlice.offset, chunkSlice.offset + chunkSlice.length)
 
-          case cont: CutResult.Continue =>
-            go(tail, pending ++ Stream.chunk(head), cont)
+        /**
+         * Extracts and emits all complete JSON objects from the current chunk, advancing
+         * `scannerStartAt`.
+         */
+        def scanChunk(
+            scannerStartAt: BytesOffset,
+            phase: StreamState,
+            state: CutResult.Continue
+        ): Pull[IO, ResponseFrame, Unit] =
+          (phase, session.computeCut(state)) match
+
+            case (_, CutResult.Error(e)) =>
+              Pull.raiseError[IO](e)
+
+            case (_, CutResult.TopLevelArray(at)) =>
+              scanChunk(scannerStartAt + at, StreamState.Header(Chunk.empty), initialState)
+
+            // Chunk exhausted between objects — reset phase for the next object
+            case (_, cont: CutResult.Continue) if cont.scanState == AwaitTopLevel =>
+              go(tail, StreamState.Header(Chunk.empty), cont)
+
+            // Chunk exhausted mid-object, already in body-streaming mode — flush remaining bytes
+            case (StreamState.Body, cont: CutResult.Continue) =>
+              val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
+              Pull.output1(ResponseFrame.Body(remaining)) >>
+                go(
+                  tail,
+                  StreamState.Body,
+                  CutResult.Continue(cont.scanState, cont.acc, cont.depthToSkip, cont.previousKey, BytesOffset.zero)
+                )
+
+            // Chunk exhausted mid-object, header just passed — transition to Body and flush
+            case (StreamState.Header(pending), cont: CutResult.Continue) =>
+              val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
+              if isHeaderPassed(cont.acc) then
+                Pull.output1(ResponseFrame.Header(pending ++ remaining)) >>
+                  go(
+                    tail,
+                    StreamState.Body,
+                    CutResult
+                      .Continue(cont.scanState, cont.acc, cont.depthToSkip, cont.previousKey, BytesOffset.zero)
+                  )
+              else
+                go(
+                  tail,
+                  StreamState.Header(pending ++ remaining),
+                  CutResult.Continue(cont.scanState, cont.acc, cont.depthToSkip, cont.previousKey, BytesOffset.zero)
+                )
+
+            // Object complete, in body-streaming mode — emit BodyEnd with final slice
+            case (StreamState.Body, CutResult.Done(objectStartAt, objectEndAt, acc)) =>
+              val slice = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
+              Pull.output1(ResponseFrame.BodyEnd(slice, acc.id)) >>
+                scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
+
+            // Object complete, header mode — decide whether to stream or buffer
+            case (StreamState.Header(pending), CutResult.Done(objectStartAt, objectEndAt, acc)) =>
+              val slice = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
+              if isHeaderPassed(acc) then
+                val (headerChunk, bodyEndChunk) =
+                  if pending.isEmpty then (slice, Chunk.empty[Byte]) else (pending, slice)
+                Pull.output1(ResponseFrame.Header(headerChunk)) >>
+                  Pull.output1(ResponseFrame.BodyEnd(bodyEndChunk, acc.id)) >>
+                  scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
+              else
+                val id    = acc.id.getOrElse(RequestID.Num(0))
+                val frame =
+                  if acc.resultNonNull.contains(false) || acc.errorNonNull then
+                    ResponseFrame.Error(id, pending ++ slice)
+                  else
+                    ResponseFrame.errorResponse(
+                      id,
+                      JrpcError(-32603, "invalid wire response: no result and/or no error", None)
+                    )
+                Pull.output1(frame) >>
+                  scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
+
+        scanChunk(BytesOffset.zero, phase, state)
+
       case None =>
-        if state == CutResult.Reset
+        if state.scanState == AwaitTopLevel
         then Pull.done
-        else Pull.raiseError(JsonException("invalid wire response stream: finished mid-object"))
+        else Pull.raiseError(JsonScanException("invalid wire response stream: finished mid-object"))
     }
 
-  tokens => go(tokens, Stream.empty, CutResult.Reset).stream
+  stream => go(stream, StreamState.Header(Chunk.empty), initialState).stream
 
-def repackObjects[F[_]]: Pipe[F, LazyResponse[F], Token] =
-  responses => responses.flatMap(_.tokens)
+/**
+ * fs2 [[Pipe]] that encodes a [[ResponseFrame]] stream into a raw byte stream.
+ */
+def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
+  shape match
+    case Shape.Single =>
+      _.flatMap:
+        case ResponseFrame.Header(chunk)      => Stream.emit(chunk)
+        case ResponseFrame.Body(chunk)        => Stream.emit(chunk)
+        case ResponseFrame.BodyEnd(chunk, _)  => Stream.emit(chunk)
+        case ResponseFrame.Error(_, chunk, _) => Stream.emit(chunk)
+
+    case Shape.Multiple =>
+      val open  = Chunk.array("[".getBytes("UTF-8"))
+      val comma = Chunk.array(",".getBytes("UTF-8"))
+      val close = Chunk.array("]".getBytes("UTF-8"))
+
+      def go(s: Stream[IO, ResponseFrame], needComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
+        s.pull.uncons1.flatMap:
+          case Some((frame, rest)) =>
+            frame match
+              case ResponseFrame.Header(chunk) =>
+                (if needComma then Pull.output1(comma) else Pull.done) >>
+                  Pull.output1(chunk) >> go(rest, false)
+
+              case ResponseFrame.Body(chunk) =>
+                val emit =
+                  if needComma then Pull.output1(comma) >> Pull.output1(chunk)
+                  else Pull.output1(chunk)
+                emit >> go(rest, false)
+
+              case ResponseFrame.BodyEnd(chunk, _) =>
+                val prefix = if needComma then Pull.output1(comma) else Pull.done
+                prefix >> (if chunk.isEmpty then Pull.done else Pull.output1(chunk)) >> go(rest, true)
+
+              case ResponseFrame.Error(_, chunk, _) =>
+                (if needComma then Pull.output1(comma) else Pull.done) >>
+                  Pull.output1(chunk) >> go(rest, true)
+
+          case None => Pull.done
+
+      responses => Stream.emit(open) ++ go(responses, false).stream ++ Stream.emit(close)
