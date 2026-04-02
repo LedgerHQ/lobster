@@ -176,9 +176,10 @@ given Codec[Level] =
 
 given Codec[Telemetry.Enabled] =
   Codec.stringCodec.emap:
-    case "Yes" => Right(Telemetry.Enabled.Yes)
-    case "No"  => Right(Telemetry.Enabled.No)
-    case str   => Left(s"Expected 'Yes' or 'No' for Telemetry.Enabled, got: $str")
+    case "Yes"      => Right(Telemetry.Enabled.Yes)
+    case "No"       => Right(Telemetry.Enabled.No)
+    case "LoadTest" => Right(Telemetry.Enabled.LoadTest)
+    case str        => Left(s"Expected 'Yes', 'No' or 'LoadTest' for Telemetry.Enabled, got: $str")
 
 given Codec[ParserMode] =
   Codec.stringCodec.emap {

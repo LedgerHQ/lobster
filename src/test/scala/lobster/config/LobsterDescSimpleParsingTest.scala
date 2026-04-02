@@ -215,7 +215,8 @@ class LobsterDescParsingTest extends munit.FunSuite:
   test("Parsing LobsterDesc: telemetry options") {
     val testCases = List(
       ("Yes", Telemetry.Enabled.Yes),
-      ("No", Telemetry.Enabled.No)
+      ("No", Telemetry.Enabled.No),
+      ("LoadTest", Telemetry.Enabled.LoadTest)
     )
 
     testCases.foreach { (telemetryStr, expectedTelemetry) =>
