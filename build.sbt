@@ -106,3 +106,11 @@ lazy val root = (project in file("."))
       "com.indoorvivants" %% "toml"                % tomlVersion
     )
   )
+
+lazy val tomlVerif = (project in file("toml-verif"))
+  .dependsOn(root)
+  .settings(
+    name                := "toml-verif",
+    run / fork          := true,
+    run / baseDirectory := (ThisBuild / baseDirectory).value
+  )

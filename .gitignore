@@ -25,3 +25,5 @@ tempdocs
 loadtest-results/
 test-script/.env
 test-script/results/*
+toml-verif/deposit/*
+!toml-verif/deposit/example.toml

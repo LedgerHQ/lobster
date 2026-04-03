@@ -1,0 +1,23 @@
+log = "INFO"
+telemetry = "Yes"
+
+[remote.refs]
+node = {
+  type = "Endpoint",
+  name = "atlas-btc-testnet-node-n1",
+  uri = "http://atlas-btc-testnet-node-n1:${REGULAR_NODE_PORT}",
+  authToken = "${RPC_BASIC_AUTH}",
+  healthDesc = { type = "Periodic", period = "500ms",
+    action = {
+      type = "CheckJrpc",
+      request = {
+        id = "healthCheck",
+        method = "getnetworkinfo"
+      }
+    }
+  }
+}
+
+[remote.root]
+type = "Ref"
+name = "node"
