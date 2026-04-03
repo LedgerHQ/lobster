@@ -276,6 +276,22 @@ remotes = [
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or just `"reference_name"`
 
+## ✅ Config Validation
+
+The `toml-verif` tool validates Lobster TOML configuration files without starting the server. Config files live in `toml-verif/deposit/`.
+
+```bash
+# Validate all .toml files in toml-verif/deposit/
+sbt "tomlVerif/run"
+
+# Validate a single file in toml-verif/deposit/
+sbt "tomlVerif/run example.toml"
+```
+
+Environment variables referenced in the config (e.g. `${NODE_PORT}`) are automatically substituted with a placeholder so structural validation always runs without needing a real environment set up.
+
+If a file is malformed, `[FAIL]` is printed with the parse error location and the process exits with a non-zero code.
+
 ## 📊 Monitoring & Observability
 
 Lobster provides comprehensive OpenTelemetry metrics:

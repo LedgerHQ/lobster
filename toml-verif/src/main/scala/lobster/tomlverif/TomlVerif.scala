@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package lobster.tomlverif
+
+import cats.effect.ExitCode
+import cats.effect.IO
+import cats.effect.IOApp
+import cats.syntax.all.*
+import fs2.io.file.Files
+import fs2.io.file.Path
+import lobster.RequestID
+import lobster.config.ConfigError
+import lobster.config.parse
+import lobster.desc.*
+import scala.util.matching.Regex
+
+object TomlVerif extends IOApp:
+
+  private val envVarPattern: Regex = raw"\$$\{([A-Z0-9_]+)(?::-[^}]*)?\}".r
+
+  private def placeholderEnv(content: String): Map[String, String] =
+    envVarPattern.findAllMatchIn(content).map(_.group(1) -> "placeholder").toMap
+
+  private def verifyFile(path: Path): IO[Boolean] =
+    Files[IO]
+      .readUtf8(path)
+      .compile
+      .string
+      .flatMap { content =>
+        val env = placeholderEnv(content)
+        parse(content, env) match
+          case Left(ConfigError.TomlParseError((keys, msg))) =>
+            val location = if keys.isEmpty then "" else s" at ${keys.mkString(".")}"
+            IO.println(s"[FAIL] $path — TOML parse error$location: $msg").as(false)
+          case Left(ConfigError.MissingVariables(vars)) =>
+            IO.println(s"[FAIL] $path — Missing variables: ${vars.mkString(", ")}").as(false)
+          case Right(desc) =>
+            printSummary(path, desc).as(true)
+      }
+
+  private def printSummary(path: Path, desc: LobsterDesc): IO[Unit] =
+    val lines = scala.collection.mutable.ListBuffer.empty[String]
+
+    def indent(depth: Int): String = "  " * depth
+
+    def renderHealth(h: HealthCheckDesc, depth: Int): Unit = h match
+      case HealthCheckDesc.AlwaysEnabled            => lines += s"${indent(depth)}health   : AlwaysEnabled"
+      case HealthCheckDesc.AlwaysDisabled           => lines += s"${indent(depth)}health   : AlwaysDisabled"
+      case HealthCheckDesc.Periodic(action, period) =>
+        lines += s"${indent(depth)}health   : Periodic every $period"
+        action match
+          case HealthCheckActionDesc.CheckHttp(p)   => lines += s"${indent(depth + 1)}action : CheckHttp $p"
+          case HealthCheckActionDesc.CheckJrpc(req) =>
+            val reqId = req.id match
+              case RequestID.Num(n) => n.toString
+              case RequestID.Txt(s) => s""""$s""""
+            lines += s"${indent(depth + 1)}action : CheckJrpc method=${req.method.value} id=$reqId"
+
+    def renderRemote(name: String, remote: RemoteDesc, depth: Int): Unit = remote match
+      case RemoteDesc.Ref(ref) =>
+        lines += s"${indent(depth)}$name -> Ref($ref)"
+      case RemoteDesc.Endpoint(n, uri, path, _, health, version, ignoreInvalidCert, timeout) =>
+        lines += s"${indent(depth)}$name -> Endpoint"
+        lines += s"${indent(depth + 1)}name     : $n"
+        lines += s"${indent(depth + 1)}uri      : $uri"
+        if path.nonEmpty then lines += s"${indent(depth + 1)}path     : $path"
+        lines += s"${indent(depth + 1)}version  : $version"
+        if ignoreInvalidCert then lines += s"${indent(depth + 1)}ignoreInvalidCert: true"
+        timeout.foreach(t => lines += s"${indent(depth + 1)}timeout  : $t")
+        renderHealth(health, depth + 1)
+      case RemoteDesc.LoadBalancer(remotes) =>
+        lines += s"${indent(depth)}$name -> LoadBalancer"
+        remotes.zipWithIndex.foreach: (wr, i) =>
+          lines += s"${indent(depth + 1)}[$i] weight=${wr.weight}"
+          renderRemote("remote", wr.remote, depth + 2)
+      case RemoteDesc.FallBack(primary, fallback) =>
+        lines += s"${indent(depth)}$name -> FallBack"
+        renderRemote("primary ", primary, depth + 1)
+        renderRemote("fallback", fallback, depth + 1)
+      case RemoteDesc.Failover(primary, fallback) =>
+        lines += s"${indent(depth)}$name -> JrpcFailover"
+        renderRemote("primary ", primary, depth + 1)
+        renderRemote("fallback", fallback, depth + 1)
+      case RemoteDesc.Switch(branches, default, healthMode) =>
+        lines += s"${indent(depth)}$name -> Switch (healthMode=$healthMode)"
+        branches.foreach(b => renderRemote(s"[${b.name.value}]", b.remote, depth + 1))
+        renderRemote("default ", default, depth + 1)
+      case RemoteDesc.Rewrite(inner, mapping) =>
+        lines += s"${indent(depth)}$name -> Rewrite (${mapping.size} rules)"
+        renderRemote("inner   ", inner, depth + 1)
+      case RemoteDesc.Instrumented(inner, n) =>
+        lines += s"${indent(depth)}$name -> Instrumented($n)"
+        renderRemote("inner   ", inner, depth + 1)
+
+    lines += s"---------------------------------------------------------"
+    lines += s"[OK] $path"
+    lines += s"  endpoint : ${desc.host}:${desc.port}"
+    lines += s"  admin    : ${desc.adminHost}:${desc.adminPort}"
+    lines += s"  log      : ${desc.log}"
+    lines += s"  telemetry: ${desc.telemetry}"
+
+    desc.remote match
+      case TopologyDesc.Simple(refs, root) =>
+        lines += s"  topology : Simple"
+        lines += s"  refs:"
+        refs.foreach((name, remote) => renderRemote(name, remote, 2))
+        lines += s"  root:"
+        renderRemote("root", root, 2)
+      case TopologyDesc.Multi(backends, frontends) =>
+        lines += s"  topology : Multi"
+        lines += s"  backends:"
+        backends.foreach((name, remote) => renderRemote(name, remote, 2))
+        lines += s"  frontends:"
+        frontends.foreach: (name, fd) =>
+          lines += s"    $name -> ${fd.path}"
+          renderRemote("remote", fd.remote, 3)
+
+    lines.toList.traverse_(IO.println)
+
+  private val depositDir: Path = Path("toml-verif/deposit")
+
+  private def verifyAll: IO[ExitCode] =
+    Files[IO]
+      .list(depositDir)
+      .filter(_.extName == ".toml")
+      .evalMap(verifyFile)
+      .compile
+      .toList
+      .flatMap: results =>
+        val (ok, fail) = results.partition(identity)
+        IO.println(s"\n${ok.size + fail.size} file(s) checked — ${ok.size} valid, ${fail.size} failed")
+          .as(if fail.isEmpty then ExitCode.Success else ExitCode.Error)
+
+  override def run(args: List[String]): IO[ExitCode] =
+    args match
+      case Nil =>
+        verifyAll
+      case filename :: Nil =>
+        verifyFile(depositDir / filename).map(if _ then ExitCode.Success else ExitCode.Error)
+      case _ =>
+        IO.println("Usage: toml-verif [config.toml]").as(ExitCode.Error)
