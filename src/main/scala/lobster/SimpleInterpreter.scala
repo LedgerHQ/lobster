@@ -29,10 +29,11 @@ class SimpleInterpreter(meter: Meter[IO]) {
       endpoint: RemoteDesc.Endpoint,
       desc: HealthCheckActionDesc
   ): IO[Boolean] =
-    val uri = Uri.unsafeFromString(endpoint.uri).addPath(endpoint.path)
+    val baseUri = Uri.unsafeFromString(endpoint.uri)
+    val uri     = if endpoint.path.isEmpty then baseUri else baseUri.addPath(endpoint.path)
     desc match
       case HealthCheckActionDesc.CheckHttp(path) =>
-        val base = Request[IO](Method.GET, uri.addPath(path))
+        val base = Request[IO](Method.GET, if path.isEmpty then uri else uri.addPath(path))
         client.run(base).use(res => IO.pure(res.status == Status.Ok))
 
       case HealthCheckActionDesc.CheckJrpc(request) =>
@@ -97,7 +98,7 @@ class SimpleInterpreter(meter: Meter[IO]) {
             LobsterClient.of(ignoreInvalidCert = remote.ignoreInvalidCert, timeoutOpt = remote.timeout)
           )
           uri         = Uri.unsafeFromString(remote.uri)
-          uriWithPath = uri.addPath(remote.path)
+          uriWithPath = if remote.path.isEmpty then uri else uri.addPath(remote.path)
 
           authedClient = BasicCredentials.fromString(remote.authToken) match
             case Some(token) =>
