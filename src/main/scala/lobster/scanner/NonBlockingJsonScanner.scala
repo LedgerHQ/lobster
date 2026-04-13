@@ -6,12 +6,18 @@ import scala.annotation.switch
 import scala.annotation.tailrec
 import tools.jackson.core.JsonToken
 import tools.jackson.core.ObjectReadContext
+import tools.jackson.core.StreamReadConstraints
 import tools.jackson.core.async.ByteArrayFeeder
 import tools.jackson.core.json.JsonFactory
 
 object NonBlockingJsonScanner:
 
-  val jsonFactory = JsonFactory()
+  val jsonFactory = JsonFactory
+    .builder()
+    .streamReadConstraints(
+      StreamReadConstraints.builder().maxNestingDepth(Int.MaxValue).build()
+    )
+    .build()
 
   private[lobster] case class Acc(
       id: Option[RequestID] = None,
