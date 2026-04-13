@@ -49,8 +49,11 @@ object LobsterServer {
   private def logResponse(uri: String, body: RequestBody): ResponseFrame => IO[Unit] =
     case ResponseFrame.BodyEnd(_, Some(id)) => debug(s"[${body.fingerprint}] <-- $uri $id")
     case ResponseFrame.BodyEnd(_, None)     => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
-    case ResponseFrame.Error(id, _, _)      => warn(s"[${body.fingerprint}] <-x $uri $id errored")
-    case _                                  => IO.unit
+    case ResponseFrame.Error(id, _, false)  =>
+      warn(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
+    case ResponseFrame.Error(id, _, true) =>
+      warn(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal)")
+    case _ => IO.unit
 
   private def logBodyCompleted(uri: String, body: RequestBody): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
@@ -67,7 +70,7 @@ object LobsterServer {
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     warn(s"[${body.fingerprint}] [?] $uri No remote available")
 
-  private def onErrorEmitFailure(body: RequestBody)(error: Throwable): Stream[IO, ResponseFrame] =
+  private def onErrorEmitFailure(uri: String, body: RequestBody)(error: Throwable): Stream[IO, ResponseFrame] =
     Stream.eval {
       IO.delay {
         val errorName         = error.getClass.getName
@@ -84,7 +87,12 @@ object LobsterServer {
           id = RequestID.Txt("__lobster_internal_error__"),
           error = JrpcError(-32603, errorName, Some(details))
         )
-      }.flatTap(_ => warn(s"[${body.fingerprint}] [!] Stream failed", error))
+      }.flatTap(_ =>
+        warn(
+          s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri",
+          error
+        )
+      )
     }
 
   private val jsonBytesEncoder = EntityEncoder
@@ -111,7 +119,7 @@ object LobsterServer {
               case RouteResult.Found(lobster.HttpResponse(status, response)) =>
                 val body = response
                   .evalTap(logResponse(uri, request))
-                  .handleErrorWith(onErrorEmitFailure(request))
+                  .handleErrorWith(onErrorEmitFailure(uri, request))
                   .through(streams.encode(request.shape))
                   .prefetch
                   .onFinalizeCase(logBodyCompleted(uri, request))
