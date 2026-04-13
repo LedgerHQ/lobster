@@ -27,6 +27,12 @@ enum RequestID:
   case Num(value: Int)
   case Txt(value: String)
 
+object RequestID:
+  extension (id: RequestID)
+    def show: String = id match
+      case Num(v) => v.toString
+      case Txt(v) => s""""$v""""
+
 final case class JrpcError(code: Int, message: String, data: Option[Json])
 
 final case class WireRequest(
