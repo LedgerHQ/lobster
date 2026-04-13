@@ -53,7 +53,7 @@ class QueryParamSwitch(param: QueryParamMatch, matched: Remote, otherwise: Remot
 object Switch:
   def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, ResponseFrame] =
     val error = JrpcError(-32603, "switch predicate did not found an available remote", None)
-    fs2.Stream.emits(batch.toList).map(req => ResponseFrame.errorResponse(req.id, error))
+    fs2.Stream.emits(batch.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
 
   def queryParam(param: QueryParamMatch, whenMatch: Remote, otherwise: Remote, healthMode: SwitchHealthMode): Remote =
     val remotes = Set(whenMatch, otherwise)

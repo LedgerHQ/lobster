@@ -133,7 +133,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                   if acc.resultNonNull.contains(false) || acc.errorNonNull then
                     ResponseFrame.Error(id, pending ++ slice)
                   else
-                    ResponseFrame.errorResponse(
+                    ResponseFrame.lobsterErrorResponse(
                       id,
                       JrpcError(-32603, "invalid wire response: no result and/or no error", None)
                     )

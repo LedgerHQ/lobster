@@ -30,17 +30,17 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
     version match
       case Version.V1 =>
         _.map:
-          case ResponseFrame.Header(chunk)         => ResponseFrame.Header(patchJsonRpcV1Prefix(chunk))
-          case ResponseFrame.Error(id, raw, false) => ResponseFrame.Error(id, patchJsonRpcV1Prefix(raw))
-          case frame: ResponseFrame.Error          => frame
-          case frame                               => frame
+          case ResponseFrame.Header(chunk)        => ResponseFrame.Header(patchJsonRpcV1Prefix(chunk))
+          case ResponseFrame.Error(id, raw, None) => ResponseFrame.Error(id, patchJsonRpcV1Prefix(raw))
+          case frame: ResponseFrame.Error         => frame
+          case frame                              => frame
       case Version.V2 => identity
 
   private def makeError(status: Status, req: HttpRequest, data: Json) =
     val error = JrpcError(-32603, "Internal error", data.some)
     HttpResponse(
       status,
-      fs2.Stream.emits(req.body.toList).map(r => ResponseFrame.errorResponse(r.id, error))
+      fs2.Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
     )
 
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
