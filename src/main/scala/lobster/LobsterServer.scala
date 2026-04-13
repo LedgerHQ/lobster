@@ -29,7 +29,7 @@ import scribe.cats.io.*
 object LobsterServer {
 
   private def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, ResponseFrame] =
-    Stream.emits(body.toList).map(req => ResponseFrame.errorResponse(req.id, error))
+    Stream.emits(body.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
 
   private def unavailable(body: RequestBody): Stream[IO, ResponseFrame] =
     errorResponse(body, JrpcError(-32603, "No remote available", None))
@@ -49,10 +49,10 @@ object LobsterServer {
   private def logResponse(uri: String, body: RequestBody): ResponseFrame => IO[Unit] =
     case ResponseFrame.BodyEnd(_, Some(id)) => debug(s"[${body.fingerprint}] <-- $uri $id")
     case ResponseFrame.BodyEnd(_, None)     => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
-    case ResponseFrame.Error(id, _, false)  =>
-      warn(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
-    case ResponseFrame.Error(id, _, true) =>
-      warn(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal)")
+    case ResponseFrame.Error(id, _, None)   =>
+      debug(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
+    case ResponseFrame.Error(id, _, Some(msg)) =>
+      warn(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg")
     case _ => IO.unit
 
   private def logBodyCompleted(uri: String, body: RequestBody): Resource.ExitCase => IO[Unit] =
@@ -83,7 +83,7 @@ object LobsterServer {
           "stack"       -> Json.fromValues(errorStackTrimmed.map(Json.fromString))
         )
 
-        ResponseFrame.errorResponse(
+        ResponseFrame.lobsterErrorResponse(
           id = RequestID.Txt("__lobster_internal_error__"),
           error = JrpcError(-32603, errorName, Some(details))
         )

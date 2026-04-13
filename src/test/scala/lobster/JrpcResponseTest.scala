@@ -14,7 +14,7 @@ class JrpcResponseTest extends munit.FunSuite {
     parser.parse(new String(raw.toArray, "UTF-8")).fold(e => fail(e.toString), identity)
 
   test("errorResponse serializes the error, omitting null fields") {
-    val frame = ResponseFrame.errorResponse(RequestID.Num(1), JrpcError(1, "Rpc call in error", None))
+    val frame = ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(1, "Rpc call in error", None))
     val json  = parseRaw(frame.raw)
     assertEquals(json.hcursor.get[String]("jsonrpc"), Right("2.0"))
     assertEquals(json.hcursor.get[Int]("id"), Right(1))
@@ -26,7 +26,7 @@ class JrpcResponseTest extends munit.FunSuite {
   }
 
   test("errorResponse with string id") {
-    val frame = ResponseFrame.errorResponse(RequestID.Txt("ddd40d09"), JrpcError(-32603, "Internal error", None))
+    val frame = ResponseFrame.lobsterErrorResponse(RequestID.Txt("ddd40d09"), JrpcError(-32603, "Internal error", None))
     val json  = parseRaw(frame.raw)
     assertEquals(json.hcursor.get[String]("id"), Right("ddd40d09"))
     assertEquals(json.hcursor.downField("error").get[Int]("code"), Right(-32603))
@@ -35,7 +35,7 @@ class JrpcResponseTest extends munit.FunSuite {
 
   test("errorResponse with error data") {
     val data  = Json.obj("detail" -> Json.fromString("oops"))
-    val frame = ResponseFrame.errorResponse(RequestID.Num(2), JrpcError(-32000, "Custom", Some(data)))
+    val frame = ResponseFrame.lobsterErrorResponse(RequestID.Num(2), JrpcError(-32000, "Custom", Some(data)))
     val json  = parseRaw(frame.raw)
     assertEquals(json.hcursor.downField("error").get[Json]("data"), Right(data))
   }
