@@ -93,7 +93,7 @@ object FailoverTest:
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
     override def apply(req: HttpRequest): IO[RouteResult] =
-      val body = Stream(ResponseFrame.errorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
+      val body = Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, body)))
 
     override def healthCheck: IO[Boolean] = IO.pure(healthy)
@@ -104,7 +104,8 @@ object FailoverTest:
     override def apply(req: HttpRequest): IO[RouteResult] =
       val responses = req.body.toList.flatMap { req =>
         req.id match
-          case RequestID.Num(id) if id % 2 == 0 => List(ResponseFrame.errorResponse(req.id, jrpcError(Json.Null).get))
+          case RequestID.Num(id) if id % 2 == 0 =>
+            List(ResponseFrame.lobsterErrorResponse(req.id, jrpcError(Json.Null).get))
           case _ => mkFrames(req.id, i.asJson)
       }
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
@@ -118,7 +119,8 @@ object FailoverTest:
       IO.delay(println(s"$this got request with body: ${req.body}")) *> {
         val responses = req.body.toList.flatMap { req =>
           req.id match
-            case RequestID.Num(id) if id % 2 == 1 => List(ResponseFrame.errorResponse(req.id, jrpcError(Json.Null).get))
+            case RequestID.Num(id) if id % 2 == 1 =>
+              List(ResponseFrame.lobsterErrorResponse(req.id, jrpcError(Json.Null).get))
             case _ => mkFrames(req.id, s"remote $i".asJson)
         }
         IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
