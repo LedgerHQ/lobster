@@ -426,6 +426,18 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     yield assertEquals(objectCount(frames), 1)
   }
 
+  // ── Deep nesting (BSC debug_traceTransaction regression) ──────
+
+  test("result with 10000 levels of nesting is scanned successfully") {
+    val innermost = """"value":1"""
+    val nested    = (0 until 10000).foldLeft(innermost)((acc, _) => s""""calls":{$acc}""")
+    val json      = s"""{"id":1,"result":{$nested},"jsonrpc":"2.0"}"""
+    for frames <- scan(json)
+    yield
+      assertEquals(objectCount(frames), 1)
+      assertEquals(ids(frames), List(numId(1)))
+  }
+
   // ── Non-zero backing-array offset ─────────────────────────────
 
   test("raw bytes are correct when second chunk has non-zero backing-array offset") {
