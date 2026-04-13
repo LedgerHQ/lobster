@@ -16,14 +16,14 @@ enum ResponseFrame:
   case Error(
       id: RequestID,
       raw: Chunk[Byte],
-      isLobsterError: Boolean = false
+      lobsterErrorMessage: Option[String] = None // Only used for lobster errors
   ) // Error should be send for the whole object, can't be used along Header, Body, ...
 
 object ResponseFrame:
 
-  def errorResponse(id: RequestID, error: JrpcError): ResponseFrame.Error =
+  def lobsterErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.Error =
     val idJson = id match
       case RequestID.Num(v) => Json.fromInt(v)
       case RequestID.Txt(v) => Json.fromString(v)
     val json = Json.obj("jsonrpc" -> Json.fromString("2.0"), "id" -> idJson, "error" -> error.asJson)
-    ResponseFrame.Error(id, Chunk.array(json.noSpaces.getBytes("UTF-8")), isLobsterError = true)
+    ResponseFrame.Error(id, Chunk.array(json.noSpaces.getBytes("UTF-8")), lobsterErrorMessage = Some(error.message))
