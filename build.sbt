@@ -20,7 +20,7 @@ lazy val scalacFromEnv = Seq.concat(
 )
 ThisBuild / scalacOptions ++= scalacFromEnv
 
-val http4sVersion          = "0.23.33"
+val http4sVersion          = "0.23.34"
 val circeVersion           = "0.14.15"
 val munitVersion           = "1.3.0"
 val fs2Version             = "3.13.0"
