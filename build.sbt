@@ -22,7 +22,7 @@ ThisBuild / scalacOptions ++= scalacFromEnv
 
 val http4sVersion          = "0.23.34"
 val circeVersion           = "0.14.15"
-val munitVersion           = "1.2.4"
+val munitVersion           = "1.3.0"
 val fs2Version             = "3.13.0"
 val otel4sVersion          = "0.17.0"
 val scribeVersion          = "3.19.0"
