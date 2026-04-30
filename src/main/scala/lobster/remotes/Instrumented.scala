@@ -28,12 +28,16 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
 
   def apply(req: HttpRequest): IO[RouteResult] =
     instruments.serverRequestCount.inc(nameAttribute) *>
-      downstream(req).map {
-        case RouteResult.Found(res) =>
-          val updated = fs2.Stream.resource(instruments.recordBatch(nameAttribute))
-            >> res.body.evalTap(onFrame(req))
-          RouteResult.Found(res.copy(body = updated))
-        case RouteResult.NotFound => RouteResult.NotFound
+      IO.ref(0L).flatMap { bytesRef =>
+        downstream(req).map {
+          case RouteResult.Found(res) =>
+            val updated = fs2.Stream.resource(instruments.recordBatch(nameAttribute))
+              >> res.body
+                .evalTap(frame => bytesRef.update(_ + frame.byteSize) *> onFrame(req)(frame))
+                .onFinalize(bytesRef.get.flatMap(instruments.recordBatchBytes(_, nameAttribute)))
+            RouteResult.Found(res.copy(body = updated))
+          case RouteResult.NotFound => RouteResult.NotFound
+        }
       }
 
   override def healthCheck: IO[Boolean] = downstream.healthCheck.flatTap(instruments.recordHealth(_, nameAttribute))
