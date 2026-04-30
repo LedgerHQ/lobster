@@ -120,10 +120,3 @@ A client timeout releases the connection → no 10s stall.
 
 **Transient spike on the node** — GC pause, snapshot, block processing peak → random slowness not reproducible with simple curl calls.
 
-### Limitation — no `method` on `batchDuration`
-
-`batchDuration` only tags `remote.name`. Impossible to correlate 10s spikes with
-the RPC method at fault.
-
-**Recommended fix**: add `method` as an attribute on `recordBatch` in `Instrumented.scala`
-— the method is already available via `req.byID.get(id)` in `onFrame`.

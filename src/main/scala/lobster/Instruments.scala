@@ -19,10 +19,14 @@ case class Instruments(
     batchCount: Counter[IO, Long],
     batchDuration: Histogram[IO, Long],
     requestCount: Counter[IO, Long],
-    serverRequestCount: Counter[IO, Long]
+    serverRequestCount: Counter[IO, Long],
+    batchResponseBytes: Histogram[IO, Long]
 ):
   def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
     if check then health.record(1L, attributes) else health.record(0L, attributes)
+
+  def recordBatchBytes(bytes: Long, attributes: Attribute[?]*): IO[Unit] =
+    batchResponseBytes.record(bytes, attributes)
 
   def recordBatch(attributes: Attribute[?]*): Resource[IO, Unit] =
     batchDuration
@@ -69,7 +73,13 @@ object Instruments {
       .withUnit("{request}")
       .create
 
-    (health, batchNumber, batchDuration, requestNumber, serverRequestNumber)
+    val batchResponseBytesHistogram = meter
+      .histogram[Long]("lobster_remote_batch_response_bytes")
+      .withDescription("Size in bytes of the response body streamed back per batch")
+      .withUnit("By")
+      .create
+
+    (health, batchNumber, batchDuration, requestNumber, serverRequestNumber, batchResponseBytesHistogram)
       .mapN(Instruments.apply)
 
   def noop: Instruments = Instruments(
@@ -77,6 +87,7 @@ object Instruments {
     batchCount = Counter.noop[IO, Long],
     batchDuration = Histogram.noop[IO, Long],
     requestCount = Counter.noop[IO, Long],
-    serverRequestCount = Counter.noop[IO, Long]
+    serverRequestCount = Counter.noop[IO, Long],
+    batchResponseBytes = Histogram.noop[IO, Long]
   )
 }
