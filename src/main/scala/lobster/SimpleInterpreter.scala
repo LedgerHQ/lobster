@@ -106,11 +106,8 @@ class SimpleInterpreter(meter: Meter[IO]) {
             case None => client
 
           check <- Eff.fromResourceIO(compileHealthCheck(authedClient, remote, remote.healthDesc))
-
-          http = HttpRemote(authedClient, uriWithPath, check, remote.version)
-
-          instr <- Eff.fromIO(Instrumented.init(meter, remote.name, http))
-        yield instr
+          http  <- Eff.fromIO(HttpRemote.of(authedClient, uriWithPath, check, remote.version, meter, remote.name))
+        yield http
 
       case remote: RemoteDesc.LoadBalancer =>
         val branches = remote.remotes.traverse { branch =>

@@ -27,6 +27,7 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
       case _                                  => IO.unit
 
   def apply(req: HttpRequest): IO[RouteResult] =
+    instruments.serverRequestCount.inc(nameAttribute) *>
     downstream(req).map {
       case RouteResult.Found(res) =>
         val updated = fs2.Stream.resource(instruments.recordBatch(nameAttribute))
