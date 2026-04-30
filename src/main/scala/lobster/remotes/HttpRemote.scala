@@ -17,10 +17,22 @@ import lobster.streams.decode
 import org.http4s.*
 import org.http4s.circe.*
 import org.http4s.client.Client
+import org.typelevel.otel4s.Attribute
+import org.typelevel.otel4s.metrics.Histogram
+import org.typelevel.otel4s.metrics.Meter
+import org.typelevel.otel4s.metrics.UpDownCounter
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
-class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Version) extends Remote {
+class HttpRemote(
+    client: Client[IO],
+    uri: Uri,
+    check: IO[Boolean],
+    version: Version,
+    name: String,
+    httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long],
+    poolConnectionsActive: UpDownCounter[IO, Long] = UpDownCounter.noop[IO, Long]
+) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
   private def patchJsonRpcV1Prefix(chunk: Chunk[Byte]): Chunk[Byte] =
@@ -43,18 +55,29 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
       fs2.Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
     )
 
+  private def callWithInstruments(req: HttpRequest)(f: Request[IO] => IO[(Response[IO], IO[Unit])]): IO[(Response[IO], IO[Unit])] =
+    val request    = base.withEntity(req.body.asJson)
+    val nameAttr   = Attribute("remote.name", name)
+    val methodAttr = Attribute("method", req.body.shape match
+      case Shape.Single   => req.body.values.head.method.value
+      case Shape.Multiple => "batch")
+    for
+      t0                  <- IO.monotonic
+      (response, release) <- f(request)
+      t1                  <- IO.monotonic
+      _                   <- httpTtfb.record((t1 - t0).toMillis, nameAttr, methodAttr)
+      _                   <- poolConnectionsActive.add(1L, nameAttr)
+    yield (response, poolConnectionsActive.add(-1L, nameAttr) *> release)
+
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
-    val request = base.withEntity(req.body.asJson)
-
-    val run = client.run(request).allocated.map { (response, release) =>
-      val rpcs = response.body
-        .through(decode)
-        .through(applyJsonRPCVersionPatch)
-        .onFinalize(release)
-      HttpResponse(response.status, rpcs)
-    }
-
-    run
+    callWithInstruments(req)(client.run(_).allocated)
+      .map { (response, release) =>
+        val rpcs = response.body
+          .through(decode)
+          .through(applyJsonRPCVersionPatch)
+          .onFinalize(release)
+        HttpResponse(response.status, rpcs)
+      }
       .handleErrorWith:
         case NonFatal(e) =>
           def msg = s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)"
@@ -72,3 +95,18 @@ class HttpRemote(client: Client[IO], uri: Uri, check: IO[Boolean], version: Vers
 
   override def healthCheck: IO[Boolean] = check
 }
+
+object HttpRemote:
+  def of(client: Client[IO], uri: Uri, check: IO[Boolean], version: Version, meter: Meter[IO], name: String): IO[HttpRemote] =
+    (
+      meter
+        .histogram[Long]("lobster_remote_http_ttfb")
+        .withDescription("Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)")
+        .withUnit("ms")
+        .create,
+      meter
+        .upDownCounter[Long]("lobster_remote_http_pool_connections_active")
+        .withDescription("Number of active HTTP connections currently held open to a remote")
+        .withUnit("{connection}")
+        .create
+    ).mapN(new HttpRemote(client, uri, check, version, name, _, _))
