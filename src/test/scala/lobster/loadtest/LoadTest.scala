@@ -74,7 +74,10 @@ class LoadTest extends munit.CatsEffectSuite:
           case Right(v) => ref.set(v)
           case Left(_)  => ref.set(false)
         Resource.eval(tick) >>
-          tick.andWait(healthCheckPeriod).foreverM.background
+          tick
+            .andWait(healthCheckPeriod)
+            .foreverM
+            .background
             .as(HttpRemote(client, uri, ref.get, Version.V2, name = s"backend-$port"))
 
   private val lobsterFixture = ResourceSuiteLocalFixture(
