@@ -52,7 +52,7 @@ jobs:
 
       - name: Notify Slack on Show Label Merge
         if: github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, env.LABEL_SHOW)
-        uses: slackapi/slack-github-action@v3.0.1
+        uses: slackapi/slack-github-action@v3.0.2
         with:
           payload: |
             {
@@ -67,7 +67,7 @@ jobs:
 
       - name: Notify Slack on Review Requested or Ask Label
         if: github.event.action == 'labeled' && github.event.label.name == env.LABEL_ASK
-        uses: slackapi/slack-github-action@v3.0.1
+        uses: slackapi/slack-github-action@v3.0.2
         with:
           payload: |
             {
