@@ -55,12 +55,17 @@ class HttpRemote(
       fs2.Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
     )
 
-  private def callWithInstruments(req: HttpRequest)(f: Request[IO] => IO[(Response[IO], IO[Unit])]): IO[(Response[IO], IO[Unit])] =
+  private def callWithInstruments(req: HttpRequest)(
+      f: Request[IO] => IO[(Response[IO], IO[Unit])]
+  ): IO[(Response[IO], IO[Unit])] =
     val request    = base.withEntity(req.body.asJson)
     val nameAttr   = Attribute("remote.name", name)
-    val methodAttr = Attribute("method", req.body.shape match
-      case Shape.Single   => req.body.values.head.method.value
-      case Shape.Multiple => "batch")
+    val methodAttr = Attribute(
+      "method",
+      req.body.shape match
+        case Shape.Single   => req.body.values.head.method.value
+        case Shape.Multiple => "batch"
+    )
     for
       t0                  <- IO.monotonic
       (response, release) <- f(request)
@@ -97,11 +102,20 @@ class HttpRemote(
 }
 
 object HttpRemote:
-  def of(client: Client[IO], uri: Uri, check: IO[Boolean], version: Version, meter: Meter[IO], name: String): IO[HttpRemote] =
+  def of(
+      client: Client[IO],
+      uri: Uri,
+      check: IO[Boolean],
+      version: Version,
+      meter: Meter[IO],
+      name: String
+  ): IO[HttpRemote] =
     (
       meter
         .histogram[Long]("lobster_remote_http_ttfb")
-        .withDescription("Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)")
+        .withDescription(
+          "Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)"
+        )
         .withUnit("ms")
         .create,
       meter

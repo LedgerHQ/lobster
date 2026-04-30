@@ -24,7 +24,13 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
     for {
       _            <- Fixtures.serve(server, port)
       remoteClient <- EmberClientBuilder.default[IO].build
-      remote  = HttpRemote(remoteClient, Uri.unsafeFromString(s"http://localhost:$port"), IO.pure(true), version, name = "test")
+      remote = HttpRemote(
+        remoteClient,
+        Uri.unsafeFromString(s"http://localhost:$port"),
+        IO.pure(true),
+        version,
+        name = "test"
+      )
       request = HttpRequest(
         "http://osef/node/btc",
         RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None)),
