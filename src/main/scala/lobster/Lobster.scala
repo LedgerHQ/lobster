@@ -33,7 +33,7 @@ object Lobster extends IOApp:
     (for {
       _     <- initializeLogging(desc.log).toResource
       meter <- Telemetry.initialize(desc.telemetry, desc.telemetryServiceName)
-      cache <- ResponseCache.of(desc.cache)
+      cache <- ResponseCache.of(desc.cache, meter)
       _     <- desc.remote match
         case t: TopologyDesc.Simple =>
           for

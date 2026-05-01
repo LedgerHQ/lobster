@@ -12,49 +12,58 @@ import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
-import io.circe.Json
-import io.circe.parser
 import lobster.cache.ResponseCache
+import lobster.cache.ResponseCache.Entry
 import org.http4s.Status
 import scala.concurrent.duration.FiniteDuration
 
 /**
  * Wraps an inner [[Remote]], serving recent successful responses from a process-wide cache.
  *
- * Cache key is `nodeHash << 32 | hashCode(method, params)` so each [[Cached]] instance namespaces
+ * Cache key is `ResponseCache.Key(nodeId, method, paramsJson)` so each [[Cached]] instance namespaces
  * its own entries. The request `id` is excluded from the key (it is response-correlation only) and
  * is rewritten on cache hits so cached entries serve any caller's id.
  *
- * Errored responses (`error` field set, or no `result`) are not cached.
+ * Errored responses (`ResponseFrame.Error`) are not cached; only frames reaching `BodyEnd` are.
+ * Id rewriting is done by byte-level token search-and-splice on the flat stored bytes — no JSON parsing.
  */
 class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration) extends Remote:
 
-  private val nodeHash: Int = System.identityHashCode(this)
+  private val nodeId: Int = System.identityHashCode(this)
 
-  private def keyFor(wr: WireRequest): Long =
-    val low = (wr.method, wr.params).hashCode().toLong & 0xffffffffL
-    (nodeHash.toLong << 32) | low
+  private def keyFor(wr: WireRequest): ResponseCache.Key =
+    ResponseCache.Key(nodeId, wr.method.value, wr.params.map(_.noSpaces))
 
-  private def idJson(id: RequestID): Json = id match
-    case RequestID.Num(v) => Json.fromInt(v)
-    case RequestID.Txt(v) => Json.fromString(v)
+  private def idToken(id: RequestID): Array[Byte] = id match
+    case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
+    case RequestID.Txt(v) => s""""id":"$v"""".getBytes("UTF-8")
 
-  private def synthesize(id: RequestID, cached: Json): ResponseFrame =
-    val withId = cached.mapObject(_.add("id", idJson(id)))
-    val bytes  = Chunk.array(withId.noSpaces.getBytes("UTF-8"))
-    ResponseFrame.BodyEnd(bytes, Some(id))
+  private def indexOfBytes(haystack: Array[Byte], needle: Array[Byte]): Int =
+    var i = 0
+    while i <= haystack.length - needle.length do
+      var j = 0
+      while j < needle.length && haystack(i + j) == needle(j) do j += 1
+      if j == needle.length then return i
+      i += 1
+    -1
+
+  private def synthesize(req: WireRequest, entry: Entry): List[ResponseFrame] =
+    val (start, end) = entry.bounds
+    val c            = Chunk.array(entry.bytes)
+    val patched      = c.take(start) ++ Chunk.array(idToken(req.id)) ++ c.drop(end)
+    List(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(req.id)))
 
   override def apply(req: HttpRequest): IO[RouteResult] =
     val requests = req.body.values.toList
     requests.traverse(wr => cache.get(keyFor(wr)).tupleLeft(wr)).flatMap { lookups =>
       val (hits, misses) = lookups.partitionMap {
-        case (wr, Some(json)) => Left(wr -> json)
-        case (wr, None)       => Right(wr)
+        case (wr, Some(entry)) => Left(wr -> entry)
+        case (wr, None)        => Right(wr)
       }
 
       NonEmptyList.fromList(misses) match
         case None =>
-          val stream = Stream.emits(hits.map((wr, json) => synthesize(wr.id, json)))
+          val stream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
           IO.pure(RouteResult.Found(HttpResponse(Status.Ok, stream)))
 
         case Some(missList) =>
@@ -66,44 +75,40 @@ class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration) extends R
             case RouteResult.NotFound   => RouteResult.NotFound
             case RouteResult.Found(res) =>
               val intercepted = res.body.through(intercept(missByID))
-              val hitStream   = Stream.emits(hits.map((wr, json) => synthesize(wr.id, json)))
+              val hitStream   = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
               RouteResult.Found(res.copy(body = hitStream ++ intercepted))
           }
     }
 
   /**
-   * Buffer Header/Body bytes per object; on BodyEnd, parse and cache successful responses.
+   * Accumulate all frame bytes per response object; on BodyEnd, store the flat chunk in the cache.
    */
   private def intercept(missByID: Map[RequestID, WireRequest]): Pipe[IO, ResponseFrame, ResponseFrame] =
-    def go(s: Stream[IO, ResponseFrame], buffered: Chunk[Byte]): Pull[IO, ResponseFrame, Unit] =
+    def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte]): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons1.flatMap:
-        case Some((frame, rest)) =>
-          frame match
-            case h: ResponseFrame.Header =>
-              Pull.output1(h) >> go(rest, buffered ++ h.chunk)
-            case b: ResponseFrame.Body =>
-              Pull.output1(b) >> go(rest, buffered ++ b.chunk)
-            case e: ResponseFrame.BodyEnd =>
-              val full    = buffered ++ e.chunk
-              val cacheOp = e.id.flatMap(missByID.get) match
-                case Some(wr) => maybeCache(wr, full)
-                case None     => IO.unit
-              Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
-            case err: ResponseFrame.Error =>
-              Pull.output1(err) >> go(rest, Chunk.empty)
+        case Some((frame, rest)) => frame match
+          case h: ResponseFrame.Header =>
+            Pull.output1(h) >> go(rest, acc ++ h.chunk)
+          case b: ResponseFrame.Body =>
+            Pull.output1(b) >> go(rest, acc ++ b.chunk)
+          case e: ResponseFrame.BodyEnd =>
+            val allBytes = acc ++ e.chunk
+            val cacheOp  = e.id.flatMap(missByID.get) match
+              case Some(wr) => maybeCache(wr, allBytes)
+              case None     => IO.unit
+            Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
+          case err: ResponseFrame.Error =>
+            Pull.output1(err) >> go(rest, Chunk.empty)
         case None => Pull.done
 
     s => go(s, Chunk.empty).stream
 
-  private def maybeCache(wr: WireRequest, raw: Chunk[Byte]): IO[Unit] =
-    parser.parse(new String(raw.toArray, "UTF-8")) match
-      case Left(_)     => IO.unit
-      case Right(json) =>
-        val obj           = json.asObject
-        val hasError      = obj.flatMap(_("error")).exists(j => !j.isNull)
-        val resultPresent = obj.flatMap(_("result")).exists(j => !j.isNull)
-        if hasError || !resultPresent then IO.unit
-        else cache.put(keyFor(wr), json, ttl)
+  private def maybeCache(wr: WireRequest, allBytes: Chunk[Byte]): IO[Unit] =
+    val bytes  = allBytes.toArray
+    val needle = idToken(wr.id)
+    val idx    = indexOfBytes(bytes, needle)
+    if idx >= 0 then cache.put(keyFor(wr), bytes, wr.id, (idx, idx + needle.length), ttl)
+    else IO.unit
 
   override def healthCheck: IO[Boolean] = inner.healthCheck
 

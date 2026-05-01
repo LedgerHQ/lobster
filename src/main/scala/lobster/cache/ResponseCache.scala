@@ -10,60 +10,93 @@ import com.github.benmanes.caffeine.cache.Caffeine
 import com.github.benmanes.caffeine.cache.Expiry
 import com.github.benmanes.caffeine.cache.Ticker
 import com.github.benmanes.caffeine.cache.Weigher
-import io.circe.Json
-import java.lang.Long as JLong
+import java.time.Duration
+import lobster.RequestID
 import lobster.desc.CacheDesc
+import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.FiniteDuration
 
 trait ResponseCache:
-  def get(key: Long): IO[Option[Json]]
-  def put(key: Long, response: Json, ttl: FiniteDuration): IO[Unit]
+  def get(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]]
+  def put(key: ResponseCache.Key, bytes: Array[Byte], id: RequestID, bounds: (Int, Int), ttl: FiniteDuration): IO[Unit]
   def cleanUp: IO[Unit]
 
 object ResponseCache:
 
-  final case class Entry(response: Json, ttlNanos: Long, weight: Int)
+  /** Cache lookup key: isolates entries per [[lobster.remotes.Cached]] instance and per RPC call shape. */
+  final case class Key(nodeId: Int, method: String, paramsJson: Option[String])
 
-  def of(desc: CacheDesc): Resource[IO, ResponseCache] =
-    Resource.eval(IO.delay(make(desc)))
+  final case class Entry(bytes: Array[Byte], originalId: RequestID, bounds: (Int, Int), ttlNanos: Duration, weight: Int)
+
+  def of(desc: CacheDesc, meter: Meter[IO]): Resource[IO, ResponseCache] =
+    build(desc, Ticker.systemTicker(), meter)
 
   /**
-   * Synchronous constructor — Caffeine has no resource lifecycle to manage.
+   * Synchronous constructor — no OTel metrics registered.
    */
-  def make(desc: CacheDesc): ResponseCache = build(desc, Ticker.systemTicker())
+  def make(desc: CacheDesc): ResponseCache =
+    val expiry: Expiry[Key, Entry]   = Expiry.writing((_, value) => value.ttlNanos)
+    val weigher: Weigher[Key, Entry] = (_, entry) => entry.weight
+    val underlying = Caffeine
+      .newBuilder()
+      .ticker(Ticker.systemTicker())
+      .expireAfter(expiry)
+      .maximumWeight(desc.maxBytes)
+      .weigher(weigher)
+      .build[Key, Entry]()
+    new ResponseCache:
+      def get(key: Key): IO[Option[Entry]]                                                                      = IO.delay(Option(underlying.getIfPresent(key)))
+      def put(key: Key, bytes: Array[Byte], id: RequestID, bounds: (Int, Int), ttl: FiniteDuration): IO[Unit] =
+        IO.delay { underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length)) }
+      def cleanUp: IO[Unit]                                                                                     = IO.delay(underlying.cleanUp())
 
   /**
    * Test-only: provide a custom Ticker (e.g., a fake ticker) for deterministic TTL/eviction tests.
    */
-  def withTicker(desc: CacheDesc, ticker: Ticker): Resource[IO, ResponseCache] =
-    Resource.eval(IO.delay(build(desc, ticker)))
+  def withTicker(desc: CacheDesc, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
+    build(desc, ticker, meter)
 
-  private def build(desc: CacheDesc, ticker: Ticker): ResponseCache =
-    val expiry = new Expiry[JLong, Entry]:
-      def expireAfterCreate(key: JLong, value: Entry, currentTime: Long): Long                   = value.ttlNanos
-      def expireAfterUpdate(key: JLong, value: Entry, currentTime: Long, currentDur: Long): Long =
-        value.ttlNanos
-      def expireAfterRead(key: JLong, value: Entry, currentTime: Long, currentDur: Long): Long =
-        currentDur
+  private def build(desc: CacheDesc, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
+    val expiry: Expiry[Key, Entry]   = Expiry.writing((_, value) => value.ttlNanos)
+    val weigher: Weigher[Key, Entry] = (_, entry) => entry.weight
+    Resource.eval(IO.delay {
+      Caffeine
+        .newBuilder()
+        .ticker(ticker)
+        .expireAfter(expiry)
+        .maximumWeight(desc.maxBytes)
+        .weigher(weigher)
+        .recordStats()
+        .build[Key, Entry]()
+    }).flatMap { underlying =>
+      val cache: ResponseCache = new ResponseCache:
+        def get(key: Key): IO[Option[Entry]]                                                                      = IO.delay(Option(underlying.getIfPresent(key)))
+        def put(key: Key, bytes: Array[Byte], id: RequestID, bounds: (Int, Int), ttl: FiniteDuration): IO[Unit] =
+          IO.delay { underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length)) }
+        def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
 
-    val weigher: Weigher[JLong, Entry] = (_, entry) => entry.weight
-
-    val underlying = Caffeine
-      .newBuilder()
-      .ticker(ticker)
-      .expireAfter(expiry)
-      .maximumWeight(desc.maxBytes)
-      .weigher(weigher)
-      .build[JLong, Entry]()
-
-    new ResponseCache:
-      def get(key: Long): IO[Option[Json]] =
-        IO.delay(Option(underlying.getIfPresent(JLong.valueOf(key))).map(_.response))
-
-      def put(key: Long, response: Json, ttl: FiniteDuration): IO[Unit] =
-        IO.delay {
-          val bytes = response.noSpaces.getBytes("UTF-8").length
-          underlying.put(JLong.valueOf(key), Entry(response, ttl.toNanos, bytes))
-        }
-
-      def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
+      val stats = underlying.stats()                                                                                     
+      
+      for
+        _ <- meter
+               .observableGauge[Long]("lobster_cache_hits")
+               .withDescription("Cumulative cache hits since process start")
+               .withUnit("{request}")
+               .createWithCallback(obs => IO.delay(stats.hitCount()).flatMap(obs.record(_)))
+        _ <- meter
+               .observableGauge[Long]("lobster_cache_misses")
+               .withDescription("Cumulative cache misses since process start")
+               .withUnit("{request}")
+               .createWithCallback(obs => IO.delay(stats.missCount()).flatMap(obs.record(_)))
+        _ <- meter
+               .observableGauge[Long]("lobster_cache_evictions")
+               .withDescription("Cumulative evicted entries since process start")
+               .withUnit("{entry}")
+               .createWithCallback(obs => IO.delay(stats.evictionCount()).flatMap(obs.record(_)))
+        _ <- meter
+               .observableGauge[Long]("lobster_cache_eviction_weight")
+               .withDescription("Cumulative evicted weight in bytes since process start")
+               .withUnit("B")
+               .createWithCallback(obs => IO.delay(stats.evictionWeight()).flatMap(obs.record(_)))
+      yield cache
+    }

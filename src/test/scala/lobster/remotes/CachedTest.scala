@@ -18,6 +18,7 @@ import lobster.cache.ResponseCache
 import lobster.desc.CacheDesc
 import lobster.remotes.CachedTest.*
 import org.http4s.Status
+import org.typelevel.otel4s.metrics.Meter
 import scala.collection.immutable.HashSet
 import scala.concurrent.duration.*
 
@@ -27,7 +28,7 @@ class CachedTest extends munit.CatsEffectSuite {
   private val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
 
   test("cold call forwards to inner and populates cache") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
       val cached  = new Cached(inner, cache, ttl)
@@ -42,7 +43,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("warm call is served from cache with the caller's id") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
       val cached  = new Cached(inner, cache, ttl)
@@ -61,7 +62,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("error responses are not cached") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = ErrorMock(counter)
       val cached  = new Cached(inner, cache, ttl)
@@ -76,7 +77,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("batch with mixed hits and misses only forwards the misses") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingPerRequestMock(counter)
       val cached  = new Cached(inner, cache, ttl)
@@ -119,7 +120,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("two Cached instances do not share entries") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
       val cachedA = new Cached(inner, cache, ttl)
@@ -135,7 +136,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
   test("entries expire after ttl") {
     val ticker = FakeTicker()
-    ResponseCache.withTicker(cacheDesc, ticker).use { cache =>
+    ResponseCache.withTicker(cacheDesc, ticker, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
       val cached  = new Cached(inner, cache, ttl = 30.seconds)
@@ -151,10 +152,67 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("multi-frame response is cached and warm hit rewrites id") {
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
+      val counter = AtomicInteger(0)
+      val inner   = MultiFrameMock(counter, result = 42)
+      val cached  = new Cached(inner, cache, ttl)
+      val client  = RemoteClient(cached)
+      val req1    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+
+      for
+        r1 <- client.process(req1)
+        r2 <- client.process(req2)
+      yield
+        assertEquals(counter.get(), 1)
+        assertEquals(r1, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
+        assertEquals(r2, Some(CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)))
+    }
+  }
+
+  test("id in header chunk is patched on cache hit") {
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
+      val counter = AtomicInteger(0)
+      val inner   = HeaderOnlyIdMock(counter, result = 42)
+      val cached  = new Cached(inner, cache, ttl)
+      val client  = RemoteClient(cached)
+      val req1    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+
+      for
+        r1 <- client.process(req1)
+        r2 <- client.process(req2)
+      yield
+        assertEquals(counter.get(), 1)
+        assertEquals(r1, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
+        assertEquals(r2, Some(CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)))
+    }
+  }
+
+  test("id token split across frame boundary is patched on cache hit") {
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
+      val counter = AtomicInteger(0)
+      val inner   = SplitIdMock(counter, result = 42)
+      val cached  = new Cached(inner, cache, ttl)
+      val client  = RemoteClient(cached)
+      val req1    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+
+      for
+        r1 <- client.process(req1)
+        r2 <- client.process(req2)
+      yield
+        assertEquals(counter.get(), 1)
+        assertEquals(r1, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
+        assertEquals(r2, Some(CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)))
+    }
+  }
+
   test("entries heavier than maxBytes are rejected outright") {
     // maxBytes smaller than any single response: Caffeine rejects every put.
     val tinyDesc = CacheDesc(maxBytes = 8L)
-    ResponseCache.of(tinyDesc).use { cache =>
+    ResponseCache.of(tinyDesc, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = "x".repeat(200))
       val cached  = new Cached(inner, cache, ttl)
@@ -217,6 +275,64 @@ object CachedTest:
     override def apply(req: HttpRequest): IO[RouteResult] =
       IO.delay(counter.incrementAndGet()) *> IO.pure {
         val frames = req.body.toList.map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcError(1, "fake", None)))
+        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+      }
+    override def healthCheck: IO[Boolean] = IO.pure(true)
+
+  /**
+   * Mock that splits the JSON response across Header + Body + BodyEnd chunks.
+   * The id field may land in any of the three chunks depending on response length.
+   */
+  case class MultiFrameMock(counter: AtomicInteger, result: Int) extends Remote:
+    override def apply(req: HttpRequest): IO[RouteResult] =
+      IO.delay(counter.incrementAndGet()) *> IO.pure {
+        val frames = req.body.toList.flatMap { r =>
+          val full  = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
+          val third = full.length / 3
+          List(
+            ResponseFrame.Header(fs2.Chunk.array(full.take(third))),
+            ResponseFrame.Body(fs2.Chunk.array(full.slice(third, third * 2))),
+            ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(third * 2)), Some(r.id))
+          )
+        }
+        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+      }
+    override def healthCheck: IO[Boolean] = IO.pure(true)
+
+  /**
+   * Mock that puts all bytes (including the id field) in the Header chunk; BodyEnd chunk is empty.
+   */
+  case class HeaderOnlyIdMock(counter: AtomicInteger, result: Int) extends Remote:
+    override def apply(req: HttpRequest): IO[RouteResult] =
+      IO.delay(counter.incrementAndGet()) *> IO.pure {
+        val frames = req.body.toList.flatMap { r =>
+          val full = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
+          List(
+            ResponseFrame.Header(fs2.Chunk.array(full)),
+            ResponseFrame.BodyEnd(fs2.Chunk.empty, Some(r.id))
+          )
+        }
+        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+      }
+    override def healthCheck: IO[Boolean] = IO.pure(true)
+
+  /**
+   * Mock where the `"id":N` token is deliberately split across two frames:
+   * the key part `"id"` lands in the Header chunk and `:N,"result":...}` in BodyEnd.
+   * This exercises the cross-frame id-splice path in [[Cached.synthesize]].
+   */
+  case class SplitIdMock(counter: AtomicInteger, result: Int) extends Remote:
+    override def apply(req: HttpRequest): IO[RouteResult] =
+      IO.delay(counter.incrementAndGet()) *> IO.pure {
+        val frames = req.body.toList.flatMap { r =>
+          val idValue = r.id match
+            case RequestID.Num(v) => v.toString
+            case RequestID.Txt(v) => s""""$v""""
+          List(
+            ResponseFrame.Header(fs2.Chunk.array(s"""{"jsonrpc":"2.0","id"""".getBytes("UTF-8"))),
+            ResponseFrame.BodyEnd(fs2.Chunk.array(s""":$idValue,"result":$result}""".getBytes("UTF-8")), Some(r.id))
+          )
+        }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
     override def healthCheck: IO[Boolean] = IO.pure(true)
