@@ -9,6 +9,7 @@ import cats.effect.IO
 import cats.effect.IOApp
 import fs2.io.file.Files
 import fs2.io.file.Path
+import lobster.cache.ResponseCache
 import lobster.desc.*
 import scribe.cats.io.*
 import scribe.writer.ConsoleWriter
@@ -32,10 +33,11 @@ object Lobster extends IOApp:
     (for {
       _     <- initializeLogging(desc.log).toResource
       meter <- Telemetry.initialize(desc.telemetry, desc.telemetryServiceName)
+      cache <- ResponseCache.of(desc.cache)
       _     <- desc.remote match
         case t: TopologyDesc.Simple =>
           for
-            remote <- SimpleInterpreter(meter).runA("entrypoint", t)
+            remote <- SimpleInterpreter(meter, cache).runA("entrypoint", t)
             _      <- (
               LobsterServer
                 .singleEntrypoint(desc.host, desc.port, remote, desc.parsing)
@@ -47,7 +49,7 @@ object Lobster extends IOApp:
           yield ()
         case t: TopologyDesc.Multi =>
           for
-            remotes <- MultiInterpreter(meter).runA(t)
+            remotes <- MultiInterpreter(meter, cache).runA(t)
             _       <- (
               LobsterServer
                 .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)

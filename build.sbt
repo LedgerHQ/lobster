@@ -31,6 +31,7 @@ val catsCoreVersion        = "2.13.0"
 val catsEffectVersion      = "3.7.0"
 val munitCatsEffectVersion = "2.2.0"
 val tomlVersion            = "0.3.0"
+val caffeineVersion        = "3.2.0"
 
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
@@ -103,7 +104,8 @@ lazy val root = (project in file("."))
       "com.outr"          %% "scribe-slf4j2"       % scribeVersion,
       "com.outr"          %% "scribe-cats"         % scribeVersion,
       "com.outr"          %% "scribe-json-circe"   % scribeVersion,
-      "com.indoorvivants" %% "toml"                % tomlVersion
+      "com.indoorvivants" %% "toml"                % tomlVersion,
+      "com.github.ben-manes.caffeine" % "caffeine" % caffeineVersion
     )
   )
 
