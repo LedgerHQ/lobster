@@ -19,7 +19,7 @@ case class Instruments(
     batchCount: Counter[IO, Long],
     batchDuration: Histogram[IO, Long],
     requestCount: Counter[IO, Long],
-    serverRequestCount: Counter[IO, Long],
+    incomingRequestCount: Counter[IO, Long],
     batchResponseBytes: Histogram[IO, Long]
 ):
   def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
@@ -67,8 +67,8 @@ object Instruments {
       .withUnit("{request}")
       .create
 
-    val serverRequestNumber = meter
-      .counter[Long]("lobster_server_request_total")
+    val incomingRequestNumber = meter
+      .counter[Long]("lobster_incoming_request_number")
       .withDescription("Number of HTTP requests received by the server before routing")
       .withUnit("{request}")
       .create
@@ -79,7 +79,7 @@ object Instruments {
       .withUnit("By")
       .create
 
-    (health, batchNumber, batchDuration, requestNumber, serverRequestNumber, batchResponseBytesHistogram)
+    (health, batchNumber, batchDuration, requestNumber, incomingRequestNumber, batchResponseBytesHistogram)
       .mapN(Instruments.apply)
 
   def noop: Instruments = Instruments(
@@ -87,7 +87,7 @@ object Instruments {
     batchCount = Counter.noop[IO, Long],
     batchDuration = Histogram.noop[IO, Long],
     requestCount = Counter.noop[IO, Long],
-    serverRequestCount = Counter.noop[IO, Long],
+    incomingRequestCount = Counter.noop[IO, Long],
     batchResponseBytes = Histogram.noop[IO, Long]
   )
 }
