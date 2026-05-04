@@ -72,8 +72,17 @@ class HttpRemote(
       _                   <- httpTtfb.record((t1 - t0).toMillis, nameAttr, methodAttr)
     yield (response, release)
 
+  private def logUpstreamError(req: HttpRequest, status: Status): IO[Unit] =
+    IO.whenA(status.code >= 400) {
+      val methods = req.body.values.map(_.method.value).toList.mkString(",")
+      warn(
+        s"[${req.body.fingerprint}] [!] $name returned ${status.code} (batchSize=${req.body.values.size}, methods=$methods)"
+      )
+    }
+
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
     callWithInstruments(req)(client.run(_).allocated)
+      .flatTap((response, _) => logUpstreamError(req, response.status))
       .map { (response, release) =>
         val rpcs = response.body
           .through(decode)
