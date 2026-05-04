@@ -4,6 +4,7 @@ import ScanState.*
 import lobster.RequestID
 import scala.annotation.switch
 import scala.annotation.tailrec
+import scala.util.control.NonFatal
 import tools.jackson.core.JsonToken
 import tools.jackson.core.ObjectReadContext
 import tools.jackson.core.StreamReadConstraints
@@ -69,7 +70,9 @@ object NonBlockingJsonScanner:
           previousKey: PreviousKey,
           objectStartAt: BytesOffset
       ): CutResult =
-        val token = parser.nextToken
+        val token =
+          try parser.nextToken
+          catch case NonFatal(e) => return CutResult.Error(JsonScanException(e.getMessage))
 
         (scanState.computeKey(token): @switch) match
 

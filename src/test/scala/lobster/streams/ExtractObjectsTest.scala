@@ -191,4 +191,17 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
       assertEquals(jsons.head.hcursor.downField("result").get[Int]("value"), Right(42))
     }
   }
+
+  test("non-JSON upstream body raises error containing the body prefix") {
+    scan("rate limited").attempt.map {
+      case Left(e) =>
+        val msg = Option(e.getMessage).getOrElse("")
+        assert(
+          msg.contains("rate limited"),
+          s"expected error message to include the upstream body prefix, got: $msg"
+        )
+      case Right(frames) =>
+        fail(s"expected scan to fail on non-JSON body, got frames: $frames")
+    }
+  }
 }

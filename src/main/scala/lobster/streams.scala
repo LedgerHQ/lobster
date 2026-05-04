@@ -75,7 +75,13 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
           (phase, session.computeCut(state)) match
 
             case (_, CutResult.Error(e)) =>
-              Pull.raiseError[IO](e)
+              val previewBytes = head.take(256).toArray
+              val preview      = new String(previewBytes, "UTF-8")
+              Pull.raiseError[IO](
+                JsonScanException(
+                  s"${e.getMessage} | upstream body prefix (first ${previewBytes.length}B): $preview"
+                )
+              )
 
             case (_, CutResult.TopLevelArray(at)) =>
               scanChunk(scannerStartAt + at, StreamState.Header(Chunk.empty), initialState)
