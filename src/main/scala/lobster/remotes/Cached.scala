@@ -86,19 +86,20 @@ class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration) extends R
   private def intercept(missByID: Map[RequestID, WireRequest]): Pipe[IO, ResponseFrame, ResponseFrame] =
     def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte]): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons1.flatMap:
-        case Some((frame, rest)) => frame match
-          case h: ResponseFrame.Header =>
-            Pull.output1(h) >> go(rest, acc ++ h.chunk)
-          case b: ResponseFrame.Body =>
-            Pull.output1(b) >> go(rest, acc ++ b.chunk)
-          case e: ResponseFrame.BodyEnd =>
-            val allBytes = acc ++ e.chunk
-            val cacheOp  = e.id.flatMap(missByID.get) match
-              case Some(wr) => maybeCache(wr, allBytes)
-              case None     => IO.unit
-            Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
-          case err: ResponseFrame.Error =>
-            Pull.output1(err) >> go(rest, Chunk.empty)
+        case Some((frame, rest)) =>
+          frame match
+            case h: ResponseFrame.Header =>
+              Pull.output1(h) >> go(rest, acc ++ h.chunk)
+            case b: ResponseFrame.Body =>
+              Pull.output1(b) >> go(rest, acc ++ b.chunk)
+            case e: ResponseFrame.BodyEnd =>
+              val allBytes = acc ++ e.chunk
+              val cacheOp  = e.id.flatMap(missByID.get) match
+                case Some(wr) => maybeCache(wr, allBytes)
+                case None     => IO.unit
+              Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
+            case err: ResponseFrame.Error =>
+              Pull.output1(err) >> go(rest, Chunk.empty)
         case None => Pull.done
 
     s => go(s, Chunk.empty).stream
