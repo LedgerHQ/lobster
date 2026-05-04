@@ -107,7 +107,9 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
             case None => client
 
           check <- Eff.fromResourceIO(compileHealthCheck(authedClient, remote, remote.healthDesc))
-          http  <- Eff.fromResourceIO(HttpRemote.of(authedClient, uriWithPath, check, remote.version, meter, remote.name))
+          http  <- Eff.fromResourceIO(
+            HttpRemote.of(authedClient, uriWithPath, check, remote.version, meter, remote.name)
+          )
           instr <- Eff.fromIO(Instrumented.init(meter, remote.name, http))
         yield instr
 

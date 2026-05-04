@@ -120,7 +120,7 @@ object HttpRemote:
           .create
       )
       activeRef <- Resource.eval(IO.ref(0L))
-      _ <- meter
+      _         <- meter
         .observableGauge[Long]("lobster_remote_http_pool_connections_active")
         .withDescription("Number of active HTTP connections currently held open to a remote")
         .withUnit("{connection}")
