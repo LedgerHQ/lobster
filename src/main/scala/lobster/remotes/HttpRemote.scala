@@ -7,6 +7,7 @@ package remotes
 
 import _root_.scribe.cats.io.*
 import cats.effect.IO
+import cats.effect.Resource
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
@@ -20,7 +21,6 @@ import org.http4s.client.Client
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Histogram
 import org.typelevel.otel4s.metrics.Meter
-import org.typelevel.otel4s.metrics.UpDownCounter
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
@@ -30,8 +30,7 @@ class HttpRemote(
     check: IO[Boolean],
     version: Version,
     name: String,
-    httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long],
-    poolConnectionsActive: UpDownCounter[IO, Long] = UpDownCounter.noop[IO, Long]
+    httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long]
 ) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
@@ -71,8 +70,7 @@ class HttpRemote(
       (response, release) <- f(request)
       t1                  <- IO.monotonic
       _                   <- httpTtfb.record((t1 - t0).toMillis, nameAttr, methodAttr)
-      _                   <- poolConnectionsActive.add(1L, nameAttr)
-    yield (response, poolConnectionsActive.add(-1L, nameAttr) *> release)
+    yield (response, release)
 
   def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
     callWithInstruments(req)(client.run(_).allocated)
@@ -109,18 +107,27 @@ object HttpRemote:
       version: Version,
       meter: Meter[IO],
       name: String
-  ): IO[HttpRemote] =
-    (
-      meter
-        .histogram[Long]("lobster_remote_http_ttfb")
-        .withDescription(
-          "Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)"
-        )
-        .withUnit("ms")
-        .create,
-      meter
-        .upDownCounter[Long]("lobster_remote_http_pool_connections_active")
+  ): Resource[IO, HttpRemote] =
+    val nameAttr = Attribute("remote.name", name)
+    for
+      ttfb <- Resource.eval(
+        meter
+          .histogram[Long]("lobster_remote_http_ttfb")
+          .withDescription(
+            "Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)"
+          )
+          .withUnit("ms")
+          .create
+      )
+      activeRef <- Resource.eval(IO.ref(0L))
+      _ <- meter
+        .observableGauge[Long]("lobster_remote_http_pool_connections_active")
         .withDescription("Number of active HTTP connections currently held open to a remote")
         .withUnit("{connection}")
-        .create
-    ).mapN(new HttpRemote(client, uri, check, version, name, _, _))
+        .createWithCallback(m => activeRef.get.flatMap(n => m.record(n, nameAttr)))
+      trackedClient = Client[IO] { req =>
+        client.run(req).flatMap { response =>
+          Resource.make(activeRef.update(_ + 1))(_ => activeRef.update(_ - 1)).as(response)
+        }
+      }
+    yield new HttpRemote(trackedClient, uri, check, version, name, ttfb)

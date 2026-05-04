@@ -27,7 +27,7 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
       case _                                  => IO.unit
 
   def apply(req: HttpRequest): IO[RouteResult] =
-    instruments.serverRequestCount.inc(nameAttribute) *>
+    instruments.incomingRequestCount.inc(nameAttribute) *>
       IO.ref(0L).flatMap { bytesRef =>
         downstream(req).map {
           case RouteResult.Found(res) =>
