@@ -93,6 +93,9 @@ object TomlVerif extends IOApp:
       case RemoteDesc.Instrumented(inner, n) =>
         lines += s"${indent(depth)}$name -> Instrumented($n)"
         renderRemote("inner   ", inner, depth + 1)
+      case RemoteDesc.Cache(inner, ttl) =>
+        lines += s"${indent(depth)}$name -> Cache (ttl=$ttl)"
+        renderRemote("inner   ", inner, depth + 1)
 
     lines += s"---------------------------------------------------------"
     lines += s"[OK] $path"
