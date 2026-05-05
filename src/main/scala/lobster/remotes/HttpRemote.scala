@@ -117,9 +117,8 @@ object HttpRemote:
       meter: Meter[IO],
       name: String
   ): Resource[IO, HttpRemote] =
-    val nameAttr = Attribute("remote.name", name)
-    for
-      ttfb <- Resource.eval(
+    Resource
+      .eval(
         meter
           .histogram[Long]("lobster_remote_http_ttfb")
           .withDescription(
@@ -128,15 +127,4 @@ object HttpRemote:
           .withUnit("ms")
           .create
       )
-      activeRef <- Resource.eval(IO.ref(0L))
-      _         <- meter
-        .observableGauge[Long]("lobster_remote_http_pool_connections_active")
-        .withDescription("Number of active HTTP connections currently held open to a remote")
-        .withUnit("{connection}")
-        .createWithCallback(m => activeRef.get.flatMap(n => m.record(n, nameAttr)))
-      trackedClient = Client[IO] { req =>
-        client.run(req).flatMap { response =>
-          Resource.make(activeRef.update(_ + 1))(_ => activeRef.update(_ - 1)).as(response)
-        }
-      }
-    yield new HttpRemote(trackedClient, uri, check, version, name, ttfb)
+      .map(ttfb => new HttpRemote(client, uri, check, version, name, ttfb))

@@ -8,12 +8,17 @@ import cats.effect.IO
 import cats.effect.kernel.Resource
 import fs2.io.net.tls.TLSContext
 import org.http4s.client.Client
+import org.http4s.ember.client.EmberClient
 import org.http4s.ember.client.EmberClientBuilder
+import org.typelevel.otel4s.Attribute
+import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.DurationInt
 import scala.concurrent.duration.FiniteDuration
 
 object LobsterClient {
   def of(
+      meter: Meter[IO],
+      name: String,
       maxTotalConnections: Int = 400,
       maxConnectionsPerHost: Int = 400,
       ignoreInvalidCert: Boolean = false,
@@ -32,11 +37,24 @@ object LobsterClient {
       case None => builder
     }
 
-    if ignoreInvalidCert then
-      TLSContext.Builder.forAsync[IO].insecureResource.flatMap { tlsContext =>
-        builderWithTimeout.withTLSContext(tlsContext).build
-      }
-    else builderWithTimeout.build
-  }
+    val rawClient =
+      if ignoreInvalidCert then
+        TLSContext.Builder.forAsync[IO].insecureResource.flatMap { tlsContext =>
+          builderWithTimeout.withTLSContext(tlsContext).build
+        }
+      else builderWithTimeout.build
 
+    val nameAttr = Attribute("remote.name", name)
+
+    for
+      client <- rawClient
+      _      <- meter
+        .observableGauge[Long]("lobster_remote_http_pool_connections")
+        .withDescription("Total number of connections currently held in the ember pool per remote")
+        .withUnit("{connection}")
+        .createWithCallback(m =>
+          client.asInstanceOf[EmberClient[IO]].state.flatMap { (total, _) => m.record(total.toLong, nameAttr) }
+        )
+    yield client
+  }
 }
