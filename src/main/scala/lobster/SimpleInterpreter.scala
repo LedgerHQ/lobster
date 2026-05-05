@@ -10,6 +10,7 @@ import cats.effect.*
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
+import lobster.cache.ResponseCache
 import lobster.circe.given
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
@@ -23,7 +24,7 @@ import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
 
-class SimpleInterpreter(meter: Meter[IO]) {
+class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
   def compileHealthCheckAction(
       client: Client[IO],
       endpoint: RemoteDesc.Endpoint,
@@ -147,6 +148,9 @@ class SimpleInterpreter(meter: Meter[IO]) {
         next(remote.remote).flatMap { child =>
           Eff.fromIO(Instrumented.init(meter, remote.name, child))
         }
+
+      case remote: RemoteDesc.Cache =>
+        next(remote.remote).map(child => Cached(child, cache, remote.ttl))
 
     desc match
       case ref: RemoteDesc.Ref    => deref(ref)

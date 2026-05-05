@@ -35,6 +35,7 @@ Lobster uses a composable architecture where you build proxy configurations by c
 | **Failover**     | Retry on specific JSON-RPC response conditions | Error recovery                 |
 | **Switch**       | Route by method name                           | API aggregation                |
 | **Rewrite**      | Transform method names                         | API compatibility              |
+| **Cache**        | TTL-bounded response cache (Caffeine-backed)   | Cut upstream cost / latency    |
 
 ## 🚀 Quick Start
 
@@ -274,7 +275,23 @@ remotes = [
 - **FallBack**: `{ type = "FallBack", primary = "...", fallback = "..." }`
 - **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", filter = {...} }`
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
+- **Cache**: `{ type = "Cache", remote = "...", ttl = "60s" }`
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or just `"reference_name"`
+
+#### Response Cache
+
+A single Caffeine-backed cache is shared by every `Cache` remote in the topology. The cache is
+always built (default budget: **64 MiB**); override it with a top-level `[cache]` block:
+
+```toml
+[cache]
+maxBytes = 1073741824  # global byte budget for cached responses (default: 64 MiB)
+```
+
+Each `Cache` remote sets its own TTL via the `ttl` field. The cache key is `(method, params)`,
+namespaced per `Cache` node, so the same backend can sit behind multiple `Cache` remotes with
+different TTLs without entry collisions. Errored responses (`error` set, or `result` null/missing)
+are never cached.
 
 ## ✅ Config Validation
 

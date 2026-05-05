@@ -5,6 +5,8 @@
 package lobster
 
 import cats.effect.IO
+import lobster.cache.ResponseCache
+import lobster.desc.CacheDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.RemoteDesc
 import lobster.desc.TopologyDesc
@@ -34,7 +36,8 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
 
   // Create a no-op meter for testing
   val testMeter: Meter[IO] = Meter.noop[IO]
-  val interpreter          = new SimpleInterpreter(testMeter)
+  val testCache            = ResponseCache.make(CacheDesc(maxBytes = 1024L))
+  val interpreter          = new SimpleInterpreter(testMeter, testCache)
 
   def testCompile(topology: TopologyDesc.Simple)(test: Either[Throwable, Remote] => Unit): IO[Unit] =
     interpreter.runA("test", topology).attempt.use(result => IO(test(result)))

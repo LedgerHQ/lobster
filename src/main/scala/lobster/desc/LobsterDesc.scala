@@ -17,5 +17,6 @@ final case class LobsterDesc(
     log: scribe.Level = scribe.Level.Info,
     telemetry: Telemetry.Enabled = Telemetry.Enabled.Yes,
     telemetryServiceName: Option[String] = None, // Only used for load testing
-    parsing: ParserMode = ParserMode.Strict
+    parsing: ParserMode = ParserMode.Strict,
+    cache: CacheDesc = CacheDesc(maxBytes = 64L * 1024L * 1024L) // 64 MiB default
 )
