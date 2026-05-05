@@ -75,7 +75,7 @@ object Fixtures {
       }
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
 
-    override def healthCheck: IO[Boolean] = IO.pure(healthy)
+    override val healthCheck: Check = Check(healthy)
 
   def mkJrpcRequest(method: String, id: Int = 1, params: Option[Json] = None): WireRequest =
     WireRequest(RequestID.Num(id), RpcMethod(method), params)

@@ -210,19 +210,26 @@ object LobsterServer {
       }
       .onError(e => error("Failed to generate flowchart", e))
 
+  def singleAdminRoutes(remote: Remote): HttpRoutes[IO] = {
+    HttpRoutes.of[IO] {
+      case GET -> Root / "admin" / "probes" / "healthz" => Ok()
+      case GET -> Root / "admin" / "probes" / "health"  => health(remote.healthCheck.get)
+      case GET -> Root / "admin" / "flowchart"          => flowchart(remote)
+    }
+  }
+
   def multiAdminRoutes(frontends: Map[Uri.Path, Frontend]): HttpRoutes[IO] = {
-    val rootCheck = frontends.values.foldLeft(IO.pure(false)): (check, frontend) =>
-      (check, frontend.remote.healthCheck).mapN(_ || _)
+    val rootCheck: Check = Check.anyOf(frontends.values.map(_.remote.healthCheck))
 
     val rootAdmin = HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
-      case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck)
+      case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck.get)
     }
 
     def adminForFrontend(path: Uri.Path, frontend: Frontend): HttpRoutes[IO] =
       HttpRoutes.of[IO] {
         case GET -> `path` / "admin" / "probes" / "healthz" => Ok()
-        case GET -> `path` / "admin" / "probes" / "health"  => health(frontend.remote.healthCheck)
+        case GET -> `path` / "admin" / "probes" / "health"  => health(frontend.remote.healthCheck.get)
         case GET -> `path` / "admin" / "flowchart"          => flowchart(frontend.remote)
       }
 

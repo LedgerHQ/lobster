@@ -40,14 +40,23 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
         }
       }
 
-  override def healthCheck: IO[Boolean] = downstream.healthCheck.flatTap(instruments.recordHealth(_, nameAttribute))
+  override def healthCheck: Check = downstream.healthCheck
 
   override def dependencies: Map[String, Remote] = Map("instrumented" -> downstream)
 }
 
 object Instrumented {
 
-  def init(meter: Meter[IO], name: String, remote: Remote): IO[Remote] =
-    Instruments.init(meter).map(instruments => Instrumented(name, instruments, remote))
+  def init(meter: Meter[IO], name: String, remote: Remote): Resource[IO, Remote] =
+    for
+      instruments <- Resource.eval(Instruments.init(meter))
+      instr        = Instrumented(name, instruments, remote)
+      nameAttr     = Attribute("remote.name", name)
+      _           <- remote.healthCheck.discrete
+        .evalMap(instruments.recordHealth(_, nameAttr))
+        .compile
+        .drain
+        .background
+    yield instr
 
 }

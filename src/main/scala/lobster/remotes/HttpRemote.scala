@@ -27,7 +27,7 @@ import scala.util.control.NonFatal
 class HttpRemote(
     client: Client[IO],
     uri: Uri,
-    check: IO[Boolean],
+    check: Check,
     version: Version,
     name: String,
     httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long]
@@ -105,14 +105,14 @@ class HttpRemote(
   override def apply(req: HttpRequest): IO[RouteResult] =
     call(req, retries = 5).map(RouteResult.Found.apply)
 
-  override def healthCheck: IO[Boolean] = check
+  override def healthCheck: Check = check
 }
 
 object HttpRemote:
   def of(
       client: Client[IO],
       uri: Uri,
-      check: IO[Boolean],
+      check: Check,
       version: Version,
       meter: Meter[IO],
       name: String

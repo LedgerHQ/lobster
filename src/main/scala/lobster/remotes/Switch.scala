@@ -10,7 +10,7 @@ import cats.syntax.all.*
 import org.http4s.Status
 import scala.util.matching.Regex
 
-class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: IO[Boolean]) extends Remote:
+class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Check) extends Remote:
 
   private def onSingleRequest(req: HttpRequest): IO[RouteResult] =
     val remote = dispatch.getOrElse(req.body.values.head.method, default)
@@ -38,24 +38,24 @@ class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: IO[
   def apply(req: HttpRequest): IO[RouteResult] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
 
-  override def healthCheck: IO[Boolean] = check
+  override def healthCheck: Check = check
 
   override def dependencies: Map[String, Remote] = dispatch.map((k, v) => k.value -> v) + ("default" -> default)
 
 case class QueryParamMatch(key: String, value: String)
 
-class QueryParamSwitch(param: QueryParamMatch, matched: Remote, otherwise: Remote, check: IO[Boolean]) extends Remote:
+class QueryParamSwitch(param: QueryParamMatch, matched: Remote, otherwise: Remote, check: Check) extends Remote:
 
   def apply(req: HttpRequest): IO[RouteResult] =
     if req.queryParams.get(param.key).contains(param.value) then matched(req) else otherwise(req)
 
-  override def healthCheck: IO[Boolean] = check
+  override def healthCheck: Check = check
 
 class RegexpMethodSwitch(
     branches: IndexedSeq[Remote],
     combined: Regex,
     default: Remote,
-    check: IO[Boolean]
+    check: Check
 ) extends Remote:
 
   private def resolve(method: RpcMethod): Remote =
@@ -88,7 +88,7 @@ class RegexpMethodSwitch(
   def apply(req: HttpRequest): IO[RouteResult] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
 
-  override def healthCheck: IO[Boolean] = check
+  override def healthCheck: Check = check
 
   override def dependencies: Map[String, Remote] =
     branches.zipWithIndex.map((r, i) => s"branch_$i" -> r).toMap + ("default" -> default)
@@ -116,9 +116,9 @@ object Switch:
         val combined = switch.map((m, _) => s"(${m.value})").mkString("|").r
         RegexpMethodSwitch(switch.map(_._2), combined, default, check)
 
-  private def compileHealthCheck(remotes: Seq[Remote], default: Remote, healthMode: SwitchHealthMode): IO[Boolean] =
-    val checked = remotes.prepended(default).parUnorderedTraverse(_.healthCheck)
+  private def compileHealthCheck(remotes: Seq[Remote], default: Remote, healthMode: SwitchHealthMode): Check =
+    val all = remotes.prepended(default).toSet
     healthMode match
-      case SwitchHealthMode.AnyHealthy    => checked.map(_.exists(identity))
-      case SwitchHealthMode.AllHealthy    => checked.map(_.forall(identity))
-      case SwitchHealthMode.AlwaysEnabled => true.pure
+      case SwitchHealthMode.AnyHealthy    => Check.anyOf(all.map(_.healthCheck))
+      case SwitchHealthMode.AllHealthy    => Check.allOf(all.map(_.healthCheck))
+      case SwitchHealthMode.AlwaysEnabled => Check.always

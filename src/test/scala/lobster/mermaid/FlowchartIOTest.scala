@@ -5,6 +5,7 @@
 package lobster.mermaid
 
 import cats.effect.IO
+import lobster.Check
 import lobster.Remote
 import lobster.Version.V2
 import lobster.remotes.*
@@ -19,7 +20,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
   val uri: Uri               = Uri.unsafeFromString("http://localhost:8080")
 
   test("can represent an HttpRemote but no name found as it is not instrumented") {
-    val httpRemote = HttpRemote(noopClient, uri, IO(true), V2, name = "")
+    val httpRemote = HttpRemote(noopClient, uri, Check.always, V2, name = "")
     val expected   =
       """flowchart LR
         |id1[🌏 💚]""".stripMargin
@@ -29,7 +30,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
   }
 
   test("can represent an Instrumented HttpRemote with name") {
-    val httpRemote         = HttpRemote(noopClient, uri, IO(true), V2, name = "")
+    val httpRemote         = HttpRemote(noopClient, uri, Check.always, V2, name = "")
     val instrumentedRemote = Instrumented("MyRemote", lobster.Instruments.noop, httpRemote)
     val expected           =
       """flowchart LR
@@ -41,7 +42,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
   }
 
   test("can represent an Instrumented HttpRemote with name and unhealthy and the instrumented doesn't appear") {
-    val httpRemote         = HttpRemote(noopClient, uri, IO(false), V2, name = "")
+    val httpRemote         = HttpRemote(noopClient, uri, Check.never, V2, name = "")
     val instrumentedRemote = Instrumented("MyRemote", lobster.Instruments.noop, httpRemote)
     val expected           =
       """flowchart LR
@@ -54,9 +55,9 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
 
   test("can represent a loadbalancer with an unhealthy remote") {
     val healthyRemote =
-      Instrumented("HealthyRemote", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("HealthyRemote", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val unhealthyRemote =
-      Instrumented("UnhealthyRemote", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(false), V2, name = ""))
+      Instrumented("UnhealthyRemote", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.never, V2, name = ""))
     for
       loadBalancer <- LoadBalancer(
         Map(
@@ -79,9 +80,9 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
 
   test("can represent a Fallback") {
     val primary =
-      Instrumented("Primary", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("Primary", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val secondary =
-      Instrumented("Secondary", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("Secondary", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val fallback = new Fallback(primary, secondary)
 
     val expected =
@@ -99,9 +100,9 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
 
   test("can represent a Failover") {
     val primary =
-      Instrumented("Primary", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("Primary", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val secondary =
-      Instrumented("Secondary", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("Secondary", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val failover = new Failover(primary, secondary)
 
     val expected =
@@ -119,10 +120,10 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
 
   test("can represent a MethodSwitch") {
     val ethCall =
-      Instrumented("EthCall", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("EthCall", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val default =
-      Instrumented("Default", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
-    val switch = new MethodSwitch(Map(lobster.RpcMethod("eth_call") -> ethCall), default, IO(true))
+      Instrumented("Default", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
+    val switch = new MethodSwitch(Map(lobster.RpcMethod("eth_call") -> ethCall), default, Check.always)
 
     val expected =
       """flowchart LR
@@ -138,7 +139,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
   }
 
   test("can represent a Rewrite") {
-    val parent  = Instrumented("Parent", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+    val parent  = Instrumented("Parent", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val rewrite = new Rewrite(parent, Map(lobster.RpcMethod("eth_call") -> lobster.RpcMethod("eth_call_v2")))
 
     val expected =
@@ -155,22 +156,22 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
   test("can represent a complex configuration") {
     // Endpoints
     val erigonNodeN1 =
-      Instrumented("node-n1", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("node-n1", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val erigonNodeN2 =
-      Instrumented("node-n2", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("node-n2", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val gethNode = Instrumented(
       "atlas-eth-mainnet-node-geth-n1",
       lobster.Instruments.noop,
-      HttpRemote(noopClient, uri, IO(true), V2, name = "")
+      HttpRemote(noopClient, uri, Check.always, V2, name = "")
     )
     val intNode =
-      Instrumented("int-node", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("int-node", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val quickNode =
-      Instrumented("quicknode", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("quicknode", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val mevMerkleNode =
-      Instrumented("merkle", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("merkle", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val mevBlinkNode =
-      Instrumented("blink", lobster.Instruments.noop, HttpRemote(noopClient, uri, IO(true), V2, name = ""))
+      Instrumented("blink", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
 
     // erigonNodes LoadBalancer
     val erigonNodes = Instrumented(
