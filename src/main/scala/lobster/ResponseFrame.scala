@@ -19,11 +19,13 @@ enum ResponseFrame:
       lobsterErrorMessage: Option[String] = None // Only used for lobster errors
   ) // Error should be send for the whole object, can't be used along Header, Body, ...
 
-  def byteSize: Int = this match
-    case Header(chunk)     => chunk.size
-    case Body(chunk)       => chunk.size
-    case BodyEnd(chunk, _) => chunk.size
-    case Error(_, raw, _)  => raw.size
+  def bytes: Chunk[Byte] = this match
+    case Header(chunk)     => chunk
+    case Body(chunk)       => chunk
+    case BodyEnd(chunk, _) => chunk
+    case Error(_, raw, _)  => raw
+
+  def byteSize: Int = bytes.size
 
 object ResponseFrame:
 

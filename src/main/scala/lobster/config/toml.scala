@@ -118,6 +118,7 @@ given Codec[SwitchHealthMode] =
 given Codec[Map[RpcMethod, RpcMethod]] =
   Codec.summon[Map[String, String]].map(_.map((k, v) => RpcMethod(k) -> RpcMethod(v)))
 
+given Codec[CacheDesc]               = Codec.derived
 given Codec[RemoteDesc.Ref]          = Codec.derived
 given Codec[RemoteDesc.Endpoint]     = Codec.derived
 given Codec[RemoteDesc.LoadBalancer] = Codec.derived
@@ -126,6 +127,7 @@ given Codec[RemoteDesc.Failover]     = Codec.derived
 given Codec[RemoteDesc.Switch]       = Codec.derived
 given Codec[RemoteDesc.Rewrite]      = Codec.derived
 given Codec[RemoteDesc.Instrumented] = Codec.derived
+given Codec[RemoteDesc.Cache]        = Codec.derived
 
 given Codec[RemoteDesc] =
   val discriminated = Codec.discriminated("type"):
@@ -137,6 +139,7 @@ given Codec[RemoteDesc] =
     case "Switch"       => Codec.summon[RemoteDesc.Switch].widen
     case "Rewrite"      => Codec.summon[RemoteDesc.Rewrite].widen
     case "Instrumented" => Codec.summon[RemoteDesc.Instrumented].widen
+    case "Cache"        => Codec.summon[RemoteDesc.Cache].widen
 
   val shortRef = Codec.stringCodec.map: str =>
     RemoteDesc.Ref(str)

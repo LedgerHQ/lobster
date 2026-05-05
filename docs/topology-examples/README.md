@@ -22,6 +22,9 @@ Route specific JSON-RPC methods to different backend services (e.g., archive nod
 ### `health-checks.toml`
 Advanced setup with periodic health checks and fallback mechanisms.
 
+### `cached.toml`
+Caches successful responses from a backend node with a configurable TTL and a global byte budget.
+
 ## Production Examples
 
 ### `bitcoin-nodes.toml`
