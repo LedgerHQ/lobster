@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2025 Ledger SAS
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Regexp routing: branch names are treated as regex patterns.
+# The first branch whose pattern matches the method name wins —
+# more specific patterns must be listed before broader ones.
+#
+# Example: "eth_call" must come before "eth_.*" to reach the fast remote;
+# if "eth_.*" is listed first it catches everything and "eth_call" is never reached.
+
+log = "INFO"
+telemetry = "Yes"
+
+[remote.refs]
+regular = { type = "Endpoint", name = "regular", uri = "http://regular-node:8545" }
+archive = { type = "Endpoint", name = "archive", uri = "http://archive-node:8545" }
+fast    = { type = "Endpoint", name = "fast",    uri = "http://fast-node:8545" }
+
+[remote.root]
+type    = "Switch"
+routing = "Regexp"
+default = "regular"
+remotes = [
+  # Specific pattern first — eth_call goes to the fast remote
+  { name = "eth_call",   remote = "fast" },
+  # Broader pattern second — all other eth_* go to archive
+  { name = "eth_.*",     remote = "archive" },
+  { name = "debug_.*",   remote = "archive" },
+]
