@@ -15,6 +15,7 @@ import fs2.Stream
 import lobster.cache.ResponseCache
 import lobster.cache.ResponseCache.Entry
 import org.http4s.Status
+import scala.annotation.tailrec
 import scala.concurrent.duration.FiniteDuration
 
 /**
@@ -38,14 +39,32 @@ class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration) extends R
     case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
     case RequestID.Txt(v) => s""""id":"$v"""".getBytes("UTF-8")
 
+  // Finds needle only at depth 1 (directly inside the root JSON object),
+  // skipping over nested {}/[] pairs and string contents so a matching
+  // token buried inside a result value is never mistaken for the real field.
   private def indexOfBytes(haystack: Array[Byte], needle: Array[Byte]): Int =
-    var i = 0
-    while i <= haystack.length - needle.length do
-      var j = 0
-      while j < needle.length && haystack(i + j) == needle(j) do j += 1
-      if j == needle.length then return i
-      i += 1
-    -1
+    def needleAt(i: Int): Boolean =
+      i + needle.length <= haystack.length &&
+        java.util.Arrays.equals(haystack, i, i + needle.length, needle, 0, needle.length)
+
+    @tailrec
+    def go(i: Int, depth: Int, inString: Boolean, escaped: Boolean): Int =
+      if i >= haystack.length then -1
+      else
+        val b = haystack(i)
+        if escaped then go(i + 1, depth, inString, false)
+        else if inString then
+          if b == '\\' then go(i + 1, depth, true, true)
+          else if b == '"' then go(i + 1, depth, false, false)
+          else go(i + 1, depth, true, false)
+        else if depth == 1 && needleAt(i) then i
+        else b.toChar match
+          case '{' | '[' => go(i + 1, depth + 1, false, false)
+          case '}' | ']' => go(i + 1, depth - 1, false, false)
+          case '"'       => go(i + 1, depth, true, false)
+          case _         => go(i + 1, depth, false, false)
+
+    go(0, 0, false, false)
 
   private def synthesize(req: WireRequest, entry: Entry): List[ResponseFrame] =
     val (start, end) = entry.bounds
