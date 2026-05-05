@@ -62,8 +62,7 @@ class RegexpMethodSwitch(
     combined.findFirstMatchIn(method.value) match
       case None    => default
       case Some(m) =>
-        val idx = (1 to m.groupCount).indexWhere(i => m.group(i) != null)
-        if idx < 0 then default else branches(idx)
+        branches.indices.find(i => m.group(i + 1) != null).fold(default)(branches)
 
   private def onSingleRequest(req: HttpRequest): IO[RouteResult] =
     resolve(req.body.values.head.method)(req)
