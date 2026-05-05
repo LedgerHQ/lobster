@@ -96,7 +96,12 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       case remote: RemoteDesc.Endpoint =>
         for
           client <- Eff.fromResourceIO(
-            LobsterClient.of(ignoreInvalidCert = remote.ignoreInvalidCert, timeoutOpt = remote.timeout)
+            LobsterClient.of(
+              meter,
+              remote.name,
+              ignoreInvalidCert = remote.ignoreInvalidCert,
+              timeoutOpt = remote.timeout
+            )
           )
           uri         = Uri.unsafeFromString(remote.uri)
           uriWithPath = if remote.path.isEmpty then uri else uri.addPath(remote.path)
