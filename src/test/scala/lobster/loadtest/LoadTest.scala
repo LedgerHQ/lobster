@@ -20,6 +20,7 @@ import org.http4s.*
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.headers.`Content-Type`
+import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 import scala.sys.process.*
 
@@ -86,7 +87,7 @@ class LoadTest extends munit.CatsEffectSuite:
       backend1 <- MockJsonRpcBackend.start("backend-1", backend1Port, backendLatency)
       _        <- MockJsonRpcBackend.start("backend-2", backend2Port, backendLatency)
 
-      client  <- LobsterClient.of()
+      client  <- LobsterClient.of(Meter.noop[IO], "load-test")
       remote1 <- makeHttpRemote(client, backend1Port)
       remote2 <- makeHttpRemote(client, backend2Port)
 
