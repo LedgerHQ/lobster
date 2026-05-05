@@ -115,6 +115,12 @@ given Codec[SwitchHealthMode] =
     case "AlwaysEnabled" => Right(SwitchHealthMode.AlwaysEnabled)
     case str => Left(s"Expected 'AnyHealthy', 'AllHealthy' or 'AlwaysEnabled' for SwitchHealthMode, got: $str")
 
+given Codec[RoutingMode] =
+  Codec.stringCodec.emap:
+    case "Exact"  => Right(RoutingMode.Exact)
+    case "Regexp" => Right(RoutingMode.Regexp)
+    case str      => Left(s"Expected 'Exact' or 'Regexp' for RoutingMode, got: $str")
+
 given Codec[Map[RpcMethod, RpcMethod]] =
   Codec.summon[Map[String, String]].map(_.map((k, v) => RpcMethod(k) -> RpcMethod(v)))
 

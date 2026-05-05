@@ -8,6 +8,7 @@ package remotes
 import cats.effect.IO
 import cats.syntax.all.*
 import org.http4s.Status
+import scala.util.matching.Regex
 
 class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: IO[Boolean]) extends Remote:
 
@@ -50,6 +51,49 @@ class QueryParamSwitch(param: QueryParamMatch, matched: Remote, otherwise: Remot
 
   override def healthCheck: IO[Boolean] = check
 
+class RegexpMethodSwitch(
+    branches: IndexedSeq[Remote],
+    combined: Regex,
+    default: Remote,
+    check: IO[Boolean]
+) extends Remote:
+
+  private def resolve(method: RpcMethod): Remote =
+    combined.findFirstMatchIn(method.value) match
+      case None    => default
+      case Some(m) =>
+        val idx = (1 to m.groupCount).indexWhere(i => m.group(i) != null)
+        if idx < 0 then default else branches(idx)
+
+  private def onSingleRequest(req: HttpRequest): IO[RouteResult] =
+    resolve(req.body.values.head.method)(req)
+
+  private def onBatchRequest(req: HttpRequest): IO[RouteResult] =
+    val groups: Map[Remote, RequestBody] = req.body.values.foldl(Map.empty): (acc, r) =>
+      val remote = resolve(r.method)
+      acc.updatedWith(remote):
+        case None       => Some(RequestBody.single(r))
+        case Some(body) => Some(body.prepend(r))
+
+    groups.toList
+      .parTraverse: (remote, batch) =>
+        remote(req.copy(body = batch)).tupleLeft(batch)
+      .map: responses =>
+        val streams = fs2.Stream.emits(responses).map { (batch, response) =>
+          response match
+            case RouteResult.NotFound        => Switch.onRemoteNotFound(batch)
+            case RouteResult.Found(response) => response.body
+        }
+        RouteResult.Found(HttpResponse(Status.Ok, streams.parJoinUnbounded))
+
+  def apply(req: HttpRequest): IO[RouteResult] =
+    if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
+
+  override def healthCheck: IO[Boolean] = check
+
+  override def dependencies: Map[String, Remote] =
+    branches.zipWithIndex.map((r, i) => s"branch_$i" -> r).toMap + ("default" -> default)
+
 object Switch:
   def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, ResponseFrame] =
     val error = JrpcError(-32603, "switch predicate did not found an available remote", None)
@@ -60,10 +104,21 @@ object Switch:
     val check   = compileHealthCheck(remotes, healthMode)
     QueryParamSwitch(param, whenMatch, otherwise, check)
 
-  def method(switch: Map[RpcMethod, Remote], default: Remote, healthMode: SwitchHealthMode): Remote =
+  def method(
+      switch: Map[RpcMethod, Remote],
+      default: Remote,
+      healthMode: SwitchHealthMode,
+      routing: RoutingMode = RoutingMode.Exact
+  ): Remote =
     val remotes = switch.values.toSet + default
     val check   = compileHealthCheck(remotes, healthMode)
-    MethodSwitch(switch, default, check)
+    routing match
+      case RoutingMode.Exact =>
+        MethodSwitch(switch, default, check)
+      case RoutingMode.Regexp =>
+        val ordered = switch.toIndexedSeq
+        val combined = ordered.map((m, _) => s"(${m.value})").mkString("|").r
+        RegexpMethodSwitch(ordered.map(_._2), combined, default, check)
 
   private def compileHealthCheck(remotes: Set[Remote], healthMode: SwitchHealthMode): IO[Boolean] =
     healthMode match

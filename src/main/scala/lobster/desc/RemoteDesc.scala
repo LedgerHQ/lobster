@@ -5,6 +5,7 @@
 package lobster.desc
 
 import lobster.RpcMethod
+import lobster.RoutingMode
 import lobster.SwitchHealthMode
 import lobster.Version
 import scala.concurrent.duration.FiniteDuration
@@ -40,7 +41,8 @@ object RemoteDesc:
   case class Switch(
       remotes: List[SwitchBranch],
       default: RemoteDesc,
-      healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled
+      healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled,
+      routing: RoutingMode = RoutingMode.Exact
   ) extends Value
 
   case class Rewrite(remote: RemoteDesc, mapping: Map[RpcMethod, RpcMethod]) extends Value

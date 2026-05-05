@@ -23,6 +23,10 @@ enum SwitchHealthMode:
   case AllHealthy
   case AlwaysEnabled // To be retro compatible and it is set as default
 
+enum RoutingMode:
+  case Exact
+  case Regexp
+
 enum RequestID:
   case Num(value: Int)
   case Txt(value: String)

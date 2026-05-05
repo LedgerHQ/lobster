@@ -137,7 +137,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
         val default = next(remote.default)
 
         (branches, default).mapN { (branches, default) =>
-          Switch.method(branches.toMap, default, remote.healthMode)
+          Switch.method(branches.toMap, default, remote.healthMode, remote.routing)
         }
 
       case remote: RemoteDesc.Rewrite =>
