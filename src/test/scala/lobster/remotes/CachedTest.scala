@@ -209,6 +209,37 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("warm hit does not corrupt result when response has 'id' inside the result object") {
+    // Bug: indexOfBytes finds the *first* occurrence of "id":N in the stored bytes.
+    // When the upstream puts "result" before "id" and the result itself contains "id":N,
+    // the wrong byte range is stored, and synthesize splices the new id into the result content
+    // instead of the top-level correlation field.
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
+      val counter = AtomicInteger(0)
+      val inner   = ResultBeforeIdMock(counter)
+      val cached  = new Cached(inner, cache, ttl)
+      val client  = RemoteClient(cached)
+      val req1    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+
+      for
+        r1 <- client.process(req1)
+        r2 <- client.process(req2)
+      yield
+        assertEquals(counter.get(), 1)
+        // result content must be unchanged; only the outer "id" field is rewritten
+        val expected = Some(CompletedResponse(
+          Status.Ok,
+          HashSet(Json.obj(
+            "jsonrpc" -> "2.0".asJson,
+            "id"      -> 99.asJson,
+            "result"  -> Json.obj("id" -> 1.asJson)
+          ))
+        ))
+        assertEquals(r2, expected)
+    }
+  }
+
   test("entries heavier than maxBytes are rejected outright") {
     // maxBytes smaller than any single response: Caffeine rejects every put.
     val tinyDesc = CacheDesc(maxBytes = 8L)
@@ -332,6 +363,27 @@ object CachedTest:
             ResponseFrame.Header(fs2.Chunk.array(s"""{"jsonrpc":"2.0","id"""".getBytes("UTF-8"))),
             ResponseFrame.BodyEnd(fs2.Chunk.array(s""":$idValue,"result":$result}""".getBytes("UTF-8")), Some(r.id))
           )
+        }
+        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+      }
+    override def healthCheck: IO[Boolean] = IO.pure(true)
+
+  /**
+   * Mock that returns JSON with "result" before "id", where the result object
+   * also contains an "id" field with the same value as the top-level id.
+   * This exercises the first-occurrence bug in [[Cached.indexOfBytes]]:
+   * the inner "id":N is found before the outer one, corrupting the cache entry bounds.
+   */
+  case class ResultBeforeIdMock(counter: AtomicInteger) extends Remote:
+    override def apply(req: HttpRequest): IO[RouteResult] =
+      IO.delay(counter.incrementAndGet()) *> IO.pure {
+        val frames = req.body.toList.map { r =>
+          val idValue = r.id match
+            case RequestID.Num(v) => v.toString
+            case RequestID.Txt(v) => s""""$v""""
+          // "result" deliberately placed before "id"; result contains the same id value
+          val bytes = s"""{"jsonrpc":"2.0","result":{"id":$idValue},"id":$idValue}""".getBytes("UTF-8")
+          ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), Some(r.id))
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
