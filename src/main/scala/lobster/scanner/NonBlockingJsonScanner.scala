@@ -1,6 +1,7 @@
 package lobster.scanner
 
 import ScanState.*
+import lobster.IDContext
 import scala.annotation.switch
 import scala.annotation.tailrec
 import scala.util.control.NonFatal
@@ -9,7 +10,6 @@ import tools.jackson.core.ObjectReadContext
 import tools.jackson.core.StreamReadConstraints
 import tools.jackson.core.async.ByteArrayFeeder
 import tools.jackson.core.json.JsonFactory
-import lobster.IDContext
 
 object NonBlockingJsonScanner:
 
@@ -85,7 +85,7 @@ object NonBlockingJsonScanner:
           objectStartParserOffset: Long
       ): CutResult =
         val tokenStartParserOffset = parser.currentLocation().getByteOffset()
-        val token =
+        val token                  =
           try parser.nextToken
           catch case NonFatal(e) => return CutResult.Error(JsonScanException(e.getMessage))
 
@@ -98,22 +98,39 @@ object NonBlockingJsonScanner:
 
           case NOT_AVAILABLE =>
             CutResult.Continue(
-              scanState, acc, depthToSkip, previousKey, previousKeyStartOffset,
-              objectStartAt, objectStartParserOffset
+              scanState,
+              acc,
+              depthToSkip,
+              previousKey,
+              previousKeyStartOffset,
+              objectStartAt,
+              objectStartParserOffset
             )
 
           case START_OBJECT_AWAIT_TOP_LEVEL =>
-            loop(InObject, acc, DepthToSkip.zero, PreviousKey.absent, 0L,
-              BytesOffset(offset - 1), tokenStartParserOffset)
+            loop(
+              InObject,
+              acc,
+              DepthToSkip.zero,
+              PreviousKey.absent,
+              0L,
+              BytesOffset(offset - 1),
+              tokenStartParserOffset
+            )
           case START_OBJECT_IN_OBJECT =>
-            loop(InObjectSkipping, acc, DepthToSkip(1), PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(InObjectSkipping, acc, DepthToSkip(1), PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
           case START_OBJECT_IN_OBJECT_HAS_PREV_KEY =>
-            loop(InObjectSkipping, callMember(), DepthToSkip(1), PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(
+              InObjectSkipping,
+              callMember(),
+              DepthToSkip(1),
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
+            )
           case START_OBJECT_IN_OBJECT_SKIPPING =>
-            loop(InObjectSkipping, acc, depthToSkip.inc, PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(InObjectSkipping, acc, depthToSkip.inc, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
 
           case END_OBJECT_IN_OBJECT =>
             CutResult.Done(objectStartAt, BytesOffset(offset), acc)
@@ -121,21 +138,30 @@ object NonBlockingJsonScanner:
             val newDepth = depthToSkip.dec
             loop(
               if newDepth.isSkipping then InObjectSkipping else InObject,
-              acc, newDepth, PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset
+              acc,
+              newDepth,
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
             )
 
           case START_ARRAY_AWAIT_TOP_LEVEL =>
             CutResult.TopLevelArray(BytesOffset(offset))
           case START_ARRAY_IN_OBJECT =>
-            loop(InObjectSkipping, acc, DepthToSkip(1), PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(InObjectSkipping, acc, DepthToSkip(1), PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
           case START_ARRAY_IN_OBJECT_HAS_PREV_KEY =>
-            loop(InObjectSkipping, callMember(), DepthToSkip(1), PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(
+              InObjectSkipping,
+              callMember(),
+              DepthToSkip(1),
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
+            )
           case START_ARRAY_IN_OBJECT_SKIPPING =>
-            loop(InObjectSkipping, acc, depthToSkip.inc, PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(InObjectSkipping, acc, depthToSkip.inc, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
 
           case END_ARRAY_AWAIT_TOP_LEVEL =>
             CutResult.TopLevelArray(BytesOffset(offset))
@@ -143,26 +169,41 @@ object NonBlockingJsonScanner:
             val newDepth = depthToSkip.dec
             loop(
               if newDepth.isSkipping then InObjectSkipping else InObject,
-              acc, newDepth, PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset
+              acc,
+              newDepth,
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
             )
 
           case PROPERTY_NAME_IN_OBJECT =>
-            loop(InObjectHasPrevKey, acc, DepthToSkip.zero, PreviousKey.of(parser.currentName()),
-              tokenStartParserOffset, objectStartAt, objectStartParserOffset)
+            loop(
+              InObjectHasPrevKey,
+              acc,
+              DepthToSkip.zero,
+              PreviousKey.of(parser.currentName()),
+              tokenStartParserOffset,
+              objectStartAt,
+              objectStartParserOffset
+            )
           case PROPERTY_NAME_IN_OBJECT_SKIPPING =>
-            loop(InObjectSkipping, acc, depthToSkip, PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(InObjectSkipping, acc, depthToSkip, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
 
           case VALUE_AWAIT_TOP_LEVEL =>
-            loop(AwaitTopLevel, acc, DepthToSkip.zero, PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(AwaitTopLevel, acc, DepthToSkip.zero, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
           case VALUE_IN_OBJECT_HAS_PREV_KEY =>
-            loop(InObject, callMember(), DepthToSkip.zero, PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(
+              InObject,
+              callMember(),
+              DepthToSkip.zero,
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
+            )
           case VALUE_IN_OBJECT_SKIPPING =>
-            loop(InObjectSkipping, acc, depthToSkip, PreviousKey.absent, 0L,
-              objectStartAt, objectStartParserOffset)
+            loop(InObjectSkipping, acc, depthToSkip, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
 
           case MALFORMED_JSON =>
             CutResult.Error(JsonScanException(s"malformed JSON: unexpected $token in scan state $scanState"))
@@ -170,5 +211,12 @@ object NonBlockingJsonScanner:
           case _ =>
             CutResult.Error(JsonScanException(s"Non handled dispatch key for token $token"))
 
-      loop(state.scanState, state.acc, state.depthToSkip, state.previousKey,
-        state.previousKeyStartOffset, state.objectStartAt, state.objectStartParserOffset)
+      loop(
+        state.scanState,
+        state.acc,
+        state.depthToSkip,
+        state.previousKey,
+        state.previousKeyStartOffset,
+        state.objectStartAt,
+        state.objectStartParserOffset
+      )

@@ -55,7 +55,9 @@ object Fixtures {
     if idx < 0 then sys.error(s"idContextOf: no top-level id token found in ${new String(bytes, "UTF-8")}")
     IDContext(id, idx, idx + needle.length)
 
-  /** Build a BodyEnd whose IDContext is computed from the given bytes. */
+  /**
+   * Build a BodyEnd whose IDContext is computed from the given bytes.
+   */
   def bodyEnd(bytes: Array[Byte], id: RequestID): ResponseFrame.BodyEnd =
     ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), Some(idContextOf(bytes, id)))
 

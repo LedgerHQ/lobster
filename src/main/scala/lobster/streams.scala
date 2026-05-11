@@ -64,8 +64,13 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
   // Parser-lifetime offsets (previousKeyStartOffset, objectStartParserOffset) are preserved.
   def resetChunkOffset(c: CutResult.Continue): CutResult.Continue =
     CutResult.Continue(
-      c.scanState, c.acc, c.depthToSkip, c.previousKey,
-      c.previousKeyStartOffset, BytesOffset.zero, c.objectStartParserOffset
+      c.scanState,
+      c.acc,
+      c.depthToSkip,
+      c.previousKey,
+      c.previousKeyStartOffset,
+      BytesOffset.zero,
+      c.objectStartParserOffset
     )
 
   def go(
@@ -117,8 +122,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
               if isHeaderPassed(cont.acc) then
                 Pull.output1(ResponseFrame.Header(pending ++ remaining)) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
-              else
-                go(tail, StreamState.Header(pending ++ remaining), resetChunkOffset(cont))
+              else go(tail, StreamState.Header(pending ++ remaining), resetChunkOffset(cont))
 
             // Object complete, in body-streaming mode — emit BodyEnd with final slice
             case (StreamState.Body, CutResult.Done(objectStartAt, objectEndAt, acc)) =>
@@ -157,7 +161,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
     }
 
   stream => go(stream, StreamState.Header(Chunk.empty), initialState).stream
-      
+
 private val open  = Chunk.array("[".getBytes("UTF-8"))
 private val comma = Chunk.array(",".getBytes("UTF-8"))
 private val close = Chunk.array("]".getBytes("UTF-8"))
@@ -167,8 +171,8 @@ private val close = Chunk.array("]".getBytes("UTF-8"))
  */
 def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
   val inner: Pipe[IO, ResponseFrame, Chunk[Byte]] =
-      frames => frames.flatMap(frame => Stream.emit(frame.bytes))
-  
+    frames => frames.flatMap(frame => Stream.emit(frame.bytes))
+
   shape match
     case Shape.Single => inner
 

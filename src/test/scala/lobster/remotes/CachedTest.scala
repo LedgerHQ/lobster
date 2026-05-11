@@ -202,14 +202,18 @@ class CachedTest extends munit.CatsEffectSuite {
       yield
         assertEquals(counter.get(), 1)
         // result content must be unchanged; only the outer "id" field is rewritten
-        val expected = Some(CompletedResponse(
-          Status.Ok,
-          HashSet(Json.obj(
-            "jsonrpc" -> "2.0".asJson,
-            "id"      -> 99.asJson,
-            "result"  -> Json.obj("id" -> 1.asJson)
-          ))
-        ))
+        val expected = Some(
+          CompletedResponse(
+            Status.Ok,
+            HashSet(
+              Json.obj(
+                "jsonrpc" -> "2.0".asJson,
+                "id"      -> 99.asJson,
+                "result"  -> Json.obj("id" -> 1.asJson)
+              )
+            )
+          )
+        )
         assertEquals(r2, expected)
     }
   }
@@ -224,14 +228,18 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        val expected = Some(CompletedResponse(
-          Status.Ok,
-          HashSet(Json.obj(
-            "jsonrpc" -> "2.0".asJson,
-            "id"      -> 99.asJson,
-            "result"  -> Json.arr(Json.obj("id" -> 1.asJson))
-          ))
-        ))
+        val expected = Some(
+          CompletedResponse(
+            Status.Ok,
+            HashSet(
+              Json.obj(
+                "jsonrpc" -> "2.0".asJson,
+                "id"      -> 99.asJson,
+                "result"  -> Json.arr(Json.obj("id" -> 1.asJson))
+              )
+            )
+          )
+        )
         assertEquals(r2, expected)
     }
   }
@@ -249,14 +257,18 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        val expected = Some(CompletedResponse(
-          Status.Ok,
-          HashSet(Json.obj(
-            "jsonrpc" -> "2.0".asJson,
-            "id"      -> 99.asJson,
-            "result"  -> "\"}" .asJson   // string value: " followed by }
-          ))
-        ))
+        val expected = Some(
+          CompletedResponse(
+            Status.Ok,
+            HashSet(
+              Json.obj(
+                "jsonrpc" -> "2.0".asJson,
+                "id"      -> 99.asJson,
+                "result"  -> "\"}".asJson // string value: " followed by }
+              )
+            )
+          )
+        )
         assertEquals(r2, expected)
     }
   }
@@ -271,14 +283,18 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        val expected = Some(CompletedResponse(
-          Status.Ok,
-          HashSet(Json.obj(
-            "jsonrpc" -> "2.0".asJson,
-            "id"      -> "bar".asJson,
-            "result"  -> Json.obj("id" -> "foo".asJson)
-          ))
-        ))
+        val expected = Some(
+          CompletedResponse(
+            Status.Ok,
+            HashSet(
+              Json.obj(
+                "jsonrpc" -> "2.0".asJson,
+                "id"      -> "bar".asJson,
+                "result"  -> Json.obj("id" -> "foo".asJson)
+              )
+            )
+          )
+        )
         assertEquals(r2, expected)
     }
   }

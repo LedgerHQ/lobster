@@ -49,7 +49,7 @@ object LobsterServer {
   private def logResponse(uri: String, body: RequestBody): ResponseFrame => IO[Unit] =
     case ResponseFrame.BodyEnd(_, Some(ctx)) => debug(s"[${body.fingerprint}] <-- $uri ${ctx.value}")
     case ResponseFrame.BodyEnd(_, None)      => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
-    case ResponseFrame.Error(id, _, None)   =>
+    case ResponseFrame.Error(id, _, None)    =>
       debug(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
     case ResponseFrame.Error(id, _, Some(msg)) =>
       warn(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg")
