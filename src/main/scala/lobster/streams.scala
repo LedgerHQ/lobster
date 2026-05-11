@@ -170,11 +170,16 @@ private val close = Chunk.array("]".getBytes("UTF-8"))
  * fs2 [[Pipe]] that encodes a [[ResponseFrame]] stream into a raw byte stream.
  */
 def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
-  val inner: Pipe[IO, ResponseFrame, Chunk[Byte]] =
-    frames => frames.flatMap(frame => Stream.emit(frame.bytes))
 
   shape match
-    case Shape.Single => inner
+    case Shape.Single =>
+      frames => frames.map(frame => frame.bytes)
 
     case Shape.Multiple =>
-      frames => Stream.emit(open) ++ inner(frames).intersperse(comma) ++ Stream.emit(close)
+
+      val onFrame: ResponseFrame => Chunk[Byte] = {
+        case frame: ResponseFrame.BodyEnd => frame.bytes ++ comma
+        case frame: ResponseFrame         => frame.bytes
+      }
+
+      frames => Stream.emit(open) ++ frames.map(onFrame) ++ Stream.emit(close)
