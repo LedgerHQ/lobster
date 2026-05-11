@@ -99,31 +99,26 @@ object Switch:
     fs2.Stream.emits(batch.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
 
   def queryParam(param: QueryParamMatch, whenMatch: Remote, otherwise: Remote, healthMode: SwitchHealthMode): Remote =
-    val remotes = Set(whenMatch, otherwise)
-    val check   = compileHealthCheck(remotes, healthMode)
+    val check   = compileHealthCheck(Seq(whenMatch), otherwise, healthMode)
     QueryParamSwitch(param, whenMatch, otherwise, check)
 
   def method(
-      switch: Map[RpcMethod, Remote],
+      switch: IndexedSeq[(RpcMethod, Remote)],
       default: Remote,
       healthMode: SwitchHealthMode,
       routing: RoutingMode = RoutingMode.Exact
   ): Remote =
-    val remotes = switch.values.toSet + default
-    val check   = compileHealthCheck(remotes, healthMode)
+    val check = compileHealthCheck(switch.map(_._2), default, healthMode)
     routing match
       case RoutingMode.Exact =>
-        MethodSwitch(switch, default, check)
+        MethodSwitch(switch.toMap, default, check)
       case RoutingMode.Regexp =>
-        val ordered = switch.toIndexedSeq
-        val combined = ordered.map((m, _) => s"(${m.value})").mkString("|").r
-        RegexpMethodSwitch(ordered.map(_._2), combined, default, check)
+        val combined = switch.map((m, _) => s"(${m.value})").mkString("|").r
+        RegexpMethodSwitch(switch.map(_._2), combined, default, check)
 
-  private def compileHealthCheck(remotes: Set[Remote], healthMode: SwitchHealthMode): IO[Boolean] =
+  private def compileHealthCheck(remotes: Seq[Remote], default: Remote, healthMode: SwitchHealthMode): IO[Boolean] =
+    val checked = remotes.prepended(default).parUnorderedTraverse(_.healthCheck)
     healthMode match
-      case SwitchHealthMode.AnyHealthy =>
-        remotes.toList.parUnorderedTraverse(_.healthCheck).map(_.contains(true))
-      case SwitchHealthMode.AllHealthy =>
-        remotes.toList.parUnorderedTraverse(_.healthCheck).map(_.forall(identity))
-      case SwitchHealthMode.AlwaysEnabled =>
-        true.pure
+      case SwitchHealthMode.AnyHealthy    => checked.map(_.exists(identity))
+      case SwitchHealthMode.AllHealthy    => checked.map(_.forall(identity))
+      case SwitchHealthMode.AlwaysEnabled => true.pure
