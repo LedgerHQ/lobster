@@ -108,6 +108,12 @@ object NonBlockingJsonScanner:
             )
 
           case START_OBJECT_AWAIT_TOP_LEVEL =>
+            // tokenStartParserOffset (captured before nextToken) cannot be used as the position of
+            // `{`: Jackson silently skips any structural `,` and whitespace inside nextToken before
+            // returning START_OBJECT, so for any non-first array element it points at the `,` (or
+            // leading whitespace), not the `{`. The post-consumption location is one byte past `{`,
+            // so the actual position of `{` is currentLocation - 1.
+            val objectStartParserOffset = parser.currentLocation().getByteOffset() - 1
             loop(
               InObject,
               acc,
@@ -115,7 +121,7 @@ object NonBlockingJsonScanner:
               PreviousKey.absent,
               0L,
               BytesOffset(offset - 1),
-              tokenStartParserOffset
+              objectStartParserOffset
             )
           case START_OBJECT_IN_OBJECT =>
             loop(InObjectSkipping, acc, DepthToSkip(1), PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
