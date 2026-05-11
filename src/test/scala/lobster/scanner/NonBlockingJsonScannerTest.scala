@@ -56,8 +56,8 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
   // IDs from boundary frames
   private def ids(frames: List[ResponseFrame]): List[Option[RequestID]] =
     frames.collect:
-      case ResponseFrame.BodyEnd(_, id)  => id
-      case ResponseFrame.Error(id, _, _) => Some(id)
+      case ResponseFrame.BodyEnd(_, ctx)  => ctx.map(_.value)
+      case ResponseFrame.Error(id, _, _)  => Some(id)
 
   // Concatenates all raw bytes from a list of frames (spanning one complete object)
   private def rawBytesOf(frames: List[ResponseFrame]): String =

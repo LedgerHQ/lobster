@@ -42,8 +42,8 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
 
   private def id(frames: List[ResponseFrame]): Option[RequestID] =
     frames.collectFirst:
-      case ResponseFrame.BodyEnd(_, Some(id)) => id
-      case ResponseFrame.Error(id, _, _)      => id
+      case ResponseFrame.BodyEnd(_, Some(ctx)) => ctx.value
+      case ResponseFrame.Error(id, _, _)       => id
 
   test("single error response with numeric ID") {
     scan("""{"id":1,"error":{"code":-32603,"message":"Internal error"},"jsonrpc":"2.0"}""").map { frames =>
@@ -113,7 +113,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
       frames =>
         val ends = frames.collect:
           case e: ResponseFrame.Error      => (e.id, true)
-          case ResponseFrame.BodyEnd(_, i) => (i.get, false)
+          case ResponseFrame.BodyEnd(_, i) => (i.get.value, false)
         assertEquals(ends.length, 2)
         assertEquals(ends(0), (RequestID.Num(1), false))
         assertEquals(ends(1), (RequestID.Txt("second"), true))

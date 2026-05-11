@@ -22,7 +22,7 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
 
   private def onFrame(req: HttpRequest)(frame: ResponseFrame): IO[Unit] =
     frame match
-      case ResponseFrame.BodyEnd(_, Some(id)) => updateMetrics(req, id, errored = false)
+      case ResponseFrame.BodyEnd(_, Some(ctx)) => updateMetrics(req, ctx.value, errored = false)
       case ResponseFrame.Error(id, _, _)      => updateMetrics(req, id, errored = true)
       case _                                  => IO.unit
 

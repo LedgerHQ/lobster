@@ -324,8 +324,8 @@ object CachedTest:
     override def apply(req: HttpRequest): IO[RouteResult] =
       IO.delay(counter.incrementAndGet()) *> IO.pure {
         val frames = req.body.toList.map { r =>
-          val frame = jsonResp(r.id, result.asJson)
-          ResponseFrame.BodyEnd(fs2.Chunk.array(frame.noSpaces.getBytes("UTF-8")), Some(r.id))
+          val bytes = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
+          Fixtures.bodyEnd(bytes, r.id)
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
@@ -338,8 +338,8 @@ object CachedTest:
     override def apply(req: HttpRequest): IO[RouteResult] = IO.pure {
       val frames = req.body.toList.map { r =>
         counter.incrementAndGet()
-        val frame = jsonResp(r.id, Json.fromString(r.method.value))
-        ResponseFrame.BodyEnd(fs2.Chunk.array(frame.noSpaces.getBytes("UTF-8")), Some(r.id))
+        val bytes = jsonResp(r.id, Json.fromString(r.method.value)).noSpaces.getBytes("UTF-8")
+        Fixtures.bodyEnd(bytes, r.id)
       }
       RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
     }
@@ -363,10 +363,11 @@ object CachedTest:
         val frames = req.body.toList.flatMap { r =>
           val full  = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
           val third = full.length / 3
+          val ctx   = Fixtures.idContextOf(full, r.id)
           List(
             ResponseFrame.Header(fs2.Chunk.array(full.take(third))),
             ResponseFrame.Body(fs2.Chunk.array(full.slice(third, third * 2))),
-            ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(third * 2)), Some(r.id))
+            ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(third * 2)), Some(ctx))
           )
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
@@ -381,9 +382,10 @@ object CachedTest:
       IO.delay(counter.incrementAndGet()) *> IO.pure {
         val frames = req.body.toList.flatMap { r =>
           val full = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
+          val ctx  = Fixtures.idContextOf(full, r.id)
           List(
             ResponseFrame.Header(fs2.Chunk.array(full)),
-            ResponseFrame.BodyEnd(fs2.Chunk.empty, Some(r.id))
+            ResponseFrame.BodyEnd(fs2.Chunk.empty, Some(ctx))
           )
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
@@ -402,9 +404,13 @@ object CachedTest:
           val idValue = r.id match
             case RequestID.Num(v) => v.toString
             case RequestID.Txt(v) => s""""$v""""
+          val headerBytes  = s"""{"jsonrpc":"2.0","id"""".getBytes("UTF-8")
+          val bodyEndBytes = s""":$idValue,"result":$result}""".getBytes("UTF-8")
+          val full         = headerBytes ++ bodyEndBytes
+          val ctx          = Fixtures.idContextOf(full, r.id)
           List(
-            ResponseFrame.Header(fs2.Chunk.array(s"""{"jsonrpc":"2.0","id"""".getBytes("UTF-8"))),
-            ResponseFrame.BodyEnd(fs2.Chunk.array(s""":$idValue,"result":$result}""".getBytes("UTF-8")), Some(r.id))
+            ResponseFrame.Header(fs2.Chunk.array(headerBytes)),
+            ResponseFrame.BodyEnd(fs2.Chunk.array(bodyEndBytes), Some(ctx))
           )
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
@@ -413,7 +419,7 @@ object CachedTest:
 
   /**
    * Mock whose result is an array containing an object with the same "id" value.
-   * Exercises the depth tracking for '['/']' pairs in [[Cached.indexOfBytes]].
+   * Exercises the depth tracking for '['/']' pairs in id-context computation.
    */
   case class ResultArrayMock(counter: AtomicInteger) extends Remote:
     override def apply(req: HttpRequest): IO[RouteResult] =
@@ -423,7 +429,7 @@ object CachedTest:
             case RequestID.Num(v) => v.toString
             case RequestID.Txt(v) => s""""$v""""
           val bytes = s"""{"jsonrpc":"2.0","result":[{"id":$idValue}],"id":$idValue}""".getBytes("UTF-8")
-          ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), Some(r.id))
+          Fixtures.bodyEnd(bytes, r.id)
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
@@ -431,9 +437,8 @@ object CachedTest:
 
   /**
    * Mock whose result is the JSON string value `"\"}"` — an escaped quote followed by a
-   * closing brace. Without the `escaped` flag in [[Cached.indexOfBytes]], the `\"` would
-   * prematurely close the string, exposing `}` to the depth counter and corrupting it from 1
-   * to 0, causing the cache write to be silently dropped.
+   * closing brace. Without escape tracking, the `\"` would prematurely close the string,
+   * exposing `}` to the depth counter and corrupting it from 1 to 0.
    */
   case class EscapedStringResultMock(counter: AtomicInteger) extends Remote:
     override def apply(req: HttpRequest): IO[RouteResult] =
@@ -443,7 +448,7 @@ object CachedTest:
             case RequestID.Num(v) => v.toString
             case RequestID.Txt(v) => s""""$v""""
           val bytes = s"""{"jsonrpc":"2.0","result":"\\"}","id":$idValue}""".getBytes("UTF-8")
-          ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), Some(r.id))
+          Fixtures.bodyEnd(bytes, r.id)
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
@@ -452,8 +457,8 @@ object CachedTest:
   /**
    * Mock that returns JSON with "result" before "id", where the result object
    * also contains an "id" field with the same value as the top-level id.
-   * This exercises the first-occurrence bug in [[Cached.indexOfBytes]]:
-   * the inner "id":N is found before the outer one, corrupting the cache entry bounds.
+   * Exercises the first-occurrence bug a naive id finder would hit: the inner "id":N appears
+   * before the outer one, so depth-tracking is required to pick the correct field.
    */
   case class ResultBeforeIdMock(counter: AtomicInteger) extends Remote:
     override def apply(req: HttpRequest): IO[RouteResult] =
@@ -462,9 +467,8 @@ object CachedTest:
           val idValue = r.id match
             case RequestID.Num(v) => v.toString
             case RequestID.Txt(v) => s""""$v""""
-          // "result" deliberately placed before "id"; result contains the same id value
           val bytes = s"""{"jsonrpc":"2.0","result":{"id":$idValue},"id":$idValue}""".getBytes("UTF-8")
-          ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), Some(r.id))
+          Fixtures.bodyEnd(bytes, r.id)
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }

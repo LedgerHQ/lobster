@@ -32,12 +32,19 @@ private enum StreamState:
 def decode: Pipe[IO, Byte, ResponseFrame] =
   import JsonToken.*
 
-  def handleJsonMember(acc: Acc, key: String, valueType: JsonToken, valueReader: JsonTokenReader): Acc =
+  def handleJsonMember(
+      acc: Acc,
+      key: String,
+      valueType: JsonToken,
+      valueReader: JsonTokenReader,
+      from: Int,
+      to: Int
+  ): Acc =
     key match
       case "id" =>
         valueType match
-          case VALUE_NUMBER_INT => acc.copy(id = Some(RequestID.Num(valueReader.readInt)))
-          case VALUE_STRING     => acc.copy(id = Some(RequestID.Txt(valueReader.readString)))
+          case VALUE_NUMBER_INT => acc.copy(id = Some(IDContext(RequestID.Num(valueReader.readInt), from, to)))
+          case VALUE_STRING     => acc.copy(id = Some(IDContext(RequestID.Txt(valueReader.readString), from, to)))
           case _                => acc
       case "result" =>
         if acc.resultNonNull.isDefined then acc
@@ -52,6 +59,14 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
 
   val session      = NonBlockingJsonScanner.ScanSession(handleJsonMember)
   val initialState = session.initialState
+
+  // Continuation into the next chunk: only the chunk-relative objectStartAt is reset.
+  // Parser-lifetime offsets (previousKeyStartOffset, objectStartParserOffset) are preserved.
+  def resetChunkOffset(c: CutResult.Continue): CutResult.Continue =
+    CutResult.Continue(
+      c.scanState, c.acc, c.depthToSkip, c.previousKey,
+      c.previousKeyStartOffset, BytesOffset.zero, c.objectStartParserOffset
+    )
 
   def go(
       stream: Stream[IO, Byte],
@@ -94,29 +109,16 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             case (StreamState.Body, cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
               Pull.output1(ResponseFrame.Body(remaining)) >>
-                go(
-                  tail,
-                  StreamState.Body,
-                  CutResult.Continue(cont.scanState, cont.acc, cont.depthToSkip, cont.previousKey, BytesOffset.zero)
-                )
+                go(tail, StreamState.Body, resetChunkOffset(cont))
 
             // Chunk exhausted mid-object, header just passed — transition to Body and flush
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
               if isHeaderPassed(cont.acc) then
                 Pull.output1(ResponseFrame.Header(pending ++ remaining)) >>
-                  go(
-                    tail,
-                    StreamState.Body,
-                    CutResult
-                      .Continue(cont.scanState, cont.acc, cont.depthToSkip, cont.previousKey, BytesOffset.zero)
-                  )
+                  go(tail, StreamState.Body, resetChunkOffset(cont))
               else
-                go(
-                  tail,
-                  StreamState.Header(pending ++ remaining),
-                  CutResult.Continue(cont.scanState, cont.acc, cont.depthToSkip, cont.previousKey, BytesOffset.zero)
-                )
+                go(tail, StreamState.Header(pending ++ remaining), resetChunkOffset(cont))
 
             // Object complete, in body-streaming mode — emit BodyEnd with final slice
             case (StreamState.Body, CutResult.Done(objectStartAt, objectEndAt, acc)) =>
@@ -134,7 +136,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                   Pull.output1(ResponseFrame.BodyEnd(bodyEndChunk, acc.id)) >>
                   scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
               else
-                val id    = acc.id.getOrElse(RequestID.Num(0))
+                val id    = acc.id.map(_.value).getOrElse(RequestID.Num(0))
                 val frame =
                   if acc.resultNonNull.contains(false) || acc.errorNonNull then
                     ResponseFrame.Error(id, pending ++ slice)
@@ -155,46 +157,20 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
     }
 
   stream => go(stream, StreamState.Header(Chunk.empty), initialState).stream
+      
+private val open  = Chunk.array("[".getBytes("UTF-8"))
+private val comma = Chunk.array(",".getBytes("UTF-8"))
+private val close = Chunk.array("]".getBytes("UTF-8"))
 
 /**
  * fs2 [[Pipe]] that encodes a [[ResponseFrame]] stream into a raw byte stream.
  */
 def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
+  val inner: Pipe[IO, ResponseFrame, Chunk[Byte]] =
+      frames => frames.flatMap(frame => Stream.emit(frame.bytes))
+  
   shape match
-    case Shape.Single =>
-      _.flatMap:
-        case ResponseFrame.Header(chunk)      => Stream.emit(chunk)
-        case ResponseFrame.Body(chunk)        => Stream.emit(chunk)
-        case ResponseFrame.BodyEnd(chunk, _)  => Stream.emit(chunk)
-        case ResponseFrame.Error(_, chunk, _) => Stream.emit(chunk)
+    case Shape.Single => inner
 
     case Shape.Multiple =>
-      val open  = Chunk.array("[".getBytes("UTF-8"))
-      val comma = Chunk.array(",".getBytes("UTF-8"))
-      val close = Chunk.array("]".getBytes("UTF-8"))
-
-      def go(s: Stream[IO, ResponseFrame], needComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
-        s.pull.uncons1.flatMap:
-          case Some((frame, rest)) =>
-            frame match
-              case ResponseFrame.Header(chunk) =>
-                (if needComma then Pull.output1(comma) else Pull.done) >>
-                  Pull.output1(chunk) >> go(rest, false)
-
-              case ResponseFrame.Body(chunk) =>
-                val emit =
-                  if needComma then Pull.output1(comma) >> Pull.output1(chunk)
-                  else Pull.output1(chunk)
-                emit >> go(rest, false)
-
-              case ResponseFrame.BodyEnd(chunk, _) =>
-                val prefix = if needComma then Pull.output1(comma) else Pull.done
-                prefix >> (if chunk.isEmpty then Pull.done else Pull.output1(chunk)) >> go(rest, true)
-
-              case ResponseFrame.Error(_, chunk, _) =>
-                (if needComma then Pull.output1(comma) else Pull.done) >>
-                  Pull.output1(chunk) >> go(rest, true)
-
-          case None => Pull.done
-
-      responses => Stream.emit(open) ++ go(responses, false).stream ++ Stream.emit(close)
+      frames => Stream.emit(open) ++ inner(frames).intersperse(comma) ++ Stream.emit(close)

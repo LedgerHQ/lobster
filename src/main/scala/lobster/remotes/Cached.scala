@@ -15,7 +15,6 @@ import fs2.Stream
 import lobster.cache.ResponseCache
 import lobster.cache.ResponseCache.Entry
 import org.http4s.Status
-import scala.annotation.tailrec
 import scala.concurrent.duration.FiniteDuration
 
 /**
@@ -26,7 +25,8 @@ import scala.concurrent.duration.FiniteDuration
  * is rewritten on cache hits so cached entries serve any caller's id.
  *
  * Errored responses (`ResponseFrame.Error`) are not cached; only frames reaching `BodyEnd` are.
- * Id rewriting is done by byte-level token search-and-splice on the flat stored bytes — no JSON parsing.
+ * The `"id":value` byte range is captured during the upstream parse (see [[IDContext]]), so
+ * patching on a cache hit is a direct splice — no JSON re-parsing.
  */
 class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration) extends Remote:
 
@@ -39,38 +39,13 @@ class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration) extends R
     case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
     case RequestID.Txt(v) => s""""id":"$v"""".getBytes("UTF-8")
 
-  // Finds needle only at depth 1 (directly inside the root JSON object),
-  // skipping over nested {}/[] pairs and string contents so a matching
-  // token buried inside a result value is never mistaken for the real field.
-  private def indexOfBytes(haystack: Array[Byte], needle: Array[Byte]): Int =
-    def needleAt(i: Int): Boolean =
-      i + needle.length <= haystack.length &&
-        java.util.Arrays.equals(haystack, i, i + needle.length, needle, 0, needle.length)
-
-    @tailrec
-    def go(i: Int, depth: Int, inString: Boolean, escaped: Boolean): Int =
-      if i >= haystack.length then -1
-      else
-        val b = haystack(i)
-        if escaped then go(i + 1, depth, inString, false)
-        else if inString then
-          if b == '\\' then go(i + 1, depth, true, true)
-          else if b == '"' then go(i + 1, depth, false, false)
-          else go(i + 1, depth, true, false)
-        else if depth == 1 && needleAt(i) then i
-        else b.toChar match
-          case '{' | '[' => go(i + 1, depth + 1, false, false)
-          case '}' | ']' => go(i + 1, depth - 1, false, false)
-          case '"'       => go(i + 1, depth, true, false)
-          case _         => go(i + 1, depth, false, false)
-
-    go(0, 0, false, false)
-
   private def synthesize(req: WireRequest, entry: Entry): List[ResponseFrame] =
     val (start, end) = entry.bounds
+    val newId        = idToken(req.id)
     val c            = Chunk.array(entry.bytes)
-    val patched      = c.take(start) ++ Chunk.array(idToken(req.id)) ++ c.drop(end)
-    List(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(req.id)))
+    val patched      = c.take(start) ++ Chunk.array(newId) ++ c.drop(end)
+    val ctx          = IDContext(req.id, start, start + newId.length)
+    List(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx)))
 
   override def apply(req: HttpRequest): IO[RouteResult] =
     val requests = req.body.values.toList
@@ -100,7 +75,9 @@ class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration) extends R
     }
 
   /**
-   * Accumulate all frame bytes per response object; on BodyEnd, store the flat chunk in the cache.
+   * Accumulate all frame bytes per response object; on BodyEnd, store the flat chunk in the cache
+   * keyed by the corresponding miss request. The id-token byte range comes from the [[IDContext]]
+   * carried by the BodyEnd frame, populated during the upstream parse.
    */
   private def intercept(missByID: Map[RequestID, WireRequest]): Pipe[IO, ResponseFrame, ResponseFrame] =
     def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte]): Pull[IO, ResponseFrame, Unit] =
@@ -113,22 +90,16 @@ class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration) extends R
               Pull.output1(b) >> go(rest, acc ++ b.chunk)
             case e: ResponseFrame.BodyEnd =>
               val allBytes = acc ++ e.chunk
-              val cacheOp  = e.id.flatMap(missByID.get) match
-                case Some(wr) => maybeCache(wr, allBytes)
-                case None     => IO.unit
+              val cacheOp  = e.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)) match
+                case Some((ctx, wr)) =>
+                  cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl)
+                case None => IO.unit
               Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
             case err: ResponseFrame.Error =>
               Pull.output1(err) >> go(rest, Chunk.empty)
         case None => Pull.done
 
     s => go(s, Chunk.empty).stream
-
-  private def maybeCache(wr: WireRequest, allBytes: Chunk[Byte]): IO[Unit] =
-    val bytes  = allBytes.toArray
-    val needle = idToken(wr.id)
-    val idx    = indexOfBytes(bytes, needle)
-    if idx >= 0 then cache.put(keyFor(wr), bytes, wr.id, (idx, idx + needle.length), ttl)
-    else IO.unit
 
   override def healthCheck: IO[Boolean] = inner.healthCheck
 
