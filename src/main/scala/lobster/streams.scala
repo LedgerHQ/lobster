@@ -168,6 +168,10 @@ private val close = Chunk.array("]".getBytes("UTF-8"))
 
 /**
  * fs2 [[Pipe]] that encodes a [[ResponseFrame]] stream into a raw byte stream.
+ *
+ * For [[Shape.Multiple]] the output is a JSON array — commas separate objects, never appearing
+ * before the first one or after the last. Object boundaries are [[ResponseFrame.BodyEnd]] and
+ * [[ResponseFrame.Error]]; a comma is emitted before any frame that follows one of those.
  */
 def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
 
@@ -176,10 +180,14 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
       frames => frames.map(frame => frame.bytes)
 
     case Shape.Multiple =>
+      def go(s: Stream[IO, ResponseFrame], pendingComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
+        s.pull.uncons1.flatMap:
+          case Some((frame, rest)) =>
+            val prefix = if pendingComma then Pull.output1(comma) else Pull.done
+            val nextPending = frame match
+              case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error => true
+              case _                                                 => false
+            prefix >> Pull.output1(frame.bytes) >> go(rest, nextPending)
+          case None => Pull.done
 
-      val onFrame: ResponseFrame => Chunk[Byte] = {
-        case frame: ResponseFrame.BodyEnd => frame.bytes ++ comma
-        case frame: ResponseFrame         => frame.bytes
-      }
-
-      frames => Stream.emit(open) ++ frames.map(onFrame) ++ Stream.emit(close)
+      frames => Stream.emit(open) ++ go(frames, false).stream ++ Stream.emit(close)

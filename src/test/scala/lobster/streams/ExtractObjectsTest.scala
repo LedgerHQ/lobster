@@ -192,6 +192,43 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
     }
   }
 
+  // Regression: encode(Shape.Multiple) used to append a `,` to every BodyEnd, producing a trailing
+  // comma before `]` and breaking downstream JSON parsing (e.g. IntegrationTest batch responses).
+  private def encodeToString(frames: List[ResponseFrame], shape: Shape): IO[String] =
+    Stream
+      .emits(frames)
+      .covary[IO]
+      .through(encode(shape))
+      .compile
+      .toList
+      .map(_.flatMap(_.toArray.toSeq).toArray)
+      .map(new String(_, "UTF-8"))
+
+  test("encode(Multiple) wraps objects in a valid JSON array (no trailing comma)") {
+    val src    = s"""[${"{\"id\":1,\"result\":\"a\",\"jsonrpc\":\"2.0\"}"},${"{\"id\":2,\"result\":\"b\",\"jsonrpc\":\"2.0\"}"}]"""
+    val parser = io.circe.parser.parse(_: String)
+    for
+      frames <- scan(src)
+      out    <- encodeToString(frames, Shape.Multiple)
+    yield
+      assert(parser(out).isRight, s"encode produced invalid JSON: $out")
+      assert(!out.contains(",]"), s"trailing comma in: $out")
+  }
+
+  test("encode(Multiple) separates Error frames from neighbours") {
+    val errBytes = """{"id":1,"error":{"code":-1,"message":"x"},"jsonrpc":"2.0"}""".getBytes("UTF-8")
+    val okBytes  = """{"id":2,"result":"a","jsonrpc":"2.0"}""".getBytes("UTF-8")
+    val frames   = List[ResponseFrame](
+      ResponseFrame.Error(RequestID.Num(1), fs2.Chunk.array(errBytes), None),
+      ResponseFrame.Header(fs2.Chunk.empty),
+      ResponseFrame.BodyEnd(fs2.Chunk.array(okBytes), None)
+    )
+    for out <- encodeToString(frames, Shape.Multiple)
+    yield
+      assert(io.circe.parser.parse(out).isRight, s"encode produced invalid JSON: $out")
+      assertEquals(io.circe.parser.parse(out).toOption.flatMap(_.asArray.map(_.size)), Some(2))
+  }
+
   test("non-JSON upstream body raises error containing the body prefix") {
     scan("rate limited").attempt.map {
       case Left(e) =>
