@@ -31,7 +31,7 @@ val catsCoreVersion        = "2.13.0"
 val catsEffectVersion      = "3.7.0"
 val munitCatsEffectVersion = "2.2.0"
 val tomlVersion            = "0.3.0"
-val caffeineVersion        = "3.2.0"
+val caffeineVersion        = "3.2.4"
 
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
@@ -81,31 +81,31 @@ lazy val root = (project in file("."))
       case _                         => false
     },
     libraryDependencies ++= Seq(
-      "tools.jackson.core" % "jackson-core"        % jacksonVersion,
-      "org.typelevel"     %% "cats-core"           % catsCoreVersion,
-      "org.http4s"        %% "http4s-core"         % http4sVersion,
-      "org.http4s"        %% "http4s-client"       % http4sVersion,
-      "org.http4s"        %% "http4s-server"       % http4sVersion,
-      "org.http4s"        %% "http4s-dsl"          % http4sVersion,
-      "org.http4s"        %% "http4s-ember-client" % http4sVersion,
-      "org.http4s"        %% "http4s-ember-server" % http4sVersion,
-      "io.circe"          %% "circe-generic"       % circeVersion,
-      "io.circe"          %% "circe-literal"       % circeVersion,
-      "io.circe"          %% "circe-parser"        % circeVersion           % Test,
-      "org.http4s"        %% "http4s-circe"        % http4sVersion,
-      "org.scalameta"     %% "munit"               % munitVersion           % Test,
-      "org.typelevel"     %% "munit-cats-effect"   % munitCatsEffectVersion % Test,
-      "org.typelevel"     %% "cats-effect"         % catsEffectVersion,
-      "co.fs2"            %% "fs2-core"            % fs2Version,
-      "co.fs2"            %% "fs2-io"              % fs2Version,
-      "org.typelevel"     %% "otel4s-sdk"          % otel4sVersion,
-      "org.typelevel"     %% "otel4s-sdk-exporter" % otel4sVersion,
-      "com.outr"          %% "scribe"              % scribeVersion,
-      "com.outr"          %% "scribe-slf4j2"       % scribeVersion,
-      "com.outr"          %% "scribe-cats"         % scribeVersion,
-      "com.outr"          %% "scribe-json-circe"   % scribeVersion,
-      "com.indoorvivants" %% "toml"                % tomlVersion,
-      "com.github.ben-manes.caffeine" % "caffeine" % caffeineVersion
+      "tools.jackson.core"            % "jackson-core"        % jacksonVersion,
+      "org.typelevel"                %% "cats-core"           % catsCoreVersion,
+      "org.http4s"                   %% "http4s-core"         % http4sVersion,
+      "org.http4s"                   %% "http4s-client"       % http4sVersion,
+      "org.http4s"                   %% "http4s-server"       % http4sVersion,
+      "org.http4s"                   %% "http4s-dsl"          % http4sVersion,
+      "org.http4s"                   %% "http4s-ember-client" % http4sVersion,
+      "org.http4s"                   %% "http4s-ember-server" % http4sVersion,
+      "io.circe"                     %% "circe-generic"       % circeVersion,
+      "io.circe"                     %% "circe-literal"       % circeVersion,
+      "io.circe"                     %% "circe-parser"        % circeVersion           % Test,
+      "org.http4s"                   %% "http4s-circe"        % http4sVersion,
+      "org.scalameta"                %% "munit"               % munitVersion           % Test,
+      "org.typelevel"                %% "munit-cats-effect"   % munitCatsEffectVersion % Test,
+      "org.typelevel"                %% "cats-effect"         % catsEffectVersion,
+      "co.fs2"                       %% "fs2-core"            % fs2Version,
+      "co.fs2"                       %% "fs2-io"              % fs2Version,
+      "org.typelevel"                %% "otel4s-sdk"          % otel4sVersion,
+      "org.typelevel"                %% "otel4s-sdk-exporter" % otel4sVersion,
+      "com.outr"                     %% "scribe"              % scribeVersion,
+      "com.outr"                     %% "scribe-slf4j2"       % scribeVersion,
+      "com.outr"                     %% "scribe-cats"         % scribeVersion,
+      "com.outr"                     %% "scribe-json-circe"   % scribeVersion,
+      "com.indoorvivants"            %% "toml"                % tomlVersion,
+      "com.github.ben-manes.caffeine" % "caffeine"            % caffeineVersion
     )
   )
 
