@@ -27,14 +27,17 @@ class CachedTest extends munit.CatsEffectSuite {
   private val ttl       = 60.seconds
   private val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
 
-  test("cold call forwards to inner and populates cache") {
+  private def withCached[A](mkInner: AtomicInteger => Remote)(body: (RemoteClient, AtomicInteger) => IO[A]): IO[A] =
     ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
-      val inner   = CountingMock(counter, result = 42)
+      val inner   = mkInner(counter)
       val cached  = new Cached(inner, cache, ttl)
-      val client  = RemoteClient(cached)
-      val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      body(RemoteClient(cached), counter)
+    }
 
+  test("cold call forwards to inner and populates cache") {
+    withCached(CountingMock(_, result = 42)) { (client, counter) =>
+      val req = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
       client.process(req).map { res =>
         assertEquals(counter.get(), 1)
         assertEquals(res, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
@@ -43,13 +46,9 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("warm call is served from cache with the caller's id") {
-    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
-      val counter = AtomicInteger(0)
-      val inner   = CountingMock(counter, result = 42)
-      val cached  = new Cached(inner, cache, ttl)
-      val client  = RemoteClient(cached)
-      val req1    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
-      val req2    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+    withCached(CountingMock(_, result = 42)) { (client, counter) =>
+      val req1 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
 
       for
         r1 <- client.process(req1)
@@ -62,12 +61,8 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("error responses are not cached") {
-    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
-      val counter = AtomicInteger(0)
-      val inner   = ErrorMock(counter)
-      val cached  = new Cached(inner, cache, ttl)
-      val client  = RemoteClient(cached)
-      val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+    withCached(ErrorMock(_)) { (client, counter) =>
+      val req = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
 
       for
         _ <- client.process(req)
@@ -77,12 +72,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("batch with mixed hits and misses only forwards the misses") {
-    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
-      val counter = AtomicInteger(0)
-      val inner   = CountingPerRequestMock(counter)
-      val cached  = new Cached(inner, cache, ttl)
-      val client  = RemoteClient(cached)
-
+    withCached(CountingPerRequestMock(_)) { (client, counter) =>
       // first call: warm method_a (id=1) and method_b (id=2)
       val warm = httpRequestOf(
         RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("method_a", id = 1), mkJrpcRequest("method_b", id = 2)))
@@ -153,13 +143,9 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("multi-frame response is cached and warm hit rewrites id") {
-    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
-      val counter = AtomicInteger(0)
-      val inner   = MultiFrameMock(counter, result = 42)
-      val cached  = new Cached(inner, cache, ttl)
-      val client  = RemoteClient(cached)
-      val req1    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
-      val req2    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+    withCached(MultiFrameMock(_, result = 42)) { (client, counter) =>
+      val req1 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
 
       for
         r1 <- client.process(req1)
@@ -172,13 +158,9 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("id in header chunk is patched on cache hit") {
-    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
-      val counter = AtomicInteger(0)
-      val inner   = HeaderOnlyIdMock(counter, result = 42)
-      val cached  = new Cached(inner, cache, ttl)
-      val client  = RemoteClient(cached)
-      val req1    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
-      val req2    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+    withCached(HeaderOnlyIdMock(_, result = 42)) { (client, counter) =>
+      val req1 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
 
       for
         r1 <- client.process(req1)
@@ -191,13 +173,9 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("id token split across frame boundary is patched on cache hit") {
-    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
-      val counter = AtomicInteger(0)
-      val inner   = SplitIdMock(counter, result = 42)
-      val cached  = new Cached(inner, cache, ttl)
-      val client  = RemoteClient(cached)
-      val req1    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
-      val req2    = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+    withCached(SplitIdMock(_, result = 42)) { (client, counter) =>
+      val req1 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
 
       for
         r1 <- client.process(req1)
@@ -206,6 +184,118 @@ class CachedTest extends munit.CatsEffectSuite {
         assertEquals(counter.get(), 1)
         assertEquals(r1, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
         assertEquals(r2, Some(CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)))
+    }
+  }
+
+  test("warm hit does not corrupt result when response has 'id' inside the result object") {
+    // Bug: indexOfBytes finds the *first* occurrence of "id":N in the stored bytes.
+    // When the upstream puts "result" before "id" and the result itself contains "id":N,
+    // the wrong byte range is stored, and synthesize splices the new id into the result content
+    // instead of the top-level correlation field.
+    withCached(ResultBeforeIdMock(_)) { (client, counter) =>
+      val req1 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+
+      for
+        _  <- client.process(req1)
+        r2 <- client.process(req2)
+      yield
+        assertEquals(counter.get(), 1)
+        // result content must be unchanged; only the outer "id" field is rewritten
+        val expected = Some(
+          CompletedResponse(
+            Status.Ok,
+            HashSet(
+              Json.obj(
+                "jsonrpc" -> "2.0".asJson,
+                "id"      -> 99.asJson,
+                "result"  -> Json.obj("id" -> 1.asJson)
+              )
+            )
+          )
+        )
+        assertEquals(r2, expected)
+    }
+  }
+
+  test("warm hit does not corrupt result when id appears inside an array element") {
+    withCached(ResultArrayMock(_)) { (client, counter) =>
+      val req1 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+
+      for
+        _  <- client.process(req1)
+        r2 <- client.process(req2)
+      yield
+        assertEquals(counter.get(), 1)
+        val expected = Some(
+          CompletedResponse(
+            Status.Ok,
+            HashSet(
+              Json.obj(
+                "jsonrpc" -> "2.0".asJson,
+                "id"      -> 99.asJson,
+                "result"  -> Json.arr(Json.obj("id" -> 1.asJson))
+              )
+            )
+          )
+        )
+        assertEquals(r2, expected)
+    }
+  }
+
+  test("entry is cached when result string contains an escaped quote followed by a closing brace") {
+    // Without escape tracking, \"} inside the result string would prematurely close the string,
+    // expose '}' to the depth counter, corrupt depth from 1 to 0, and cause indexOfBytes to
+    // return -1 — silently skipping the cache write entirely.
+    withCached(EscapedStringResultMock(_)) { (client, counter) =>
+      val req1 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val req2 = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 99))
+
+      for
+        _  <- client.process(req1)
+        r2 <- client.process(req2)
+      yield
+        assertEquals(counter.get(), 1)
+        val expected = Some(
+          CompletedResponse(
+            Status.Ok,
+            HashSet(
+              Json.obj(
+                "jsonrpc" -> "2.0".asJson,
+                "id"      -> 99.asJson,
+                "result"  -> "\"}".asJson // string value: " followed by }
+              )
+            )
+          )
+        )
+        assertEquals(r2, expected)
+    }
+  }
+
+  test("warm hit rewrites string id correctly when the same id value appears inside result") {
+    withCached(ResultBeforeIdMock(_)) { (client, counter) =>
+      val req1 = httpRequestOf(WireRequest(RequestID.Txt("foo"), RpcMethod("eth_blockNumber"), None))
+      val req2 = httpRequestOf(WireRequest(RequestID.Txt("bar"), RpcMethod("eth_blockNumber"), None))
+
+      for
+        _  <- client.process(req1)
+        r2 <- client.process(req2)
+      yield
+        assertEquals(counter.get(), 1)
+        val expected = Some(
+          CompletedResponse(
+            Status.Ok,
+            HashSet(
+              Json.obj(
+                "jsonrpc" -> "2.0".asJson,
+                "id"      -> "bar".asJson,
+                "result"  -> Json.obj("id" -> "foo".asJson)
+              )
+            )
+          )
+        )
+        assertEquals(r2, expected)
     }
   }
 
@@ -250,8 +340,8 @@ object CachedTest:
     override def apply(req: HttpRequest): IO[RouteResult] =
       IO.delay(counter.incrementAndGet()) *> IO.pure {
         val frames = req.body.toList.map { r =>
-          val frame = jsonResp(r.id, result.asJson)
-          ResponseFrame.BodyEnd(fs2.Chunk.array(frame.noSpaces.getBytes("UTF-8")), Some(r.id))
+          val bytes = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
+          Fixtures.bodyEnd(bytes, r.id)
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
@@ -264,8 +354,8 @@ object CachedTest:
     override def apply(req: HttpRequest): IO[RouteResult] = IO.pure {
       val frames = req.body.toList.map { r =>
         counter.incrementAndGet()
-        val frame = jsonResp(r.id, Json.fromString(r.method.value))
-        ResponseFrame.BodyEnd(fs2.Chunk.array(frame.noSpaces.getBytes("UTF-8")), Some(r.id))
+        val bytes = jsonResp(r.id, Json.fromString(r.method.value)).noSpaces.getBytes("UTF-8")
+        Fixtures.bodyEnd(bytes, r.id)
       }
       RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
     }
@@ -289,10 +379,11 @@ object CachedTest:
         val frames = req.body.toList.flatMap { r =>
           val full  = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
           val third = full.length / 3
+          val ctx   = Fixtures.idContextOf(full, r.id)
           List(
             ResponseFrame.Header(fs2.Chunk.array(full.take(third))),
             ResponseFrame.Body(fs2.Chunk.array(full.slice(third, third * 2))),
-            ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(third * 2)), Some(r.id))
+            ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(third * 2)), Some(ctx))
           )
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
@@ -307,9 +398,10 @@ object CachedTest:
       IO.delay(counter.incrementAndGet()) *> IO.pure {
         val frames = req.body.toList.flatMap { r =>
           val full = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
+          val ctx  = Fixtures.idContextOf(full, r.id)
           List(
             ResponseFrame.Header(fs2.Chunk.array(full)),
-            ResponseFrame.BodyEnd(fs2.Chunk.empty, Some(r.id))
+            ResponseFrame.BodyEnd(fs2.Chunk.empty, Some(ctx))
           )
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
@@ -328,10 +420,71 @@ object CachedTest:
           val idValue = r.id match
             case RequestID.Num(v) => v.toString
             case RequestID.Txt(v) => s""""$v""""
+          val headerBytes  = s"""{"jsonrpc":"2.0","id"""".getBytes("UTF-8")
+          val bodyEndBytes = s""":$idValue,"result":$result}""".getBytes("UTF-8")
+          val full         = headerBytes ++ bodyEndBytes
+          val ctx          = Fixtures.idContextOf(full, r.id)
           List(
-            ResponseFrame.Header(fs2.Chunk.array(s"""{"jsonrpc":"2.0","id"""".getBytes("UTF-8"))),
-            ResponseFrame.BodyEnd(fs2.Chunk.array(s""":$idValue,"result":$result}""".getBytes("UTF-8")), Some(r.id))
+            ResponseFrame.Header(fs2.Chunk.array(headerBytes)),
+            ResponseFrame.BodyEnd(fs2.Chunk.array(bodyEndBytes), Some(ctx))
           )
+        }
+        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+      }
+    override def healthCheck: IO[Boolean] = IO.pure(true)
+
+  /**
+   * Mock whose result is an array containing an object with the same "id" value.
+   * Exercises the depth tracking for '['/']' pairs in id-context computation.
+   */
+  case class ResultArrayMock(counter: AtomicInteger) extends Remote:
+    override def apply(req: HttpRequest): IO[RouteResult] =
+      IO.delay(counter.incrementAndGet()) *> IO.pure {
+        val frames = req.body.toList.map { r =>
+          val idValue = r.id match
+            case RequestID.Num(v) => v.toString
+            case RequestID.Txt(v) => s""""$v""""
+          val bytes = s"""{"jsonrpc":"2.0","result":[{"id":$idValue}],"id":$idValue}""".getBytes("UTF-8")
+          Fixtures.bodyEnd(bytes, r.id)
+        }
+        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+      }
+    override def healthCheck: IO[Boolean] = IO.pure(true)
+
+  /**
+   * Mock whose result is the JSON string value `"\"}"` — an escaped quote followed by a
+   * closing brace. Without escape tracking, the `\"` would prematurely close the string,
+   * exposing `}` to the depth counter and corrupting it from 1 to 0.
+   */
+  case class EscapedStringResultMock(counter: AtomicInteger) extends Remote:
+    override def apply(req: HttpRequest): IO[RouteResult] =
+      IO.delay(counter.incrementAndGet()) *> IO.pure {
+        val frames = req.body.toList.map { r =>
+          val idValue = r.id match
+            case RequestID.Num(v) => v.toString
+            case RequestID.Txt(v) => s""""$v""""
+          val bytes = s"""{"jsonrpc":"2.0","result":"\\"}","id":$idValue}""".getBytes("UTF-8")
+          Fixtures.bodyEnd(bytes, r.id)
+        }
+        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+      }
+    override def healthCheck: IO[Boolean] = IO.pure(true)
+
+  /**
+   * Mock that returns JSON with "result" before "id", where the result object
+   * also contains an "id" field with the same value as the top-level id.
+   * Exercises the first-occurrence bug a naive id finder would hit: the inner "id":N appears
+   * before the outer one, so depth-tracking is required to pick the correct field.
+   */
+  case class ResultBeforeIdMock(counter: AtomicInteger) extends Remote:
+    override def apply(req: HttpRequest): IO[RouteResult] =
+      IO.delay(counter.incrementAndGet()) *> IO.pure {
+        val frames = req.body.toList.map { r =>
+          val idValue = r.id match
+            case RequestID.Num(v) => v.toString
+            case RequestID.Txt(v) => s""""$v""""
+          val bytes = s"""{"jsonrpc":"2.0","result":{"id":$idValue},"id":$idValue}""".getBytes("UTF-8")
+          Fixtures.bodyEnd(bytes, r.id)
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
