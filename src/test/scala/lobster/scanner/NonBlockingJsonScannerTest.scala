@@ -56,7 +56,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
   // IDs from boundary frames
   private def ids(frames: List[ResponseFrame]): List[Option[RequestID]] =
     frames.collect:
-      case ResponseFrame.BodyEnd(_, id)  => id
+      case ResponseFrame.BodyEnd(_, ctx) => ctx.map(_.value)
       case ResponseFrame.Error(id, _, _) => Some(id)
 
   // Concatenates all raw bytes from a list of frames (spanning one complete object)
@@ -67,6 +67,18 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
       case ResponseFrame.BodyEnd(chunk, _) => chunk.toArray.toSeq
       case ResponseFrame.Error(_, raw, _)  => raw.toArray.toSeq
     new String(bytes.toArray, StandardCharsets.UTF_8)
+
+  // For each completed object, returns the substring identified by its IDContext bounds.
+  private def idSlices(frames: List[ResponseFrame]): List[String] =
+    groupByObject(frames).flatMap { group =>
+      val combined = group.flatMap:
+        case ResponseFrame.Header(c)     => c.toArray.toSeq
+        case ResponseFrame.Body(c)       => c.toArray.toSeq
+        case ResponseFrame.BodyEnd(c, _) => c.toArray.toSeq
+        case _                           => Seq.empty
+      val ctxOpt = group.collectFirst { case ResponseFrame.BodyEnd(_, Some(ctx)) => ctx }
+      ctxOpt.map(ctx => new String(combined.slice(ctx.from, ctx.to).toArray, StandardCharsets.UTF_8))
+    }
 
   // Groups frames by object boundary (BodyEnd or Error closes a group)
   private def groupByObject(frames: List[ResponseFrame]): List[List[ResponseFrame]] =
@@ -218,6 +230,20 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     yield
       assertEquals(objectCount(frames), 3)
       assertEquals(ids(frames), List(numId(1), numId(2), numId(3)))
+  }
+
+  test("IDContext bounds point at the actual id token in every batch element") {
+    // Regression: the structural `,` between array elements caused objectStartParserOffset to be
+    // captured one byte (or more, with whitespace) before `{`, making ctx.from/to off by one for
+    // every non-first element. The bug never surfaced in id-extraction tests because they only
+    // assert ctx.value; it corrupted the cached id range used by Cached on a warm hit.
+    for frames <- scan(s"[${ok(1)},${ok(2)},${ok(3)}]")
+    yield assertEquals(idSlices(frames), List(""""id":1""", """"id":2""", """"id":3"""))
+  }
+
+  test("IDContext bounds tolerate whitespace between array elements") {
+    for frames <- scan(s"[${ok(1)} , ${ok(2)}]")
+    yield assertEquals(idSlices(frames), List(""""id":1""", """"id":2"""))
   }
 
   test("batch array split across small chunks") {
