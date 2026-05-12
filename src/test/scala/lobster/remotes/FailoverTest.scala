@@ -87,8 +87,8 @@ object FailoverTest:
       case RequestID.Num(v) => v.asJson
       case RequestID.Txt(v) => v.asJson
     val json  = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> idJson, "result" -> result)
-    val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
-    List(ResponseFrame.BodyEnd(bytes, Some(id)))
+    val bytes = json.noSpaces.getBytes("UTF-8")
+    List(Fixtures.bodyEnd(bytes, id))
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)

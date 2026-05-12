@@ -18,6 +18,49 @@ import org.http4s.server.Server
 
 object Fixtures {
 
+  /**
+   * Builds an [[IDContext]] pointing at the depth-1 `"id":value` token within `bytes`.
+   * Used by test mocks that hand-craft response frames without going through the real scanner;
+   * mirrors the depth/string-aware logic of the production scanner so cached entries store the
+   * correct byte range.
+   */
+  def idContextOf(bytes: Array[Byte], id: RequestID): IDContext =
+    val needle = id match
+      case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
+      case RequestID.Txt(v) => s""""id":"$v"""".getBytes("UTF-8")
+
+    def needleAt(i: Int): Boolean =
+      i + needle.length <= bytes.length &&
+        java.util.Arrays.equals(bytes, i, i + needle.length, needle, 0, needle.length)
+
+    @scala.annotation.tailrec
+    def go(i: Int, depth: Int, inString: Boolean, escaped: Boolean): Int =
+      if i >= bytes.length then -1
+      else
+        val b = bytes(i)
+        if escaped then go(i + 1, depth, inString, false)
+        else if inString then
+          if b == '\\' then go(i + 1, depth, true, true)
+          else if b == '"' then go(i + 1, depth, false, false)
+          else go(i + 1, depth, true, false)
+        else if depth == 1 && needleAt(i) then i
+        else
+          b.toChar match
+            case '{' | '[' => go(i + 1, depth + 1, false, false)
+            case '}' | ']' => go(i + 1, depth - 1, false, false)
+            case '"'       => go(i + 1, depth, true, false)
+            case _         => go(i + 1, depth, false, false)
+
+    val idx = go(0, 0, false, false)
+    if idx < 0 then sys.error(s"idContextOf: no top-level id token found in ${new String(bytes, "UTF-8")}")
+    IDContext(id, idx, idx + needle.length)
+
+  /**
+   * Build a BodyEnd whose IDContext is computed from the given bytes.
+   */
+  def bodyEnd(bytes: Array[Byte], id: RequestID): ResponseFrame.BodyEnd =
+    ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), Some(idContextOf(bytes, id)))
+
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
@@ -27,8 +70,8 @@ object Fixtures {
           case RequestID.Num(v) => v.asJson
           case RequestID.Txt(v) => v.asJson
         val json  = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> idJson, "result" -> i.asJson)
-        val bytes = fs2.Chunk.array(json.noSpaces.getBytes("UTF-8"))
-        List(ResponseFrame.BodyEnd(bytes, Some(r.id)))
+        val bytes = json.noSpaces.getBytes("UTF-8")
+        List(bodyEnd(bytes, r.id))
       }
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
 
