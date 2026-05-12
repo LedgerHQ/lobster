@@ -9,10 +9,12 @@ import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
 
+final case class IDContext(value: RequestID, from: Int, to: Int)
+
 enum ResponseFrame:
   case Header(chunk: Chunk[Byte])
   case Body(chunk: Chunk[Byte])
-  case BodyEnd(chunk: Chunk[Byte], id: Option[RequestID])
+  case BodyEnd(chunk: Chunk[Byte], id: Option[IDContext])
   case Error(
       id: RequestID,
       raw: Chunk[Byte],
