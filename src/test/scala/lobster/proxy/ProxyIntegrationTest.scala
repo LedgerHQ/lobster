@@ -14,7 +14,6 @@ import lobster.*
 import lobster.circe.given
 import lobster.desc.*
 import org.http4s.HttpRoutes
-import org.http4s.Uri
 import org.http4s.Method
 import org.http4s.Request
 import org.http4s.Response as Http4sResponse
@@ -28,7 +27,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   private val portNumber: AtomicInteger = AtomicInteger(10_100)
   private val resultOk                  = Some("ok".asJson)
   private val resultKo                  = Some(JrpcError(-32603, "Internal error", None))
-  private def proxy(portNumber: Int) =
+  private def proxy(portNumber: Int)    =
     TopologyDesc(
       backends = Map(
         "node" -> RemoteDesc.Endpoint(

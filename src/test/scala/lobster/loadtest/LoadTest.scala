@@ -99,7 +99,12 @@ class LoadTest extends munit.CatsEffectSuite:
 
       _ <- Resource.eval(Lobster.initializeLogging(scribe.Level.Warn))
       _ <- LobsterServer
-        .multiEntrypoint(host"0.0.0.0", Port.fromInt(lobsterPort).get, Map(Uri.Path.Root -> fallbackChain), ParserMode.Lenient)
+        .multiEntrypoint(
+          host"0.0.0.0",
+          Port.fromInt(lobsterPort).get,
+          Map(Uri.Path.Root -> fallbackChain),
+          ParserMode.Lenient
+        )
       _ <- LobsterServer
         .multiAdmin(host"0.0.0.0", Port.fromInt(adminPort).get, Map(Uri.Path.Root -> fallbackChain))
       _ <- Resource.eval(waitForLobster(adminPort))
