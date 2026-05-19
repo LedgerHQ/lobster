@@ -34,31 +34,18 @@ object Lobster extends IOApp:
       _     <- initializeLogging(desc.log).toResource
       meter <- Telemetry.initialize(desc.telemetry, desc.telemetryServiceName)
       cache <- ResponseCache.of(desc.cache, meter)
-      _     <- desc.remote match
-        case t: TopologyDesc.Simple =>
-          for
-            remote <- SimpleInterpreter(meter, cache).runA("entrypoint", t)
-            _      <- (
-              LobsterServer
-                .singleEntrypoint(desc.host, desc.port, remote, desc.parsing)
-                .onFinalize(info("Lobster server stopped")),
-              LobsterServer
-                .singleAdmin(desc.adminHost, desc.adminPort, remote)
-                .onFinalize(info("Admin server stopped"))
-            ).parTupled
-          yield ()
-        case t: TopologyDesc.Multi =>
-          for
-            remotes <- MultiInterpreter(meter, cache).runA(t)
-            _       <- (
-              LobsterServer
-                .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)
-                .onFinalize(info("Lobster server stopped")),
-              LobsterServer
-                .multiAdmin(desc.adminHost, desc.adminPort, remotes)
-                .onFinalize(info("Admin server stopped"))
-            ).parTupled
-          yield ()
+      _     <-
+        for
+          remotes <- MultiInterpreter(meter, cache).runA(desc.remote)
+          _       <- (
+            LobsterServer
+              .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)
+              .onFinalize(info("Lobster server stopped")),
+            LobsterServer
+              .multiAdmin(desc.adminHost, desc.adminPort, remotes)
+              .onFinalize(info("Admin server stopped"))
+          ).parTupled
+        yield ()
     } yield ()).useForever
 
   override def run(args: List[String]): IO[ExitCode] =

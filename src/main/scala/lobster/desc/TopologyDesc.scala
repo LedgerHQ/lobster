@@ -11,6 +11,7 @@ case class FrontendDesc(
     remote: RemoteDesc
 )
 
-enum TopologyDesc:
-  case Simple(refs: Map[String, RemoteDesc], root: RemoteDesc)
-  case Multi(backends: Map[String, RemoteDesc], frontends: Map[String, FrontendDesc])
+case class TopologyDesc(
+    backends: Map[String, RemoteDesc],
+    frontends: Map[String, FrontendDesc]
+)

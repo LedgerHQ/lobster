@@ -5,9 +5,8 @@
 log = "DEBUG"
 telemetry = "No"
 
-[remote.refs]
+[remote.backends]
+main = { type = "Endpoint", name = "simple", uri = "http://localhost:8545" }
 
-[remote.root]
-type = "Endpoint"
-name = "simple"
-uri = "http://localhost:8545"
+[remote.frontends]
+"/" = { path = "/", remote = "main" }

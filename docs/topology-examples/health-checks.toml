@@ -7,31 +7,34 @@ port = 8082
 log = "DEBUG"
 telemetry = "Yes"
 
-[remote.refs.primary]
+[remote.backends.primary]
 type = "Endpoint"
 name = "primary"
 uri = "http://primary:8545"
 
-[remote.refs.primary.healthDesc]
+[remote.backends.primary.healthDesc]
 type = "Periodic"
 period = "30s"
 
-[remote.refs.primary.healthDesc.action]
+[remote.backends.primary.healthDesc.action]
 type = "CheckJrpc"
 
-[remote.refs.primary.healthDesc.action.request]
+[remote.backends.primary.healthDesc.action.request]
 id = 1
 method = "eth_chainId"
 
-[remote.refs.secondary]
+[remote.backends.secondary]
 type = "Endpoint"
 name = "secondary"
 uri = "http://secondary:8545"
 
-[remote.refs.secondary.healthDesc]
+[remote.backends.secondary.healthDesc]
 type = "AlwaysEnabled"
 
-[remote.root]
+[remote.backends.main]
 type = "FallBack"
 primary = "primary"
 fallback = "secondary"
+
+[remote.frontends]
+"/" = { path = "/", remote = "main" }
