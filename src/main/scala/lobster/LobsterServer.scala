@@ -140,15 +140,6 @@ object LobsterServer {
         .handleErrorWith(e => info(e.getMessage) *> Response[IO](Status.BadRequest).withEmptyBody.pure)
     }
 
-  def singleEntrypoint(host: Host, port: Port, remote: Remote, parserMode: ParserMode): Resource[IO, Server] =
-    val app = routes(Map(Uri.Path.Root -> remote), parserMode).orNotFound
-    EmberServerBuilder
-      .default[IO]
-      .withHost(host)
-      .withPort(port)
-      .withHttpApp(app)
-      .build
-
   def multiEntrypoint(
       host: Host,
       port: Port,
@@ -185,14 +176,6 @@ object LobsterServer {
       }
       .onError(e => error("Failed to generate flowchart", e))
 
-  def singleAdminRoutes(remote: Remote): HttpRoutes[IO] = {
-    HttpRoutes.of[IO] {
-      case GET -> Root / "admin" / "probes" / "healthz" => Ok()
-      case GET -> Root / "admin" / "probes" / "health"  => health(remote.healthCheck)
-      case GET -> Root / "admin" / "flowchart"          => flowchart(remote)
-    }
-  }
-
   def multiAdminRoutes(remotes: Map[Uri.Path, Remote]): HttpRoutes[IO] = {
     val rootCheck = remotes.values.foldLeft(IO.pure(false)): (check, remote) =>
       (check, remote.healthCheck).mapN(_ || _)
@@ -212,15 +195,6 @@ object LobsterServer {
     remotes.map(adminForRemote).foldLeft(rootAdmin)(_ <+> _)
 
   }
-
-  def singleAdmin(host: Host, port: Port, remote: Remote): Resource[IO, Server] =
-    val app = singleAdminRoutes(remote).orNotFound
-    EmberServerBuilder
-      .default[IO]
-      .withHost(host)
-      .withPort(port)
-      .withHttpApp(app)
-      .build
 
   def multiAdmin(host: Host, port: Port, remotes: Map[Uri.Path, Remote]): Resource[IO, Server] =
     val app = multiAdminRoutes(remotes).orNotFound

@@ -11,6 +11,7 @@ import io.circe.Json
 import io.circe.parser.parse as parseJson
 import lobster.*
 import lobster.desc.*
+import lobster.desc.FrontendDesc
 import lobster.loadtest.MockJsonRpcBackend
 import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
@@ -39,43 +40,42 @@ class IntegrationTest extends munit.CatsEffectSuite:
   private val lobsterPort  = 19091
   private val adminPort    = 19191
 
-  private def topology: TopologyDesc.Simple =
-    val primary = RemoteDesc.Endpoint(
-      "primary",
-      s"http://localhost:$backendPort1",
-      healthDesc = HealthCheckDesc.Periodic(
-        HealthCheckActionDesc.CheckHttp("/health"),
-        period = 2.seconds
-      )
-    )
-    val secondary = RemoteDesc.Endpoint(
-      "secondary",
-      s"http://localhost:$backendPort2",
-      healthDesc = HealthCheckDesc.AlwaysEnabled
-    )
-
-    val refs: Map[String, RemoteDesc] = Map(
-      "primary"   -> primary,
-      "secondary" -> secondary,
-      "failover"  -> RemoteDesc.Failover(
+  private def topology: TopologyDesc =
+    val backends: Map[String, RemoteDesc] = Map(
+      "primary" -> RemoteDesc.Endpoint(
+        "primary",
+        s"http://localhost:$backendPort1",
+        healthDesc = HealthCheckDesc.Periodic(
+          HealthCheckActionDesc.CheckHttp("/health"),
+          period = 2.seconds
+        )
+      ),
+      "secondary" -> RemoteDesc.Endpoint(
+        "secondary",
+        s"http://localhost:$backendPort2",
+        healthDesc = HealthCheckDesc.AlwaysEnabled
+      ),
+      "failover" -> RemoteDesc.Failover(
         primary = RemoteDesc.Ref("primary"),
         fallback = RemoteDesc.Ref("secondary")
       ),
       "fallback_chain" -> RemoteDesc.FallBack(
         primary = RemoteDesc.Ref("failover"),
         fallback = RemoteDesc.Ref("secondary")
+      ),
+      "router" -> RemoteDesc.Switch(
+        remotes = List(
+          SwitchBranch(RpcMethod("eth_blockNumber"), RemoteDesc.Ref("fallback_chain")),
+          SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("fallback_chain"))
+        ),
+        default = RemoteDesc.Ref("fallback_chain")
       )
     )
 
-    val root = RemoteDesc.Switch(
-      remotes = List(
-        SwitchBranch(RpcMethod("eth_blockNumber"), RemoteDesc.Ref("fallback_chain")),
-        SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("fallback_chain"))
-      ),
-      default = RemoteDesc.Ref("fallback_chain")
+    TopologyDesc(
+      backends = backends,
+      frontends = Map("/" -> FrontendDesc(org.http4s.Uri.Path.Root, RemoteDesc.Ref("router")))
     )
-
-    TopologyDesc.Simple(refs, root)
 
   private val lobsterFixture = ResourceSuiteLocalFixture(
     "integration",

@@ -22,50 +22,53 @@ telemetry = "No"
 
 # --- Endpoints (same real backend, duplicated) ---
 
-[remote.refs.primary]
+[remote.backends.primary]
 type = "Endpoint"
 name = "primary"
 uri = "${BACKEND_URL}"
 authToken = "${NODE_AUTH_TOKEN}"
 
-[remote.refs.primary.healthDesc]
+[remote.backends.primary.healthDesc]
 type = "Periodic"
 period = "2s"
 
-[remote.refs.primary.healthDesc.action]
+[remote.backends.primary.healthDesc.action]
 type = "CheckJrpc"
 
-[remote.refs.primary.healthDesc.action.request]
+[remote.backends.primary.healthDesc.action.request]
 id = 1
 method = "eth_chainId"
 
-[remote.refs.secondary]
+[remote.backends.secondary]
 type = "Endpoint"
 name = "secondary"
 uri = "${BACKEND_URL}"
 authToken = "${NODE_AUTH_TOKEN}"
 
-[remote.refs.secondary.healthDesc]
+[remote.backends.secondary.healthDesc]
 type = "AlwaysEnabled"
 
 # --- Topology nodes ---
 
-[remote.refs.failover]
+[remote.backends.failover]
 type = "JrpcFailover"
 primary = "primary"
 fallback = "secondary"
 
-[remote.refs.fallback_chain]
+[remote.backends.fallback_chain]
 type = "FallBack"
 primary = "failover"
 fallback = "secondary"
 
-# --- Root: method switch ---
-
-[remote.root]
+[remote.backends.router]
 type = "Switch"
 default = "fallback_chain"
 remotes = [
   { name = "eth_blockNumber", remote = "fallback_chain" },
   { name = "eth_getLogs", remote = "fallback_chain" }
 ]
+
+# --- Frontend ---
+
+[remote.frontends]
+"/" = { path = "/", remote = "router" }

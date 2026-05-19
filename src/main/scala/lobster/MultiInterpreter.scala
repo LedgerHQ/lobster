@@ -14,7 +14,7 @@ import org.typelevel.otel4s.metrics.Meter
 
 class MultiInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
-  def run(desc: TopologyDesc.Multi): Eff[Map[Uri.Path, Remote]] =
+  def run(desc: TopologyDesc): Eff[Map[Uri.Path, Remote]] =
     desc.frontends.toList
       .traverse: (name, frontend) =>
         SimpleInterpreter(meter, cache)
@@ -23,6 +23,6 @@ class MultiInterpreter(meter: Meter[IO], cache: ResponseCache) {
       .map: frontends =>
         frontends.toMap
 
-  def runA(desc: TopologyDesc.Multi): Resource[IO, Map[Uri.Path, Remote]] =
+  def runA(desc: TopologyDesc): Resource[IO, Map[Uri.Path, Remote]] =
     run(desc).runA(Map.empty)
 }

@@ -5,11 +5,11 @@
 log = "INFO"
 telemetry = "Yes"
 
-[remote.refs]
+[remote.backends]
 regular = { type = "Endpoint", name = "regular", uri = "http://regular-node:8545" }
 archive = { type = "Endpoint", name = "archive", uri = "http://archive-node:8545" }
 
-[remote.root]
+[remote.backends.router]
 type = "Switch"
 remotes = [
   { name = "eth_getLogs", remote = "archive" },
@@ -17,3 +17,6 @@ remotes = [
   { name = "debug_traceTransaction", remote = "archive" }
 ]
 default = "regular"
+
+[remote.frontends]
+"/" = { path = "/", remote = "router" }

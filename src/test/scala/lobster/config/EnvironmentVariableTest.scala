@@ -15,9 +15,11 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |host = "${HOST}"
         |port = 8082
         |
-        |[remote]
-        |refs = {}
-        |root = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
+        |[remote.backends]
+        |node = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
+        |
+        |[remote.frontends]
+        |"/" = { path = "/", remote = "node" }
       """.stripMargin
 
     val env = Map("HOST" -> "192.168.1.100")
@@ -35,9 +37,11 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |adminHost = "${ADMIN_HOST}"
         |adminPort = ${ADMIN_PORT}
         |
-        |[remote]
-        |refs = {}
-        |root = { type = "Endpoint", name = "test", uri = "${BACKEND_URL}" }
+        |[remote.backends]
+        |node = { type = "Endpoint", name = "test", uri = "${BACKEND_URL}" }
+        |
+        |[remote.frontends]
+        |"/" = { path = "/", remote = "node" }
       """.stripMargin
 
     val env = Map(
@@ -59,9 +63,11 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |host = "${MISSING_HOST}"
         |port = 8082
         |
-        |[remote]
-        |refs = {}
-        |root = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
+        |[remote.backends]
+        |node = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
+        |
+        |[remote.frontends]
+        |"/" = { path = "/", remote = "node" }
       """.stripMargin
 
     val env = Map.empty[String, String]
@@ -83,9 +89,11 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |port = ${MISSING_PORT}
         |adminHost = "${MISSING_ADMIN_HOST}"
         |
-        |[remote]
-        |refs = {}
-        |root = { type = "Endpoint", name = "test", uri = "${MISSING_BACKEND_URL}" }
+        |[remote.backends]
+        |node = { type = "Endpoint", name = "test", uri = "${MISSING_BACKEND_URL}" }
+        |
+        |[remote.frontends]
+        |"/" = { path = "/", remote = "node" }
       """.stripMargin
 
     val env = Map.empty[String, String]
@@ -108,9 +116,11 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |host = "${VALID_HOST}"
         |port = ${MISSING_PORT}
         |
-        |[remote]
-        |refs = {}
-        |root = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
+        |[remote.backends]
+        |node = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
+        |
+        |[remote.frontends]
+        |"/" = { path = "/", remote = "node" }
       """.stripMargin
 
     val env = Map("VALID_HOST" -> "127.0.0.1")
