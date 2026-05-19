@@ -147,13 +147,7 @@ given Codec[RemoteDesc] =
   shortRef.widen `orElse` discriminated
 
 given Codec[FrontendDesc] = Codec.derived
-
-given Codec[TopologyDesc.Simple] = Codec.derived
-given Codec[TopologyDesc.Multi]  = Codec.derived
-
-given Codec[TopologyDesc] =
-  Codec.summon[TopologyDesc.Simple].widen `orElse`
-    Codec.summon[TopologyDesc.Multi].widen
+given Codec[TopologyDesc] = Codec.derived
 
 given Codec[Host] =
   Codec.stringCodec.emap: str =>

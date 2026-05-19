@@ -28,14 +28,16 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
   private val resultOk                  = Some("ok".asJson)
   private val resultKo                  = Some(JrpcError(-32603, "Internal error", None))
   private def proxy(portNumber: Int)    =
-    TopologyDesc.Simple(
-      refs = Map.empty,
-      root = RemoteDesc.Endpoint(
-        "localhost",
-        s"http://localhost:$portNumber",
-        healthDesc = HealthCheckDesc.AlwaysEnabled,
-        version = Version.V2
-      )
+    TopologyDesc(
+      backends = Map(
+        "node" -> RemoteDesc.Endpoint(
+          "localhost",
+          s"http://localhost:$portNumber",
+          healthDesc = HealthCheckDesc.AlwaysEnabled,
+          version = Version.V2
+        )
+      ),
+      frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("node")))
     )
 
   def retry[A](io: IO[A], n: Int): IO[A] =

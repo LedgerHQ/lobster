@@ -5,11 +5,11 @@
 log = "INFO"
 telemetry = "Yes"
 
-[remote.refs]
+[remote.backends]
 regular = { type = "Endpoint", name = "regular", uri = "http://localhost:8899" }
 archive = { type = "Endpoint", name = "archive", uri = "http://archive:8899" }
 
-[remote.root]
+[remote.backends.router]
 type = "Switch"
 remotes = [
   { name = "getAccountInfo", remote = "archive" },
@@ -17,3 +17,6 @@ remotes = [
   { name = "getConfirmedSignaturesForAddress2", remote = "archive" }
 ]
 default = "regular"
+
+[remote.frontends]
+"/" = { path = "/", remote = "router" }
