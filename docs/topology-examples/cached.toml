@@ -18,10 +18,9 @@ telemetry = "Yes"
 [cache]
 maxBytes = 1073741824
 
-[remote.refs]
-node         = { type = "Endpoint", name = "node", uri = "http://node:8545" }
-cached_node  = { type = "Cache", remote = "node", ttl = "60s" }
+[remote.backends]
+node        = { type = "Endpoint", name = "node", uri = "http://node:8545" }
+cached_node = { type = "Cache", remote = "node", ttl = "60s" }
 
-[remote.root]
-type = "Ref"
-name = "cached_node"
+[remote.frontends]
+"/" = { path = "/", remote = "cached_node" }

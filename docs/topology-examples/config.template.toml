@@ -7,9 +7,8 @@ port = 8082
 log = "INFO"
 telemetry = "Yes"
 
-[remote.refs]
+[remote.backends]
 backend = { type = "Endpoint", name = "backend", uri = "http://backend:8545" }
 
-[remote.root]
-type = "Ref"
-name = "backend"
+[remote.frontends]
+"/" = { path = "/", remote = "backend" }
