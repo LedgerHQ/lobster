@@ -88,4 +88,4 @@ final case class HttpResponse(
  */
 final case class StructuredLog(message: String, extra: Json):
   private[lobster] def toLogString: String =
-    Json.obj("message" -> message.asJson, "__lobster_extra__" -> extra).noSpaces
+    Json.obj("message" -> message.asJson, "extra" -> extra).noSpaces

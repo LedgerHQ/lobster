@@ -42,35 +42,27 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
     val headTrace: Option[Trace] = record.messages.map(_.value).collectFirst { case trace: Trace => trace }
     val error: JsonObject        = headTrace.fold(JsonObject.empty)(trace2Json)
 
-    // Collect non-Throwable messages.
-    // A StructuredLog is serialized as a tagged JSON string by LobsterServer and
-    // deserialized here: its "message" field populates the log message and its
-    // "__lobster_extra__" fields are merged flat into the top-level JSON object.
-    // All other message types keep their existing behaviour.
-    def parseStructuredLog(str: String): Option[(String, JsonObject)] =
+    // StructuredLog: tagged JSON string with "extra" → merge extra fields at top level.
+    def parseExtra(str: String): Option[JsonObject] =
       if !str.startsWith("{") then None
-      else
-        for
-          json      <- parser.parse(str).toOption
-          extraJson <- json.hcursor.get[Json]("__lobster_extra__").toOption
-          extraObj  <- extraJson.asObject
-          msg = json.hcursor.get[String]("message").getOrElse(str)
-        yield (msg, extraObj)
+      else parser.parse(str).toOption.flatMap(_.hcursor.get[Json]("extra").toOption.flatMap(_.asObject))
 
-    val (messages, extraFields) = record.messages
-      .collect { case message: Message[_] if !message.value.isInstanceOf[Throwable] => message.value }
-      .foldLeft((List.empty[Json], JsonObject.empty)) {
-        case ((msgs, extra), str: String) =>
-          parseStructuredLog(str) match
-            case Some((msg, extraObj)) => (msgs :+ msg.asJson, extra.deepMerge(extraObj))
-            case None                  => (msgs :+ str.asJson, extra)
-        case ((msgs, extra), json: Json) =>
-          (msgs :+ json, extra)
-        case ((msgs, extra), other) =>
-          (msgs :+ other.toString.asJson, extra)
-      }
+    val (msgList, extraList) = record.messages.collect {
+      case message: Message[_] if !message.value.isInstanceOf[Throwable] =>
+        message.value match {
+          case str: String =>
+            parseExtra(str).fold((message.logOutput.plainText.asJson, JsonObject.empty)) { extraObj =>
+              val msg = parser.parse(str).toOption.flatMap(_.hcursor.get[String]("message").toOption).getOrElse(str)
+              (msg.asJson, extraObj)
+            }
+          case json: Json => (json, JsonObject.empty)
+          case _          => (message.logOutput.plainText.asJson, JsonObject.empty)
+        }
+    }.unzip
 
-    val messageJson: Json = messages match {
+    val extraFields = extraList.foldLeft(JsonObject.empty)(_.deepMerge(_))
+
+    val messageJson: Json = msgList match {
       case Nil      => headTrace.flatMap(_.message).asJson
       case m :: Nil => m
       case list     => list.toVector.asJson
