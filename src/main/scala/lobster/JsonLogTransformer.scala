@@ -6,6 +6,7 @@ package lobster
 
 import io.circe.Json
 import io.circe.JsonObject
+import io.circe.parser
 import io.circe.syntax.*
 import java.time.Instant
 import scribe.LogRecord
@@ -41,24 +42,39 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
     val headTrace: Option[Trace] = record.messages.map(_.value).collectFirst { case trace: Trace => trace }
     val error: JsonObject        = headTrace.fold(JsonObject.empty)(trace2Json)
 
-    val messageJson: Json = record.messages.collect {
-      case message: Message[_] if !message.value.isInstanceOf[Throwable] =>
-        message.value match {
-          case json: Json => json
-          case _          => message.logOutput.plainText.asJson
-        }
-    } match {
+    // Collect non-Throwable messages.
+    // A StructuredLog is serialized as a tagged JSON string by LobsterServer and
+    // deserialized here: its "message" field populates the log message and its
+    // "__lobster_extra__" fields are merged flat into the top-level JSON object.
+    // All other message types keep their existing behaviour.
+    def parseStructuredLog(str: String): Option[(String, JsonObject)] =
+      if !str.startsWith("{") then None
+      else
+        for
+          json      <- parser.parse(str).toOption
+          extraJson <- json.hcursor.get[Json]("__lobster_extra__").toOption
+          extraObj  <- extraJson.asObject
+          msg = json.hcursor.get[String]("message").getOrElse(str)
+        yield (msg, extraObj)
+
+    val (messages, extraFields) = record.messages
+      .collect { case message: Message[_] if !message.value.isInstanceOf[Throwable] => message.value }
+      .foldLeft((List.empty[Json], JsonObject.empty)) {
+        case ((msgs, extra), str: String) =>
+          parseStructuredLog(str) match
+            case Some((msg, extraObj)) => (msgs :+ msg.asJson, extra.deepMerge(extraObj))
+            case None                  => (msgs :+ str.asJson, extra)
+        case ((msgs, extra), json: Json) =>
+          (msgs :+ json, extra)
+        case ((msgs, extra), other) =>
+          (msgs :+ other.toString.asJson, extra)
+      }
+
+    val messageJson: Json = messages match {
       case Nil      => headTrace.flatMap(_.message).asJson
       case m :: Nil => m
       case list     => list.toVector.asJson
     }
-
-    // When a single structured Json object is logged, deep-merge its fields into
-    // the top-level log entry so Datadog sees them as flat facets (e.g. error.kind
-    // next to level/timestamp rather than nested under "message").
-    val (messageField, extraFields) =
-      if messageJson.isObject then (Json.Null, messageJson)
-      else (messageJson, Json.obj())
 
     val context = record.data.map { case (key, value) =>
       value() match {
@@ -70,7 +86,7 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
     val json = JsonObject(
       "timestamp"          -> Instant.ofEpochMilli(record.timeStamp).toString.asJson,
       "level"              -> record.level.name.asJson,
-      "message"            -> messageField,
+      "message"            -> messageJson,
       "context.class"      -> Option.unless(record.className.isBlank)(record.className).asJson,
       "logger.thread_name" -> record.thread.getName.asJson,
       "logger.method_name" -> record.methodName.fold(Json.Null)(_.asJson)

@@ -56,17 +56,19 @@ object LobsterServer {
       raw: Chunk[Byte]
   ): IO[Unit] =
     IO.delay {
-      val rpcError = circe.decodeRpcError(raw)
-      Json.obj(
-        "message"       -> "RPC error from node".asJson,
-        "rpc.method"    -> rpcMethod.value.asJson,
-        "rpc.id"        -> id.show.asJson,
-        "error.kind"    -> rpcError.map(_.code).asJson,
-        "error.message" -> rpcError.map(_.message).asJson,
-        "fingerprint"   -> body.fingerprint.asJson,
-        "uri"           -> uri.asJson
+      val rpcError = lobster.circe.decodeRpcError(raw)
+      StructuredLog(
+        message = "RPC error from node",
+        extra = Json.obj(
+          "rpc.method"    -> rpcMethod.value.asJson,
+          "rpc.id"        -> id.show.asJson,
+          "error.kind"    -> rpcError.map(_.code).asJson,
+          "error.message" -> rpcError.map(_.message).asJson,
+          "fingerprint"   -> body.fingerprint.asJson,
+          "uri"           -> uri.asJson
+        )
       )
-    }.flatMap(warn)
+    }.flatMap(sl => warn(sl.toLogString))
 
   private def logResponse(
       uri: String,
@@ -78,8 +80,7 @@ object LobsterServer {
     case ResponseFrame.BodyEnd(_, None)      => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
     case ResponseFrame.Error(id, raw, None)  =>
       byID.get(id) match
-        case Some(req)
-            if logErroredRpcMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
+        case Some(req) if logErroredRpcMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
           logNodeRpcError(uri, body, req.method, id, raw)
         case _ =>
           debug(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
@@ -150,7 +151,7 @@ object LobsterServer {
             frontend.remote(lobster.HttpRequest(uri, request, req.params)).map {
               case RouteResult.Found(lobster.HttpResponse(status, response)) =>
                 val httpRequest = lobster.HttpRequest(uri, request, req.params)
-                val body = response
+                val body        = response
                   .evalTap(
                     logResponse(uri, request, httpRequest.byID, frontend.logErroredRpcMethodPattern)
                   )

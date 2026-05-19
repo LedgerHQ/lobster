@@ -106,7 +106,11 @@ class LoadTest extends munit.CatsEffectSuite:
           ParserMode.Lenient
         )
       _ <- LobsterServer
-        .multiAdmin(host"0.0.0.0", Port.fromInt(adminPort).get, Map(Uri.Path.Root -> FrontendRuntime(fallbackChain, Nil)))
+        .multiAdmin(
+          host"0.0.0.0",
+          Port.fromInt(adminPort).get,
+          Map(Uri.Path.Root -> FrontendRuntime(fallbackChain, Nil))
+        )
       _ <- Resource.eval(waitForLobster(adminPort))
       _ <- Resource.eval(warmupAllPaths(backend1, lobsterPort))
       _ <- Resource.eval(gcForceRun)

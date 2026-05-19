@@ -7,6 +7,7 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import fs2.Stream
 import io.circe.*
+import io.circe.syntax.*
 import org.http4s.Status
 
 opaque type RpcMethod = String
@@ -76,3 +77,15 @@ final case class HttpResponse(
     status: Status,
     body: Stream[IO, ResponseFrame]
 )
+
+/**
+ * A log entry with a human-readable message and additional structured fields
+ * that are merged flat into the top-level JSON log object (Datadog facets).
+ *
+ * Serialize with `toLogString` and pass to scribe's `warn`/`info`/etc. as a
+ * plain string. `JsonLogTransformer` will deserialize it and promote the extra
+ * fields to top-level JSON attributes.
+ */
+final case class StructuredLog(message: String, extra: Json):
+  private[lobster] def toLogString: String =
+    Json.obj("message" -> message.asJson, "__lobster_extra__" -> extra).noSpaces
