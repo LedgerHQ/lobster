@@ -15,7 +15,6 @@ import lobster.circe.given
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.RemoteDesc
-import lobster.desc.TopologyDesc
 import lobster.remotes.*
 import lobster.streams.decode
 import org.http4s.*
@@ -160,7 +159,4 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
     run(root, refs).flatMap { remote =>
       Eff.fromIO(Instrumented.init(meter, name, remote))
     }
-
-  def runA(name: String, desc: TopologyDesc.Simple): Resource[IO, Remote] =
-    runAndInstrument(name, desc.root, desc.refs).runA(Map.empty)
 }

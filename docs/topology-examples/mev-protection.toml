@@ -7,28 +7,28 @@
 log = "INFO"
 telemetry = "Yes"
 
-[remote.refs]
-regular = { type = "Endpoint", name = "regular", uri = "http://localhost:8545" }
-mev_blink = { type = "Endpoint", name = "mev_blink", uri = "http://mev-blink:8545" }
+[remote.backends]
+regular    = { type = "Endpoint", name = "regular", uri = "http://localhost:8545" }
+mev_blink  = { type = "Endpoint", name = "mev_blink", uri = "http://mev-blink:8545" }
 mev_merkle = { type = "Endpoint", name = "mev_merkle", uri = "http://mev-merkle:8545", path = "/v1/jsonrpc" }
 
 # Rewrite MEV methods to standard eth_sendRawTransaction
-[remote.refs.mev_blink_rewrite]
+[remote.backends.mev_blink_rewrite]
 type = "Rewrite"
 remote = "mev_blink"
 
-[remote.refs.mev_blink_rewrite.mapping]
+[remote.backends.mev_blink_rewrite.mapping]
 "ledger_sendMevProtectedTransaction" = "eth_sendRawTransaction"
 
-[remote.refs.mev_merkle_rewrite]
+[remote.backends.mev_merkle_rewrite]
 type = "Rewrite"
 remote = "mev_merkle"
 
-[remote.refs.mev_merkle_rewrite.mapping]
+[remote.backends.mev_merkle_rewrite.mapping]
 "ledger_sendMevProtectedTransaction" = "eth_sendRawTransaction"
 
 # Load balance between MEV providers
-[remote.refs.mev_pool]
+[remote.backends.mev_pool]
 type = "LoadBalancer"
 remotes = [
   { remote = "mev_blink_rewrite", weight = 1 },
@@ -36,14 +36,17 @@ remotes = [
 ]
 
 # Fallback to regular node if MEV providers fail
-[remote.refs.mev_with_fallback]
+[remote.backends.mev_with_fallback]
 type = "FallBack"
 primary = "mev_pool"
 fallback = "regular"
 
-[remote.root]
+[remote.backends.router]
 type = "Switch"
 remotes = [
   { name = "ledger_sendMevProtectedTransaction", remote = "mev_with_fallback" }
 ]
 default = "regular"
+
+[remote.frontends]
+"/" = { path = "/", remote = "router" }

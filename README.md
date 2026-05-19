@@ -56,17 +56,21 @@ Lobster uses a composable architecture where you build proxy configurations by c
    log = "INFO"
    telemetry = "Yes"
 
-   # Remote configuration
-   [remote.refs]
+   # Backend nodes
+   [remote.backends]
    node1 = { type = "Endpoint", name = "node1", uri = "http://node1:8545" }
    node2 = { type = "Endpoint", name = "node2", uri = "http://node2:8545" }
 
-   [remote.root]
+   [remote.backends.lb]
    type = "LoadBalancer"
    remotes = [
      { remote = "node1", weight = 1 },
      { remote = "node2", weight = 1 }
    ]
+
+   # Frontend entrypoints
+   [remote.frontends]
+   "/" = { path = "/", remote = "lb" }
    ```
 
 3. **Run the proxy:**
@@ -171,12 +175,11 @@ docker run --network=host \
    log = "INFO"
    telemetry = "Yes"
 
-   [remote.refs]
+   [remote.backends]
    backend = { type = "Endpoint", name = "backend", uri = "http://backend:8545" }
 
-   [remote.root]
-   type = "Ref"
-   name = "backend"
+   [remote.frontends]
+   "/" = { path = "/", remote = "backend" }
    EOF
    ```
 
@@ -221,12 +224,11 @@ host = "0.0.0.0"
 port = 8082
 log = "${LOG_LEVEL:-INFO}"
 
-[remote.refs]
+[remote.backends]
 backend = { type = "Endpoint", name = "backend", uri = "${BACKEND_URI}" }
 
-[remote.root]
-type = "Ref"
-name = "backend"
+[remote.frontends]
+"/" = { path = "/", remote = "backend" }
 ```
 
 ## 🌐 API Reference
@@ -255,16 +257,20 @@ telemetry = "Yes"       # Enable telemetry: Yes, No (default: Yes)
 #### Remote Configuration Structure
 
 ```toml
-[remote.refs]
-# Define reusable remote references
+[remote.backends]
+# Define reusable backend remotes
 my_endpoint = { type = "Endpoint", name = "backend", uri = "http://backend:8545" }
 
-[remote.root]
-# Define the root remote configuration
+[remote.backends.lb]
+# Complex remotes can also be defined as sub-tables
 type = "LoadBalancer"
 remotes = [
   { remote = "my_endpoint", weight = 1 }
 ]
+
+[remote.frontends]
+# Map URL paths to backend remotes
+"/" = { path = "/", remote = "lb" }
 ```
 
 #### Remote Types

@@ -12,7 +12,7 @@ import org.http4s.Uri
 
 class LobsterDescMultiParsingTest extends munit.FunSuite:
 
-  test("Parsing TopologyDesc.Multi: minimal configuration") {
+  test("Parsing TopologyDesc: minimal configuration") {
     val toml =
       """
         |[remote.backends]
@@ -28,7 +28,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map("api" -> apiEndpoint),
         frontends = Map("/api" -> FrontendDesc(Uri.Path.unsafeFromString("/api"), RemoteDesc.Ref("api")))
       ),
@@ -45,7 +45,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: multiple backends with different endpoints") {
+  test("Parsing TopologyDesc: multiple backends with different endpoints") {
     val toml =
       """
         |[remote.backends]
@@ -79,7 +79,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map(
           "mainnet" -> mainnetEndpoint,
           "testnet" -> testnetEndpoint,
@@ -104,7 +104,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: with load balancer backend") {
+  test("Parsing TopologyDesc: with load balancer backend") {
     val toml =
       """
         |[remote.backends]
@@ -137,7 +137,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map(
           "node1"        -> node1,
           "node2"        -> node2,
@@ -160,7 +160,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: with fallback backend") {
+  test("Parsing TopologyDesc: with fallback backend") {
     val toml =
       """
         |[remote.backends]
@@ -189,7 +189,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val resilient = RemoteDesc.FallBack(RemoteDesc.Ref("primary"), RemoteDesc.Ref("backup"))
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map(
           "primary"   -> primary,
           "backup"    -> backup,
@@ -212,7 +212,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: with switch backend") {
+  test("Parsing TopologyDesc: with switch backend") {
     val toml =
       """
         |[remote.backends]
@@ -250,7 +250,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map(
           "fast"    -> fast,
           "archive" -> archive,
@@ -273,7 +273,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: complex multi-level routing") {
+  test("Parsing TopologyDesc: complex multi-level routing") {
     val toml =
       """
         |host = "192.168.1.100"
@@ -341,7 +341,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map(
           "mainnet_fast"     -> mainnetFast,
           "mainnet_archive"  -> mainnetArchive,
@@ -368,7 +368,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: with failover backend") {
+  test("Parsing TopologyDesc: with failover backend") {
     val toml =
       """
         |[remote.backends]
@@ -397,7 +397,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val resilient = RemoteDesc.Failover(RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary"))
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map(
           "primary"   -> primary,
           "secondary" -> secondary,
@@ -420,7 +420,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: with rewrite backend") {
+  test("Parsing TopologyDesc: with rewrite backend") {
     val toml =
       """
         |[remote.backends]
@@ -449,7 +449,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map(
           "base"     -> base,
           "modified" -> modified
@@ -471,7 +471,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: with instrumented backend") {
+  test("Parsing TopologyDesc: with instrumented backend") {
     val toml =
       """
         |[remote.backends]
@@ -494,7 +494,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val monitored = RemoteDesc.Instrumented(RemoteDesc.Ref("raw"), "production-metrics")
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map(
           "raw"       -> raw,
           "monitored" -> monitored
@@ -516,7 +516,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: frontend with direct endpoint reference") {
+  test("Parsing TopologyDesc: frontend with direct endpoint reference") {
     val toml =
       """
         |[remote.backends]
@@ -542,7 +542,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map("api" -> api),
         frontends = Map(
           "/direct" -> FrontendDesc(Uri.Path.unsafeFromString("/direct"), directEndpoint),
@@ -562,7 +562,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
-  test("Parsing TopologyDesc.Multi: empty backends and frontends") {
+  test("Parsing TopologyDesc: empty backends and frontends") {
     val toml =
       """
         |[remote.backends]
@@ -570,7 +570,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
       """.stripMargin
 
     val expected = LobsterDesc(
-      remote = TopologyDesc.Multi(
+      remote = TopologyDesc(
         backends = Map.empty,
         frontends = Map.empty
       ),

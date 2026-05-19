@@ -23,15 +23,14 @@ adminPort = "${ADMIN_PORT}"
 log = "${LOG_LEVEL}"
 telemetry = "${TELEMETRY_ENABLED}"
 
-[remote.refs]
-# Primary backend endpoint
-backend = { type = "Endpoint", name = "backend", uri = "${BACKEND_URI}" }
-
-# Fallback endpoint
+[remote.backends]
+backend  = { type = "Endpoint", name = "backend", uri = "${BACKEND_URI}" }
 fallback = { type = "Endpoint", name = "fallback", uri = "${FALLBACK_URI}" }
 
-[remote.root]
-# Configure fallback between backend and fallback
+[remote.backends.main]
 type = "FallBack"
 primary = "backend"
 fallback = "fallback"
+
+[remote.frontends]
+"/" = { path = "/", remote = "main" }
