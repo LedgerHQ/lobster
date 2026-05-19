@@ -14,6 +14,7 @@ import com.comcast.ip4s.Port
 import fs2.Chunk
 import fs2.Stream
 import io.circe.Json
+import io.circe.JsonObject
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
@@ -59,7 +60,7 @@ object LobsterServer {
       val rpcError = lobster.circe.decodeRpcError(raw)
       StructuredLog(
         message = "RPC error from node",
-        extra = Json.obj(
+        extra = JsonObject(
           "rpc.method"    -> rpcMethod.value.asJson,
           "rpc.id"        -> id.show.asJson,
           "error.kind"    -> rpcError.map(_.code).asJson,
@@ -68,7 +69,7 @@ object LobsterServer {
           "uri"           -> uri.asJson
         )
       )
-    }.flatMap(sl => warn(sl.toLogString))
+    }.flatMap(sl => warn(sl))
 
   private def logResponse(
       uri: String,

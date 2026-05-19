@@ -6,7 +6,6 @@ package lobster
 
 import io.circe.Json
 import io.circe.JsonObject
-import io.circe.parser
 import io.circe.syntax.*
 import java.time.Instant
 import scribe.LogRecord
@@ -42,21 +41,12 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
     val headTrace: Option[Trace] = record.messages.map(_.value).collectFirst { case trace: Trace => trace }
     val error: JsonObject        = headTrace.fold(JsonObject.empty)(trace2Json)
 
-    // StructuredLog: tagged JSON string with "extra" → merge extra fields at top level.
-    def parseExtra(str: String): Option[JsonObject] =
-      if !str.startsWith("{") then None
-      else parser.parse(str).toOption.flatMap(_.hcursor.get[Json]("extra").toOption.flatMap(_.asObject))
-
     val (msgList, extraList) = record.messages.collect {
       case message: Message[_] if !message.value.isInstanceOf[Throwable] =>
         message.value match {
-          case str: String =>
-            parseExtra(str).fold((message.logOutput.plainText.asJson, JsonObject.empty)) { extraObj =>
-              val msg = parser.parse(str).toOption.flatMap(_.hcursor.get[String]("message").toOption).getOrElse(str)
-              (msg.asJson, extraObj)
-            }
-          case json: Json => (json, JsonObject.empty)
-          case _          => (message.logOutput.plainText.asJson, JsonObject.empty)
+          case sl: StructuredLog => (sl.message.asJson, sl.extra)
+          case json: Json        => (json, JsonObject.empty)
+          case _                 => (message.logOutput.plainText.asJson, JsonObject.empty)
         }
     }.unzip
 
