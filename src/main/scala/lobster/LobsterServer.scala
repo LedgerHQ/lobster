@@ -56,8 +56,8 @@ object LobsterServer {
       id: RequestID,
       raw: Chunk[Byte]
   ): IO[Unit] =
-    IO.delay {
-      val rpcError = lobster.circe.decodeRpcError(raw)
+    val rpcError = lobster.circe.decodeRpcError(raw)
+    warn(
       StructuredLog(
         message =
           s"[${body.fingerprint}] <-x $uri ${rpcMethod.value} id=${id.show} RPC error from node: ${rpcError.map(_.message).getOrElse("unknown")}",
@@ -66,7 +66,7 @@ object LobsterServer {
           "rpc.errorCode" -> rpcError.map(_.code).asJson
         )
       )
-    }.flatMap(sl => warn(sl))
+    )
 
   private def logResponse(
       uri: String,
