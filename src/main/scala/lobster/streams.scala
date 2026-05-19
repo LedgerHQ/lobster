@@ -183,7 +183,7 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
       def go(s: Stream[IO, ResponseFrame], pendingComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
         s.pull.uncons1.flatMap:
           case Some((frame, rest)) =>
-            val prefix = if pendingComma then Pull.output1(comma) else Pull.done
+            val prefix      = if pendingComma then Pull.output1(comma) else Pull.done
             val nextPending = frame match
               case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error => true
               case _                                                 => false

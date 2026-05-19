@@ -205,7 +205,8 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
       .map(new String(_, "UTF-8"))
 
   test("encode(Multiple) wraps objects in a valid JSON array (no trailing comma)") {
-    val src    = s"""[${"{\"id\":1,\"result\":\"a\",\"jsonrpc\":\"2.0\"}"},${"{\"id\":2,\"result\":\"b\",\"jsonrpc\":\"2.0\"}"}]"""
+    val src =
+      s"""[${"{\"id\":1,\"result\":\"a\",\"jsonrpc\":\"2.0\"}"},${"{\"id\":2,\"result\":\"b\",\"jsonrpc\":\"2.0\"}"}]"""
     val parser = io.circe.parser.parse(_: String)
     for
       frames <- scan(src)
