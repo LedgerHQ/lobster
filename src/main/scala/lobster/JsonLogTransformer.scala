@@ -52,7 +52,7 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
 
     val extraFields = extraList.foldLeft(JsonObject.empty)(_.deepMerge(_))
 
-    val messageJson: Json = msgList match {
+    val messages: Json = msgList match {
       case Nil      => headTrace.flatMap(_.message).asJson
       case m :: Nil => m
       case list     => list.toVector.asJson
@@ -68,7 +68,7 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
     val json = JsonObject(
       "timestamp"          -> Instant.ofEpochMilli(record.timeStamp).toString.asJson,
       "level"              -> record.level.name.asJson,
-      "message"            -> messageJson,
+      "message"            -> messages,
       "context.class"      -> Option.unless(record.className.isBlank)(record.className).asJson,
       "logger.thread_name" -> record.thread.getName.asJson,
       "logger.method_name" -> record.methodName.fold(Json.Null)(_.asJson)
