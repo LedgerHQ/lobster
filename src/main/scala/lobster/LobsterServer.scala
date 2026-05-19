@@ -59,14 +59,11 @@ object LobsterServer {
     IO.delay {
       val rpcError = lobster.circe.decodeRpcError(raw)
       StructuredLog(
-        message = "RPC error from node",
+        message =
+          s"[${body.fingerprint}] <-x $uri ${rpcMethod.value} id=${id.show} RPC error from node: ${rpcError.map(_.message).getOrElse("unknown")}",
         extra = JsonObject(
           "rpc.method"    -> rpcMethod.value.asJson,
-          "rpc.id"        -> id.show.asJson,
-          "error.kind"    -> rpcError.map(_.code).asJson,
-          "error.message" -> rpcError.map(_.message).asJson,
-          "fingerprint"   -> body.fingerprint.asJson,
-          "uri"           -> uri.asJson
+          "rpc.errorCode" -> rpcError.map(_.code).asJson
         )
       )
     }.flatMap(sl => warn(sl))

@@ -158,13 +158,11 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
         )
         _ <- post(client, lobsterPort, request)
         _ <- IO.sleep(100.millis)
-        warns = warnJsons.get().filter(j => j.hcursor.get[String]("message").toOption.contains("RPC error from node"))
+        warns = warnJsons.get().filter(j => j.hcursor.get[String]("message").exists(_.contains("RPC error from node")))
         _ <- IO(assertEquals(warns.length, 1, s"expected exactly 1 WARN, got: $warns"))
         warn = warns.head
         _ <- IO(assertEquals(warn.hcursor.get[String]("rpc.method").toOption, Some("eth_sendRawTransaction")))
-        _ <- IO(assertEquals(warn.hcursor.get[Int]("error.kind").toOption, Some(errorCode)))
-        _ <- IO(assertEquals(warn.hcursor.get[String]("error.message").toOption, Some(errorMessage)))
-        _ <- IO(assertEquals(warn.hcursor.get[String]("rpc.id").toOption, Some("1")))
+        _ <- IO(assertEquals(warn.hcursor.get[Int]("rpc.errorCode").toOption, Some(errorCode)))
       } yield ()
     }
   }
@@ -181,7 +179,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
         )
         _ <- post(client, lobsterPort, request)
         _ <- IO.sleep(100.millis)
-        warns = warnJsons.get().filter(j => j.hcursor.get[String]("message").toOption.contains("RPC error from node"))
+        warns = warnJsons.get().filter(j => j.hcursor.get[String]("message").exists(_.contains("RPC error from node")))
         _ <- IO(assert(warns.isEmpty, s"expected no RPC error WARN for unmatched method, got: $warns"))
       } yield ()
     }
@@ -207,11 +205,10 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
         )
         _ <- post(client, lobsterPort, batchRequest)
         _ <- IO.sleep(100.millis)
-        warns = warnJsons.get().filter(j => j.hcursor.get[String]("message").toOption.contains("RPC error from node"))
+        warns = warnJsons.get().filter(j => j.hcursor.get[String]("message").exists(_.contains("RPC error from node")))
         _ <- IO(assertEquals(warns.length, 1, s"expected exactly 1 WARN for matched method in batch, got: $warns"))
         warn = warns.head
         _ <- IO(assertEquals(warn.hcursor.get[String]("rpc.method").toOption, Some("eth_sendRawTransaction")))
-        _ <- IO(assertEquals(warn.hcursor.get[String]("rpc.id").toOption, Some("1")))
       } yield ()
     }
   }
@@ -228,7 +225,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
         )
         _ <- post(client, lobsterPort, request)
         _ <- IO.sleep(100.millis)
-        warns = warnJsons.get().filter(j => j.hcursor.get[String]("message").toOption.contains("RPC error from node"))
+        warns = warnJsons.get().filter(j => j.hcursor.get[String]("message").exists(_.contains("RPC error from node")))
         _ <- IO(assert(warns.isEmpty, s"expected no WARN with empty pattern list, got: $warns"))
       } yield ()
     }
