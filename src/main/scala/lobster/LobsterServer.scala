@@ -14,6 +14,7 @@ import com.comcast.ip4s.Port
 import fs2.Chunk
 import fs2.Stream
 import io.circe.Json
+import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
 import lobster.mermaid.Flowchart
@@ -24,6 +25,7 @@ import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
 import org.http4s.server.Server
 import scala.io.Source
+import scala.util.matching.Regex
 import scribe.cats.io.*
 
 object LobsterServer {
@@ -46,11 +48,41 @@ object LobsterServer {
   private def logRequestBodyWarn(uri: String, body: RequestBody): IO[Unit] =
     logRequestBody(warn)(uri, body)
 
-  private def logResponse(uri: String, body: RequestBody): ResponseFrame => IO[Unit] =
+  private def logNodeRpcError(
+      uri: String,
+      body: RequestBody,
+      rpcMethod: RpcMethod,
+      id: RequestID,
+      raw: Chunk[Byte]
+  ): IO[Unit] =
+    IO.delay {
+      val rpcError = circe.decodeRpcError(raw)
+      Json.obj(
+        "message"       -> "RPC error from node".asJson,
+        "rpc.method"    -> rpcMethod.value.asJson,
+        "rpc.id"        -> id.show.asJson,
+        "error.kind"    -> rpcError.map(_.code).asJson,
+        "error.message" -> rpcError.map(_.message).asJson,
+        "fingerprint"   -> body.fingerprint.asJson,
+        "uri"           -> uri.asJson
+      )
+    }.flatMap(warn)
+
+  private def logResponse(
+      uri: String,
+      body: RequestBody,
+      byID: Map[RequestID, WireRequest],
+      logErroredRpcMethodPattern: List[Regex]
+  ): ResponseFrame => IO[Unit] =
     case ResponseFrame.BodyEnd(_, Some(ctx)) => debug(s"[${body.fingerprint}] <-- $uri ${ctx.value}")
     case ResponseFrame.BodyEnd(_, None)      => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
-    case ResponseFrame.Error(id, _, None)    =>
-      debug(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
+    case ResponseFrame.Error(id, raw, None)  =>
+      byID.get(id) match
+        case Some(req)
+            if logErroredRpcMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
+          logNodeRpcError(uri, body, req.method, id, raw)
+        case _ =>
+          debug(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
     case ResponseFrame.Error(id, _, Some(msg)) =>
       warn(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg")
     case _ => IO.unit
@@ -99,14 +131,14 @@ object LobsterServer {
     .streamEncoder[IO, Chunk[Byte]]
     .withContentType(`Content-Type`(MediaType.application.json))
 
-  def routes(remotes: Map[Uri.Path, Remote], parserMode: ParserMode): HttpRoutes[IO] =
-    val dispatch = remotes.view.mapValues(remote => branch(remote, parserMode)).toMap
+  def routes(frontends: Map[Uri.Path, FrontendRuntime], parserMode: ParserMode): HttpRoutes[IO] =
+    val dispatch = frontends.view.mapValues(frontend => branch(frontend, parserMode)).toMap
     Kleisli: req =>
       dispatch.get(req.uri.path) match
         case Some(route) => route(req)
         case None        => OptionT.none
 
-  def branch(remote: Remote, parserMode: ParserMode): HttpRoutes[IO] =
+  def branch(frontend: FrontendRuntime, parserMode: ParserMode): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case req =>
       given ParserMode = parserMode
       req
@@ -115,10 +147,13 @@ object LobsterServer {
           val uri = req.uri.renderString
 
           logRequestBodyDebug(uri, request) *>
-            remote(lobster.HttpRequest(uri, request, req.params)).map {
+            frontend.remote(lobster.HttpRequest(uri, request, req.params)).map {
               case RouteResult.Found(lobster.HttpResponse(status, response)) =>
+                val httpRequest = lobster.HttpRequest(uri, request, req.params)
                 val body = response
-                  .evalTap(logResponse(uri, request))
+                  .evalTap(
+                    logResponse(uri, request, httpRequest.byID, frontend.logErroredRpcMethodPattern)
+                  )
                   .handleErrorWith(onErrorEmitFailure(uri, request))
                   .through(streams.encode(request.shape))
                   .prefetch
@@ -143,10 +178,10 @@ object LobsterServer {
   def multiEntrypoint(
       host: Host,
       port: Port,
-      remotes: Map[Uri.Path, Remote],
+      frontends: Map[Uri.Path, FrontendRuntime],
       parserMode: ParserMode
   ): Resource[IO, Server] =
-    val app = routes(remotes, parserMode).orNotFound
+    val app = routes(frontends, parserMode).orNotFound
     EmberServerBuilder
       .default[IO]
       .withHost(host)
@@ -176,28 +211,27 @@ object LobsterServer {
       }
       .onError(e => error("Failed to generate flowchart", e))
 
-  def multiAdminRoutes(remotes: Map[Uri.Path, Remote]): HttpRoutes[IO] = {
-    val rootCheck = remotes.values.foldLeft(IO.pure(false)): (check, remote) =>
-      (check, remote.healthCheck).mapN(_ || _)
+  def multiAdminRoutes(frontends: Map[Uri.Path, FrontendRuntime]): HttpRoutes[IO] = {
+    val rootCheck = frontends.values.foldLeft(IO.pure(false)): (check, frontend) =>
+      (check, frontend.remote.healthCheck).mapN(_ || _)
 
     val rootAdmin = HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
       case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck)
     }
 
-    def adminForRemote(path: Uri.Path, remote: Remote): HttpRoutes[IO] =
+    def adminForFrontend(path: Uri.Path, frontend: FrontendRuntime): HttpRoutes[IO] =
       HttpRoutes.of[IO] {
         case GET -> `path` / "admin" / "probes" / "healthz" => Ok()
-        case GET -> `path` / "admin" / "probes" / "health"  => health(remote.healthCheck)
-        case GET -> `path` / "admin" / "flowchart"          => flowchart(remote)
+        case GET -> `path` / "admin" / "probes" / "health"  => health(frontend.remote.healthCheck)
+        case GET -> `path` / "admin" / "flowchart"          => flowchart(frontend.remote)
       }
 
-    remotes.map(adminForRemote).foldLeft(rootAdmin)(_ <+> _)
-
+    frontends.map(adminForFrontend).foldLeft(rootAdmin)(_ <+> _)
   }
 
-  def multiAdmin(host: Host, port: Port, remotes: Map[Uri.Path, Remote]): Resource[IO, Server] =
-    val app = multiAdminRoutes(remotes).orNotFound
+  def multiAdmin(host: Host, port: Port, frontends: Map[Uri.Path, FrontendRuntime]): Resource[IO, Server] =
+    val app = multiAdminRoutes(frontends).orNotFound
     EmberServerBuilder
       .default[IO]
       .withHost(host)

@@ -586,3 +586,44 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
 
     assertEquals(obtained, Right(expected))
   }
+
+  test("Parsing FrontendDesc: logErroredRpcMethodPattern defaults to Nil") {
+    val toml =
+      """
+        |[remote.backends]
+        |api = { type = "Endpoint", name = "api", uri = "http://api:8545" }
+        |
+        |[remote.frontends]
+        |"/api" = { path = "/api", remote = "api" }
+      """.stripMargin
+
+    val obtained = parse(toml)
+
+    obtained match
+      case Right(desc) =>
+        val frontend = desc.remote.frontends("/api")
+        assertEquals(frontend.logErroredRpcMethodPattern, Nil)
+      case Left(err) => fail(s"Failed to parse TOML: $err")
+  }
+
+  test("Parsing FrontendDesc: logErroredRpcMethodPattern with explicit patterns") {
+    val toml =
+      """
+        |[remote.backends]
+        |api = { type = "Endpoint", name = "api", uri = "http://api:8545" }
+        |
+        |[remote.frontends]
+        |"/api" = { path = "/api", remote = "api", logErroredRpcMethodPattern = ["^eth_sendRawTransaction$", "^eth_call$"] }
+      """.stripMargin
+
+    val obtained = parse(toml)
+
+    obtained match
+      case Right(desc) =>
+        val frontend = desc.remote.frontends("/api")
+        assertEquals(
+          frontend.logErroredRpcMethodPattern,
+          List("^eth_sendRawTransaction$", "^eth_call$")
+        )
+      case Left(err) => fail(s"Failed to parse TOML: $err")
+  }

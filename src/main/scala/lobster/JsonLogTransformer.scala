@@ -41,7 +41,7 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
     val headTrace: Option[Trace] = record.messages.map(_.value).collectFirst { case trace: Trace => trace }
     val error: JsonObject        = headTrace.fold(JsonObject.empty)(trace2Json)
 
-    val messages = record.messages.collect {
+    val messageJson: Json = record.messages.collect {
       case message: Message[_] if !message.value.isInstanceOf[Throwable] =>
         message.value match {
           case json: Json => json
@@ -53,6 +53,13 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
       case list     => list.toVector.asJson
     }
 
+    // When a single structured Json object is logged, deep-merge its fields into
+    // the top-level log entry so Datadog sees them as flat facets (e.g. error.kind
+    // next to level/timestamp rather than nested under "message").
+    val (messageField, extraFields) =
+      if messageJson.isObject then (Json.Null, messageJson)
+      else (messageJson, Json.obj())
+
     val context = record.data.map { case (key, value) =>
       value() match {
         case json: Json => key -> json
@@ -63,11 +70,11 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
     val json = JsonObject(
       "timestamp"          -> Instant.ofEpochMilli(record.timeStamp).toString.asJson,
       "level"              -> record.level.name.asJson,
-      "message"            -> messages,
+      "message"            -> messageField,
       "context.class"      -> Option.unless(record.className.isBlank)(record.className).asJson,
       "logger.thread_name" -> record.thread.getName.asJson,
       "logger.method_name" -> record.methodName.fold(Json.Null)(_.asJson)
     )
 
-    jsonExtras(record, JsonObject(context*).deepMerge(error).deepMerge(json).asJson)
+    jsonExtras(record, JsonObject(context*).deepMerge(error).deepMerge(json).deepMerge(extraFields).asJson)
   }

@@ -8,7 +8,8 @@ import org.http4s.Uri
 
 case class FrontendDesc(
     path: Uri.Path,
-    remote: RemoteDesc
+    remote: RemoteDesc,
+    logErroredRpcMethodPattern: List[String] = Nil
 )
 
 case class TopologyDesc(

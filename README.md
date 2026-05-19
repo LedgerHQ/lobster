@@ -273,6 +273,16 @@ remotes = [
 "/" = { path = "/", remote = "lb" }
 ```
 
+#### Frontend Configuration
+
+Each entry in `[remote.frontends]` has the following fields:
+
+| Field | Type | Default | Description |
+| ----- | ---- | ------- | ----------- |
+| `path` | string | *(required)* | URL path this frontend listens on |
+| `remote` | RemoteDesc | *(required)* | Backend remote to proxy to |
+| `logErroredRpcMethodPattern` | list of strings | `[]` | Regex patterns matched against RPC method names. When a backend response carries a JSON-RPC `error` field and the request method matches at least one pattern, a structured **WARN** log is emitted (see [RPC error logging](#rpc-error-logging)). |
+
 #### Remote Types
 
 - **Endpoint**: `{ type = "Endpoint", name = "...", uri = "...", [path = "..."], [authToken = "..."], [version = "V1"|"V2"], [healthDesc = {...}] }`
@@ -283,6 +293,33 @@ remotes = [
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Cache**: `{ type = "Cache", remote = "...", ttl = "60s" }`
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or just `"reference_name"`
+
+#### RPC Error Logging
+
+When `logErroredRpcMethodPattern` is configured on a frontend, Lobster emits a `WARN` log for every JSON-RPC response that carries an `error` field and whose request method matches one of the patterns. This is designed to feed Datadog widgets aggregating error categories.
+
+The emitted log entry includes these flat fields (suitable as Datadog facets):
+
+| Field | Value |
+| ----- | ----- |
+| `message` | `"RPC error from node"` |
+| `rpc.method` | JSON-RPC method name (e.g. `"eth_sendRawTransaction"`) |
+| `rpc.id` | Stringified request ID |
+| `error.kind` | JSON-RPC `error.code` (e.g. `-32000`) |
+| `error.message` | JSON-RPC `error.message` string |
+| `fingerprint` | Request fingerprint for correlation |
+| `uri` | Frontend URI |
+
+Example TOML configuration:
+
+```toml
+[remote.frontends]
+"/eth" = {
+  path = "/eth",
+  remote = "mainnet",
+  logErroredRpcMethodPattern = ["^eth_sendRawTransaction$", "^eth_call$"]
+}
+```
 
 #### Response Cache
 
