@@ -77,18 +77,27 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     } yield resp
   }.use(_.as[Json])
 
+  private def topology(uri: String, ignoreInvalidCert: Boolean): TopologyDesc =
+    TopologyDesc(
+      backends = Map(
+        "node" -> RemoteDesc.Endpoint(
+          "test",
+          uri,
+          healthDesc = HealthCheckDesc.AlwaysEnabled,
+          version = Version.V2,
+          ignoreInvalidCert = ignoreInvalidCert
+        )
+      ),
+      frontends = Map("/" -> FrontendDesc(org.http4s.Uri.Path.Root, RemoteDesc.Ref("node")))
+    )
+
   test("proxy fails to connect to server with invalid certificate") {
     for {
       server <- httpsServer(Port.fromInt(portNumber.getAndIncrement()).get)
       lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
-      remote      = TopologyDesc.Simple(
-        refs = Map.empty,
-        root = RemoteDesc.Endpoint(
-          "test",
-          s"https://${server.address.getHostString}:${server.address.getPort}/",
-          healthDesc = HealthCheckDesc.AlwaysEnabled,
-          version = Version.V2
-        )
+      remote      = topology(
+        s"https://${server.address.getHostString}:${server.address.getPort}/",
+        ignoreInvalidCert = false
       )
       wireResponse <- runProxyTest(remote, lobsterPort).toResource
     } yield {
@@ -108,15 +117,9 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
     for {
       server <- httpsServer(Port.fromInt(portNumber.getAndIncrement()).get)
       lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
-      remote      = TopologyDesc.Simple(
-        refs = Map.empty,
-        root = RemoteDesc.Endpoint(
-          "test",
-          s"https://${server.address.getHostString}:${server.address.getPort}/",
-          healthDesc = HealthCheckDesc.AlwaysEnabled,
-          version = Version.V2,
-          ignoreInvalidCert = true
-        )
+      remote      = topology(
+        s"https://${server.address.getHostString}:${server.address.getPort}/",
+        ignoreInvalidCert = true
       )
       wireResponse <- runProxyTest(remote, lobsterPort).toResource
     } yield {
