@@ -6,10 +6,10 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pull
 import fs2.Stream
+import lobster.Check.*
 import scribe.cats.io.*
 
 class Failover(primary: Remote, secondary: Remote) extends Remote:
@@ -61,9 +61,8 @@ class Failover(primary: Remote, secondary: Remote) extends Remote:
 
     go(body, Nil).stream
 
-  override def healthCheck: IO[Boolean] =
-    (primary.healthCheck, secondary.healthCheck)
-      .mapN((first, second) => first && second)
+  override val healthCheck: Check =
+    primary.healthCheck && secondary.healthCheck
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,

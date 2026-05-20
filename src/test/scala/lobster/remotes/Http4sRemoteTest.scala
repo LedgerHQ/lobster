@@ -27,7 +27,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
       remote = HttpRemote(
         remoteClient,
         Uri.unsafeFromString(s"http://localhost:$port"),
-        IO.pure(true),
+        Check.always,
         version,
         name = "test"
       )

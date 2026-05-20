@@ -17,7 +17,7 @@ class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends 
       case Some(remote) => remote(req)
       case None         => RouteResult.NotFound.pure
 
-  override def healthCheck: IO[Boolean] = healthyRemotes.map(_.nonEmpty)
+  override val healthCheck: Check = Check.anyOf(remotes.map(_.healthCheck))
 
   private def select: IO[Option[Remote]] =
     healthyRemotes.flatMap:
@@ -25,7 +25,7 @@ class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends 
       case remotes => index.updateAndGet(i => (i + 1) % remotes.size).map(remotes.get(_))
 
   private def healthyRemotes: IO[List[Remote]] =
-    remotes.traverseFilter(remote => remote.healthCheck.map(b => Option.when(b)(remote)))
+    remotes.traverseFilter(remote => remote.healthCheck.get.map(b => Option.when(b)(remote)))
 
   override def dependencies: Map[String, Remote] =
     val grouped = remotes.groupBy(identity).view.mapValues(_.size).toList
