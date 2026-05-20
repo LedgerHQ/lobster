@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2025 Ledger SAS
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# RPC Error Logging Example
+#
+# When the backend returns a JSON-RPC `error` response and the request method
+# matches the `logRpcError.method` regex, Lobster emits a structured WARN log with
+# these fields (flat, suitable as Datadog facets):
+#
+#   message        = "RPC error from node"
+#   rpc.method     = the matched JSON-RPC method name
+#   rpc.id         = stringified request id
+#   error.kind     = JSON-RPC error.code  (e.g. -32000)
+#   error.message  = JSON-RPC error.message string
+#   fingerprint    = request fingerprint for log correlation
+#   uri            = frontend URI
+#
+# Multiple methods can be matched by using the | alternation operator in the regex.
+
+log = "INFO"
+telemetry = "Yes"
+
+[remote.backends]
+mainnet = { type = "Endpoint", name = "mainnet", uri = "http://mainnet-node:8545" }
+
+[remote.frontends]
+"/eth" = {
+  path   = "/eth",
+  remote = "mainnet",
+  # Emit WARN logs for write operations and calls that may fail with execution errors.
+  logRpcError = { method = "^eth_sendRawTransaction$|^eth_call$|^eth_estimateGas$" }
+}
