@@ -273,6 +273,16 @@ remotes = [
 "/" = { path = "/", remote = "lb" }
 ```
 
+#### Frontend Configuration
+
+Each entry in `[remote.frontends]` has the following fields:
+
+| Field | Type | Default | Description |
+| ----- | ---- | ------- | ----------- |
+| `path` | string | *(required)* | URL path this frontend listens on |
+| `remote` | RemoteDesc | *(required)* | Backend remote to proxy to |
+| `logRpcError` | table | *(absent)* | When present, its `method` field is a regex matched against the RPC method name. When a backend response carries a JSON-RPC `error` field and the method matches, a structured **WARN** log is emitted (see [RPC error logging](#rpc-error-logging)). Multiple methods can be OR'd: `"^eth_call$\|^eth_sendRawTransaction$"`. |
+
 #### Remote Types
 
 - **Endpoint**: `{ type = "Endpoint", name = "...", uri = "...", [path = "..."], [authToken = "..."], [version = "V1"|"V2"], [healthDesc = {...}] }`
@@ -283,6 +293,33 @@ remotes = [
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Cache**: `{ type = "Cache", remote = "...", ttl = "60s" }`
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or just `"reference_name"`
+
+#### RPC Error Logging
+
+When `logRpcError` is configured on a frontend, Lobster emits a `WARN` log for every JSON-RPC response that carries an `error` field and whose request method matches the `method` regex. This is designed to feed Datadog widgets aggregating error categories.
+
+The emitted log entry includes these flat fields (suitable as Datadog facets):
+
+| Field | Value |
+| ----- | ----- |
+| `message` | `"RPC error from node"` |
+| `rpc.method` | JSON-RPC method name (e.g. `"eth_sendRawTransaction"`) |
+| `rpc.id` | Stringified request ID |
+| `error.kind` | JSON-RPC `error.code` (e.g. `-32000`) |
+| `error.message` | JSON-RPC `error.message` string |
+| `fingerprint` | Request fingerprint for correlation |
+| `uri` | Frontend URI |
+
+Example TOML configuration:
+
+```toml
+[remote.frontends]
+"/eth" = {
+  path = "/eth",
+  remote = "mainnet",
+  logRpcError = { method = "^eth_sendRawTransaction$|^eth_call$" }
+}
+```
 
 #### Response Cache
 

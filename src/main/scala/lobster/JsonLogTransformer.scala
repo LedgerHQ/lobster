@@ -41,13 +41,18 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
     val headTrace: Option[Trace] = record.messages.map(_.value).collectFirst { case trace: Trace => trace }
     val error: JsonObject        = headTrace.fold(JsonObject.empty)(trace2Json)
 
-    val messages = record.messages.collect {
+    val (msgList, extraList) = record.messages.collect {
       case message: Message[_] if !message.value.isInstanceOf[Throwable] =>
         message.value match {
-          case json: Json => json
-          case _          => message.logOutput.plainText.asJson
+          case sl: StructuredLog => (sl.message.asJson, sl.extra)
+          case json: Json        => (json, JsonObject.empty)
+          case _                 => (message.logOutput.plainText.asJson, JsonObject.empty)
         }
-    } match {
+    }.unzip
+
+    val extraFields = extraList.foldLeft(JsonObject.empty)(_.deepMerge(_))
+
+    val messages: Json = msgList match {
       case Nil      => headTrace.flatMap(_.message).asJson
       case m :: Nil => m
       case list     => list.toVector.asJson
@@ -69,5 +74,5 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
       "logger.method_name" -> record.methodName.fold(Json.Null)(_.asJson)
     )
 
-    jsonExtras(record, JsonObject(context*).deepMerge(error).deepMerge(json).asJson)
+    jsonExtras(record, JsonObject(context*).deepMerge(error).deepMerge(json).deepMerge(extraFields).asJson)
   }

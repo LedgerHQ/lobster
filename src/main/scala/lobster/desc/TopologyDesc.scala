@@ -6,9 +6,12 @@ package lobster.desc
 
 import org.http4s.Uri
 
+case class FrontendRpcErrorLogDesc(method: String)
+
 case class FrontendDesc(
     path: Uri.Path,
-    remote: RemoteDesc
+    remote: RemoteDesc,
+    logRpcError: Option[FrontendRpcErrorLogDesc] = None
 )
 
 case class TopologyDesc(
