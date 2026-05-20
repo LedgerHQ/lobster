@@ -65,9 +65,8 @@ lazy val root = (project in file("."))
       "-Xlog:gc*:file=target/gc.log:time,uptime,level,tags"
     ),
     Test / envVars := Map("RELEASE_NAME" -> name.value),
-    Test / testOptions ++= (if (sys.env.contains("GITHUB_ACTIONS"))
-                              Seq(Tests.Argument(new TestFramework("munit.Framework"), "--exclude-tags=loadtest"))
-                            else Nil),
+    Test / testOptions ++= (if (sys.env.contains("LOADTEST")) Nil
+                            else Seq(Tests.Argument(new TestFramework("munit.Framework"), "--exclude-tags=loadtest"))),
     dockerBaseImage                      := "ghcr.io/ledgerhq/debian-jdk:21",
     Docker / daemonUserUid               := None,
     Docker / daemonUser                  := "ledger",

@@ -84,10 +84,11 @@ object NonBlockingJsonScanner:
           objectStartAt: BytesOffset,
           objectStartParserOffset: Long
       ): CutResult =
-        val tokenStartParserOffset = parser.currentLocation().getByteOffset()
-        val token                  =
+        val token =
           try parser.nextToken
           catch case NonFatal(e) => return CutResult.Error(JsonScanException(e.getMessage))
+
+        inline def tokenStartParserOffset = parser.currentTokenLocation().getByteOffset() - 1
 
         inline def callMember(): Acc =
           val from = (previousKeyStartOffset - objectStartParserOffset).toInt
@@ -108,19 +109,14 @@ object NonBlockingJsonScanner:
             )
 
           case START_OBJECT_AWAIT_TOP_LEVEL =>
-            // tokenStartParserOffset (captured before nextToken) cannot be used as the position of
-            // `{`: Jackson silently skips any structural `,` and whitespace inside nextToken before
-            // returning START_OBJECT, so for any non-first array element it points at the `,` (or
-            // leading whitespace), not the `{`. The post-consumption location is one byte past `{`,
-            // so the actual position of `{` is currentLocation - 1.
-            val objectStartParserOffset = parser.currentLocation().getByteOffset() - 1
+            val objectStartParserOffset = tokenStartParserOffset
             loop(
               InObject,
               acc,
               DepthToSkip.zero,
               PreviousKey.absent,
               0L,
-              BytesOffset(offset - 1),
+              BytesOffset((tokenStartParserOffset - baseParserOffset).toInt),
               objectStartParserOffset
             )
           case START_OBJECT_IN_OBJECT =>

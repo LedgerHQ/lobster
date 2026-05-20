@@ -401,6 +401,54 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
       assertEquals(ids(frames), List(numId(1)))
   }
 
+  test("IDContext bounds point at the actual id token when id is not the first field") {
+    for frames <- scan("""{"result":"ok","id":1,"jsonrpc":"2.0"}""")
+    yield assertEquals(idSlices(frames), List(""""id":1"""))
+  }
+
+  test("IDContext bounds point at the actual id token when id is the last field") {
+    for frames <- scan("""{"jsonrpc":"2.0","result":"ok","id":42}""")
+    yield assertEquals(idSlices(frames), List(""""id":42"""))
+  }
+
+  test("IDContext bounds point at the actual id token across a batch when id is not first") {
+    val payload = """[{"result":"ok","id":1,"jsonrpc":"2.0"},{"result":"ok","id":2,"jsonrpc":"2.0"}]"""
+    for frames <- scan(payload)
+    yield assertEquals(idSlices(frames), List(""""id":1""", """"id":2"""))
+  }
+
+  test("IDContext bounds tolerate whitespace between fields when id is not first") {
+    for frames <- scan("""{"result":"ok", "id":1 , "jsonrpc":"2.0"}""")
+    yield assertEquals(idSlices(frames), List(""""id":1"""))
+  }
+
+  test("IDContext bounds tolerate newlines and tabs between fields when id is not first") {
+    val json = "{\n  \"result\": \"ok\",\n  \"id\": 7,\n\t\"jsonrpc\": \"2.0\"\n}"
+    for frames <- scan(json)
+    yield assertEquals(idSlices(frames), List("\"id\": 7"))
+  }
+
+  test("IDContext bounds correct when id is not first and split across 1-byte chunks") {
+    for frames <- scanChunked("""{"result":"ok","id":42,"jsonrpc":"2.0"}""", chunkSize = 1)
+    yield assertEquals(idSlices(frames), List(""""id":42"""))
+  }
+
+  test("IDContext bounds correct when id is not first and split across 3-byte chunks") {
+    for frames <- scanChunked("""{"result":"ok","id":42,"jsonrpc":"2.0"}""", chunkSize = 3)
+    yield assertEquals(idSlices(frames), List(""""id":42"""))
+  }
+
+  test("IDContext bounds correct for string id not first across chunks") {
+    for frames <- scanChunked("""{"result":"ok","id":"abc-123","jsonrpc":"2.0"}""", chunkSize = 4)
+    yield assertEquals(idSlices(frames), List(""""id":"abc-123""""))
+  }
+
+  test("IDContext bounds correct when id is preceded by a nested object field") {
+    val json = """{"result":{"a":1,"b":[2,3]},"id":99,"jsonrpc":"2.0"}"""
+    for frames <- scan(json)
+    yield assertEquals(idSlices(frames), List(""""id":99"""))
+  }
+
   test("response with null result is buffered as error") {
     for frames <- scan("""{"id":1,"result":null,"jsonrpc":"2.0"}""")
     yield
