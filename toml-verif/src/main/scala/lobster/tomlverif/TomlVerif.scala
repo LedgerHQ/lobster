@@ -83,8 +83,8 @@ object TomlVerif extends IOApp:
         lines += s"${indent(depth)}$name -> JrpcFailover"
         renderRemote("primary ", primary, depth + 1)
         renderRemote("fallback", fallback, depth + 1)
-      case RemoteDesc.Switch(branches, default, healthMode) =>
-        lines += s"${indent(depth)}$name -> Switch (healthMode=$healthMode)"
+      case RemoteDesc.Switch(branches, default, healthMode, routing) =>
+        lines += s"${indent(depth)}$name -> Switch (healthMode=$healthMode, routing=$routing)"
         branches.foreach(b => renderRemote(s"[${b.name.value}]", b.remote, depth + 1))
         renderRemote("default ", default, depth + 1)
       case RemoteDesc.Rewrite(inner, mapping) =>
@@ -104,21 +104,14 @@ object TomlVerif extends IOApp:
     lines += s"  log      : ${desc.log}"
     lines += s"  telemetry: ${desc.telemetry}"
 
-    desc.remote match
-      case TopologyDesc.Simple(refs, root) =>
-        lines += s"  topology : Simple"
-        lines += s"  refs:"
-        refs.foreach((name, remote) => renderRemote(name, remote, 2))
-        lines += s"  root:"
-        renderRemote("root", root, 2)
-      case TopologyDesc.Multi(backends, frontends) =>
-        lines += s"  topology : Multi"
-        lines += s"  backends:"
-        backends.foreach((name, remote) => renderRemote(name, remote, 2))
-        lines += s"  frontends:"
-        frontends.foreach: (name, fd) =>
-          lines += s"    $name -> ${fd.path}"
-          renderRemote("remote", fd.remote, 3)
+    val topology = desc.remote
+    lines += s"  topology : Multi"
+    lines += s"  backends:"
+    topology.backends.foreach((name, remote) => renderRemote(name, remote, 2))
+    lines += s"  frontends:"
+    topology.frontends.foreach: (name, fd) =>
+      lines += s"    $name -> ${fd.path}"
+      renderRemote("remote", fd.remote, 3)
 
     lines.toList.traverse_(IO.println)
 
