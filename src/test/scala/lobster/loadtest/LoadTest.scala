@@ -6,7 +6,6 @@ package lobster.loadtest
 
 import cats.effect.IO
 import cats.effect.Resource
-import cats.syntax.all.*
 import com.comcast.ip4s.*
 import fs2.io.file.Files
 import fs2.io.file.Path
