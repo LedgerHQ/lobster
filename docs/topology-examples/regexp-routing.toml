@@ -12,12 +12,12 @@
 log = "INFO"
 telemetry = "Yes"
 
-[remote.refs]
+[remote.backends]
 regular = { type = "Endpoint", name = "regular", uri = "http://regular-node:8545" }
 archive = { type = "Endpoint", name = "archive", uri = "http://archive-node:8545" }
 fast    = { type = "Endpoint", name = "fast",    uri = "http://fast-node:8545" }
 
-[remote.root]
+[remote.backends.router]
 type    = "Switch"
 routing = "Regexp"
 default = "regular"
@@ -28,3 +28,6 @@ remotes = [
   { name = "eth_.*",     remote = "archive" },
   { name = "debug_.*",   remote = "archive" },
 ]
+
+[remote.frontends]
+"/" = { path = "/", remote = "router" }
