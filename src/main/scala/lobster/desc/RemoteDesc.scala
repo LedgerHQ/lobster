@@ -4,8 +4,8 @@
 
 package lobster.desc
 
-import lobster.RpcMethod
 import lobster.RoutingMode
+import lobster.RpcMethod
 import lobster.SwitchHealthMode
 import lobster.Version
 import scala.concurrent.duration.FiniteDuration

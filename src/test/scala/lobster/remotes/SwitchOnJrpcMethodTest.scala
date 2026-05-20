@@ -24,7 +24,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
   private val remote = RemoteClient(
     Switch.method(
-      Map(RpcMethod("method1") -> remote1, RpcMethod("method2") -> remote2),
+      IndexedSeq(RpcMethod("method1") -> remote1, RpcMethod("method2") -> remote2),
       remote42,
       SwitchHealthMode.AlwaysEnabled
     )
@@ -32,7 +32,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
   private val regexpRemote = RemoteClient(
     Switch.method(
-      Map(RpcMethod("eth_.*") -> remote1, RpcMethod("net_.*") -> remote2),
+      IndexedSeq(RpcMethod("eth_.*") -> remote1, RpcMethod("net_.*") -> remote2),
       remote42,
       SwitchHealthMode.AlwaysEnabled,
       RoutingMode.Regexp

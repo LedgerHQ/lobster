@@ -99,7 +99,7 @@ object Switch:
     fs2.Stream.emits(batch.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
 
   def queryParam(param: QueryParamMatch, whenMatch: Remote, otherwise: Remote, healthMode: SwitchHealthMode): Remote =
-    val check   = compileHealthCheck(Seq(whenMatch), otherwise, healthMode)
+    val check = compileHealthCheck(Seq(whenMatch), otherwise, healthMode)
     QueryParamSwitch(param, whenMatch, otherwise, check)
 
   def method(
