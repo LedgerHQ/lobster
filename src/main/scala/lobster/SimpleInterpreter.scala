@@ -24,6 +24,7 @@ import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
 
 class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
+
   def compileHealthCheckAction(
       client: Client[IO],
       endpoint: RemoteDesc.Endpoint,
@@ -103,7 +104,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
           http  <- Eff.fromResourceIO(
             HttpRemote.of(authedClient, uriWithPath, check, remote.version, meter, remote.name)
           )
-          instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, http))
+          instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, http))
         yield instr
 
       case remote: RemoteDesc.LoadBalancer =>
@@ -134,7 +135,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
       case remote: RemoteDesc.Instrumented =>
         next(remote.remote).flatMap { child =>
-          Eff.fromResourceIO(Instrumented.init(meter, remote.name, child))
+          Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, child))
         }
 
       case remote: RemoteDesc.Cache =>
@@ -146,6 +147,6 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
   def runAndInstrument(name: String, root: RemoteDesc, refs: Map[String, RemoteDesc]): Eff[Remote] =
     run(root, refs).flatMap { remote =>
-      Eff.fromResourceIO(Instrumented.init(meter, name, remote))
+      Eff.fromResourceIO(Instrumented.init(meter, name, Layer.Frontend, remote))
     }
 }
