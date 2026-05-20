@@ -40,6 +40,12 @@ given (using parserMode: ParserMode): Decoder[WireRequest] = parserMode match
 given Encoder[JrpcError] = deriveEncoder[JrpcError].mapJson(_.dropNullValues)
 given Decoder[JrpcError] = deriveDecoder[JrpcError]
 
+def decodeRpcError(raw: fs2.Chunk[Byte]): Option[JrpcError] =
+  io.circe.parser
+    .parse(new String(raw.toArray, "UTF-8"))
+    .toOption
+    .flatMap(_.hcursor.downField("error").as[JrpcError].toOption)
+
 given Encoder[RequestBody] = Encoder.instance: body =>
   if body.shape == Shape.Single
   then body.values.head.asJson
