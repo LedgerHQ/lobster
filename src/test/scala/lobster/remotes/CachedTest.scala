@@ -300,7 +300,9 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("entries heavier than maxBytes are rejected outright") {
-    // maxBytes smaller than any single response: Caffeine rejects every put.
+    // maxBytes smaller than any single response: Caffeine accepts the put but the maintenance
+    // task evicts the oversized entry. cleanUp forces that eviction synchronously, otherwise
+    // the second get may still observe the entry depending on scheduling.
     val tinyDesc = CacheDesc(maxBytes = 8L)
     ResponseCache.of(tinyDesc, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
@@ -311,6 +313,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
       for
         _ <- client.process(req)
+        _ <- cache.cleanUp
         _ <- client.process(req)
       yield
         // every call hits the inner because nothing fits under the cap
