@@ -72,13 +72,13 @@ object LobsterServer {
       uri: String,
       body: RequestBody,
       byID: Map[RequestID, WireRequest],
-      logErroredRpcMethodPattern: List[Regex]
+      logMethodPattern: Option[Regex]
   ): ResponseFrame => IO[Unit] =
     case ResponseFrame.BodyEnd(_, Some(ctx)) => debug(s"[${body.fingerprint}] <-- $uri ${ctx.value}")
     case ResponseFrame.BodyEnd(_, None)      => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
     case ResponseFrame.Error(id, raw, None)  =>
       byID.get(id) match
-        case Some(req) if logErroredRpcMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
+        case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
           logNodeRpcError(uri, body, req.method, id, raw)
         case _ =>
           debug(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
@@ -130,14 +130,14 @@ object LobsterServer {
     .streamEncoder[IO, Chunk[Byte]]
     .withContentType(`Content-Type`(MediaType.application.json))
 
-  def routes(frontends: Map[Uri.Path, FrontendRuntime], parserMode: ParserMode): HttpRoutes[IO] =
+  def routes(frontends: Map[Uri.Path, Frontend], parserMode: ParserMode): HttpRoutes[IO] =
     val dispatch = frontends.view.mapValues(frontend => branch(frontend, parserMode)).toMap
     Kleisli: req =>
       dispatch.get(req.uri.path) match
         case Some(route) => route(req)
         case None        => OptionT.none
 
-  def branch(frontend: FrontendRuntime, parserMode: ParserMode): HttpRoutes[IO] =
+  def branch(frontend: Frontend, parserMode: ParserMode): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case req =>
       given ParserMode = parserMode
       req
@@ -151,7 +151,7 @@ object LobsterServer {
                 val httpRequest = lobster.HttpRequest(uri, request, req.params)
                 val body        = response
                   .evalTap(
-                    logResponse(uri, request, httpRequest.byID, frontend.logErroredRpcMethodPattern)
+                    logResponse(uri, request, httpRequest.byID, frontend.logMethodPattern)
                   )
                   .handleErrorWith(onErrorEmitFailure(uri, request))
                   .through(streams.encode(request.shape))
@@ -177,7 +177,7 @@ object LobsterServer {
   def multiEntrypoint(
       host: Host,
       port: Port,
-      frontends: Map[Uri.Path, FrontendRuntime],
+      frontends: Map[Uri.Path, Frontend],
       parserMode: ParserMode
   ): Resource[IO, Server] =
     val app = routes(frontends, parserMode).orNotFound
@@ -210,7 +210,7 @@ object LobsterServer {
       }
       .onError(e => error("Failed to generate flowchart", e))
 
-  def multiAdminRoutes(frontends: Map[Uri.Path, FrontendRuntime]): HttpRoutes[IO] = {
+  def multiAdminRoutes(frontends: Map[Uri.Path, Frontend]): HttpRoutes[IO] = {
     val rootCheck = frontends.values.foldLeft(IO.pure(false)): (check, frontend) =>
       (check, frontend.remote.healthCheck).mapN(_ || _)
 
@@ -219,7 +219,7 @@ object LobsterServer {
       case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck)
     }
 
-    def adminForFrontend(path: Uri.Path, frontend: FrontendRuntime): HttpRoutes[IO] =
+    def adminForFrontend(path: Uri.Path, frontend: Frontend): HttpRoutes[IO] =
       HttpRoutes.of[IO] {
         case GET -> `path` / "admin" / "probes" / "healthz" => Ok()
         case GET -> `path` / "admin" / "probes" / "health"  => health(frontend.remote.healthCheck)
@@ -229,7 +229,7 @@ object LobsterServer {
     frontends.map(adminForFrontend).foldLeft(rootAdmin)(_ <+> _)
   }
 
-  def multiAdmin(host: Host, port: Port, frontends: Map[Uri.Path, FrontendRuntime]): Resource[IO, Server] =
+  def multiAdmin(host: Host, port: Port, frontends: Map[Uri.Path, Frontend]): Resource[IO, Server] =
     val app = multiAdminRoutes(frontends).orNotFound
     EmberServerBuilder
       .default[IO]

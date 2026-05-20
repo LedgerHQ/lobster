@@ -281,7 +281,7 @@ Each entry in `[remote.frontends]` has the following fields:
 | ----- | ---- | ------- | ----------- |
 | `path` | string | *(required)* | URL path this frontend listens on |
 | `remote` | RemoteDesc | *(required)* | Backend remote to proxy to |
-| `logErroredRpcMethodPattern` | list of strings | `[]` | Regex patterns matched against RPC method names. When a backend response carries a JSON-RPC `error` field and the request method matches at least one pattern, a structured **WARN** log is emitted (see [RPC error logging](#rpc-error-logging)). |
+| `logRpcError` | table | *(absent)* | When present, its `method` field is a regex matched against the RPC method name. When a backend response carries a JSON-RPC `error` field and the method matches, a structured **WARN** log is emitted (see [RPC error logging](#rpc-error-logging)). Multiple methods can be OR'd: `"^eth_call$\|^eth_sendRawTransaction$"`. |
 
 #### Remote Types
 
@@ -296,7 +296,7 @@ Each entry in `[remote.frontends]` has the following fields:
 
 #### RPC Error Logging
 
-When `logErroredRpcMethodPattern` is configured on a frontend, Lobster emits a `WARN` log for every JSON-RPC response that carries an `error` field and whose request method matches one of the patterns. This is designed to feed Datadog widgets aggregating error categories.
+When `logRpcError` is configured on a frontend, Lobster emits a `WARN` log for every JSON-RPC response that carries an `error` field and whose request method matches the `method` regex. This is designed to feed Datadog widgets aggregating error categories.
 
 The emitted log entry includes these flat fields (suitable as Datadog facets):
 
@@ -317,7 +317,7 @@ Example TOML configuration:
 "/eth" = {
   path = "/eth",
   remote = "mainnet",
-  logErroredRpcMethodPattern = ["^eth_sendRawTransaction$", "^eth_call$"]
+  logRpcError = { method = "^eth_sendRawTransaction$|^eth_call$" }
 }
 ```
 

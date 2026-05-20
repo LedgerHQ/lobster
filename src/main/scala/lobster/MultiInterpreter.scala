@@ -13,22 +13,22 @@ import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
 import scala.util.matching.Regex
 
-final case class FrontendRuntime(
+final case class Frontend(
     remote: Remote,
-    logErroredRpcMethodPattern: List[Regex]
+    logMethodPattern: Option[Regex]
 )
 
 class MultiInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
-  def run(desc: TopologyDesc): Eff[Map[Uri.Path, FrontendRuntime]] =
+  def run(desc: TopologyDesc): Eff[Map[Uri.Path, Frontend]] =
     desc.frontends.toList
       .traverse: (name, frontend) =>
-        val patterns = frontend.logErroredRpcMethodPattern.map(new Regex(_))
+        val pattern = frontend.logRpcError.map(l => new Regex(l.method))
         SimpleInterpreter(meter, cache)
           .runAndInstrument(name, frontend.remote, desc.backends)
-          .map(remote => frontend.path -> FrontendRuntime(remote, patterns))
+          .map(remote => frontend.path -> Frontend(remote, pattern))
       .map(_.toMap)
 
-  def runA(desc: TopologyDesc): Resource[IO, Map[Uri.Path, FrontendRuntime]] =
+  def runA(desc: TopologyDesc): Resource[IO, Map[Uri.Path, Frontend]] =
     run(desc).runA(Map.empty)
 }

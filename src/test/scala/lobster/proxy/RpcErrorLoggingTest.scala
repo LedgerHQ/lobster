@@ -28,7 +28,7 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
 /**
- * Verifies that logErroredRpcMethodPattern emits structured WARN log records for
+ * Verifies that the log.method pattern emits structured WARN log records for
  * matched JSON-RPC methods when the backend returns an error response.
  */
 class RpcErrorLoggingTest extends munit.CatsEffectSuite {
@@ -68,7 +68,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
     }
   }
 
-  private def setup(logPattern: List[String]) = {
+  private def setup(logPattern: Option[String]) = {
     val fakeNodePort = portNumber.getAndIncrement()
     val adminPort    = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort  = Port.fromInt(portNumber.getAndIncrement()).get
@@ -87,7 +87,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
           "/" -> FrontendDesc(
             Uri.Path.Root,
             RemoteDesc.Ref("node"),
-            logErroredRpcMethodPattern = logPattern
+            logRpcError = logPattern.map(FrontendRpcErrorLogDesc.apply)
           )
         )
       ),
@@ -147,7 +147,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
   }
 
   test("matched method emits a WARN with error.kind and error.message") {
-    setup(logPattern = List("^eth_sendRawTransaction$", "^eth_call$")).use { case (client, lobsterPort, warnJsons) =>
+    setup(logPattern = Some("^eth_sendRawTransaction$|^eth_call$")).use { case (client, lobsterPort, warnJsons) =>
       for {
         _ <- warnJsons.set(Vector.empty).pure[IO]
         request = Json.obj(
@@ -168,7 +168,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
   }
 
   test("unmatched method does NOT emit a WARN") {
-    setup(logPattern = List("^eth_sendRawTransaction$")).use { case (client, lobsterPort, warnJsons) =>
+    setup(logPattern = Some("^eth_sendRawTransaction$")).use { case (client, lobsterPort, warnJsons) =>
       for {
         _ <- warnJsons.set(Vector.empty).pure[IO]
         request = Json.obj(
@@ -186,7 +186,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
   }
 
   test("batch: only matched method triggers WARN") {
-    setup(logPattern = List("^eth_sendRawTransaction$")).use { case (client, lobsterPort, warnJsons) =>
+    setup(logPattern = Some("^eth_sendRawTransaction$")).use { case (client, lobsterPort, warnJsons) =>
       for {
         _ <- warnJsons.set(Vector.empty).pure[IO]
         batchRequest = Json.arr(
@@ -213,8 +213,8 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("empty logErroredRpcMethodPattern: no WARN ever emitted") {
-    setup(logPattern = Nil).use { case (client, lobsterPort, warnJsons) =>
+  test("no log.method configured: no WARN ever emitted") {
+    setup(logPattern = None).use { case (client, lobsterPort, warnJsons) =>
       for {
         _ <- warnJsons.set(Vector.empty).pure[IO]
         request = Json.obj(
