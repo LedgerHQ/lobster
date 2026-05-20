@@ -6,7 +6,6 @@ package lobster.loadtest
 
 import cats.effect.IO
 import cats.effect.Resource
-import cats.syntax.all.*
 import com.comcast.ip4s.*
 import fs2.io.file.Files
 import fs2.io.file.Path
@@ -68,18 +67,10 @@ class LoadTest extends munit.CatsEffectSuite:
   private def makeHttpRemote(client: Client[IO], port: Int): Resource[IO, HttpRemote] =
     val uri       = Uri.unsafeFromString(s"http://localhost:$port")
     val httpCheck = client.run(Request[IO](Method.GET, uri / "health")).use(r => IO.pure(r.status == Status.Ok))
-    IO.ref(true)
-      .toResource
-      .flatMap: ref =>
-        val tick = httpCheck.attempt.flatMap:
-          case Right(v) => ref.set(v)
-          case Left(_)  => ref.set(false)
-        Resource.eval(tick) >>
-          tick
-            .andWait(healthCheckPeriod)
-            .foreverM
-            .background
-            .as(HttpRemote(client, uri, ref.get, Version.V2, name = s"backend-$port"))
+    Check
+      .periodic(healthCheckPeriod)(httpCheck)
+      .map: check =>
+        HttpRemote(client, uri, check, Version.V2, name = s"backend-$port")
 
   private val lobsterFixture = ResourceSuiteLocalFixture(
     "lobster",
