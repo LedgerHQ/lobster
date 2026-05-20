@@ -96,7 +96,7 @@ object FailoverTest:
       val body = Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, body)))
 
-    override def healthCheck: IO[Boolean] = IO.pure(healthy)
+    override val healthCheck: Check = Check(healthy)
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
@@ -110,7 +110,7 @@ object FailoverTest:
       }
       IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
 
-    override def healthCheck: IO[Boolean] = IO.pure(healthy)
+    override val healthCheck: Check = Check(healthy)
 
   case class EmptyResultErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
@@ -126,4 +126,4 @@ object FailoverTest:
         IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
       }
 
-    override def healthCheck: IO[Boolean] = IO.pure(healthy)
+    override val healthCheck: Check = Check(healthy)

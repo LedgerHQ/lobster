@@ -57,23 +57,12 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       client: Client[IO],
       endpoint: RemoteDesc.Endpoint,
       desc: HealthCheckDesc
-  ): ResourceIO[IO[Boolean]] =
+  ): ResourceIO[Check] =
     desc match
-      case HealthCheckDesc.AlwaysEnabled => IO.pure(true).pure
-
-      case HealthCheckDesc.AlwaysDisabled => IO.pure(false).pure
-
+      case HealthCheckDesc.AlwaysEnabled            => Check.always.pure
+      case HealthCheckDesc.AlwaysDisabled           => Check.never.pure
       case HealthCheckDesc.Periodic(action, period) =>
-        val check = compileHealthCheckAction(client, endpoint, action)
-        IO.ref(false).toResource.flatMap { ref =>
-          val tick = check.attempt
-            .flatMap {
-              case Right(bool) => ref.set(bool)
-              case Left(_)     => ref.set(false)
-            }
-
-          tick.andWait(period).foreverM.background.as(ref.get)
-        }
+        Check.periodic(period)(compileHealthCheckAction(client, endpoint, action))
 
   def run(desc: RemoteDesc, context: Map[String, RemoteDesc]): Eff[Remote] =
     val next: RemoteDesc => Eff[Remote] =
@@ -114,7 +103,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
           http  <- Eff.fromResourceIO(
             HttpRemote.of(authedClient, uriWithPath, check, remote.version, meter, remote.name)
           )
-          instr <- Eff.fromIO(Instrumented.init(meter, remote.name, http))
+          instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, http))
         yield instr
 
       case remote: RemoteDesc.LoadBalancer =>
@@ -145,7 +134,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
       case remote: RemoteDesc.Instrumented =>
         next(remote.remote).flatMap { child =>
-          Eff.fromIO(Instrumented.init(meter, remote.name, child))
+          Eff.fromResourceIO(Instrumented.init(meter, remote.name, child))
         }
 
       case remote: RemoteDesc.Cache =>
@@ -157,6 +146,6 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
   def runAndInstrument(name: String, root: RemoteDesc, refs: Map[String, RemoteDesc]): Eff[Remote] =
     run(root, refs).flatMap { remote =>
-      Eff.fromIO(Instrumented.init(meter, name, remote))
+      Eff.fromResourceIO(Instrumented.init(meter, name, remote))
     }
 }

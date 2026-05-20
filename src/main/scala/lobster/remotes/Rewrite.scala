@@ -13,7 +13,7 @@ class Rewrite(parent: Remote, mapping: Map[RpcMethod, RpcMethod]) extends Remote
       req.body.copy(values = req.body.values.map(req => req.copy(method = mapping.getOrElse(req.method, req.method))))
     parent(req.copy(body = rewritten))
 
-  override def healthCheck: IO[Boolean] = parent.healthCheck
+  override def healthCheck: Check = parent.healthCheck
 
   override def dependencies: Map[String, Remote] =
     mapping.map((oldValue, newValue) => s"${oldValue.value} => ${newValue.value}" -> parent)
