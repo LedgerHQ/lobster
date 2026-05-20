@@ -146,8 +146,9 @@ given Codec[RemoteDesc] =
 
   shortRef.widen `orElse` discriminated
 
-given Codec[FrontendDesc] = Codec.derived
-given Codec[TopologyDesc] = Codec.derived
+given Codec[FrontendRpcErrorLogDesc] = Codec.derived
+given Codec[FrontendDesc]            = Codec.derived
+given Codec[TopologyDesc]            = Codec.derived
 
 given Codec[Host] =
   Codec.stringCodec.emap: str =>
