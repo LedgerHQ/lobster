@@ -24,9 +24,18 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
   private val remote = RemoteClient(
     Switch.method(
-      Map(RpcMethod("method1") -> remote1, RpcMethod("method2") -> remote2),
+      IndexedSeq(RpcMethod("method1") -> remote1, RpcMethod("method2") -> remote2),
       remote42,
       SwitchHealthMode.AlwaysEnabled
+    )
+  )
+
+  private val regexpRemote = RemoteClient(
+    Switch.method(
+      IndexedSeq(RpcMethod("eth_.*") -> remote1, RpcMethod("net_.*") -> remote2),
+      remote42,
+      SwitchHealthMode.AlwaysEnabled,
+      RoutingMode.Regexp
     )
   )
 
@@ -76,5 +85,47 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     remote.process(request).flatMap { obtained =>
       IO(assertEquals(obtained, expected))
     }
+  }
+
+  test("Regexp: eth_* routes to remote1") {
+    val R1 = CompletedResponse.simpleMock(1).some
+    for {
+      _ <- assertIO(regexpRemote.process(mkRequest("eth_call")), R1)
+      _ <- assertIO(regexpRemote.process(mkRequest("eth_getLogs")), R1)
+      _ <- assertIO(regexpRemote.process(mkRequest("eth_getBlockByNumber")), R1)
+    } yield ()
+  }
+
+  test("Regexp: net_* routes to remote2") {
+    val R2 = CompletedResponse.simpleMock(2).some
+    assertIO(regexpRemote.process(mkRequest("net_version")), R2)
+  }
+
+  test("Regexp: unmatched method routes to default") {
+    val R42 = CompletedResponse.simpleMock(42).some
+    assertIO(regexpRemote.process(mkRequest("debug_traceTransaction")), R42)
+  }
+
+  test("Regexp: batch of heterogeneous methods are dispatched") {
+    val r1 = mkJrpcRequest("eth_call", id = 1)
+    val r2 = mkJrpcRequest("net_version", id = 2)
+
+    val request = HttpRequest(
+      uri = "/",
+      body = RequestBody.multiple(NonEmptyList.of(r1, r2)),
+      queryParams = Map.empty
+    )
+
+    val expected = Some(
+      CompletedResponse(
+        status = Status.Ok,
+        body = HashSet(
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 1.asJson, "result" -> 1.asJson),
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 2.asJson, "result" -> 2.asJson)
+        )
+      )
+    )
+
+    regexpRemote.process(request).flatMap(obtained => IO(assertEquals(obtained, expected)))
   }
 }

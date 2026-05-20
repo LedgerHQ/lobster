@@ -185,7 +185,7 @@ object Flowchart {
           .andThen(run(secondaryDesc))
           .andThen(Context.addRelation(desc, secondaryDesc, "Secondary ⚠"))
 
-      case RemoteDesc.Switch(childrenDesc, defaultDesc, _) =>
+      case RemoteDesc.Switch(childrenDesc, defaultDesc, _, _) =>
         childrenDesc
           .foldLeft(Context.define(desc, node("Method Switch 🔀"))) { case (previous, SwitchBranch(method, branch)) =>
             previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"${method.value}()"))
