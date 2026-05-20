@@ -23,15 +23,18 @@ object Check:
   def allOf(checks: Iterable[Check]): Check = checks.foldLeft(always)(_ && _)
 
   def periodic(period: FiniteDuration)(action: IO[Boolean]): ResourceIO[Check] =
-    SignallingRef.of[IO, Boolean](false).toResource.flatTap: ref =>
-      action.attempt
-        .flatMap:
-          case Right(v) => ref.set(v)
-          case Left(_)  => ref.set(false)
-        .andWait(period)
-        .foreverM
-        .background
-        .void
+    SignallingRef
+      .of[IO, Boolean](false)
+      .toResource
+      .flatTap: ref =>
+        action.attempt
+          .flatMap:
+            case Right(v) => ref.set(v)
+            case Left(_)  => ref.set(false)
+          .andWait(period)
+          .foreverM
+          .background
+          .void
 
   extension (self: Check)
     def ||(other: Check): Check = (self, other).mapN(_ || _)

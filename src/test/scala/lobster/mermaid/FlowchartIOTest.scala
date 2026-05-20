@@ -139,7 +139,8 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
   }
 
   test("can represent a Rewrite") {
-    val parent  = Instrumented("Parent", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
+    val parent =
+      Instrumented("Parent", lobster.Instruments.noop, HttpRemote(noopClient, uri, Check.always, V2, name = ""))
     val rewrite = new Rewrite(parent, Map(lobster.RpcMethod("eth_call") -> lobster.RpcMethod("eth_call_v2")))
 
     val expected =

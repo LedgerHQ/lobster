@@ -6,7 +6,6 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pull
 import fs2.Stream

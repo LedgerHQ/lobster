@@ -59,8 +59,8 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       desc: HealthCheckDesc
   ): ResourceIO[Check] =
     desc match
-      case HealthCheckDesc.AlwaysEnabled  => Check.always.pure
-      case HealthCheckDesc.AlwaysDisabled => Check.never.pure
+      case HealthCheckDesc.AlwaysEnabled            => Check.always.pure
+      case HealthCheckDesc.AlwaysDisabled           => Check.never.pure
       case HealthCheckDesc.Periodic(action, period) =>
         Check.periodic(period)(compileHealthCheckAction(client, endpoint, action))
 

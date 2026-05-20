@@ -50,9 +50,9 @@ object Instrumented {
   def init(meter: Meter[IO], name: String, remote: Remote): Resource[IO, Remote] =
     for
       instruments <- Resource.eval(Instruments.init(meter))
-      instr        = Instrumented(name, instruments, remote)
-      nameAttr     = Attribute("remote.name", name)
-      _           <- remote.healthCheck.discrete
+      instr    = Instrumented(name, instruments, remote)
+      nameAttr = Attribute("remote.name", name)
+      _ <- remote.healthCheck.discrete
         .evalMap(instruments.recordHealth(_, nameAttr))
         .compile
         .drain

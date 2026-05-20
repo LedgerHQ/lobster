@@ -68,8 +68,10 @@ class LoadTest extends munit.CatsEffectSuite:
   private def makeHttpRemote(client: Client[IO], port: Int): Resource[IO, HttpRemote] =
     val uri       = Uri.unsafeFromString(s"http://localhost:$port")
     val httpCheck = client.run(Request[IO](Method.GET, uri / "health")).use(r => IO.pure(r.status == Status.Ok))
-    Check.periodic(healthCheckPeriod)(httpCheck).map: check =>
-      HttpRemote(client, uri, check, Version.V2, name = s"backend-$port")
+    Check
+      .periodic(healthCheckPeriod)(httpCheck)
+      .map: check =>
+        HttpRemote(client, uri, check, Version.V2, name = s"backend-$port")
 
   private val lobsterFixture = ResourceSuiteLocalFixture(
     "lobster",
