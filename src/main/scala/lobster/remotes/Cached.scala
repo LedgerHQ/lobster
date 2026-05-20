@@ -101,6 +101,6 @@ class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration) extends R
 
     s => go(s, Chunk.empty).stream
 
-  override def healthCheck: IO[Boolean] = inner.healthCheck
+  override def healthCheck: Check = inner.healthCheck
 
   override def dependencies: Map[String, Remote] = Map("cached" -> inner)

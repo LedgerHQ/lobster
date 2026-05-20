@@ -345,7 +345,7 @@ object CachedTest:
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
-    override def healthCheck: IO[Boolean] = IO.pure(true)
+    override def healthCheck: Check = Check.always
 
   /**
    * Mock whose result is the request method name; counts each forwarded WireRequest.
@@ -359,7 +359,7 @@ object CachedTest:
       }
       RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
     }
-    override def healthCheck: IO[Boolean] = IO.pure(true)
+    override def healthCheck: Check = Check.always
 
   case class ErrorMock(counter: AtomicInteger) extends Remote:
     override def apply(req: HttpRequest): IO[RouteResult] =
@@ -367,7 +367,7 @@ object CachedTest:
         val frames = req.body.toList.map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcError(1, "fake", None)))
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
-    override def healthCheck: IO[Boolean] = IO.pure(true)
+    override def healthCheck: Check = Check.always
 
   /**
    * Mock that splits the JSON response across Header + Body + BodyEnd chunks.
@@ -388,7 +388,7 @@ object CachedTest:
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
-    override def healthCheck: IO[Boolean] = IO.pure(true)
+    override def healthCheck: Check = Check.always
 
   /**
    * Mock that puts all bytes (including the id field) in the Header chunk; BodyEnd chunk is empty.
@@ -406,7 +406,7 @@ object CachedTest:
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
-    override def healthCheck: IO[Boolean] = IO.pure(true)
+    override def healthCheck: Check = Check.always
 
   /**
    * Mock where the `"id":N` token is deliberately split across two frames:
@@ -431,7 +431,7 @@ object CachedTest:
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
-    override def healthCheck: IO[Boolean] = IO.pure(true)
+    override def healthCheck: Check = Check.always
 
   /**
    * Mock whose result is an array containing an object with the same "id" value.
@@ -449,7 +449,7 @@ object CachedTest:
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
-    override def healthCheck: IO[Boolean] = IO.pure(true)
+    override def healthCheck: Check = Check.always
 
   /**
    * Mock whose result is the JSON string value `"\"}"` — an escaped quote followed by a
@@ -468,7 +468,7 @@ object CachedTest:
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
-    override def healthCheck: IO[Boolean] = IO.pure(true)
+    override def healthCheck: Check = Check.always
 
   /**
    * Mock that returns JSON with "result" before "id", where the result object
@@ -488,7 +488,7 @@ object CachedTest:
         }
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
-    override def healthCheck: IO[Boolean] = IO.pure(true)
+    override def healthCheck: Check = Check.always
 
   final class FakeTicker extends Ticker:
     private val nanos                    = AtomicLong(0L)
