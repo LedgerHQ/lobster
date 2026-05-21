@@ -299,6 +299,23 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("NotFound from inner propagates when there are both cache hits and misses") {
+    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
+      // Warm method_a into the cache
+      val warming = new Cached(CountingMock(AtomicInteger(0), result = 42), cache, ttl)
+      val warmReq = httpRequestOf(mkJrpcRequest("method_a", id = 1))
+      // Mixed batch: method_a (hit) + method_b (miss); inner returns NotFound for the miss
+      val cached = new Cached(NotFoundRemote, cache, ttl)
+      val mixed  = httpRequestOf(
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("method_a", id = 2), mkJrpcRequest("method_b", id = 3)))
+      )
+      for
+        _      <- RemoteClient(warming).process(warmReq)
+        result <- RemoteClient(cached).process(mixed)
+      yield assertEquals(result, None)
+    }
+  }
+
   test("entries heavier than maxBytes are rejected outright") {
     // maxBytes smaller than any single response: Caffeine accepts the put but the maintenance
     // task evicts the oversized entry. cleanUp forces that eviction synchronously, otherwise
@@ -492,6 +509,10 @@ object CachedTest:
         RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
       }
     override def healthCheck: Check = Check.always
+
+  case object NotFoundRemote extends Remote:
+    override def apply(req: HttpRequest): IO[RouteResult] = IO.pure(RouteResult.NotFound)
+    override def healthCheck: Check                       = Check.always
 
   final class FakeTicker extends Ticker:
     private val nanos                    = AtomicLong(0L)
