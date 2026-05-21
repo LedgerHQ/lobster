@@ -35,7 +35,6 @@ class CachedTest extends munit.CatsEffectSuite {
       body(RemoteClient(cached), counter)
     }
 
-
   test("cold call forwards to inner and populates cache") {
     withCached(CountingMock(_, result = 42)) { (client, counter) =>
       val req = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
@@ -311,7 +310,7 @@ class CachedTest extends munit.CatsEffectSuite {
         RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("method_a", id = 2), mkJrpcRequest("method_b", id = 3)))
       )
       for
-        _ <- RemoteClient(warming).process(warmReq)
+        _      <- RemoteClient(warming).process(warmReq)
         result <- RemoteClient(cached).process(mixed)
       yield assertEquals(result, None)
     }
