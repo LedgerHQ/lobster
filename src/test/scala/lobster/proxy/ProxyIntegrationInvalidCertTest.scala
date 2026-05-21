@@ -102,7 +102,7 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
       wireResponse <- runProxyTest(remote, lobsterPort).toResource
     } yield {
       assert(wireResponse.hcursor.downField("error").succeeded)
-      assertEquals(wireResponse.hcursor.downField("error").get[String]("message"), Right("Lobster Internal Error"))
+      assertEquals(wireResponse.hcursor.downField("error").get[String]("message"), Right("Lobster upstream call failed"))
       assertEquals(wireResponse.hcursor.downField("error").get[Int]("code"), Right(-32603))
       assertEquals(
         wireResponse.hcursor.downField("error").get[Json]("data"),
