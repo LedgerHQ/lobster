@@ -9,12 +9,21 @@ import cats.effect.*
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
 
-case class Instrumented(name: String, instruments: Instruments, downstream: Remote) extends Remote {
-  private val nameAttribute = Attribute("remote.name", name)
+enum Layer:
+  case Frontend, Backend
+
+  def value: String = this match
+    case Frontend => "frontend"
+    case Backend  => "backend"
+
+case class Instrumented(name: String, layer: Layer, instruments: Instruments, downstream: Remote) extends Remote {
+  private val nameAttribute  = Attribute("remote.name", name)
+  private val layerAttribute = Attribute("layer", layer.value)
 
   private def updateMetrics(req: HttpRequest, id: RequestID, errored: Boolean): IO[Unit] =
     val attributes = Vector(
       nameAttribute,
+      layerAttribute,
       Attribute("method", req.byID.get(id).fold("unknown")(_.method.value)),
       Attribute("success", !errored)
     )
@@ -27,14 +36,14 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
       case _                                   => IO.unit
 
   def apply(req: HttpRequest): IO[RouteResult] =
-    instruments.incomingRequestCount.inc(nameAttribute) *>
+    instruments.incomingRequestCount.inc(nameAttribute, layerAttribute) *>
       IO.ref(0L).flatMap { bytesRef =>
         downstream(req).map {
           case RouteResult.Found(res) =>
-            val updated = fs2.Stream.resource(instruments.recordBatch(nameAttribute))
+            val updated = fs2.Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute))
               >> res.body
                 .evalTap(frame => bytesRef.update(_ + frame.byteSize) *> onFrame(req)(frame))
-                .onFinalize(bytesRef.get.flatMap(instruments.recordBatchBytes(_, nameAttribute)))
+                .onFinalize(bytesRef.get.flatMap(instruments.recordBatchBytes(_, nameAttribute, layerAttribute)))
             RouteResult.Found(res.copy(body = updated))
           case RouteResult.NotFound => RouteResult.NotFound
         }
@@ -47,13 +56,14 @@ case class Instrumented(name: String, instruments: Instruments, downstream: Remo
 
 object Instrumented {
 
-  def init(meter: Meter[IO], name: String, remote: Remote): Resource[IO, Remote] =
+  def init(meter: Meter[IO], name: String, layer: Layer, remote: Remote): Resource[IO, Remote] =
     for
       instruments <- Resource.eval(Instruments.init(meter))
-      instr    = Instrumented(name, instruments, remote)
-      nameAttr = Attribute("remote.name", name)
+      instr     = Instrumented(name, layer, instruments, remote)
+      nameAttr  = Attribute("remote.name", name)
+      layerAttr = Attribute("layer", layer.value)
       _ <- remote.healthCheck.discrete
-        .evalMap(instruments.recordHealth(_, nameAttr))
+        .evalMap(instruments.recordHealth(_, nameAttr, layerAttr))
         .compile
         .drain
         .background

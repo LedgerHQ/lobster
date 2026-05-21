@@ -10,7 +10,7 @@ A task is complete only after relevant verification passes.
 When Scala code is changed, run all of:
 
 ```bash
-GITHUB_ACTIONS=TRUE sbt scalafmtAll Test/compile scalafmtAll
+sbt scalafmtAll Test/compile scalafmtAll
 ```
 
 And also:
