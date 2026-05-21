@@ -48,7 +48,7 @@ class HttpRemote(
       case Version.V2 => identity
 
   private def makeError(status: Status, req: HttpRequest, data: Json) =
-    val error = JrpcError(-32603, "Internal error", data.some)
+    val error = JrpcError(-32603, "Lobster Internal Error", data.some)
     HttpResponse(
       status,
       fs2.Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
