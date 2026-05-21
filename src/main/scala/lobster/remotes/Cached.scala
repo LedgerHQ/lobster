@@ -7,7 +7,6 @@ package remotes
 
 import cats.data.NonEmptyList
 import cats.effect.IO
-import cats.effect.Resource
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
@@ -17,8 +16,6 @@ import lobster.cache.ResponseCache
 import lobster.cache.ResponseCache.Entry
 import org.http4s.Status
 import org.typelevel.otel4s.Attribute
-import org.typelevel.otel4s.metrics.Counter
-import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.FiniteDuration
 
 /**
@@ -36,7 +33,7 @@ class Cached(
     inner: Remote,
     cache: ResponseCache,
     ttl: FiniteDuration,
-    counter: Counter[IO, Long] = Counter.noop[IO, Long]
+    instruments: Instruments = Instruments.noop
 ) extends Remote:
 
   private val nodeId: Int = System.identityHashCode(this)
@@ -64,14 +61,20 @@ class Cached(
         case (wr, None)        => Right(wr)
       }
 
-      val countHits = hits.traverse_ { case (wr, _) =>
-        counter.inc(Attribute("method", wr.method.value), Attribute("result", "hit"))
+      val hitStream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry))).evalTap {
+        case ResponseFrame.BodyEnd(_, Some(ctx)) =>
+          instruments.requestCount.inc(
+            Attribute("remote.name", "cache"),
+            Attribute("layer", Layer.Backend.value),
+            Attribute("method", req.byID.get(ctx.value).fold("unknown")(_.method.value)),
+            Attribute("success", true)
+          )
+        case _ => IO.unit
       }
 
       NonEmptyList.fromList(misses) match
         case None =>
-          val stream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
-          countHits >> IO.pure(RouteResult.Found(HttpResponse(Status.Ok, stream)))
+          IO.pure(RouteResult.Found(HttpResponse(Status.Ok, hitStream)))
 
         case Some(missList) =>
           val missBody =
@@ -82,8 +85,7 @@ class Cached(
             case RouteResult.NotFound   => IO.pure(RouteResult.NotFound)
             case RouteResult.Found(res) =>
               val intercepted = res.body.through(intercept(missByID))
-              val hitStream   = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
-              countHits.as(RouteResult.Found(res.copy(body = hitStream ++ intercepted)))
+              IO.pure(RouteResult.Found(res.copy(body = hitStream ++ intercepted)))
           }
     }
 
@@ -105,8 +107,7 @@ class Cached(
               val allBytes = acc ++ e.chunk
               val cacheOp  = e.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)) match
                 case Some((ctx, wr)) =>
-                  cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl) >>
-                    counter.inc(Attribute("method", wr.method.value), Attribute("result", "write"))
+                  cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl)
                 case None => IO.unit
               Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
             case err: ResponseFrame.Error =>
@@ -118,15 +119,3 @@ class Cached(
   override def healthCheck: Check = inner.healthCheck
 
   override def dependencies: Map[String, Remote] = Map("cached" -> inner)
-
-object Cached:
-  def of(inner: Remote, cache: ResponseCache, ttl: FiniteDuration, meter: Meter[IO]): Resource[IO, Cached] =
-    Resource
-      .eval(
-        meter
-          .counter[Long]("lobster_cache_requests")
-          .withDescription("Cache hits and writes per RPC method")
-          .withUnit("{request}")
-          .create
-      )
-      .map(counter => new Cached(inner, cache, ttl, counter))

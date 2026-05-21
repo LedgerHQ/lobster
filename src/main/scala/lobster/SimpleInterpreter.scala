@@ -149,7 +149,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
       case remote: RemoteDesc.Cache =>
         next(remote.remote).flatMap { child =>
-          Eff.fromResourceIO(Cached.of(child, cache, remote.ttl, meter))
+          Eff.fromIO(Instruments.init(meter)).map(instruments => new Cached(child, cache, remote.ttl, instruments))
         }
 
     desc match
