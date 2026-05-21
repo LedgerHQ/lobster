@@ -64,26 +64,27 @@ class Cached(
         case (wr, None)        => Right(wr)
       }
 
-      hits.traverse_ { case (wr, _) =>
+      val countHits = hits.traverse_ { case (wr, _) =>
         counter.inc(Attribute("method", wr.method.value), Attribute("result", "hit"))
-      } >>
-        (NonEmptyList.fromList(misses) match
-          case None =>
-            val stream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
-            IO.pure(RouteResult.Found(HttpResponse(Status.Ok, stream)))
+      }
 
-          case Some(missList) =>
-            val missBody =
-              if missList.tail.isEmpty then RequestBody.single(missList.head)
-              else RequestBody.multiple(missList)
-            val missByID = missList.toList.map(wr => wr.id -> wr).toMap
-            inner(req.copy(body = missBody)).map {
-              case RouteResult.NotFound   => RouteResult.NotFound
-              case RouteResult.Found(res) =>
-                val intercepted = res.body.through(intercept(missByID))
-                val hitStream   = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
-                RouteResult.Found(res.copy(body = hitStream ++ intercepted))
-            })
+      NonEmptyList.fromList(misses) match
+        case None =>
+          val stream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
+          countHits >> IO.pure(RouteResult.Found(HttpResponse(Status.Ok, stream)))
+
+        case Some(missList) =>
+          val missBody =
+            if missList.tail.isEmpty then RequestBody.single(missList.head)
+            else RequestBody.multiple(missList)
+          val missByID = missList.toList.map(wr => wr.id -> wr).toMap
+          inner(req.copy(body = missBody)).flatMap {
+            case RouteResult.NotFound   => IO.pure(RouteResult.NotFound)
+            case RouteResult.Found(res) =>
+              val intercepted = res.body.through(intercept(missByID))
+              val hitStream   = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
+              countHits.as(RouteResult.Found(res.copy(body = hitStream ++ intercepted)))
+          }
     }
 
   /**
