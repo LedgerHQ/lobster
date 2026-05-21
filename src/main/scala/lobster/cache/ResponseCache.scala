@@ -79,28 +79,26 @@ object ResponseCache:
             IO.delay { underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length)) }
           def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
 
-        val stats = underlying.stats()
-
         for
           _ <- meter
             .observableGauge[Long]("lobster_cache_hits")
             .withDescription("Cumulative cache hits since process start")
             .withUnit("{request}")
-            .createWithCallback(obs => IO.delay(stats.hitCount()).flatMap(obs.record(_)))
+            .createWithCallback(obs => IO.delay(underlying.stats().hitCount()).flatMap(obs.record(_)))
           _ <- meter
             .observableGauge[Long]("lobster_cache_misses")
             .withDescription("Cumulative cache misses since process start")
             .withUnit("{request}")
-            .createWithCallback(obs => IO.delay(stats.missCount()).flatMap(obs.record(_)))
+            .createWithCallback(obs => IO.delay(underlying.stats().missCount()).flatMap(obs.record(_)))
           _ <- meter
             .observableGauge[Long]("lobster_cache_evictions")
             .withDescription("Cumulative evicted entries since process start")
             .withUnit("{entry}")
-            .createWithCallback(obs => IO.delay(stats.evictionCount()).flatMap(obs.record(_)))
+            .createWithCallback(obs => IO.delay(underlying.stats().evictionCount()).flatMap(obs.record(_)))
           _ <- meter
             .observableGauge[Long]("lobster_cache_eviction_weight")
             .withDescription("Cumulative evicted weight in bytes since process start")
             .withUnit("B")
-            .createWithCallback(obs => IO.delay(stats.evictionWeight()).flatMap(obs.record(_)))
+            .createWithCallback(obs => IO.delay(underlying.stats().evictionWeight()).flatMap(obs.record(_)))
         yield cache
       }
