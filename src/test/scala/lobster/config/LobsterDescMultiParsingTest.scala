@@ -587,6 +587,97 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
+  test("Parsing TopologyDesc: with QueryParamSwitch backend") {
+    val toml =
+      """
+        |[remote.backends]
+        |regular = { type = "Endpoint", name = "regular", uri = "http://localhost:8545" }
+        |mev_blink = { type = "Endpoint", name = "mev_blink", uri = "http://blink:8545" }
+        |mev_merkle = { type = "Endpoint", name = "mev_merkle", uri = "http://merkle:8545" }
+        |
+        |[remote.backends.router]
+        |type = "QueryParamSwitch"
+        |key = "mevProvider"
+        |default = "regular"
+        |remotes = [
+        |  { value = "blink", remote = "mev_blink" },
+        |  { value = "merkle", remote = "mev_merkle" }
+        |]
+        |
+        |[remote.frontends]
+        |"/rpc" = { path = "/rpc", remote = "router" }
+      """.stripMargin
+
+    val regular   = RemoteDesc.Endpoint(name = "regular", uri = "http://localhost:8545")
+    val mevBlink  = RemoteDesc.Endpoint(name = "mev_blink", uri = "http://blink:8545")
+    val mevMerkle = RemoteDesc.Endpoint(name = "mev_merkle", uri = "http://merkle:8545")
+    val router    = RemoteDesc.QueryParamSwitch(
+      key = "mevProvider",
+      remotes = List(
+        QueryParamBranch("blink", RemoteDesc.Ref("mev_blink")),
+        QueryParamBranch("merkle", RemoteDesc.Ref("mev_merkle"))
+      ),
+      default = RemoteDesc.Ref("regular")
+    )
+
+    val expected = LobsterDesc(
+      remote = TopologyDesc(
+        backends = Map(
+          "regular"    -> regular,
+          "mev_blink"  -> mevBlink,
+          "mev_merkle" -> mevMerkle,
+          "router"     -> router
+        ),
+        frontends = Map("/rpc" -> FrontendDesc(Uri.Path.unsafeFromString("/rpc"), RemoteDesc.Ref("router")))
+      ),
+      host = host"0.0.0.0",
+      port = port"8082",
+      adminHost = host"0.0.0.0",
+      adminPort = port"18082",
+      log = scribe.Level.Info,
+      telemetry = Telemetry.Enabled.Yes
+    )
+
+    val obtained = parse(toml)
+
+    assertEquals(obtained, Right(expected))
+  }
+
+  test("Parsing TopologyDesc: QueryParamSwitch with custom healthMode") {
+    val toml =
+      """
+        |[remote.backends]
+        |a = { type = "Endpoint", name = "a", uri = "http://a:8545" }
+        |b = { type = "Endpoint", name = "b", uri = "http://b:8545" }
+        |
+        |[remote.backends.router]
+        |type = "QueryParamSwitch"
+        |key = "debug"
+        |default = "b"
+        |healthMode = "AllHealthy"
+        |remotes = [
+        |  { value = "1", remote = "a" }
+        |]
+        |
+        |[remote.frontends]
+        |"/rpc" = { path = "/rpc", remote = "router" }
+      """.stripMargin
+
+    val obtained = parse(toml)
+
+    obtained match {
+      case Right(desc) =>
+        desc.remote.backends("router") match {
+          case RemoteDesc.QueryParamSwitch(key, remotes, _, healthMode) =>
+            assertEquals(key, "debug")
+            assertEquals(remotes.head.value, "1")
+            assertEquals(healthMode, SwitchHealthMode.AllHealthy)
+          case other => fail(s"Expected QueryParamSwitch, got: $other")
+        }
+      case Left(err) => fail(s"Failed to parse TOML: $err")
+    }
+  }
+
   test("Parsing FrontendDesc: logRpcError defaults to None") {
     val toml =
       """

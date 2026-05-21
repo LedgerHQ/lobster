@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2025 Ledger SAS
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# MEV Protection via Query Parameter
+# Routes to one of four MEV providers based on ?mevProvider=<name>.
+# Each provider rewrites ledger_sendMevProtectedTransaction → eth_sendRawTransaction.
+# Requests without the query parameter (or with an unknown value) go to the regular node.
+log = "INFO"
+telemetry = "Yes"
+
+[remote.backends]
+regular = { type = "Endpoint", name = "regular", uri = "http://localhost:8545" }
+
+blink_raw = { type = "Endpoint", name = "blink", uri = "http://mev-blink:8545" }
+merkle_raw = { type = "Endpoint", name = "merkle", uri = "http://mev-merkle:8545", path = "/v1/jsonrpc" }
+flashbots_raw = { type = "Endpoint", name = "flashbots", uri = "http://mev-flashbots:8545" }
+eden_raw = { type = "Endpoint", name = "eden", uri = "http://mev-eden:8545" }
+
+[remote.backends.blink]
+type = "Rewrite"
+remote = "blink_raw"
+
+[remote.backends.blink.mapping]
+"ledger_sendMevProtectedTransaction" = "eth_sendRawTransaction"
+
+[remote.backends.merkle]
+type = "Rewrite"
+remote = "merkle_raw"
+
+[remote.backends.merkle.mapping]
+"ledger_sendMevProtectedTransaction" = "eth_sendRawTransaction"
+
+[remote.backends.flashbots]
+type = "Rewrite"
+remote = "flashbots_raw"
+
+[remote.backends.flashbots.mapping]
+"ledger_sendMevProtectedTransaction" = "eth_sendRawTransaction"
+
+[remote.backends.eden]
+type = "Rewrite"
+remote = "eden_raw"
+
+[remote.backends.eden.mapping]
+"ledger_sendMevProtectedTransaction" = "eth_sendRawTransaction"
+
+[remote.backends.router]
+type = "QueryParamSwitch"
+key = "mevProvider"
+default = "regular"
+remotes = [
+  { value = "blink", remote = "blink" },
+  { value = "merkle", remote = "merkle" },
+  { value = "flashbots", remote = "flashbots" },
+  { value = "eden", remote = "eden" }
+]
+
+[remote.frontends]
+"/" = { path = "/", remote = "router" }

@@ -102,13 +102,14 @@ object Flowchart {
 
   private def extractRemoteName(remote: Remote): String =
     remote match
-      case _: remotes.HttpRemote   => s"🌏"
-      case _: remotes.LoadBalancer => "⚖️ Load Balancer"
-      case _: remotes.Fallback     => "🪂 Fallback"
-      case _: remotes.Failover     => "🔁 Jrpc Failover"
-      case _: remotes.MethodSwitch => "🔀 Method Switch"
-      case _: remotes.Rewrite      => "📝 Rewrite"
-      case _                       => ""
+      case _: remotes.HttpRemote       => s"🌏"
+      case _: remotes.LoadBalancer     => "⚖️ Load Balancer"
+      case _: remotes.Fallback         => "🪂 Fallback"
+      case _: remotes.Failover         => "🔁 Jrpc Failover"
+      case _: remotes.MethodSwitch     => "🔀 Method Switch"
+      case _: remotes.QueryParamSwitch => "🔀 QueryParam Switch"
+      case _: remotes.Rewrite          => "📝 Rewrite"
+      case _                           => ""
 
   def apply(desc: RemoteDesc): String =
     val state    = run(desc)(Context.empty)
@@ -192,6 +193,15 @@ object Flowchart {
           }
           .andThen(run(defaultDesc))
           .andThen(Context.addRelation(desc, defaultDesc, "Default()"))
+
+      case RemoteDesc.QueryParamSwitch(key, branches, defaultDesc, _) =>
+        branches
+          .foldLeft(Context.define(desc, node("QueryParam Switch 🔀"))) {
+            case (previous, QueryParamBranch(value, branch)) =>
+              previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"$key=$value"))
+          }
+          .andThen(run(defaultDesc))
+          .andThen(Context.addRelation(desc, defaultDesc, "Default"))
 
       // TODO: more context on the rewrite (esp. the mapping)
       case RemoteDesc.Rewrite(childDesc, mapping) =>
