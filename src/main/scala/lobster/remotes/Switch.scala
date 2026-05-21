@@ -42,14 +42,16 @@ class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Che
 
   override def dependencies: Map[String, Remote] = dispatch.map((k, v) => k.value -> v) + ("default" -> default)
 
-case class QueryParamMatch(key: String, value: String)
-
-class QueryParamSwitch(param: QueryParamMatch, matched: Remote, otherwise: Remote, check: Check) extends Remote:
+class QueryParamSwitch(key: String, dispatch: Map[String, Remote], default: Remote, check: Check) extends Remote:
 
   def apply(req: HttpRequest): IO[RouteResult] =
-    if req.queryParams.get(param.key).contains(param.value) then matched(req) else otherwise(req)
+    val remote = req.queryParams.get(key).flatMap(dispatch.get).getOrElse(default)
+    remote(req)
 
   override def healthCheck: Check = check
+
+  override def dependencies: Map[String, Remote] =
+    dispatch.map((v, r) => s"$key=$v" -> r) + ("default" -> default)
 
 class RegexpMethodSwitch(
     branches: IndexedSeq[Remote],
@@ -98,9 +100,14 @@ object Switch:
     val error = JrpcError(-32603, "switch predicate did not found an available remote", None)
     fs2.Stream.emits(batch.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
 
-  def queryParam(param: QueryParamMatch, whenMatch: Remote, otherwise: Remote, healthMode: SwitchHealthMode): Remote =
-    val check = compileHealthCheck(Seq(whenMatch), otherwise, healthMode)
-    QueryParamSwitch(param, whenMatch, otherwise, check)
+  def queryParam(
+      key: String,
+      branches: Map[String, Remote],
+      default: Remote,
+      healthMode: SwitchHealthMode
+  ): Remote =
+    val check = compileHealthCheck(branches.values.toSeq, default, healthMode)
+    QueryParamSwitch(key, branches, default, check)
 
   def method(
       switch: IndexedSeq[(RpcMethod, Remote)],

@@ -12,6 +12,7 @@ import scala.concurrent.duration.FiniteDuration
 
 case class WeightedRemote(remote: RemoteDesc, weight: Int)
 case class SwitchBranch(name: RpcMethod, remote: RemoteDesc)
+case class QueryParamBranch(value: String, remote: RemoteDesc)
 
 sealed trait RemoteDesc
 
@@ -43,6 +44,13 @@ object RemoteDesc:
       default: RemoteDesc,
       healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled,
       routing: RoutingMode = RoutingMode.Exact
+  ) extends Value
+
+  case class QueryParamSwitch(
+      key: String,
+      remotes: List[QueryParamBranch],
+      default: RemoteDesc,
+      healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled
   ) extends Value
 
   case class Rewrite(remote: RemoteDesc, mapping: Map[RpcMethod, RpcMethod]) extends Value
