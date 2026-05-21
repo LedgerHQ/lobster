@@ -99,8 +99,9 @@ given Codec[HealthCheckDesc] =
     case "AlwaysDisabled" => Codec.constant(HealthCheckDesc.AlwaysDisabled)
     case "Periodic"       => Codec.summon[HealthCheckDesc.Periodic].widen
 
-given Codec[WeightedRemote] = Codec.derived
-given Codec[SwitchBranch]   = Codec.derived
+given Codec[WeightedRemote]   = Codec.derived
+given Codec[SwitchBranch]     = Codec.derived
+given Codec[QueryParamBranch] = Codec.derived
 
 given Codec[Version] =
   Codec.stringCodec.emap:
@@ -124,28 +125,30 @@ given Codec[RoutingMode] =
 given Codec[Map[RpcMethod, RpcMethod]] =
   Codec.summon[Map[String, String]].map(_.map((k, v) => RpcMethod(k) -> RpcMethod(v)))
 
-given Codec[CacheDesc]               = Codec.derived
-given Codec[RemoteDesc.Ref]          = Codec.derived
-given Codec[RemoteDesc.Endpoint]     = Codec.derived
-given Codec[RemoteDesc.LoadBalancer] = Codec.derived
-given Codec[RemoteDesc.FallBack]     = Codec.derived
-given Codec[RemoteDesc.Failover]     = Codec.derived
-given Codec[RemoteDesc.Switch]       = Codec.derived
-given Codec[RemoteDesc.Rewrite]      = Codec.derived
-given Codec[RemoteDesc.Instrumented] = Codec.derived
-given Codec[RemoteDesc.Cache]        = Codec.derived
+given Codec[CacheDesc]                   = Codec.derived
+given Codec[RemoteDesc.Ref]              = Codec.derived
+given Codec[RemoteDesc.Endpoint]         = Codec.derived
+given Codec[RemoteDesc.LoadBalancer]     = Codec.derived
+given Codec[RemoteDesc.FallBack]         = Codec.derived
+given Codec[RemoteDesc.Failover]         = Codec.derived
+given Codec[RemoteDesc.Switch]           = Codec.derived
+given Codec[RemoteDesc.QueryParamSwitch] = Codec.derived
+given Codec[RemoteDesc.Rewrite]          = Codec.derived
+given Codec[RemoteDesc.Instrumented]     = Codec.derived
+given Codec[RemoteDesc.Cache]            = Codec.derived
 
 given Codec[RemoteDesc] =
   val discriminated = Codec.discriminated("type"):
-    case "Ref"          => Codec.summon[RemoteDesc.Ref].widen
-    case "Endpoint"     => Codec.summon[RemoteDesc.Endpoint].widen
-    case "LoadBalancer" => Codec.summon[RemoteDesc.LoadBalancer].widen
-    case "FallBack"     => Codec.summon[RemoteDesc.FallBack].widen
-    case "JrpcFailover" => Codec.summon[RemoteDesc.Failover].widen
-    case "Switch"       => Codec.summon[RemoteDesc.Switch].widen
-    case "Rewrite"      => Codec.summon[RemoteDesc.Rewrite].widen
-    case "Instrumented" => Codec.summon[RemoteDesc.Instrumented].widen
-    case "Cache"        => Codec.summon[RemoteDesc.Cache].widen
+    case "Ref"              => Codec.summon[RemoteDesc.Ref].widen
+    case "Endpoint"         => Codec.summon[RemoteDesc.Endpoint].widen
+    case "LoadBalancer"     => Codec.summon[RemoteDesc.LoadBalancer].widen
+    case "FallBack"         => Codec.summon[RemoteDesc.FallBack].widen
+    case "JrpcFailover"     => Codec.summon[RemoteDesc.Failover].widen
+    case "Switch"           => Codec.summon[RemoteDesc.Switch].widen
+    case "QueryParamSwitch" => Codec.summon[RemoteDesc.QueryParamSwitch].widen
+    case "Rewrite"          => Codec.summon[RemoteDesc.Rewrite].widen
+    case "Instrumented"     => Codec.summon[RemoteDesc.Instrumented].widen
+    case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
 
   val shortRef = Codec.stringCodec.map: str =>
     RemoteDesc.Ref(str)

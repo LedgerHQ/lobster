@@ -87,6 +87,10 @@ object TomlVerif extends IOApp:
         lines += s"${indent(depth)}$name -> Switch (healthMode=$healthMode, routing=$routing)"
         branches.foreach(b => renderRemote(s"[${b.name.value}]", b.remote, depth + 1))
         renderRemote("default ", default, depth + 1)
+      case RemoteDesc.QueryParamSwitch(key, branches, default, healthMode) =>
+        lines += s"${indent(depth)}$name -> QueryParamSwitch (key=$key, healthMode=$healthMode)"
+        branches.foreach(b => renderRemote(s"[$key=${b.value}]", b.remote, depth + 1))
+        renderRemote("default ", default, depth + 1)
       case RemoteDesc.Rewrite(inner, mapping) =>
         lines += s"${indent(depth)}$name -> Rewrite (${mapping.size} rules)"
         renderRemote("inner   ", inner, depth + 1)

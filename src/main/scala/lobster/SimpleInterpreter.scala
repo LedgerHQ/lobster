@@ -129,6 +129,15 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
           Switch.method(branches.toIndexedSeq, default, remote.healthMode, remote.routing)
         }
 
+      case remote: RemoteDesc.QueryParamSwitch =>
+        val branches = remote.remotes.traverse { branch =>
+          next(branch.remote).tupleLeft(branch.value)
+        }
+        val default = next(remote.default)
+        (branches, default).mapN { (branches, default) =>
+          Switch.queryParam(remote.key, branches.toMap, default, remote.healthMode)
+        }
+
       case remote: RemoteDesc.Rewrite =>
         for parent <- next(remote.remote)
         yield Rewrite(parent, remote.mapping)

@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2025 Ledger SAS
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Query Parameter Routing
+# Routes requests based on an HTTP query parameter.
+# Requests with ?mevProvider=blink go to blink, ?mevProvider=merkle to merkle,
+# all other requests go to the regular node.
+log = "INFO"
+telemetry = "Yes"
+
+[remote.backends]
+regular = { type = "Endpoint", name = "regular", uri = "http://localhost:8545" }
+mev_blink = { type = "Endpoint", name = "mev_blink", uri = "http://mev-blink:8545" }
+mev_merkle = { type = "Endpoint", name = "mev_merkle", uri = "http://mev-merkle:8545" }
+
+[remote.backends.router]
+type = "QueryParamSwitch"
+key = "mevProvider"
+default = "regular"
+remotes = [
+  { value = "blink", remote = "mev_blink" },
+  { value = "merkle", remote = "mev_merkle" }
+]
+
+[remote.frontends]
+"/" = { path = "/", remote = "router" }
