@@ -32,7 +32,12 @@ import scala.concurrent.duration.FiniteDuration
  * The `"id":value` byte range is captured during the upstream parse (see [[IDContext]]), so
  * patching on a cache hit is a direct splice — no JSON re-parsing.
  */
-class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration, counter: Counter[IO, Long] = Counter.noop[IO, Long]) extends Remote:
+class Cached(
+    inner: Remote,
+    cache: ResponseCache,
+    ttl: FiniteDuration,
+    counter: Counter[IO, Long] = Counter.noop[IO, Long]
+) extends Remote:
 
   private val nodeId: Int = System.identityHashCode(this)
 
@@ -59,25 +64,26 @@ class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration, counter: 
         case (wr, None)        => Right(wr)
       }
 
-      hits.traverse_ { case (wr, _) => counter.inc(Attribute("method", wr.method.value), Attribute("result", "hit")) } >>
-      (NonEmptyList.fromList(misses) match
-        case None =>
-          val stream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
-          IO.pure(RouteResult.Found(HttpResponse(Status.Ok, stream)))
+      hits.traverse_ { case (wr, _) =>
+        counter.inc(Attribute("method", wr.method.value), Attribute("result", "hit"))
+      } >>
+        (NonEmptyList.fromList(misses) match
+          case None =>
+            val stream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
+            IO.pure(RouteResult.Found(HttpResponse(Status.Ok, stream)))
 
-        case Some(missList) =>
-          val missBody =
-            if missList.tail.isEmpty then RequestBody.single(missList.head)
-            else RequestBody.multiple(missList)
-          val missByID = missList.toList.map(wr => wr.id -> wr).toMap
-          inner(req.copy(body = missBody)).map {
-            case RouteResult.NotFound   => RouteResult.NotFound
-            case RouteResult.Found(res) =>
-              val intercepted = res.body.through(intercept(missByID))
-              val hitStream   = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
-              RouteResult.Found(res.copy(body = hitStream ++ intercepted))
-          }
-      )
+          case Some(missList) =>
+            val missBody =
+              if missList.tail.isEmpty then RequestBody.single(missList.head)
+              else RequestBody.multiple(missList)
+            val missByID = missList.toList.map(wr => wr.id -> wr).toMap
+            inner(req.copy(body = missBody)).map {
+              case RouteResult.NotFound   => RouteResult.NotFound
+              case RouteResult.Found(res) =>
+                val intercepted = res.body.through(intercept(missByID))
+                val hitStream   = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
+                RouteResult.Found(res.copy(body = hitStream ++ intercepted))
+            })
     }
 
   /**
@@ -99,7 +105,7 @@ class Cached(inner: Remote, cache: ResponseCache, ttl: FiniteDuration, counter: 
               val cacheOp  = e.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)) match
                 case Some((ctx, wr)) =>
                   cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl) >>
-                  counter.inc(Attribute("method", wr.method.value), Attribute("result", "write"))
+                    counter.inc(Attribute("method", wr.method.value), Attribute("result", "write"))
                 case None => IO.unit
               Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
             case err: ResponseFrame.Error =>
