@@ -52,21 +52,24 @@ object LobsterServer {
   private def logNodeRpcError(
       uri: String,
       body: RequestBody,
-      rpcMethod: RpcMethod,
-      id: RequestID,
+      req: WireRequest,
       raw: Chunk[Byte]
   ): IO[Unit] =
     val rpcError = lobster.circe.decodeRpcError(raw)
     warn(
-      StructuredLog(
-        message =
-          s"[${body.fingerprint}] <-x $uri ${rpcMethod.value} id=${id.show} RPC error from node: ${rpcError.map(_.message).getOrElse("unknown")}",
-        extra = JsonObject(
-          "rpc.method"    -> rpcMethod.value.asJson,
-          "rpc.errorCode" -> rpcError.map(_.code).asJson
+      s"[${body.fingerprint}] --> $uri ${req.method.value} id=${req.id.show} params=${req.params.fold("")(_.noSpaces)})"
+    ) *>
+      warn(
+        StructuredLog(
+          message =
+            s"[${body.fingerprint}] <-x $uri ${req.method.value} id=${req.id.show} RPC error from node: ${rpcError.map(_.message).getOrElse("unknown")}",
+          extra = JsonObject(
+            "rpc.method"       -> req.method.value.asJson,
+            "rpc.errorCode"    -> rpcError.map(_.code).asJson,
+            "rpc.errorMessage" -> rpcError.map(_.message).asJson
+          )
         )
       )
-    )
 
   private def logResponse(
       uri: String,
@@ -79,7 +82,7 @@ object LobsterServer {
     case ResponseFrame.Error(id, raw, None)  =>
       byID.get(id) match
         case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
-          logNodeRpcError(uri, body, req.method, id, raw)
+          logNodeRpcError(uri, body, req, raw)
         case _ =>
           debug(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
     case ResponseFrame.Error(id, _, Some(msg)) =>
@@ -96,7 +99,10 @@ object LobsterServer {
 
     case Resource.ExitCase.Errored(error) =>
       logRequestBodyWarn(uri, body) *>
-        warn(s"[${body.fingerprint}] <-- $uri Done: Errored", error)
+        warn(
+          s"[${body.fingerprint}] <-- $uri Done: Errored (${error.getMessage})",
+          error
+        )
 
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     warn(s"[${body.fingerprint}] [?] $uri No remote available")
