@@ -1,0 +1,11 @@
+# Project-local config for the `polaris` binary (0.4.1+).
+# Stable settings live here; per-invocation knobs stay on the CLI.
+# See https://github.com/LedgerHQ/polaris#polarisyaml
+
+dir: "."
+index: ".polaris-index"
+
+search:
+  limit: 10
+  scoring: pcst
+  pcst-algorithm: gw

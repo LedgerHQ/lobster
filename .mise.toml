@@ -1,0 +1,40 @@
+[settings]
+experimental = true
+
+[tools]
+"github:cue-lang/cue" = { version = "0.16.1", exe = "cue" }
+
+[tool_alias]
+polaris = "github:LedgerHQ/polaris"
+
+[tools."github:LedgerHQ/polaris"]
+version = "0.5.0"
+exe = "cue-extended"
+
+[tools."github:LedgerHQ/polaris".platforms]
+linux-x64   = { asset_pattern = "cue-extended_*_linux_amd64.tar.gz" }
+linux-arm64 = { asset_pattern = "cue-extended_*_linux_arm64.tar.gz" }
+macos-x64   = { asset_pattern = "cue-extended_*_darwin_amd64.tar.gz" }
+macos-arm64 = { asset_pattern = "cue-extended_*_darwin_arm64.tar.gz" }
+
+[tools.polaris]
+version = "0.4.1"
+exe = "polaris"
+
+[tools.polaris.platforms]
+linux-x64   = { asset_pattern = "polaris_*_linux_amd64.tar.gz" }
+linux-arm64 = { asset_pattern = "polaris_*_linux_arm64.tar.gz" }
+macos-x64   = { asset_pattern = "polaris_*_darwin_amd64.tar.gz" }
+macos-arm64 = { asset_pattern = "polaris_*_darwin_arm64.tar.gz" }
+
+[tasks.vet]
+description = "Validate CUE files."
+run = "cue vet ./polaris/... -c"
+
+[tasks."cue:fmt"]
+description = "Format all CUE files in place."
+run = "cue fmt ./polaris/..."
+
+[tasks."polaris:index"]
+description = "Build polaris search index under .polaris-index."
+run = "polaris index --refresh ./polaris/..."
