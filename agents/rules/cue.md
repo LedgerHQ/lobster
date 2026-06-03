@@ -1,10 +1,6 @@
----
-description: "CUE — prefer struct-literal embedding `{#Def, field: v}` for value construction in comprehensions"
-globs: ["polaris/**/*.cue", "cue.mod/**"]
-alwaysApply: false
----
-
 # CUE — Embedding vs Unification
+
+> **Applies to:** CUE sources (`polaris/**/*.cue`, `config/**/*.cue`, `cue.mod/**`). Read when authoring CUE.
 
 Two ways to combine a definition with field values exist in CUE. They are **not equivalent** and pick different roles.
 

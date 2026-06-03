@@ -20,7 +20,9 @@ project/project
 project/target
 target/
 .vscode
-.cursor/mcp.json
+# Editor/agent-specific config is not shared — rules live in AGENTS.md + rules/.
+.cursor/
+.claude/
 tempdocs
 loadtest-results/
 test-script/.env

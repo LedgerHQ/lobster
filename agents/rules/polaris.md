@@ -1,10 +1,6 @@
----
-description: "Polaris knowledge base — writing CUE, validation, search and navigation in polaris/components/lobster/"
-globs: ["polaris/**", "cue.mod/**", "polaris.yaml"]
-alwaysApply: false
----
-
 # Polaris — Navigation and CUE authoring
+
+> **Applies to:** `polaris/**`, `cue.mod/**`, `polaris.yaml`. Read when working in the Polaris knowledge base.
 
 ## When
 
@@ -76,5 +72,5 @@ mise exec -- cue-extended where -dir polaris '_examples.sc4_ws_ws_subscription_d
 - `#PascalCase` for type definitions, `camelCase` for values.
 - Files share the `lobster` package — do not re-declare a type across files.
 - Use `[...#Type]` for open lists, `[#Type, #Type]` for fixed tuples.
-- Prefer embedding `{#Def, field: v}` over unification `#Def & {field: v}` for *value construction* (see `cue.mdc`).
+- Prefer embedding `{#Def, field: v}` over unification `#Def & {field: v}` for *value construction* (see `cue.md`).
 - The `@experiment(try)` attribute is required at the top of each file (used by `cue-extended lint`).

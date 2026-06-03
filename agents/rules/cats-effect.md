@@ -1,8 +1,6 @@
----
-description: Cats Effect 3 — Resource lifecycle, for-comprehension style, concurrency, testing; use when editing CE modules
-alwaysApply: false
----
 # Cats Effect Best Practices
+
+> **Applies to:** Cats Effect 3 modules (Resource lifecycle, concurrency, error handling, testing). Read when editing CE code.
 
 ## Tagless Final Architecture
 
