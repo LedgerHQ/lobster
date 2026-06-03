@@ -24,6 +24,7 @@ target/
 tempdocs
 loadtest-results/
 test-script/.env
+config/gen/
 test-script/results/*
 toml-verif/deposit/*
 !toml-verif/deposit/example.toml

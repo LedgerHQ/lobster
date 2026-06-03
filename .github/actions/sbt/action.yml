@@ -48,6 +48,11 @@ runs:
     - name: Install sbt
       uses: sbt/setup-sbt@v1
 
+    # Provides the `cue` CLI used by the `generateConfigToml` build task to
+    # generate config/gen/*.toml from the CUE definitions before tests run.
+    - name: Setup mise
+      uses: jdx/mise-action@v2
+
     - name: Run sbt
       shell: bash
       run: sbt -v "${{ inputs.command }}" ${{ inputs.background == 'true' && '&' || '' }}

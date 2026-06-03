@@ -29,11 +29,11 @@ macos-arm64 = { asset_pattern = "polaris_*_darwin_arm64.tar.gz" }
 
 [tasks.vet]
 description = "Validate CUE files."
-run = "cue vet ./polaris/... -c"
+run = "cue vet ./polaris/... -c && cue vet -c ./config"
 
 [tasks."cue:fmt"]
 description = "Format all CUE files in place."
-run = "cue fmt ./polaris/..."
+run = "cue fmt ./polaris/... ./config"
 
 [tasks."polaris:index"]
 description = "Build polaris search index under .polaris-index."

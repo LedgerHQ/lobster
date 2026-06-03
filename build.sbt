@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import com.typesafe.sbt.packager.docker.ExecCmd
+import scala.sys.process.Process
 
 ThisBuild / scalaVersion  := "3.8.3"
 ThisBuild / versionScheme := Some("semver-spec")
@@ -33,12 +34,49 @@ val munitCatsEffectVersion = "2.2.0"
 val tomlVersion            = "0.3.0"
 val caffeineVersion        = "3.2.4"
 
+// Regenerate config/gen/<name>.toml from the typed CUE examples in config/.
+// There is one `<name>.cue` per example, each holding a `examples.<name>`
+// value type-checked against the #LobsterConfig schema in
+// polaris/components/lobster. config/gen is generated (git-ignored); the CUE
+// files are the single source of truth. Requires the `cue` CLI (via mise).
+lazy val generateConfigToml = taskKey[Seq[File]]("Generate config/gen/*.toml from the CUE examples in config/")
+
+lazy val generateConfigTomlImpl = Def.task {
+  val log    = streams.value.log
+  val cueDir = (ThisBuild / baseDirectory).value / "config"
+  val genDir = cueDir / "gen"
+  val header = "# SPDX-FileCopyrightText: 2025 Ledger SAS\n#\n# SPDX-License-Identifier: Apache-2.0\n\n"
+
+  def cue(args: String*): String = Process("cue" +: args, cueDir).!!
+
+  cue("vet", ".") // type-check every example against the schema; throws on failure
+
+  IO.delete(genDir)
+  IO.createDirectory(genDir)
+
+  // One file per example: the file name is the example key.
+  val names = (cueDir * "*.cue").get.toList.map(_.getName.stripSuffix(".cue")).sorted
+
+  val tomls = names.map { name =>
+    val out = genDir / s"$name.toml"
+    IO.write(out, header + cue("export", ".", "-e", s"""examples["$name"]""", "--out", "toml"))
+    out
+  }
+
+  log.info(s"Generated ${tomls.size} config(s) into $genDir")
+  tomls
+}
+
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
   .enablePlugins(JavaServerAppPackaging, DockerPlugin)
   .settings(
-    name                          := "lobster",
-    description                   := "Lobster is a jrpc proxy",
+    name               := "lobster",
+    description        := "Lobster is a jrpc proxy",
+    generateConfigToml := generateConfigTomlImpl.value,
+    // Tests read the generated configs from config/gen, so make them present
+    // before test sources are compiled (and thus before any test runs).
+    Test / compile                := (Test / compile).dependsOn(generateConfigToml).value,
     assembly / assemblyOutputPath := file("target/lobster-uber.jar"),
     // The module-info.class file is present in slf4j libraries.
     assembly / assemblyMergeStrategy := {
