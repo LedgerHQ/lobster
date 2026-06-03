@@ -1,8 +1,6 @@
----
-description: Scala 3 style — impure calls in Sync.defer, no var in pure modules, for-comp patterns, implicits, exhaustivity
-alwaysApply: false
----
 # Scala 3 Best Practices
+
+> **Applies to:** Scala sources (`**/*.scala`, `*.sc`). Read when editing Scala code.
 
 ## Domain Modeling
 

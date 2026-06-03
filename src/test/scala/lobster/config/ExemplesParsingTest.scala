@@ -19,7 +19,7 @@ class ExamplesParsingTest extends munit.FunSuite {
     Files.readString(path).linesIterator.map(parseLine).toMap
 
   Files
-    .walk(Path.of("./docs/topology-examples"))
+    .walk(Path.of("./config/gen"))
     .filter(path => !ignored.contains(path.toString))
     .forEach: path =>
       if path.toString.endsWith(".toml") then
