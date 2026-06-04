@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2025 Ledger SAS
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: "CUE setup"
+description: "Install cue + cue-extended (polaris) via mise. Requires CI_BOT_TOKEN in workflow env to fetch LedgerHQ/polaris releases."
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@v2

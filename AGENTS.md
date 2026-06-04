@@ -72,6 +72,15 @@ cue vet ./...          # or `mise run vet` for the polaris-scoped check
 If the change affects the topology examples, regenerate and parse them
 (`sbt Test/compile` regenerates `config/gen/*.toml`; `testOnly lobster.config.ExamplesParsingTest` parses them).
 
+### Markdown / design doc tasks
+
+When a file under `docs/` is changed, run:
+
+```bash
+cue-extended lint <file.md>       # validate fenced CUE blocks
+cue-extended lint-refs <file.md>  # validate cue:// URI references
+```
+
 ### Non-Scala tasks
 
 - Run the smallest relevant checks (lint/typecheck/tests) for touched areas.
