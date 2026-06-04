@@ -7,8 +7,10 @@ package lobster
 // How Lobster decides if a node is up: always on/off, or a repeated check.
 
 #WireRequest: {
-	id:     int | string
-	method: #RpcMethod
+	id:       #RequestID
+	method:   #RpcMethod
+	params?:  _
+	jsonrpc?: string
 }
 
 #HealthCheckAction:

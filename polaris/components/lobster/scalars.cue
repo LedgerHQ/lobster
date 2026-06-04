@@ -18,3 +18,7 @@ package lobster
 
 #Duration:  string
 #RpcMethod: string
+
+#RequestID: int | string
+
+#Shape: "Single" | "Multiple"
