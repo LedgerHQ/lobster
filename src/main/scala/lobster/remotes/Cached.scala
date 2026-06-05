@@ -82,8 +82,9 @@ class Cached(
             else RequestBody.multiple(missList)
           val missByID = missList.toList.map(wr => wr.id -> wr).toMap
           inner(req.copy(body = missBody)).flatMap {
-            case RouteResult.NotFound   => IO.pure(RouteResult.NotFound)
-            case RouteResult.Found(res) =>
+            case RouteResult.NotFound     => IO.pure(RouteResult.NotFound)
+            case RouteResult.Exhausted(d) => IO.pure(RouteResult.Exhausted(d))
+            case RouteResult.Found(res)   =>
               val intercepted = res.body.through(intercept(missByID))
               IO.pure(RouteResult.Found(res.copy(body = hitStream ++ intercepted)))
           }

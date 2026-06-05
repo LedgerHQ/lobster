@@ -222,6 +222,14 @@ object Flowchart {
           .andThen(Context.define(desc, node(s"Cache 🗄️ (ttl=$ttl)")))
           .andThen(Context.addRelation(desc, childDesc, "caches"))
 
+      case RemoteDesc.Backpressure(childDesc, strategy) =>
+        val label = strategy match
+          case BackpressureStrategyDesc.TokenBucket(capacity, refresh) =>
+            s"Backpressure 🚦 (TokenBucket $capacity / ${refresh.interval})"
+        run(childDesc)
+          .andThen(Context.define(desc, node(label)))
+          .andThen(Context.addRelation(desc, childDesc, "guards"))
+
   }
 
   private def node(label: String): Render = id => s"${id.show}[$label]"

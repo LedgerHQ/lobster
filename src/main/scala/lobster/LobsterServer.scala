@@ -24,6 +24,7 @@ import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
+import org.http4s.headers.`Retry-After`
 import org.http4s.server.Server
 import scala.io.Source
 import scala.util.matching.Regex
@@ -36,6 +37,9 @@ object LobsterServer {
 
   private def unavailable(body: RequestBody): Stream[IO, ResponseFrame] =
     errorResponse(body, JrpcError(-32603, "No remote available", None))
+
+  private def exhausted(body: RequestBody): Stream[IO, ResponseFrame] =
+    errorResponse(body, JrpcError(-32005, "Backpressure: rate limit exhausted", None))
 
   private inline def logRequestBody(inline log: String => IO[Unit])(uri: String, body: RequestBody): IO[Unit] =
     body.values.traverse_ : request =>
@@ -107,6 +111,9 @@ object LobsterServer {
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     warn(s"[${body.fingerprint}] [?] $uri No remote available")
 
+  private def logExhausted(uri: String, body: RequestBody): IO[Unit] =
+    warn(s"[${body.fingerprint}] [⏳] $uri rate limit exhausted")
+
   private def onErrorEmitFailure(uri: String, body: RequestBody)(error: Throwable): Stream[IO, ResponseFrame] =
     Stream.eval {
       IO.delay {
@@ -174,6 +181,16 @@ object LobsterServer {
 
                 Response[IO](Status.ServiceUnavailable)
                   .withEntity(body)(using jsonBytesEncoder)
+
+              case RouteResult.Exhausted(retryAfter) =>
+                val body = Stream.eval(logExhausted(uri, request)) >>
+                  exhausted(request)
+                    .through(streams.encode(request.shape))
+
+                val response = Response[IO](Status.TooManyRequests)
+                  .withEntity(body)(using jsonBytesEncoder)
+
+                retryAfter.fold(response)(d => response.putHeaders(`Retry-After`.unsafeFromLong(d.toSeconds)))
             }
         }
         // Catch decoding errors for RequestBody and return a Bad Request empty response

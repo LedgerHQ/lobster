@@ -12,6 +12,7 @@ import io.circe.syntax.*
 import lobster.*
 import lobster.cache.ResponseCache
 import lobster.circe.given
+import lobster.desc.BackpressureStrategyDesc
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.RemoteDesc
@@ -150,6 +151,17 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       case remote: RemoteDesc.Cache =>
         next(remote.remote).flatMap { child =>
           Eff.fromIO(Instruments.init(meter)).map(instruments => new Cached(child, cache, remote.ttl, instruments))
+        }
+
+      case remote: RemoteDesc.Backpressure =>
+        next(remote.remote).flatMap { child =>
+          val strategyRes = remote.strategy match
+            case d: BackpressureStrategyDesc.TokenBucket =>
+              TokenBucket.resource(d.capacity, d.refresh, meter)
+          for
+            strategy    <- Eff.fromResourceIO(strategyRes)
+            instruments <- Eff.fromIO(BackpressureInstruments.init(meter))
+          yield new Backpressure(child, strategy, instruments)
         }
 
     desc match
