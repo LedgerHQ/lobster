@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2024 Ledger SAS
+# SPDX-License-Identifier: Apache-2.0
+
 name: License Check
 
 on:
@@ -8,40 +11,33 @@ on:
 jobs:
   license-check:
     runs-on: ubuntu-latest
+    container:
+      image: licensefinder/license_finder
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "stable"
-
-      - name: Install go-licenses
-        run: go install github.com/google/go-licenses@latest
-
       - name: Check licenses
-        id: check
         run: |
-          go-licenses check ./... \
-            --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MPL-2.0,Unlicense,CC0-1.0 \
-            --ignore_missing_licenses
-        continue-on-error: true
+          license_finder --decisions_file=.license_finder.yml \
+            --permitted_licenses \
+              "MIT" \
+              "Apache 2.0" \
+              "BSD" \
+              "BSD-2-Clause" \
+              "BSD-3-Clause" \
+              "ISC" \
+              "Mozilla Public License 2.0" \
+              "CC0 1.0 Universal" \
+              "Public Domain" \
+              "New BSD"
 
-      - name: Generate report on failure
-        if: steps.check.outcome == 'failure'
-        run: |
-          go-licenses report ./... \
-            --ignore_missing_licenses \
-            2>/dev/null > licenses.csv
+      - name: Generate full report on failure
+        if: failure()
+        run: license_finder report --format=csv > licenses.csv
 
       - name: Upload license report
-        if: steps.check.outcome == 'failure'
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: license-report
           path: licenses.csv
-
-      - name: Fail the job
-        if: steps.check.outcome == 'failure'
-        run: |
-          echo "❌ Forbidden licenses detected. See the 'license-report' artifact for details."
-          exit 1
