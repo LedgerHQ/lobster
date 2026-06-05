@@ -11,33 +11,28 @@ on:
 jobs:
   license-check:
     runs-on: ubuntu-latest
-    container:
-      image: licensefinder/license_finder
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check licenses
-        run: |
-          license_finder --decisions_file=.license_finder.yml \
-            --permitted_licenses \
-              "MIT" \
-              "Apache 2.0" \
-              "BSD" \
-              "BSD-2-Clause" \
-              "BSD-3-Clause" \
-              "ISC" \
-              "Mozilla Public License 2.0" \
-              "CC0 1.0 Universal" \
-              "Public Domain" \
-              "New BSD"
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
 
-      - name: Generate full report on failure
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+
+      - name: Check licenses
+        run: sbt licenseCheck
+
+      - name: Generate report on failure
         if: failure()
-        run: license_finder report --format=csv > licenses.csv
+        run: sbt dumpLicenseReport
 
       - name: Upload license report
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: license-report
-          path: licenses.csv
+          path: target/license-reports/
