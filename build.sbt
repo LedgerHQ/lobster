@@ -3,7 +3,6 @@
 
 import com.typesafe.sbt.packager.docker.ExecCmd
 import scala.sys.process.Process
-import sbtlicensereport.SbtLicenseReport.DepModuleInfo
 
 ThisBuild / scalaVersion  := "3.8.3"
 ThisBuild / versionScheme := Some("semver-spec")
@@ -23,13 +22,15 @@ ThisBuild / scalacOptions ++= scalacFromEnv
 
 // License check — only permissive OSS licenses are allowed
 ThisBuild / licenseCheckAllow := Seq(
-  sbtlicensereport.license.LicenseCategory.Apache,
-  sbtlicensereport.license.LicenseCategory.MIT,
-  sbtlicensereport.license.LicenseCategory.BSD,
-  sbtlicensereport.license.LicenseCategory.Mozilla,
-  sbtlicensereport.license.LicenseCategory.PublicDomain,
+  LicenseCategory.Apache,
+  LicenseCategory.MIT,
+  LicenseCategory.BSD,
+  LicenseCategory.Mozilla,
+  LicenseCategory.PublicDomain,
 )
-ThisBuild / licenseCheckExclusions += DepModuleInfo("junit", "junit", "4.13.2")
+ThisBuild / licenseCheckExclusions := {
+  case DepModuleInfo("junit", "junit", _) => true
+}
 
 val http4sVersion          = "0.23.34"
 val circeVersion           = "0.14.15"
