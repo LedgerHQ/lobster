@@ -20,9 +20,9 @@ examples: "multiple-endpoints": lobster.#LobsterConfig & {
 			]}
 		}
 		frontends: {
-			eth_frontend: {path: "/eth", remote: "ethereum_node"}
-			polygon_frontend: {path: "/polygon", remote: "polygon_node"}
-			multi_frontend: {path: "/multi", remote: "multi_chain_lb"}
+			eth_frontend: {httpPath: "/eth", remote: "ethereum_node"}
+			polygon_frontend: {httpPath: "/polygon", remote: "polygon_node"}
+			multi_frontend: {httpPath: "/multi", remote: "multi_chain_lb"}
 		}
 	}
 }

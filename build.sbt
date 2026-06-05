@@ -21,6 +21,7 @@ lazy val scalacFromEnv = Seq.concat(
 ThisBuild / scalacOptions ++= scalacFromEnv
 
 val http4sVersion          = "0.23.34"
+val http4sNettyVersion     = "0.5.31"
 val circeVersion           = "0.14.15"
 val munitVersion           = "1.3.2"
 val fs2Version             = "3.13.0"
@@ -125,9 +126,10 @@ lazy val root = (project in file("."))
       "org.http4s"                   %% "http4s-dsl"          % http4sVersion,
       "org.http4s"                   %% "http4s-ember-client" % http4sVersion,
       "org.http4s"                   %% "http4s-ember-server" % http4sVersion,
+      "org.http4s"                   %% "http4s-netty-client" % http4sNettyVersion,
       "io.circe"                     %% "circe-generic"       % circeVersion,
       "io.circe"                     %% "circe-literal"       % circeVersion,
-      "io.circe"                     %% "circe-parser"        % circeVersion           % Test,
+      "io.circe"                     %% "circe-parser"        % circeVersion,
       "org.http4s"                   %% "http4s-circe"        % http4sVersion,
       "org.scalameta"                %% "munit"               % munitVersion           % Test,
       "org.typelevel"                %% "munit-cats-effect"   % munitCatsEffectVersion % Test,

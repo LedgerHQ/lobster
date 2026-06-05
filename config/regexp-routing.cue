@@ -19,6 +19,6 @@ examples: "regexp-routing": lobster.#LobsterConfig & {
 				{name: "debug_.*", remote: "archive"},
 			]}
 		}
-		frontends: "/": {path: "/", remote: "router"}
+		frontends: "/": {httpPath: "/", remote: "router"}
 	}
 }

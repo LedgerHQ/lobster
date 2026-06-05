@@ -19,6 +19,6 @@ examples: "load-balancer": lobster.#LobsterConfig & {
 				{remote: "node3", weight: 1},
 			]}
 		}
-		frontends: "/": {path: "/", remote: "lb"}
+		frontends: "/": {httpPath: "/", remote: "lb"}
 	}
 }

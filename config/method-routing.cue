@@ -18,6 +18,6 @@ examples: "method-routing": lobster.#LobsterConfig & {
 				{name: "debug_traceTransaction", remote: "archive"},
 			]}
 		}
-		frontends: "/": {path: "/", remote: "router"}
+		frontends: "/": {httpPath: "/", remote: "router"}
 	}
 }

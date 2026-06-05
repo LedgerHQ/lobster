@@ -12,6 +12,8 @@ import cats.syntax.all.*
 import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
 import fs2.Chunk
+import fs2.Pipe
+import fs2.Pull
 import fs2.Stream
 import io.circe.Json
 import io.circe.JsonObject
@@ -26,6 +28,8 @@ import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
 import org.http4s.headers.`Retry-After`
 import org.http4s.server.Server
+import org.http4s.server.websocket.WebSocketBuilder2
+import org.http4s.websocket.WebSocketFrame
 import org.typelevel.ci.*
 import scala.io.Source
 import scala.util.matching.Regex
@@ -204,18 +208,82 @@ object LobsterServer {
         .handleErrorWith(e => info(e.getMessage) *> Response[IO](Status.BadRequest).withEmptyBody.pure)
     }
 
+  private def framesToWsText: Pipe[IO, ResponseFrame, WebSocketFrame] =
+    def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte]): Pull[IO, WebSocketFrame, Unit] =
+      s.pull.uncons1.flatMap:
+        case Some((frame, rest)) =>
+          val next = acc ++ frame.bytes
+          frame match
+            case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error =>
+              Pull.output1(WebSocketFrame.Text(new String(next.toArray, "UTF-8"))) >> go(rest, Chunk.empty)
+            case _ => go(rest, next)
+        case None =>
+          if acc.isEmpty then Pull.done
+          else Pull.output1(WebSocketFrame.Text(new String(acc.toArray, "UTF-8")))
+    in => go(in, Chunk.empty).stream
+
+  private def rejectFrame(code: Int, message: String): ResponseFrame =
+    ResponseFrame.lobsterErrorResponse(RequestID.Num(0), JrpcError(code, message, None))
+
+  private def parseWsFrame(str: String)(using ParserMode): Either[ResponseFrame, RequestBody] =
+    io.circe.parser.parse(str) match
+      case Left(_)                     => Left(rejectFrame(-32700, "Parse error"))
+      case Right(json) if json.isArray =>
+        Left(rejectFrame(-32600, "Invalid Request: batches are not supported on WebSocket"))
+      case Right(json) =>
+        json.as[RequestBody] match
+          case Right(body) => Right(body)
+          case Left(err)   => Left(rejectFrame(-32600, s"Invalid Request: ${err.getMessage}"))
+
+  def wsPipe(frontend: Frontend, path: String)(using ParserMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
+    inbound =>
+      inbound
+        .collect { case t: WebSocketFrame.Text => t.str }
+        .map { str =>
+          parseWsFrame(str) match
+            case Left(err)   => Stream.emit(err).through(framesToWsText)
+            case Right(body) =>
+              val httpReq = lobster.HttpRequest(path, body, Map.empty)
+              Stream
+                .eval(logRequestBodyDebug(path, body) *> frontend.remote(httpReq))
+                .flatMap {
+                  case RouteResult.Found(lobster.HttpResponse(_, response)) =>
+                    response
+                      .evalTap(logResponse(path, body, httpReq.byID, frontend.logMethodPattern))
+                      .handleErrorWith(onErrorEmitFailure(path, body))
+                  case RouteResult.NotFound =>
+                    Stream.eval(logUnavailable(path, body)) >> unavailable(body)
+                  case RouteResult.Exhausted(_) =>
+                    Stream.eval(logExhausted(path, body)) >> exhausted(body)
+                }
+                .through(framesToWsText)
+        }
+        .parJoinUnbounded
+
+  def wsRoutes(
+      frontends: Map[Uri.Path, Frontend],
+      parserMode: ParserMode,
+      wsb: WebSocketBuilder2[IO]
+  ): HttpRoutes[IO] =
+    given ParserMode = parserMode
+    Kleisli: req =>
+      frontends.get(req.uri.path) match
+        case Some(frontend) => OptionT.liftF(wsb.build(wsPipe(frontend, req.uri.path.renderString)))
+        case None           => OptionT.none
+
   def multiEntrypoint(
       host: Host,
       port: Port,
-      frontends: Map[Uri.Path, Frontend],
+      frontends: ResolvedFrontends,
       parserMode: ParserMode
   ): Resource[IO, Server] =
-    val app = routes(frontends, parserMode).orNotFound
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
-      .withHttpApp(app)
+      .withHttpWebSocketApp { wsb =>
+        (routes(frontends.http, parserMode) <+> wsRoutes(frontends.ws, parserMode, wsb)).orNotFound
+      }
       .build
 
   def health(check: IO[Boolean]): IO[Response[IO]] =
@@ -266,8 +334,8 @@ object LobsterServer {
     frontends.map(adminForFrontend).foldLeft(rootAdmin)(_ <+> _)
   }
 
-  def multiAdmin(host: Host, port: Port, frontends: Map[Uri.Path, Frontend]): Resource[IO, Server] =
-    val app = multiAdminRoutes(frontends).orNotFound
+  def multiAdmin(host: Host, port: Port, frontends: ResolvedFrontends): Resource[IO, Server] =
+    val app = multiAdminRoutes(frontends.admin).orNotFound
     EmberServerBuilder
       .default[IO]
       .withHost(host)

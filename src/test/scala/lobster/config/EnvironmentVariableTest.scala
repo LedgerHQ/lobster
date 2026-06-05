@@ -19,7 +19,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |node = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
         |
         |[remote.frontends]
-        |"/" = { path = "/", remote = "node" }
+        |"/" = { httpPath = "/", remote = "node" }
       """.stripMargin
 
     val env = Map("HOST" -> "192.168.1.100")
@@ -41,7 +41,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |node = { type = "Endpoint", name = "test", uri = "${BACKEND_URL}" }
         |
         |[remote.frontends]
-        |"/" = { path = "/", remote = "node" }
+        |"/" = { httpPath = "/", remote = "node" }
       """.stripMargin
 
     val env = Map(
@@ -67,7 +67,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |node = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
         |
         |[remote.frontends]
-        |"/" = { path = "/", remote = "node" }
+        |"/" = { httpPath = "/", remote = "node" }
       """.stripMargin
 
     val env = Map.empty[String, String]
@@ -93,7 +93,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |node = { type = "Endpoint", name = "test", uri = "${MISSING_BACKEND_URL}" }
         |
         |[remote.frontends]
-        |"/" = { path = "/", remote = "node" }
+        |"/" = { httpPath = "/", remote = "node" }
       """.stripMargin
 
     val env = Map.empty[String, String]
@@ -120,7 +120,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |node = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
         |
         |[remote.frontends]
-        |"/" = { path = "/", remote = "node" }
+        |"/" = { httpPath = "/", remote = "node" }
       """.stripMargin
 
     val env = Map("VALID_HOST" -> "127.0.0.1")

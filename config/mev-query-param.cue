@@ -26,6 +26,6 @@ examples: "mev-query-param": lobster.#LobsterConfig & {
 				{value: "eden", remote: "eden"},
 			]}
 		}
-		frontends: "/": {path: "/", remote: "router"}
+		frontends: "/": {httpPath: "/", remote: "router"}
 	}
 }

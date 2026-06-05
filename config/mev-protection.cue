@@ -24,6 +24,6 @@ examples: "mev-protection": lobster.#LobsterConfig & {
 				{name: "ledger_sendMevProtectedTransaction", remote: "mev_with_fallback"},
 			]}
 		}
-		frontends: "/": {path: "/", remote: "router"}
+		frontends: "/": {httpPath: "/", remote: "router"}
 	}
 }

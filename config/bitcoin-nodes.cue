@@ -19,6 +19,6 @@ examples: "bitcoin-nodes": lobster.#LobsterConfig & {
 				{remote: "node3", weight: 1},
 			]}
 		}
-		frontends: "/": {path: "/", remote: "lb"}
+		frontends: "/": {httpPath: "/", remote: "lb"}
 	}
 }

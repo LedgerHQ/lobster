@@ -83,12 +83,14 @@ given Codec[WireRequest] = Codec: (value, _, index) =>
 
     case _ => Left(Nil -> s"Expected a table for WireRequest at index $index")
 
-given Codec[HealthCheckActionDesc.CheckHttp] = Codec.derived
-given Codec[HealthCheckActionDesc.CheckJrpc] = Codec.derived
+given Codec[HealthCheckActionDesc.CheckHttp]   = Codec.derived
+given Codec[HealthCheckActionDesc.CheckJrpc]   = Codec.derived
+given Codec[HealthCheckActionDesc.CheckJrpcWs] = Codec.derived
 
 given Codec[HealthCheckActionDesc] = Codec.discriminated("type"):
-  case "CheckHttp" => Codec.summon[HealthCheckActionDesc.CheckHttp].widen
-  case "CheckJrpc" => Codec.summon[HealthCheckActionDesc.CheckJrpc].widen
+  case "CheckHttp"   => Codec.summon[HealthCheckActionDesc.CheckHttp].widen
+  case "CheckJrpc"   => Codec.summon[HealthCheckActionDesc.CheckJrpc].widen
+  case "CheckJrpcWs" => Codec.summon[HealthCheckActionDesc.CheckJrpcWs].widen
 
 given Codec[FiniteDuration] =
   Codec.stringCodec.emapTry: str =>
@@ -133,7 +135,8 @@ given Codec[Map[RpcMethod, RpcMethod]] =
 
 given Codec[CacheDesc]                   = Codec.derived
 given Codec[RemoteDesc.Ref]              = Codec.derived
-given Codec[RemoteDesc.Endpoint]         = Codec.derived
+given Codec[RemoteDesc.HttpEndpoint]     = Codec.derived
+given Codec[RemoteDesc.WsEndpoint]       = Codec.derived
 given Codec[RemoteDesc.LoadBalancer]     = Codec.derived
 given Codec[RemoteDesc.FallBack]         = Codec.derived
 given Codec[RemoteDesc.Failover]         = Codec.derived
@@ -159,7 +162,8 @@ given Codec[RemoteDesc.Backpressure] = Codec.derived
 given Codec[RemoteDesc] =
   val discriminated = Codec.discriminated("type"):
     case "Ref"              => Codec.summon[RemoteDesc.Ref].widen
-    case "Endpoint"         => Codec.summon[RemoteDesc.Endpoint].widen
+    case "Endpoint"         => Codec.summon[RemoteDesc.HttpEndpoint].widen
+    case "WsEndpoint"       => Codec.summon[RemoteDesc.WsEndpoint].widen
     case "LoadBalancer"     => Codec.summon[RemoteDesc.LoadBalancer].widen
     case "FallBack"         => Codec.summon[RemoteDesc.FallBack].widen
     case "JrpcFailover"     => Codec.summon[RemoteDesc.Failover].widen

@@ -18,6 +18,6 @@ examples: "query-param-routing": lobster.#LobsterConfig & {
 				{value: "merkle", remote: "mev_merkle"},
 			]}
 		}
-		frontends: "/": {path: "/", remote: "router"}
+		frontends: "/": {httpPath: "/", remote: "router"}
 	}
 }

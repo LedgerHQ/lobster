@@ -18,7 +18,7 @@ This document covers:
 - **Frontend (ingress)** — frame contract, batch rejection, slow-consumer policy
 - **Backend (egress / `WsRemote`)** — id correlation and minting, per-subscription lifecycle, reconnection strategy, and method classification
 - **`Remote` contract** — uniform RPC-in / stream-out interface, and where topology safety lives (Polaris CUE invariants, not the Scala algebra)
-- **Configuration model** — URI-scheme dispatch, dual-endpoint topology via `Switch`
+- **Configuration model** — `type`-discriminator dispatch (`Endpoint` vs `WsEndpoint`), dual-endpoint topology via `Switch`
 - **Protocol matrix** — allowed ingress/egress transport combinations
 - **Cross-cutting concerns** — metrics, authentication, health checks
 - **RPC-first direction** — planned removal of HTTP-shaped types from the `Remote` algebra
@@ -329,20 +329,20 @@ The full refactor is **not** a current deliverable, but the WS implementation mu
 
 ## 5. Configuration model
 
-The URI scheme is the source of truth for transport. `SimpleInterpreter` dispatches on the parsed `Uri.scheme` to instantiate the right endpoint:
+Transport is selected by the **`type` discriminator**: `HttpEndpoint` (`type = "Endpoint"`) and `WsEndpoint` (`type = "WsEndpoint"`) are distinct kinds at the config interface. `SimpleInterpreter` instantiates the matching endpoint from the decoded type:
 
-- `http://` / `https://` → `HttpRemote`
-- `ws://` / `wss://` → `WsRemote`
+- `type = "Endpoint"` (uri `http://` / `https://`) → `HttpRemote`
+- `type = "WsEndpoint"` (uri `ws://` / `wss://`) → `WsRemote`
 
-The only new field on `Endpoint` for WS is the optional `batchCompatible` flag (§3.6, default `true`). A backend that exposes both transports (the common case) is **two `Endpoint`s** — one HTTP, one WS — composed by a `Switch`:
+The uri scheme is additionally constrained per kind (`#HttpUri` / `#WsUri`) for validation, but it is **not** the dispatch key — the `type` is. A backend that exposes both transports (the common case) is **one `HttpEndpoint` and one `WsEndpoint`**, composed by a `Switch`:
 
 ```toml
 [remote.backends]
-alchemy-http = { type = "Endpoint", uri = "https://eth-mainnet.g.alchemy.com/v2/${KEY}" }
-alchemy-ws   = { type = "Endpoint", uri = "wss://eth-mainnet.g.alchemy.com/v2/${KEY}" }
+alchemy-http = { type = "Endpoint",   uri = "https://eth-mainnet.g.alchemy.com/v2/${KEY}" }
+alchemy-ws   = { type = "WsEndpoint", uri = "wss://eth-mainnet.g.alchemy.com/v2/${KEY}" }
 
 # Example: upstream WS endpoint does not support JSON-RPC batches natively.
-# alchemy-ws = { type = "Endpoint", uri = "wss://...", batchCompatible = false }
+# alchemy-ws = { type = "WsEndpoint", uri = "wss://...", batchCompatible = false }
 
 [remote.backends.router]
 type = "Switch"
@@ -361,17 +361,22 @@ The `Switch` branches route the configured WS-only methods to the WS endpoint; `
 
 **URI scheme scalars and `#WsEndpoint`** — delta for `polaris/components/lobster/remote.cue`:
 
+The existing `#Endpoint` is renamed `#HttpEndpoint` (its `type: "Endpoint"` is unchanged for
+backward compatibility); `#WsEndpoint` is a sibling kind with its own `type: "WsEndpoint"`.
+
 ```cue
-// URI scheme scalars — the scheme is the sole dispatch key for SimpleInterpreter.
+// URI scheme scalars — used to validate each endpoint kind's uri (not for dispatch;
+// the `type` discriminator selects the kind).
 #WsUri:   =~"^wss?://"
 #HttpUri: =~"^https?://"
 
-// #WsEndpoint — WS-transport leaf Remote. Parallel to #Endpoint but uri is
-// constrained to #WsUri; HTTP-only fields (version, path, parsing) are absent.
+// #WsEndpoint — WS-transport leaf Remote. A distinct kind from #HttpEndpoint at the
+// config interface (`type: "WsEndpoint"`). uri is constrained to #WsUri; HTTP-only
+// fields (version, path, parsing) are absent.
 // batchCompatible controls batch explosion (§3.6); maxClients caps concurrent
 // active subscriptions on the shared connection.
 #WsEndpoint: {
-	type:               "Endpoint"
+	type:               "WsEndpoint"
 	name:               string
 	uri:                #WsUri
 	authToken?:         string
@@ -387,14 +392,15 @@ The `Switch` branches route the configured WS-only methods to the WS endpoint; `
 **Frontend and topology types** — delta for `lobster.cue`:
 
 ```cue
-// #Frontend evolution: path becomes optional, wsPath added.
-// At least one of the two must be set (CUE disjunction enforces this).
+// #Frontend evolution: an HTTP `httpPath`, a WebSocket `wsPath`, or both.
+// At least one of the two must be set — enforced by the interpreter (a structural
+// CUE disjunction here does not survive `cue export`).
 #Frontend: {
-	path?:        string
+	httpPath?:    string
 	wsPath?:      string
 	remote:       #Remote
 	logRpcError?: lobster.#RpcErrorLog
-} & ({path: string} | {wsPath: string})
+}
 
 // #TopologyWs: backends accept the evolved #Remote (which includes #WsEndpoint).
 #TopologyWs: {
@@ -421,7 +427,7 @@ The `Switch` branches route the configured WS-only methods to the WS endpoint; `
 **Reference topology** — the TOML example above expressed in CUE:
 
 ```cue
-_exampleAlchemyHttp: {lobster.#Endpoint, type: "Endpoint", name: "alchemy-http", uri: "https://eth-mainnet.g.alchemy.com/v2/${KEY}"}
+_exampleAlchemyHttp: {lobster.#HttpEndpoint, type: "Endpoint", name: "alchemy-http", uri: "https://eth-mainnet.g.alchemy.com/v2/${KEY}"}
 
 _exampleAlchemyWs: {
 	#WsEndpoint

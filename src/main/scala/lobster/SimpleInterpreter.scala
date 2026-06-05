@@ -21,14 +21,18 @@ import lobster.streams.decode
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
+import org.http4s.client.websocket.WSClient
+import org.http4s.client.websocket.WSFrame
+import org.http4s.client.websocket.WSRequest
 import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
+import scala.concurrent.duration.*
 
 class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
   def compileHealthCheckAction(
       client: Client[IO],
-      endpoint: RemoteDesc.Endpoint,
+      endpoint: RemoteDesc.HttpEndpoint,
       desc: HealthCheckActionDesc
   ): IO[Boolean] =
     val baseUri = Uri.unsafeFromString(endpoint.uri)
@@ -55,9 +59,13 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
           else false.pure
         }
 
+      case HealthCheckActionDesc.CheckJrpcWs(_) =>
+        // CheckJrpcWs only applies to WS endpoints (see compileWsHealthCheckAction).
+        false.pure
+
   def compileHealthCheck(
       client: Client[IO],
-      endpoint: RemoteDesc.Endpoint,
+      endpoint: RemoteDesc.HttpEndpoint,
       desc: HealthCheckDesc
   ): ResourceIO[Check] =
     desc match
@@ -65,6 +73,85 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       case HealthCheckDesc.AlwaysDisabled           => Check.never.pure
       case HealthCheckDesc.Periodic(action, period) =>
         Check.periodic(period)(compileHealthCheckAction(client, endpoint, action))
+
+  def compileWsHealthCheckAction(
+      wsClient: WSClient[IO],
+      uri: Uri,
+      headers: Headers,
+      desc: HealthCheckActionDesc
+  ): IO[Boolean] =
+    desc match
+      case HealthCheckActionDesc.CheckJrpcWs(request) =>
+        wsClient
+          .connectHighLevel(WSRequest(uri, headers, Method.GET))
+          .use { conn =>
+            conn.send(WSFrame.Text(request.asJson.noSpaces)) >>
+              conn.receiveStream
+                .collect { case WSFrame.Text(data, _) => data }
+                .head
+                .compile
+                .lastOrError
+                .map { resp =>
+                  io.circe.parser
+                    .parse(resp)
+                    .toOption
+                    .exists(json =>
+                      json.hcursor.downField("result").succeeded && !json.hcursor.downField("error").succeeded
+                    )
+                }
+          }
+          .timeout(5.seconds)
+          .handleError(_ => false)
+      case _ => IO.pure(false) // CheckHttp / CheckJrpc are not valid for a WS endpoint
+
+  def compileWsHealthCheck(
+      wsClient: WSClient[IO],
+      uri: Uri,
+      headers: Headers,
+      desc: HealthCheckDesc
+  ): ResourceIO[Check] =
+    desc match
+      case HealthCheckDesc.AlwaysEnabled            => Check.always.pure
+      case HealthCheckDesc.AlwaysDisabled           => Check.never.pure
+      case HealthCheckDesc.Periodic(action, period) =>
+        Check.periodic(period)(compileWsHealthCheckAction(wsClient, uri, headers, action))
+
+  private def buildHttpEndpoint(remote: RemoteDesc.HttpEndpoint): Eff[Remote] =
+    for
+      client <- Eff.fromResourceIO(
+        LobsterClient.of(
+          meter,
+          remote.name,
+          ignoreInvalidCert = remote.ignoreInvalidCert,
+          timeoutOpt = remote.timeout
+        )
+      )
+      uri         = Uri.unsafeFromString(remote.uri)
+      uriWithPath = if remote.path.isEmpty then uri else uri.addPath(remote.path)
+
+      authedClient = BasicCredentials.fromString(remote.authToken) match
+        case Some(token) =>
+          Client.apply[IO](req => client.run(req.putHeaders(Authorization(token))))
+        case None => client
+
+      check <- Eff.fromResourceIO(compileHealthCheck(authedClient, remote, remote.healthDesc))
+      http  <- Eff.fromResourceIO(
+        HttpRemote.of(authedClient, uriWithPath, check, remote.version, meter, remote.name)
+      )
+      instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, http))
+    yield instr
+
+  private def buildWsEndpoint(remote: RemoteDesc.WsEndpoint): Eff[Remote] =
+    for
+      wsClient <- Eff.fromResourceIO(LobsterWsClient.of(ignoreInvalidCert = remote.ignoreInvalidCert))
+      uri     = Uri.unsafeFromString(remote.uri)
+      headers = BasicCredentials.fromString(remote.authToken) match
+        case Some(token) => Headers(Authorization(token))
+        case None        => Headers.empty
+      check <- Eff.fromResourceIO(compileWsHealthCheck(wsClient, uri, headers, remote.healthDesc))
+      ws = WsRemote(wsClient, uri, headers, check, remote.name, remote.batchCompatible)
+      instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, ws))
+    yield instr
 
   def run(desc: RemoteDesc, context: Map[String, RemoteDesc]): Eff[Remote] =
     val next: RemoteDesc => Eff[Remote] =
@@ -83,30 +170,8 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       }
 
     val inner: RemoteDesc.Value => Eff[Remote] =
-      case remote: RemoteDesc.Endpoint =>
-        for
-          client <- Eff.fromResourceIO(
-            LobsterClient.of(
-              meter,
-              remote.name,
-              ignoreInvalidCert = remote.ignoreInvalidCert,
-              timeoutOpt = remote.timeout
-            )
-          )
-          uri         = Uri.unsafeFromString(remote.uri)
-          uriWithPath = if remote.path.isEmpty then uri else uri.addPath(remote.path)
-
-          authedClient = BasicCredentials.fromString(remote.authToken) match
-            case Some(token) =>
-              Client.apply[IO](req => client.run(req.putHeaders(Authorization(token))))
-            case None => client
-
-          check <- Eff.fromResourceIO(compileHealthCheck(authedClient, remote, remote.healthDesc))
-          http  <- Eff.fromResourceIO(
-            HttpRemote.of(authedClient, uriWithPath, check, remote.version, meter, remote.name)
-          )
-          instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, http))
-        yield instr
+      case remote: RemoteDesc.HttpEndpoint => buildHttpEndpoint(remote)
+      case remote: RemoteDesc.WsEndpoint   => buildWsEndpoint(remote)
 
       case remote: RemoteDesc.LoadBalancer =>
         val branches = remote.remotes.traverse { branch =>

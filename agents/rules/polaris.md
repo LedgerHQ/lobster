@@ -53,6 +53,22 @@ mise exec -- polaris search "reconnect transparent upstream"
 mise exec -- polaris search "slow consumer policy"
 ```
 
+### Polaris MCP server (preferred for agents)
+
+The repo registers a `polaris` MCP server in `.mcp.json` (stdio, launched via
+`mise exec -- polaris mcp` so the pinned `0.5.5` is used). Prefer its tools over
+shelling out — they run against the on-disk `.polaris-index`:
+
+| Tool | Use |
+|------|-----|
+| `init` | open a search session (returns a `session_id` used by the others) |
+| `search` | ranked full-text query; hits carry `cue://` URIs + clickable locations. Already-seen hits are suppressed per session — pass `reset_seen=true` to start over |
+| `locate` | resolve a `cue://` selector to its conjunct sites |
+| `xref_value` / `xref_graph` | find a value across packages / build the link graph |
+| `packages_list` | list CUE packages and their top-level field shape |
+| `index_refresh` | rebuild the index (equivalent to `mise run polaris:index`) |
+| `close` | release the session's bleve handle |
+
 ### Locate a CUE path (source locator)
 
 ```bash

@@ -18,6 +18,6 @@ examples: "solana-routing": lobster.#LobsterConfig & {
 				{name: "getConfirmedSignaturesForAddress2", remote: "archive"},
 			]}
 		}
-		frontends: "/": {path: "/", remote: "router"}
+		frontends: "/": {httpPath: "/", remote: "router"}
 	}
 }

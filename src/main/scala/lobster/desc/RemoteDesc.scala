@@ -22,7 +22,7 @@ object RemoteDesc:
 
   sealed trait Value extends RemoteDesc
 
-  case class Endpoint(
+  case class HttpEndpoint(
       name: String,
       uri: String,
       path: String = "",
@@ -31,6 +31,19 @@ object RemoteDesc:
       version: Version = Version.V2,
       ignoreInvalidCert: Boolean = false,
       timeout: Option[FiniteDuration] = None
+  ) extends Value
+
+  // WS-transport leaf (uri scheme ws/wss), mirroring the CUE `#WsEndpoint`. The TOML
+  // decoder picks Endpoint vs WsEndpoint by URI scheme (both carry `type = "Endpoint"`).
+  // `batchCompatible = false` explodes an incoming batch into single requests (§3.6).
+  case class WsEndpoint(
+      name: String,
+      uri: String,
+      authToken: String = "",
+      healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
+      ignoreInvalidCert: Boolean = false,
+      timeout: Option[FiniteDuration] = None,
+      batchCompatible: Boolean = true
   ) extends Value
 
   case class LoadBalancer(remotes: List[WeightedRemote]) extends Value
