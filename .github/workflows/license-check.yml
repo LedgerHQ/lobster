@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2024 Ledger SAS
+# SPDX-License-Identifier: Apache-2.0
+
+name: License Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  license-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+
+      - name: Check licenses
+        run: sbt licenseCheck
+
+      - name: Generate report on failure
+        if: failure()
+        run: sbt dumpLicenseReport
+
+      - name: Upload license report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: license-report
+          path: target/license-reports/
