@@ -30,6 +30,7 @@ class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Che
         val streams = fs2.Stream.emits(responses).map { (batch, response) =>
           response match
             case RouteResult.NotFound        => Switch.onRemoteNotFound(batch)
+            case RouteResult.Exhausted(_)    => Switch.onRemoteExhausted(batch)
             case RouteResult.Found(response) => response.body
         }
 
@@ -83,6 +84,7 @@ class RegexpMethodSwitch(
         val streams = fs2.Stream.emits(responses).map { (batch, response) =>
           response match
             case RouteResult.NotFound        => Switch.onRemoteNotFound(batch)
+            case RouteResult.Exhausted(_)    => Switch.onRemoteExhausted(batch)
             case RouteResult.Found(response) => response.body
         }
         RouteResult.Found(HttpResponse(Status.Ok, streams.parJoinUnbounded))
@@ -98,6 +100,10 @@ class RegexpMethodSwitch(
 object Switch:
   def onRemoteNotFound(batch: RequestBody): fs2.Stream[IO, ResponseFrame] =
     val error = JrpcError(-32603, "switch predicate did not found an available remote", None)
+    fs2.Stream.emits(batch.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
+
+  def onRemoteExhausted(batch: RequestBody): fs2.Stream[IO, ResponseFrame] =
+    val error = JrpcError(-32005, "Backpressure: rate limit exhausted", None)
     fs2.Stream.emits(batch.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
 
   def queryParam(
