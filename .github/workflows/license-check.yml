@@ -1,0 +1,47 @@
+name: License Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  license-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install go-licenses
+        run: go install github.com/google/go-licenses@latest
+
+      - name: Check licenses
+        id: check
+        run: |
+          go-licenses check ./... \
+            --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MPL-2.0,Unlicense,CC0-1.0 \
+            --ignore_missing_licenses
+        continue-on-error: true
+
+      - name: Generate report on failure
+        if: steps.check.outcome == 'failure'
+        run: |
+          go-licenses report ./... \
+            --ignore_missing_licenses \
+            2>/dev/null > licenses.csv
+
+      - name: Upload license report
+        if: steps.check.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: license-report
+          path: licenses.csv
+
+      - name: Fail the job
+        if: steps.check.outcome == 'failure'
+        run: |
+          echo "❌ Forbidden licenses detected. See the 'license-report' artifact for details."
+          exit 1
