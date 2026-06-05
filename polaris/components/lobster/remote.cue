@@ -90,6 +90,31 @@ package lobster
 	ttl:    #Duration
 }
 
+// Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side
+// rejects anything > 1 day). `time` (in `zone`, default UTC) is an optional wall-clock anchor for
+// the grid's phase; only `time mod interval` is significant.
+#RefreshConfig: {
+	interval: #Duration
+	time?:    string
+	zone?:    string
+}
+
+#TokenBucket: {
+	type:     "TokenBucket"
+	capacity: int & >0
+	refresh:  #RefreshConfig
+}
+
+// Pluggable admission strategy (discriminated by `type`).
+#BackpressureStrategy: #TokenBucket
+
+// Rate-limit a guarded remote; rejects with HTTP 429 when the strategy refuses.
+#Backpressure: {
+	type:     "Backpressure"
+	remote:   #Remote
+	strategy: #BackpressureStrategy
+}
+
 #Remote:
 	#Ref |
 	#Endpoint |
@@ -100,4 +125,5 @@ package lobster
 	#QueryParamSwitch |
 	#Rewrite |
 	#Instrumented |
-	#Cache
+	#Cache |
+	#Backpressure

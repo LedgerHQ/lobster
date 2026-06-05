@@ -9,9 +9,12 @@ import cats.syntax.all.*
 import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
 import io.circe.Json
+import java.time.LocalTime
+import java.time.ZoneId
 import lobster.desc.*
 import org.http4s.Uri
 import scala.concurrent.duration.Duration
+import scala.concurrent.duration.DurationInt
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Try
 import scala.util.matching.Regex
@@ -91,6 +94,9 @@ given Codec[FiniteDuration] =
   Codec.stringCodec.emapTry: str =>
     Try(Duration(str).asInstanceOf[FiniteDuration])
 
+given Codec[LocalTime] = Codec.stringCodec.emapTry(str => Try(LocalTime.parse(str)))
+given Codec[ZoneId]    = Codec.stringCodec.emapTry(str => Try(ZoneId.of(str)))
+
 given Codec[HealthCheckDesc.Periodic] = Codec.derived
 
 given Codec[HealthCheckDesc] =
@@ -137,6 +143,19 @@ given Codec[RemoteDesc.Rewrite]          = Codec.derived
 given Codec[RemoteDesc.Instrumented]     = Codec.derived
 given Codec[RemoteDesc.Cache]            = Codec.derived
 
+given Codec[RefreshConfig] =
+  val derived = Codec.derived[RefreshConfig]
+  derived.emap: refresh =>
+    if refresh.interval <= 1.day then Right(refresh)
+    else Left(s"refresh interval must be <= 1 day, got ${refresh.interval}")
+
+given Codec[BackpressureStrategyDesc.TokenBucket] = Codec.derived
+given Codec[BackpressureStrategyDesc]             =
+  Codec.discriminated("type"):
+    case "TokenBucket" => Codec.summon[BackpressureStrategyDesc.TokenBucket].widen
+
+given Codec[RemoteDesc.Backpressure] = Codec.derived
+
 given Codec[RemoteDesc] =
   val discriminated = Codec.discriminated("type"):
     case "Ref"              => Codec.summon[RemoteDesc.Ref].widen
@@ -149,6 +168,7 @@ given Codec[RemoteDesc] =
     case "Rewrite"          => Codec.summon[RemoteDesc.Rewrite].widen
     case "Instrumented"     => Codec.summon[RemoteDesc.Instrumented].widen
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
+    case "Backpressure"     => Codec.summon[RemoteDesc.Backpressure].widen
 
   val shortRef = Codec.stringCodec.map: str =>
     RemoteDesc.Ref(str)

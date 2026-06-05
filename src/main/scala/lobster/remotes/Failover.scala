@@ -22,7 +22,8 @@ class Failover(primary: Remote, secondary: Remote) extends Remote:
       case RouteResult.Found(response) =>
         if response.status.isSuccess then RouteResult.Found(response.copy(body = failoverErrors(response.body, req)))
         else RouteResult.Found(response)
-      case RouteResult.NotFound => RouteResult.NotFound
+      case RouteResult.NotFound     => RouteResult.NotFound
+      case RouteResult.Exhausted(d) => RouteResult.Exhausted(d)
     }
 
   /**
@@ -43,8 +44,9 @@ class Failover(primary: Remote, secondary: Remote) extends Remote:
           Stream
             .eval(secondary(failoverReq))
             .flatMap:
-              case RouteResult.Found(resp) => resp.body
-              case RouteResult.NotFound    => Stream.empty
+              case RouteResult.Found(resp)  => resp.body
+              case RouteResult.NotFound     => Stream.empty
+              case RouteResult.Exhausted(_) => Stream.empty
             .pull
             .echo
 

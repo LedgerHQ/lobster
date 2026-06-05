@@ -36,6 +36,7 @@ Lobster uses a composable architecture where you build proxy configurations by c
 | **Switch**       | Route by method name                           | API aggregation                |
 | **Rewrite**      | Transform method names                         | API compatibility              |
 | **Cache**        | TTL-bounded response cache (Caffeine-backed)   | Cut upstream cost / latency    |
+| **Backpressure** | Rate-limit a guarded remote with a pluggable strategy (Token Bucket) | Respect a provider's quota |
 
 ## 🚀 Quick Start
 
@@ -292,6 +293,7 @@ Each entry in `[remote.frontends]` has the following fields:
 - **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", filter = {...} }`
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Cache**: `{ type = "Cache", remote = "...", ttl = "60s" }`
+- **Backpressure**: `{ type = "Backpressure", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or just `"reference_name"`
 
 #### RPC Error Logging
@@ -336,6 +338,65 @@ namespaced per `Cache` node, so the same backend can sit behind multiple `Cache`
 different TTLs without entry collisions. Errored responses (`error` set, or `result` null/missing)
 are never cached.
 
+#### Backpressure
+
+A `Backpressure` remote guards a single inner remote with a **pluggable admission strategy**.
+Each incoming request debits one token per JSON-RPC call, **all-or-nothing** (a batch of N calls
+needs N tokens; if fewer remain the whole batch is rejected). When the strategy admits, the
+request is forwarded to the guarded remote. When it refuses, Lobster replies
+**`429 Too Many Requests`** with a JSON-RPC error body (`code -32005`,
+`"Backpressure: rate limit exhausted"`) — it does **not** forward upstream. The 429 also carries
+the standard rate-limit headers:
+
+| Header | Meaning |
+| ------ | ------- |
+| `Retry-After` | Seconds until the quota refills |
+| `X-RateLimit-Limit` | Total quota for the window (bucket `capacity`) |
+| `X-RateLimit-Remaining` | Tokens still available in the current window |
+| `X-RateLimit-Reset` | UNIX timestamp (seconds) when the quota next refills |
+
+The baseline strategy is **`TokenBucket`**: a shared token count, reset to `capacity` by a
+background fiber on a recurring schedule. The strategy is pluggable (`type` discriminator), so
+new algorithms can be added without changing the node.
+
+```toml
+[remote.backends.guarded]
+type   = "Backpressure"
+remote = "paid_node"
+
+[remote.backends.guarded.strategy]
+type     = "TokenBucket"
+capacity = 100000          # tokens per refill window
+
+[remote.backends.guarded.strategy.refresh]
+interval = "24h"           # refill spacing — must be <= 1 day
+time     = "00:00:00"      # optional wall-clock anchor (default: phased to process start)
+zone     = "Europe/Paris"  # optional named zone for `time` (default: UTC)
+```
+
+**Refill schedule — modulo phase-aligned grid.** The bucket refills on a wall-clock grid spaced
+`interval` apart. `time` (interpreted in `zone`) sets the grid's **phase**: the global offset of
+the whole grid. Only `time mod interval` is significant, and the first refill is always at most
+one interval away — there is never a long dead period. When `time` is omitted the grid is phased
+to process startup. `interval` is validated to be **≤ 1 day** (rejected at parse time otherwise),
+which keeps the anchor unambiguous.
+
+| `interval` | `time`   | refills at                          | first refill        |
+| ---------- | -------- | ----------------------------------- | ------------------- |
+| `24h`      | `00:00`  | once daily at midnight              | next midnight (≤24h)|
+| `1h`       | `00:30`  | `:30` past every hour               | next `:30` (≤1h)    |
+| `5m`       | `00:00`  | clock 5-min marks (`:00,:05,:10…`)  | next mark (≤5m)     |
+| `5m`       | `00:02`  | phase-shifted (`:02,:07,:12…`)      | next mark (≤5m)     |
+| `5m`       | *absent* | every 5m from process start         | startup + 5m        |
+
+Because only `time mod interval` matters, `00:00` and `00:05` describe the **same** schedule for a
+5-minute interval. This is what lets you sync the refill marks to a provider that resets its quota
+on clock boundaries (e.g. daily at midnight in a given timezone) rather than at whatever moment
+your process happened to start.
+
+> **Tip:** place a `Cache` **outside** a `Backpressure` (`Cache → Backpressure → Endpoint`) so
+> cache hits are served before tokens are spent, and only true upstream misses consume the quota.
+
 ## ✅ Config Validation
 
 The `toml-verif` tool validates Lobster TOML configuration files without starting the server. Config files live in `toml-verif/deposit/`.
@@ -362,3 +423,5 @@ Lobster provides comprehensive OpenTelemetry metrics:
 - `lobster.remote.{name}.batch.number`: Number of request batches
 - `lobster.remote.{name}.batch.duration`: Batch processing time histogram
 - `lobster.remote.{name}.request.number`: Total number of requests
+- `lobster_backpressure_tokens_available`: Tokens currently available in a `Backpressure` bucket (gauge)
+- `lobster_backpressure_rejected_number`: JSON-RPC calls rejected by `Backpressure` (counter)
