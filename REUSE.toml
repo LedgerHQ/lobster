@@ -25,12 +25,14 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2025 Ledger SAS"
 SPDX-License-Identifier = "Apache-2.0"
 
-# GitHub Actions workflow files under .github/workflows/ are CI
-# configuration owned by Ledger SAS and licensed Apache-2.0.
-# They are excluded from automatic REUSE header scanning here so that
-# companion .licence sidecar files are not required.
 [[annotations]]
 path = ".github/workflows/**"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2024 Ledger SAS"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ["docs/**", "AGENTS.md", "agents/**", "conventional-types.json"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2025 Ledger SAS"
 SPDX-License-Identifier = "Apache-2.0"

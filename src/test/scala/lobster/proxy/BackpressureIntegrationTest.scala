@@ -37,7 +37,7 @@ class BackpressureIntegrationTest extends munit.CatsEffectSuite {
   private def topology(nodePort: Int) =
     TopologyDesc(
       backends = Map(
-        "node" -> RemoteDesc.Endpoint(
+        "node" -> RemoteDesc.HttpEndpoint(
           "localhost",
           s"http://localhost:$nodePort",
           healthDesc = HealthCheckDesc.AlwaysEnabled,

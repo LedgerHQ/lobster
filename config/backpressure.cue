@@ -29,6 +29,6 @@ examples: "backpressure": lobster.#LobsterConfig & {
 				}
 			}
 		}
-		frontends: "/": {path: "/", remote: "guarded"}
+		frontends: "/": {httpPath: "/", remote: "guarded"}
 	}
 }
