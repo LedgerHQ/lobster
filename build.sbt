@@ -44,7 +44,7 @@ lazy val generateConfigTomlImpl = Def.task {
   val log    = streams.value.log
   val cueDir = (ThisBuild / baseDirectory).value / "config"
   val genDir = cueDir / "gen"
-  val header = "# SPDX-FileCopyrightText: 2025 Ledger SAS\n#\n# SPDX-License-Identifier: Apache-2.0\n\n"
+  val header = "# SPDX-FileCopyrightText: 2025 Ledger SAS\n# SPDX-License-Identifier: Apache-2.0\n\n"
 
   def cue(args: String*): String = Process("cue" +: args, cueDir).!!
 
