@@ -29,20 +29,35 @@ import scala.concurrent.duration.*
  * the grid is phased to process startup.
  */
 class TokenBucket private (
+    capacity: Long,
     tokens: Ref[IO, Long],
     nextRefill: Ref[IO, Option[FiniteDuration]]
 ) extends BackpressureStrategy:
 
   override def acquire(cost: Long): IO[Admission] =
-    tokens.modify(current => if current >= cost then (current - cost, true) else (current, false)).flatMap {
-      case true  => IO.pure(Admission.Admitted)
-      case false => retryAfter.map(Admission.Rejected(_))
-    }
+    tokens
+      .modify { current =>
+        if current >= cost then (current - cost, None)
+        else (current, Some(current)) // rejected: report the tokens still available
+      }
+      .flatMap {
+        case None            => IO.pure(Admission.Admitted)
+        case Some(remaining) => rejection(remaining).map(info => Admission.Rejected(Some(info)))
+      }
 
-  /** Best-effort hint of how long until the next refill, derived from the monotonic deadline. */
-  private def retryAfter: IO[Option[FiniteDuration]] =
-    (IO.monotonic, nextRefill.get).mapN { (now, next) =>
-      next.map(deadline => if deadline > now then deadline - now else 0.nanos)
+  /**
+   * Assemble rate-limit accounting for a rejection: retry hint from the monotonic deadline, reset
+   *  as a wall-clock instant.
+   */
+  private def rejection(remaining: Long): IO[RateLimitInfo] =
+    (IO.monotonic, IO.realTimeInstant, nextRefill.get).mapN { (now, wallClock, next) =>
+      val retryAfter = next.map(deadline => if deadline > now then deadline - now else 0.nanos).getOrElse(0.nanos)
+      RateLimitInfo(
+        limit = capacity,
+        remaining = remaining,
+        resetAt = wallClock.plusSeconds(retryAfter.toSeconds),
+        retryAfter = retryAfter
+      )
     }
 
 object TokenBucket:
@@ -59,7 +74,7 @@ object TokenBucket:
     val anchor = now.toLocalDate.atTime(time).atZone(now.getZone)
     val step   = interval.toNanos
     val since  = java.time.Duration.between(anchor, now).toNanos // may be negative when anchor is in the future
-    val mod    = ((since % step) + step) % step                 // positive modulo
+    val mod    = ((since % step) + step) % step // positive modulo
     val delay  = if mod == 0 then step else step - mod
     FiniteDuration(delay, NANOSECONDS)
 
@@ -72,8 +87,8 @@ object TokenBucket:
         .withDescription("Tokens currently available in the backpressure bucket")
         .withUnit("{token}")
         .createWithCallback(measurement => tokens.get.flatMap(measurement.record(_, nameAttribute)))
-      _          <- refillLoop(tokens, nextRefill, capacity, refresh).background
-    yield new TokenBucket(tokens, nextRefill)
+      _ <- refillLoop(tokens, nextRefill, capacity, refresh).background
+    yield new TokenBucket(capacity, tokens, nextRefill)
 
   private def refillLoop(
       tokens: Ref[IO, Long],

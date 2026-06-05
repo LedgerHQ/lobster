@@ -21,7 +21,9 @@ case class RefreshConfig(
     zone: ZoneId = ZoneId.of("UTC")
 )
 
-/** Pluggable, config-level description of a backpressure strategy (discriminated by `type` in TOML). */
+/**
+ * Pluggable, config-level description of a backpressure strategy (discriminated by `type` in TOML).
+ */
 sealed trait BackpressureStrategyDesc
 
 object BackpressureStrategyDesc:

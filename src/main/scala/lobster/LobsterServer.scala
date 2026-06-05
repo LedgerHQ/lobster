@@ -26,6 +26,7 @@ import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
 import org.http4s.headers.`Retry-After`
 import org.http4s.server.Server
+import org.typelevel.ci.*
 import scala.io.Source
 import scala.util.matching.Regex
 import scribe.cats.io.*
@@ -182,7 +183,7 @@ object LobsterServer {
                 Response[IO](Status.ServiceUnavailable)
                   .withEntity(body)(using jsonBytesEncoder)
 
-              case RouteResult.Exhausted(retryAfter) =>
+              case RouteResult.Exhausted(rateLimit) =>
                 val body = Stream.eval(logExhausted(uri, request)) >>
                   exhausted(request)
                     .through(streams.encode(request.shape))
@@ -190,7 +191,13 @@ object LobsterServer {
                 val response = Response[IO](Status.TooManyRequests)
                   .withEntity(body)(using jsonBytesEncoder)
 
-                retryAfter.fold(response)(d => response.putHeaders(`Retry-After`.unsafeFromLong(d.toSeconds)))
+                rateLimit.fold(response): rl =>
+                  response.putHeaders(
+                    `Retry-After`.unsafeFromLong(rl.retryAfter.toSeconds),
+                    Header.Raw(ci"X-RateLimit-Limit", rl.limit.toString),
+                    Header.Raw(ci"X-RateLimit-Remaining", rl.remaining.toString),
+                    Header.Raw(ci"X-RateLimit-Reset", rl.resetAt.getEpochSecond.toString)
+                  )
             }
         }
         // Catch decoding errors for RequestBody and return a Bad Request empty response

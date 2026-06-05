@@ -5,7 +5,7 @@
 package lobster
 
 import cats.effect.IO
-import scala.concurrent.duration.FiniteDuration
+import lobster.remotes.RateLimitInfo
 
 trait Remote:
   def apply(req: HttpRequest): IO[RouteResult]
@@ -15,7 +15,7 @@ trait Remote:
 enum RouteResult:
   case NotFound
   case Found(response: HttpResponse)
-  case Exhausted(retryAfter: Option[FiniteDuration])
+  case Exhausted(rateLimit: Option[RateLimitInfo])
 
   def toOption: Option[HttpResponse] = this match
     case RouteResult.NotFound     => None

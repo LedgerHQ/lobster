@@ -66,8 +66,8 @@ class BackpressureIntegrationTest extends munit.CatsEffectSuite {
     val adminPort    = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort  = Port.fromInt(portNumber.getAndIncrement()).get
     for
-      _   <- Fixtures.serve(fakeNode, fakeNodePort)
-      _   <- Lobster
+      _ <- Fixtures.serve(fakeNode, fakeNodePort)
+      _ <- Lobster
         .of(
           LobsterDesc(
             remote = topology(fakeNodePort),
@@ -92,14 +92,19 @@ class BackpressureIntegrationTest extends munit.CatsEffectSuite {
       for
         // #1 consumes the only token and is forwarded upstream.
         firstStatus <- client.run(req).use(resp => resp.as[Json].as(resp.status))
-        _            = assertEquals(firstStatus, Status.Ok)
-        // #2 is rejected by backpressure and must reach the client as 429.
+        _ = assertEquals(firstStatus, Status.Ok)
+        // #2 is rejected by backpressure and must reach the client as 429 with rate-limit headers.
         _ <- client.run(req).use { resp =>
           resp.as[Json].map { json =>
+            def header(name: String): Option[String] =
+              resp.headers.headers.find(_.name == CIString(name)).map(_.value)
             assertEquals(resp.status, Status.TooManyRequests)
+            assert(header("Retry-After").isDefined, s"expected a Retry-After header, got ${resp.headers}")
+            assertEquals(header("X-RateLimit-Limit"), Some("1"))     // capacity
+            assertEquals(header("X-RateLimit-Remaining"), Some("0")) // bucket emptied by request #1
             assert(
-              resp.headers.headers.exists(_.name == CIString("Retry-After")),
-              s"expected a Retry-After header, got ${resp.headers}"
+              header("X-RateLimit-Reset").exists(_.toLongOption.isDefined),
+              s"expected a numeric X-RateLimit-Reset, got ${resp.headers}"
             )
             assertEquals(json.hcursor.downField("error").get[Int]("code"), Right(-32005))
             assertEquals(json.hcursor.get[Int]("id"), Right(1))

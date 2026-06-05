@@ -344,9 +344,16 @@ A `Backpressure` remote guards a single inner remote with a **pluggable admissio
 Each incoming request debits one token per JSON-RPC call, **all-or-nothing** (a batch of N calls
 needs N tokens; if fewer remain the whole batch is rejected). When the strategy admits, the
 request is forwarded to the guarded remote. When it refuses, Lobster replies
-**`429 Too Many Requests`** with a `Retry-After` header (when a hint is available) and a JSON-RPC
-error body (`code -32005`, `"Backpressure: rate limit exhausted"`) — it does **not** forward
-upstream.
+**`429 Too Many Requests`** with a JSON-RPC error body (`code -32005`,
+`"Backpressure: rate limit exhausted"`) — it does **not** forward upstream. The 429 also carries
+the standard rate-limit headers:
+
+| Header | Meaning |
+| ------ | ------- |
+| `Retry-After` | Seconds until the quota refills |
+| `X-RateLimit-Limit` | Total quota for the window (bucket `capacity`) |
+| `X-RateLimit-Remaining` | Tokens still available in the current window |
+| `X-RateLimit-Reset` | UNIX timestamp (seconds) when the quota next refills |
 
 The baseline strategy is **`TokenBucket`**: a shared token count, reset to `capacity` by a
 background fiber on a recurring schedule. The strategy is pluggable (`type` discriminator), so
