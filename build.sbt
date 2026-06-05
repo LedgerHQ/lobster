@@ -20,6 +20,18 @@ lazy val scalacFromEnv = Seq.concat(
 )
 ThisBuild / scalacOptions ++= scalacFromEnv
 
+// License check — only permissive OSS licenses are allowed
+ThisBuild / licenseCheckAllow := Seq(
+  LicenseCategory.Apache,
+  LicenseCategory.MIT,
+  LicenseCategory.BSD,
+  LicenseCategory.Mozilla,
+  LicenseCategory.PublicDomain,
+)
+ThisBuild / licenseCheckExclusions := {
+  case DepModuleInfo("junit", "junit", _) => true
+}
+
 val http4sVersion          = "0.23.34"
 val http4sNettyVersion     = "0.5.31"
 val circeVersion           = "0.14.15"
