@@ -216,7 +216,8 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
             }
             assertEquals(ids, List(Some(RequestID.Num(7)), Some(RequestID.Num(8)), Some(RequestID.Num(9))))
           }
-        case RouteResult.NotFound => IO(fail("expected Found"))
+        case RouteResult.NotFound     => IO(fail("expected Found"))
+        case RouteResult.Exhausted(_) => IO(fail("unexpected rate limit"))
       }
     }
   }
