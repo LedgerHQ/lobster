@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2024 Ledger SAS
+# SPDX-License-Identifier: Apache-2.0
 # Export from backend-blockchain-services tomlConf blocks from lobster-standalone YAML configs into individual .toml files.
 #
 # Usage: export-lobster-toml.sh <search_dir> <output_dir>
