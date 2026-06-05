@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2024 Ledger SAS
+// SPDX-License-Identifier: Apache-2.0
+
 package lobster.scanner
 
 import cats.effect.IO
