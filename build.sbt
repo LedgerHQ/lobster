@@ -132,6 +132,7 @@ lazy val root = (project in file("."))
       "org.scalameta"                %% "munit"               % munitVersion           % Test,
       "org.typelevel"                %% "munit-cats-effect"   % munitCatsEffectVersion % Test,
       "org.typelevel"                %% "cats-effect"         % catsEffectVersion,
+      "org.typelevel"                %% "cats-effect-testkit" % catsEffectVersion      % Test,
       "co.fs2"                       %% "fs2-core"            % fs2Version,
       "co.fs2"                       %% "fs2-io"              % fs2Version,
       "org.typelevel"                %% "otel4s-sdk"          % otel4sVersion,
