@@ -1,0 +1,76 @@
+# Polaris — Navigation and CUE authoring
+
+> **Applies to:** `polaris/**`, `cue.mod/**`, `polaris.yaml`. Read when working in the Polaris knowledge base.
+
+## When
+
+Writing or reading CUE files in `polaris/`, querying the Polaris index, validating after edits, adding a new concept to the data model.
+
+## Never
+
+- Never edit a `.cue` file without re-running `cue vet ./polaris/... -c` — that is the compile-checked guarantee.
+- Never guess where a CUE path is defined — use `mise exec -- cue-extended where -dir polaris '<path>' ./...`.
+- Never duplicate a type definition between `ws-phase2.cue` and `ws-phase2-example.cue` — they share the same `lobster` package.
+
+## Package map
+
+| Package | Directory | Top-level expressions |
+|---------|-----------|----------------------|
+| `lobster` | `polaris/components/lobster/` | `schemeTransport`, `leafCapabilities`, `combinatorRules`, `frameRouting`, `slowConsumerPolicy`, `reconnectContract`, `connectionTopologies`, `protocolMatrix`, `wsMetrics`, `implementationSteps`, `_examples` |
+
+CUE module: `ledger.com/lobster` (defined in `cue.mod/module.cue`).
+
+## Quality gate
+
+Always run after editing:
+
+```bash
+mise run vet          # cue vet ./polaris/... -c
+mise run cue:fmt      # cue fmt ./polaris/...
+```
+
+## Query patterns
+
+### Inspect a value
+
+```bash
+cd polaris/components/lobster
+cue export . -e protocolMatrix --out json | jq '.'
+cue export . -e wsMetrics --out json | jq '[.[].name]'
+cue export . -e implementationSteps --out json | jq '[.[] | {n, title}]'
+cue export . -e _examples --out json | jq 'keys[]'
+```
+
+### Search the Polaris index
+
+```bash
+# Rebuild index after edits
+mise run polaris:index   # polaris index --refresh ./polaris/...
+
+# Semantic queries
+mise exec -- polaris search "subscription dedup topic"
+mise exec -- polaris search "reconnect transparent upstream"
+mise exec -- polaris search "slow consumer policy"
+```
+
+### Locate a CUE path (source locator)
+
+```bash
+mise exec -- cue-extended where -dir polaris 'combinatorRules' ./...
+mise exec -- cue-extended where -dir polaris '_examples.sc4_ws_ws_subscription_dedup' ./...
+```
+
+## Adding a concept to the data model
+
+1. Open `polaris/components/lobster/ws-phase2.cue`.
+2. Declare the type `#MyNewType: {...}` and its concrete value.
+3. Add a matching scenario to `ws-phase2-example.cue` if relevant.
+4. Verify: `mise run vet && mise run polaris:index`.
+
+## CUE authoring conventions
+
+- `#PascalCase` for type definitions, `camelCase` for values.
+- Files share the `lobster` package — do not re-declare a type across files.
+- Use `[...#Type]` for open lists, `[#Type, #Type]` for fixed tuples.
+- Prefer embedding `{#Def, field: v}` over unification `#Def & {field: v}` for *value construction* (see `cue.md`).
+- The `@experiment(try)` attribute is required at the top of each file (used by `cue-extended lint`).
