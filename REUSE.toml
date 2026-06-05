@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2025 Ledger SAS
+# SPDX-License-Identifier: Apache-2.0
+
+version = 1
+SPDX-PackageName = "lobster"
+SPDX-PackageSupplier = "Ledger SAS"
+SPDX-PackageDownloadLocation = "https://github.com/LedgerHQ/lobster"
+
+# build.sbt is excluded from automatic REUSE header scanning because it
+# contains an inline SPDX header string literal used at runtime to stamp
+# generated CUE config files:
+#
+#   val header = "# SPDX-FileCopyrightText: 2025 Ledger SAS\n#\n# SPDX-License-Identifier: Apache-2.0\n\n"
+#
+# The reuse tool scans all file content including string literals and
+# misparses that embedded expression as a malformed SPDX identifier,
+# producing a false-positive compliance failure.
+# The file IS properly authored by Ledger SAS and licensed Apache-2.0;
+# this entry simply provides the metadata directly so the scanner does
+# not need to parse the file body.
+# See: https://github.com/LedgerHQ/lobster/issues/<TODO>
+[[annotations]]
+path = "build.sbt"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2025 Ledger SAS"
+SPDX-License-Identifier = "Apache-2.0"
