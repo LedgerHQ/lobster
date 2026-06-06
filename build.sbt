@@ -4,7 +4,7 @@
 import com.typesafe.sbt.packager.docker.ExecCmd
 import scala.sys.process.Process
 
-ThisBuild / scalaVersion  := "3.8.3"
+ThisBuild / scalaVersion  := "3.8.4"
 ThisBuild / versionScheme := Some("semver-spec")
 ThisBuild / organization  := "co.ledger"
 
@@ -26,10 +26,10 @@ ThisBuild / licenseCheckAllow := Seq(
   LicenseCategory.MIT,
   LicenseCategory.BSD,
   LicenseCategory.Mozilla,
-  LicenseCategory.PublicDomain,
+  LicenseCategory.PublicDomain
 )
-ThisBuild / licenseCheckExclusions := {
-  case DepModuleInfo("junit", "junit", _) => true
+ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) =>
+  true
 }
 
 val http4sVersion          = "0.23.34"
