@@ -11,7 +11,7 @@ package lobster
 #Ref: string
 
 #HttpEndpoint: {
-	type:               "Endpoint"
+	type:               "HttpEndpoint"
 	name:               string
 	uri:                #HttpUri
 	path?:              string

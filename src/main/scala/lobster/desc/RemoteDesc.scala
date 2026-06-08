@@ -33,8 +33,7 @@ object RemoteDesc:
       timeout: Option[FiniteDuration] = None
   ) extends Value
 
-  // WS-transport leaf (uri scheme ws/wss), mirroring the CUE `#WsEndpoint`. The TOML
-  // decoder picks Endpoint vs WsEndpoint by URI scheme (both carry `type = "Endpoint"`).
+  // WS-transport leaf (uri scheme ws/wss), mirroring the CUE `#WsEndpoint`.
   // `batchCompatible = false` explodes an incoming batch into single requests (§3.6).
   case class WsEndpoint(
       name: String,

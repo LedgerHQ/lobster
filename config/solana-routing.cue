@@ -10,8 +10,8 @@ import lobster "ledger.com/lobster/polaris/components/lobster"
 examples: "solana-routing": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
-			regular: {type: "Endpoint", name: "regular", uri: "http://localhost:8899"}
-			archive: {type: "Endpoint", name: "archive", uri: "http://archive:8899"}
+			regular: {type: "HttpEndpoint", name: "regular", uri: "http://localhost:8899"}
+			archive: {type: "HttpEndpoint", name: "archive", uri: "http://archive:8899"}
 			router: {type: "Switch", default: "regular", remotes: [
 				{name: "getAccountInfo", remote: "archive"},
 				{name: "getProgramAccounts", remote: "archive"},

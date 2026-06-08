@@ -15,14 +15,14 @@ examples: "health-checks": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
 			primary: {
-				type: "Endpoint", name: "primary", uri: "http://primary:8545"
+				type: "HttpEndpoint", name: "primary", uri: "http://primary:8545"
 				healthDesc: {
 					type:   "Periodic"
 					period: "30s"
 					action: {type: "CheckJrpc", request: {id: 1, method: "eth_chainId"}}
 				}
 			}
-			secondary: {type: "Endpoint", name: "secondary", uri: "http://secondary:8545", healthDesc: type: "AlwaysEnabled"}
+			secondary: {type: "HttpEndpoint", name: "secondary", uri: "http://secondary:8545", healthDesc: type: "AlwaysEnabled"}
 			main: {type: "FallBack", primary: "primary", fallback: "secondary"}
 		}
 		frontends: "/": {httpPath: "/", remote: "main"}

@@ -16,7 +16,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |port = 8082
         |
         |[remote.backends]
-        |node = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
+        |node = { type = "HttpEndpoint", name = "test", uri = "http://localhost:8545" }
         |
         |[remote.frontends]
         |"/" = { httpPath = "/", remote = "node" }
@@ -38,7 +38,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |adminPort = ${ADMIN_PORT}
         |
         |[remote.backends]
-        |node = { type = "Endpoint", name = "test", uri = "${BACKEND_URL}" }
+        |node = { type = "HttpEndpoint", name = "test", uri = "${BACKEND_URL}" }
         |
         |[remote.frontends]
         |"/" = { httpPath = "/", remote = "node" }
@@ -64,7 +64,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |port = 8082
         |
         |[remote.backends]
-        |node = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
+        |node = { type = "HttpEndpoint", name = "test", uri = "http://localhost:8545" }
         |
         |[remote.frontends]
         |"/" = { httpPath = "/", remote = "node" }
@@ -90,7 +90,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |adminHost = "${MISSING_ADMIN_HOST}"
         |
         |[remote.backends]
-        |node = { type = "Endpoint", name = "test", uri = "${MISSING_BACKEND_URL}" }
+        |node = { type = "HttpEndpoint", name = "test", uri = "${MISSING_BACKEND_URL}" }
         |
         |[remote.frontends]
         |"/" = { httpPath = "/", remote = "node" }
@@ -117,7 +117,7 @@ class EnvironmentVariableTest extends munit.FunSuite:
         |port = ${MISSING_PORT}
         |
         |[remote.backends]
-        |node = { type = "Endpoint", name = "test", uri = "http://localhost:8545" }
+        |node = { type = "HttpEndpoint", name = "test", uri = "http://localhost:8545" }
         |
         |[remote.frontends]
         |"/" = { httpPath = "/", remote = "node" }

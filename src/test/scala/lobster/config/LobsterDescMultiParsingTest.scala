@@ -16,7 +16,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |api = { type = "Endpoint", name = "api", uri = "http://api-server:8545" }
+        |api = { type = "HttpEndpoint", name = "api", uri = "http://api-server:8545" }
         |
         |[remote.frontends]
         |"/api" = { httpPath = "/api", remote = { type = "Ref", name = "api" } }
@@ -49,9 +49,9 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |mainnet = { type = "Endpoint", name = "mainnet", uri = "https://mainnet.infura.io:8545", authToken = "token123" }
-        |testnet = { type = "Endpoint", name = "testnet", uri = "https://testnet.infura.io:8545", path = "/v1" }
-        |archive = { type = "Endpoint", name = "archive", uri = "http://archive.local:8545", version = "V1", ignoreInvalidCert = true }
+        |mainnet = { type = "HttpEndpoint", name = "mainnet", uri = "https://mainnet.infura.io:8545", authToken = "token123" }
+        |testnet = { type = "HttpEndpoint", name = "testnet", uri = "https://testnet.infura.io:8545", path = "/v1" }
+        |archive = { type = "HttpEndpoint", name = "archive", uri = "http://archive.local:8545", version = "V1", ignoreInvalidCert = true }
         |
         |[remote.frontends]
         |"/mainnet" = { httpPath = "/mainnet", remote = "mainnet" }
@@ -108,8 +108,8 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |node1 = { type = "Endpoint", name = "node1", uri = "http://node1:8545" }
-        |node2 = { type = "Endpoint", name = "node2", uri = "http://node2:8545" }
+        |node1 = { type = "HttpEndpoint", name = "node1", uri = "http://node1:8545" }
+        |node2 = { type = "HttpEndpoint", name = "node2", uri = "http://node2:8545" }
         |loadBalanced = {
         |  type = "LoadBalancer",
         |  remotes = [
@@ -164,8 +164,8 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |primary = { type = "Endpoint", name = "primary", uri = "http://primary:8545" }
-        |backup = { type = "Endpoint", name = "backup", uri = "http://backup:8545" }
+        |primary = { type = "HttpEndpoint", name = "primary", uri = "http://primary:8545" }
+        |backup = { type = "HttpEndpoint", name = "backup", uri = "http://backup:8545" }
         |resilient = {
         |  type = "FallBack",
         |  primary = { type = "Ref", name = "primary" },
@@ -216,8 +216,8 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |fast = { type = "Endpoint", name = "fast", uri = "http://fast-node:8545" }
-        |archive = { type = "Endpoint", name = "archive", uri = "http://archive-node:8545" }
+        |fast = { type = "HttpEndpoint", name = "fast", uri = "http://fast-node:8545" }
+        |archive = { type = "HttpEndpoint", name = "archive", uri = "http://archive-node:8545" }
         |smart = {
         |  type = "Switch",
         |  remotes = [
@@ -283,9 +283,9 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |telemetry = "No"
         |
         |[remote.backends]
-        |mainnet_fast = { type = "Endpoint", name = "mainnet_fast", uri = "http://mainnet-fast:8545" }
-        |mainnet_archive = { type = "Endpoint", name = "mainnet_archive", uri = "http://mainnet-archive:8545" }
-        |testnet_node = { type = "Endpoint", name = "testnet_node", uri = "http://testnet:8545" }
+        |mainnet_fast = { type = "HttpEndpoint", name = "mainnet_fast", uri = "http://mainnet-fast:8545" }
+        |mainnet_archive = { type = "HttpEndpoint", name = "mainnet_archive", uri = "http://mainnet-archive:8545" }
+        |testnet_node = { type = "HttpEndpoint", name = "testnet_node", uri = "http://testnet:8545" }
         |
         |mainnet_balanced = {
         |  type = "LoadBalancer",
@@ -372,8 +372,8 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |primary = { type = "Endpoint", name = "primary", uri = "http://primary:8545" }
-        |secondary = { type = "Endpoint", name = "secondary", uri = "http://secondary:8545" }
+        |primary = { type = "HttpEndpoint", name = "primary", uri = "http://primary:8545" }
+        |secondary = { type = "HttpEndpoint", name = "secondary", uri = "http://secondary:8545" }
         |resilient = {
         |  type = "JrpcFailover",
         |  primary = { type = "Ref", name = "primary" },
@@ -424,7 +424,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |base = { type = "Endpoint", name = "base", uri = "http://base:8545" }
+        |base = { type = "HttpEndpoint", name = "base", uri = "http://base:8545" }
         |modified = {
         |  type = "Rewrite",
         |  remote = { type = "Ref", name = "base" },
@@ -475,7 +475,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |raw = { type = "Endpoint", name = "raw", uri = "http://raw:8545" }
+        |raw = { type = "HttpEndpoint", name = "raw", uri = "http://raw:8545" }
         |monitored = {
         |  type = "Instrumented",
         |  remote = { type = "Ref", name = "raw" },
@@ -520,12 +520,12 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |api = { type = "Endpoint", name = "api", uri = "http://api:8545" }
+        |api = { type = "HttpEndpoint", name = "api", uri = "http://api:8545" }
         |
         |[remote.frontends]
         |"/direct" = { 
         |  httpPath = "/direct", 
-        |  remote = { type = "Endpoint", name = "direct", uri = "http://direct:8545", authToken = "secret" }
+        |  remote = { type = "HttpEndpoint", name = "direct", uri = "http://direct:8545", authToken = "secret" }
         |}
         |"/ref" = { httpPath = "/ref", remote = { type = "Ref", name = "api" } }
       """.stripMargin
@@ -591,9 +591,9 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |regular = { type = "Endpoint", name = "regular", uri = "http://localhost:8545" }
-        |mev_blink = { type = "Endpoint", name = "mev_blink", uri = "http://blink:8545" }
-        |mev_merkle = { type = "Endpoint", name = "mev_merkle", uri = "http://merkle:8545" }
+        |regular = { type = "HttpEndpoint", name = "regular", uri = "http://localhost:8545" }
+        |mev_blink = { type = "HttpEndpoint", name = "mev_blink", uri = "http://blink:8545" }
+        |mev_merkle = { type = "HttpEndpoint", name = "mev_merkle", uri = "http://merkle:8545" }
         |
         |[remote.backends.router]
         |type = "QueryParamSwitch"
@@ -647,8 +647,8 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |a = { type = "Endpoint", name = "a", uri = "http://a:8545" }
-        |b = { type = "Endpoint", name = "b", uri = "http://b:8545" }
+        |a = { type = "HttpEndpoint", name = "a", uri = "http://a:8545" }
+        |b = { type = "HttpEndpoint", name = "b", uri = "http://b:8545" }
         |
         |[remote.backends.router]
         |type = "QueryParamSwitch"
@@ -682,7 +682,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |api = { type = "Endpoint", name = "api", uri = "http://api:8545" }
+        |api = { type = "HttpEndpoint", name = "api", uri = "http://api:8545" }
         |
         |[remote.frontends]
         |"/api" = { httpPath = "/api", remote = "api" }
@@ -701,7 +701,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val toml =
       """
         |[remote.backends]
-        |api = { type = "Endpoint", name = "api", uri = "http://api:8545" }
+        |api = { type = "HttpEndpoint", name = "api", uri = "http://api:8545" }
         |
         |[remote.frontends]
         |"/api" = { httpPath = "/api", remote = "api", logRpcError = { method = "^eth_sendRawTransaction$|^eth_call$" } }

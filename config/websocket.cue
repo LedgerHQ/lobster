@@ -13,7 +13,7 @@ import lobster "ledger.com/lobster/polaris/components/lobster"
 examples: "websocket": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
-			"eth-http": {type: "Endpoint", name: "eth-http", uri: "https://eth-mainnet.example.com/rpc"}
+			"eth-http": {type: "HttpEndpoint", name: "eth-http", uri: "https://eth-mainnet.example.com/rpc"}
 			"eth-ws": {type: "WsEndpoint", name: "eth-ws", uri: "wss://eth-mainnet.example.com/rpc", batchCompatible: false}
 			router: {type: "Switch", default: "eth-http", remotes: [
 				{name: "eth_subscribe", remote: "eth-ws"},

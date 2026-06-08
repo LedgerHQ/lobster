@@ -11,7 +11,7 @@ examples: "simple": lobster.#LobsterConfig & {
 	log:       "DEBUG"
 	telemetry: "No"
 	remote: {
-		backends: main: {type: "Endpoint", name: "simple", uri: "http://localhost:8545"}
+		backends: main: {type: "HttpEndpoint", name: "simple", uri: "http://localhost:8545"}
 		frontends: "/": {httpPath: "/", remote: "main"}
 	}
 }

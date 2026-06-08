@@ -18,7 +18,7 @@ examples: "backpressure": lobster.#LobsterConfig & {
 	telemetry: "Yes"
 	remote: {
 		backends: {
-			paid_node: {type: "Endpoint", name: "paid_node", uri: "http://paid-node:8545"}
+			paid_node: {type: "HttpEndpoint", name: "paid_node", uri: "http://paid-node:8545"}
 			guarded: {
 				type:   "Backpressure"
 				remote: "paid_node"
