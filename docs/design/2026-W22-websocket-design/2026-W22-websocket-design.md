@@ -212,7 +212,7 @@ The `batchCompatible` flag is declared on the `Endpoint` in the topology config 
 
 ```toml
 [remote.backends]
-alchemy-ws = { type = "Endpoint", uri = "wss://...", batchCompatible = false }
+alchemy-ws = { type = "WsEndpoint", uri = "wss://...", batchCompatible = false }
 ```
 
 > **Why default `true`?** Silently exploding batches on a node that *does* support them would work but wastes round-trips and head-of-line capacity; the operator must opt in explicitly when the upstream is known to be batch-incompatible.
@@ -329,16 +329,16 @@ The full refactor is **not** a current deliverable, but the WS implementation mu
 
 ## 5. Configuration model
 
-Transport is selected by the **`type` discriminator**: `HttpEndpoint` (`type = "Endpoint"`) and `WsEndpoint` (`type = "WsEndpoint"`) are distinct kinds at the config interface. `SimpleInterpreter` instantiates the matching endpoint from the decoded type:
+Transport is selected by the **`type` discriminator**: `HttpEndpoint` (`type = "HttpEndpoint"`) and `WsEndpoint` (`type = "WsEndpoint"`) are distinct kinds at the config interface. `SimpleInterpreter` instantiates the matching endpoint from the decoded type:
 
-- `type = "Endpoint"` (uri `http://` / `https://`) → `HttpRemote`
+- `type = "HttpEndpoint"` (uri `http://` / `https://`) → `HttpRemote`
 - `type = "WsEndpoint"` (uri `ws://` / `wss://`) → `WsRemote`
 
 The uri scheme is additionally constrained per kind (`#HttpUri` / `#WsUri`) for validation, but it is **not** the dispatch key — the `type` is. A backend that exposes both transports (the common case) is **one `HttpEndpoint` and one `WsEndpoint`**, composed by a `Switch`:
 
 ```toml
 [remote.backends]
-alchemy-http = { type = "Endpoint",   uri = "https://eth-mainnet.g.alchemy.com/v2/${KEY}" }
+alchemy-http = { type = "HttpEndpoint", uri = "https://eth-mainnet.g.alchemy.com/v2/${KEY}" }
 alchemy-ws   = { type = "WsEndpoint", uri = "wss://eth-mainnet.g.alchemy.com/v2/${KEY}" }
 
 # Example: upstream WS endpoint does not support JSON-RPC batches natively.
@@ -361,8 +361,8 @@ The `Switch` branches route the configured WS-only methods to the WS endpoint; `
 
 **URI scheme scalars and `#WsEndpoint`** — delta for `polaris/components/lobster/remote.cue`:
 
-The existing `#Endpoint` is renamed `#HttpEndpoint` (its `type: "Endpoint"` is unchanged for
-backward compatibility); `#WsEndpoint` is a sibling kind with its own `type: "WsEndpoint"`.
+The existing `#Endpoint` is renamed `#HttpEndpoint` with discriminator `type: "HttpEndpoint"`;
+`#WsEndpoint` is a sibling kind with its own `type: "WsEndpoint"`.
 
 ```cue
 // URI scheme scalars — used to validate each endpoint kind's uri (not for dispatch;
@@ -427,7 +427,7 @@ backward compatibility); `#WsEndpoint` is a sibling kind with its own `type: "Ws
 **Reference topology** — the TOML example above expressed in CUE:
 
 ```cue
-_exampleAlchemyHttp: {lobster.#HttpEndpoint, type: "Endpoint", name: "alchemy-http", uri: "https://eth-mainnet.g.alchemy.com/v2/${KEY}"}
+_exampleAlchemyHttp: {lobster.#HttpEndpoint, type: "HttpEndpoint", name: "alchemy-http", uri: "https://eth-mainnet.g.alchemy.com/v2/${KEY}"}
 
 _exampleAlchemyWs: {
 	#WsEndpoint

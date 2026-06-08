@@ -8,8 +8,6 @@ import org.http4s.Uri
 
 case class FrontendRpcErrorLogDesc(method: String)
 
-// A frontend is exposed on an HTTP `httpPath`, a WebSocket `wsPath`, or both.
-// At least one must be set (enforced at construction).
 case class FrontendDesc(
     httpPath: Option[Uri.Path] = None,
     remote: RemoteDesc,

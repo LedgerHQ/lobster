@@ -47,9 +47,6 @@ class WsRemote(
         else explodeBatch(req.body)
     IO.pure(RouteResult.Found(HttpResponse(Status.Ok, response)))
 
-  private def textFrame(json: io.circe.Json): WSFrame.Text =
-    WSFrame.Text(json.noSpaces)
-
   // Does NOT route on `params.subscription` — only picks the frame variant for encoder/metrics.
   private def frameToResponse(text: String): ResponseFrame =
     val bytes = Chunk.array(text.getBytes("UTF-8"))
@@ -69,7 +66,7 @@ class WsRemote(
 
   private def oneConnection(wire: WireRequest): Stream[IO, ResponseFrame] =
     Stream.resource(wsClient.connectHighLevel(WSRequest(uri, headers, Method.GET))).flatMap { conn =>
-      val sent   = Stream.exec(conn.send(textFrame(wire.asJson)))
+      val sent   = Stream.exec(conn.send(WSFrame.Text(wire.asJson.noSpaces)))
       val frames = conn.receiveStream.collect { case WSFrame.Text(data, _) => data }.map(frameToResponse)
       // Completion of receiveStream == upstream closed: raise so reconnect kicks in.
       sent ++ frames ++ Stream.raiseError[IO](WsRemote.UpstreamClosed)
@@ -100,7 +97,7 @@ class WsRemote(
     wsClient
       .connectHighLevel(WSRequest(uri, headers, Method.GET))
       .use { conn =>
-        conn.send(textFrame(wire.asJson)) >>
+        conn.send(WSFrame.Text(wire.asJson.noSpaces)) >>
           conn.receiveStream
             .collect { case WSFrame.Text(data, _) => data }
             .head
@@ -113,7 +110,7 @@ class WsRemote(
 
   private def nativeBatch(body: RequestBody): Stream[IO, ResponseFrame] =
     Stream.resource(wsClient.connectHighLevel(WSRequest(uri, headers, Method.GET))).flatMap { conn =>
-      Stream.exec(conn.send(textFrame(body.asJson))) ++
+      Stream.exec(conn.send(WSFrame.Text(body.asJson.noSpaces))) ++
         conn.receiveStream.collect { case WSFrame.Text(data, _) => data }.head.map(frameToResponse)
     }
 

@@ -33,8 +33,6 @@ object RemoteDesc:
       timeout: Option[FiniteDuration] = None
   ) extends Value
 
-  // WS-transport leaf (uri scheme ws/wss), mirroring the CUE `#WsEndpoint`.
-  // `batchCompatible = false` explodes an incoming batch into single requests (§3.6).
   case class WsEndpoint(
       name: String,
       uri: String,
