@@ -6,7 +6,6 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Stream
 import io.circe.syntax.*
@@ -32,23 +31,25 @@ class WsRemote(
     uri: Uri,
     headers: Headers,
     check: Check,
-    name: String,
-    batchCompatible: Boolean,
-    policy: WsReconnectPolicy = WsReconnectPolicy()
+    name: String
 ) extends Remote:
+
+  private val policy = WsReconnectPolicy()
 
   override def healthCheck: Check = check
 
   override def apply(req: HttpRequest): IO[RouteResult] =
     val response = req.body.shape match
-      case Shape.Single   => subscription(req.body.values.head)
+      case Shape.Single   => streamWithReconnect(req.body.values.head, policy.maxRetries)
       case Shape.Multiple =>
-        if batchCompatible then nativeBatch(req.body)
-        else explodeBatch(req.body)
+        Stream.emits(
+          req.body.values.toList.map(wire =>
+            ResponseFrame.lobsterErrorResponse(wire.id, JrpcError(-32600, "batches not supported on WebSocket", None))
+          )
+        )
     IO.pure(RouteResult.Found(HttpResponse(Status.Ok, response)))
 
-  // Does NOT route on `params.subscription` — only picks the frame variant for encoder/metrics.
-  private def frameToResponse(text: String): ResponseFrame =
+  private def parseFrame(text: String): ResponseFrame =
     val bytes = Chunk.array(text.getBytes("UTF-8"))
     io.circe.parser.parse(text) match
       case Right(json) if json.hcursor.downField("error").succeeded =>
@@ -60,26 +61,23 @@ class WsRemote(
       case Left(_) =>
         ResponseFrame.BodyEnd(bytes, None)
 
-  // Cancelling the stream closes the upstream connection (unsubscribes). Normal upstream close is treated as a retriable drop.
-  private def subscription(wire: WireRequest): Stream[IO, ResponseFrame] =
-    connected(wire, policy.maxRetries)
-
-  private def oneConnection(wire: WireRequest): Stream[IO, ResponseFrame] =
+  // Opens one upstream WS connection, sends the request, and streams all incoming frames.
+  // Raises UpstreamClosed when the server closes — the caller decides whether to reconnect.
+  private def openUpstream(wire: WireRequest): Stream[IO, ResponseFrame] =
     Stream.resource(wsClient.connectHighLevel(WSRequest(uri, headers, Method.GET))).flatMap { conn =>
       val sent   = Stream.exec(conn.send(WSFrame.Text(wire.asJson.noSpaces)))
-      val frames = conn.receiveStream.collect { case WSFrame.Text(data, _) => data }.map(frameToResponse)
-      // Completion of receiveStream == upstream closed: raise so reconnect kicks in.
-      sent ++ frames ++ Stream.raiseError[IO](WsRemote.UpstreamClosed)
+      val frames = conn.receiveStream.collect { case WSFrame.Text(data, _) => data }.map(parseFrame)
+      sent ++ frames ++ Stream.raiseError[IO](RuntimeException("upstream WS connection closed"))
     }
 
-  private def connected(wire: WireRequest, retriesLeft: Int): Stream[IO, ResponseFrame] =
-    oneConnection(wire).handleErrorWith { err =>
+  private def streamWithReconnect(wire: WireRequest, retriesLeft: Int): Stream[IO, ResponseFrame] =
+    openUpstream(wire).handleErrorWith { err =>
       if retriesLeft > 0 then
         val attempt = policy.maxRetries - retriesLeft + 1
         val backoff = (policy.baseBackoff * attempt.toLong).min(policy.maxBackoff)
         Stream.exec(
           warn(s"[$name] WS upstream dropped (${err.getMessage}); reconnecting in $backoff (retriesLeft=$retriesLeft)")
-        ) ++ Stream.sleep_[IO](backoff) ++ connected(wire, retriesLeft - 1)
+        ) ++ Stream.sleep_[IO](backoff) ++ streamWithReconnect(wire, retriesLeft - 1)
       else
         Stream.exec(error(s"[$name] WS reconnect budget exhausted", err)) ++
           Stream.emit(
@@ -89,30 +87,3 @@ class WsRemote(
             )
           )
     }
-
-  private def explodeBatch(body: RequestBody): Stream[IO, ResponseFrame] =
-    Stream.evalSeq(body.values.toList.parTraverse(singleRoundTrip))
-
-  private def singleRoundTrip(wire: WireRequest): IO[ResponseFrame] =
-    wsClient
-      .connectHighLevel(WSRequest(uri, headers, Method.GET))
-      .use { conn =>
-        conn.send(WSFrame.Text(wire.asJson.noSpaces)) >>
-          conn.receiveStream
-            .collect { case WSFrame.Text(data, _) => data }
-            .head
-            .compile
-            .lastOrError
-            .map(frameToResponse)
-      }
-      .timeout(30.seconds)
-      .handleError(e => ResponseFrame.lobsterErrorResponse(wire.id, JrpcError(-32603, e.getMessage, None)))
-
-  private def nativeBatch(body: RequestBody): Stream[IO, ResponseFrame] =
-    Stream.resource(wsClient.connectHighLevel(WSRequest(uri, headers, Method.GET))).flatMap { conn =>
-      Stream.exec(conn.send(WSFrame.Text(body.asJson.noSpaces))) ++
-        conn.receiveStream.collect { case WSFrame.Text(data, _) => data }.head.map(frameToResponse)
-    }
-
-object WsRemote:
-  case object UpstreamClosed extends RuntimeException("upstream WS connection closed")

@@ -14,7 +14,7 @@ examples: "websocket": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
 			"eth-http": {type: "HttpEndpoint", name: "eth-http", uri: "https://eth-mainnet.example.com/rpc"}
-			"eth-ws": {type: "WsEndpoint", name: "eth-ws", uri: "wss://eth-mainnet.example.com/rpc", batchCompatible: false}
+			"eth-ws": {type: "WsEndpoint", name: "eth-ws", uri: "wss://eth-mainnet.example.com/rpc"}
 			router: {type: "Switch", default: "eth-http", remotes: [
 				{name: "eth_subscribe", remote: "eth-ws"},
 				{name: "eth_unsubscribe", remote: "eth-ws"},

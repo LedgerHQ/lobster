@@ -39,8 +39,7 @@ object RemoteDesc:
       authToken: String = "",
       healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
       ignoreInvalidCert: Boolean = false,
-      timeout: Option[FiniteDuration] = None,
-      batchCompatible: Boolean = true
+      timeout: Option[FiniteDuration] = None
   ) extends Value
 
   case class LoadBalancer(remotes: List[WeightedRemote]) extends Value

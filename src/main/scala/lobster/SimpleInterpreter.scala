@@ -149,7 +149,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
         case Some(token) => Headers(Authorization(token))
         case None        => Headers.empty
       check <- Eff.fromResourceIO(compileWsHealthCheck(wsClient, uri, headers, remote.healthDesc))
-      ws = WsRemote(wsClient, uri, headers, check, remote.name, remote.batchCompatible)
+      ws = WsRemote(wsClient, uri, headers, check, remote.name)
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, ws))
     yield instr
 

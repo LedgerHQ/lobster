@@ -91,13 +91,9 @@ object LobsterWsClient {
       _     <- Resource.eval(warnIfInsecure)
       raw   <- builder.resource
       mutex <- Resource.eval(cats.effect.std.Mutex[IO])
-    yield serialized(raw, mutex)
+    yield withSequentialConnect(raw, mutex)
 
-  // NettyWSClientBuilder shares one Netty Bootstrap whose channel handler is mutated on
-  // each connect; concurrent connects race ("not a @Sharable handler"). Serialize only
-  // the connection establishment (handshake) — established connections still run fully
-  // concurrently afterwards.
-  private def serialized(raw: WSClient[IO], mutex: cats.effect.std.Mutex[IO]): WSClient[IO] =
+  private def withSequentialConnect(raw: WSClient[IO], mutex: cats.effect.std.Mutex[IO]): WSClient[IO] =
     WSClient[IO](respondToPings = false) { req =>
       Resource
         .make(mutex.lock.surround(raw.connect(req).allocated)) { case (_, release) => release }

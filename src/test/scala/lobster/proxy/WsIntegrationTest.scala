@@ -14,8 +14,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import lobster.circe.given
 import lobster.desc.*
-import lobster.remotes.WsRemote
-import org.http4s.Headers
 import org.http4s.HttpRoutes
 import org.http4s.Uri
 import org.http4s.circe.CirceEntityCodec.*
@@ -182,47 +180,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("4: batchCompatible=false explodes a batch sent to WsRemote and reassembles in order") {
-    val wsPort = portNumber.getAndIncrement()
-    val setup  = for
-      _      <- serveWs(wsUpstream, wsPort)
-      client <- LobsterWsClient.of()
-    yield client
-
-    setup.use { client =>
-      val remote = WsRemote(
-        client,
-        Uri.unsafeFromString(s"ws://localhost:$wsPort/rpc"),
-        Headers.empty,
-        Check.always,
-        "ws-test",
-        batchCompatible = false
-      )
-      val body = RequestBody.multiple(
-        cats.data.NonEmptyList.of(
-          Fixtures.mkJrpcRequest("foo", id = 7),
-          Fixtures.mkJrpcRequest("bar", id = 8),
-          Fixtures.mkJrpcRequest("baz", id = 9)
-        )
-      )
-      retry(remote.apply(HttpRequest("/", body, Map.empty)), 10).flatMap {
-        case RouteResult.Found(HttpResponse(_, stream)) =>
-          stream.compile.toList.timeout(30.seconds).map { frames =>
-            // three responses, reassembled in original request order
-            assertEquals(frames.length, 3)
-            val ids = frames.map {
-              case ResponseFrame.BodyEnd(_, id) => id.map(_.value)
-              case _                            => None
-            }
-            assertEquals(ids, List(Some(RequestID.Num(7)), Some(RequestID.Num(8)), Some(RequestID.Num(9))))
-          }
-        case RouteResult.NotFound     => IO(fail("expected Found"))
-        case RouteResult.Exhausted(_) => IO(fail("unexpected rate limit"))
-      }
-    }
-  }
-
-  test("8: CheckJrpcWs marks a live WS backend healthy") {
+  test("7: CheckJrpcWs marks a live WS backend healthy") {
     val wsPort      = portNumber.getAndIncrement()
     val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get

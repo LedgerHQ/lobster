@@ -30,7 +30,6 @@ package lobster
 	healthDesc?:        #HealthCheck
 	ignoreInvalidCert?: bool
 	timeout?:           #Duration
-	batchCompatible?:   bool
 }
 
 #WeightedRemote: {
