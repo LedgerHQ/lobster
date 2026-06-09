@@ -6,7 +6,7 @@ telemetry = "Yes"
 
 [remote.backends]
 node = {
-  type = "Endpoint",
+  type = "HttpEndpoint",
   name = "atlas-btc-testnet-node-n1",
   uri = "http://atlas-btc-testnet-node-n1:${REGULAR_NODE_PORT}",
   authToken = "${RPC_BASIC_AUTH}",

@@ -16,7 +16,7 @@ class BackpressureConfigTest extends munit.FunSuite {
        |port = 8082
        |
        |[remote.backends]
-       |node = { type = "Endpoint", name = "node", uri = "http://node:8545" }
+       |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
        |
        |[remote.backends.guarded]
        |type = "Backpressure"
@@ -30,7 +30,7 @@ class BackpressureConfigTest extends munit.FunSuite {
        |$refreshBody
        |
        |[remote.frontends]
-       |"/" = { path = "/", remote = "guarded" }
+       |"/" = { httpPath = "/", remote = "guarded" }
        |""".stripMargin
 
   private def tokenBucket(desc: LobsterDesc): BackpressureStrategyDesc.TokenBucket =

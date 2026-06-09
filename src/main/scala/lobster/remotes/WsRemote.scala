@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package lobster
+package remotes
+
+import cats.effect.IO
+import fs2.Chunk
+import fs2.Stream
+import io.circe.syntax.*
+import lobster.circe.given
+import org.http4s.Headers
+import org.http4s.Method
+import org.http4s.Status
+import org.http4s.Uri
+import org.http4s.client.websocket.WSClient
+import org.http4s.client.websocket.WSFrame
+import org.http4s.client.websocket.WSRequest
+import scala.concurrent.duration.*
+import scribe.cats.io.*
+
+final case class WsReconnectPolicy(
+    maxRetries: Int = 5,
+    baseBackoff: FiniteDuration = 200.millis,
+    maxBackoff: FiniteDuration = 5.seconds
+)
+
+class WsRemote(
+    wsClient: WSClient[IO],
+    uri: Uri,
+    headers: Headers,
+    check: Check,
+    name: String
+) extends Remote:
+
+  private val policy = WsReconnectPolicy()
+
+  override def healthCheck: Check = check
+
+  override def apply(req: HttpRequest): IO[RouteResult] =
+    val response = req.body.shape match
+      case Shape.Single   => streamWithReconnect(req.body.values.head, policy.maxRetries)
+      case Shape.Multiple =>
+        Stream.emits(
+          req.body.values.toList.map(wire =>
+            ResponseFrame.lobsterErrorResponse(wire.id, JrpcError(-32600, "batches not supported on WebSocket", None))
+          )
+        )
+    IO.pure(RouteResult.Found(HttpResponse(Status.Ok, response)))
+
+  private def parseFrame(text: String): ResponseFrame =
+    val bytes = Chunk.array(text.getBytes("UTF-8"))
+    io.circe.parser.parse(text) match
+      case Right(json) if json.hcursor.downField("error").succeeded =>
+        val id = json.hcursor.get[RequestID]("id").toOption.getOrElse(RequestID.Num(0))
+        ResponseFrame.Error(id, bytes)
+      case Right(json) =>
+        val id = json.hcursor.get[RequestID]("id").toOption
+        ResponseFrame.BodyEnd(bytes, id.map(IDContext(_, 0, bytes.size)))
+      case Left(_) =>
+        ResponseFrame.BodyEnd(bytes, None)
+
+  // Opens one upstream WS connection, sends the request, and streams all incoming frames.
+  // Raises UpstreamClosed when the server closes — the caller decides whether to reconnect.
+  private def openUpstream(wire: WireRequest): Stream[IO, ResponseFrame] =
+    Stream.resource(wsClient.connectHighLevel(WSRequest(uri, headers, Method.GET))).flatMap { conn =>
+      val sent   = Stream.exec(conn.send(WSFrame.Text(wire.asJson.noSpaces)))
+      val frames = conn.receiveStream.collect { case WSFrame.Text(data, _) => data }.map(parseFrame)
+      sent ++ frames ++ Stream.raiseError[IO](RuntimeException("upstream WS connection closed"))
+    }
+
+  private def streamWithReconnect(wire: WireRequest, retriesLeft: Int): Stream[IO, ResponseFrame] =
+    openUpstream(wire).handleErrorWith { err =>
+      if retriesLeft > 0 then
+        val attempt = policy.maxRetries - retriesLeft + 1
+        val backoff = (policy.baseBackoff * attempt.toLong).min(policy.maxBackoff)
+        Stream.exec(
+          warn(s"[$name] WS upstream dropped (${err.getMessage}); reconnecting in $backoff (retriesLeft=$retriesLeft)")
+        ) ++ Stream.sleep_[IO](backoff) ++ streamWithReconnect(wire, retriesLeft - 1)
+      else
+        Stream.exec(error(s"[$name] WS reconnect budget exhausted", err)) ++
+          Stream.emit(
+            ResponseFrame.lobsterErrorResponse(
+              wire.id,
+              JrpcError(-32603, s"Lobster WS upstream unavailable: ${err.getMessage}", None)
+            )
+          )
+    }

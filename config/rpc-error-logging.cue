@@ -9,10 +9,10 @@ import lobster "ledger.com/lobster/polaris/components/lobster"
 
 examples: "rpc-error-logging": lobster.#LobsterConfig & {
 	remote: {
-		backends: mainnet: {type: "Endpoint", name: "mainnet", uri: "http://mainnet-node:8545"}
+		backends: mainnet: {type: "HttpEndpoint", name: "mainnet", uri: "http://mainnet-node:8545"}
 		frontends: "/eth": {
-			path:   "/eth"
-			remote: "mainnet"
+			httpPath: "/eth"
+			remote:   "mainnet"
 			logRpcError: method: "^eth_sendRawTransaction$|^eth_call$|^eth_estimateGas$"
 		}
 	}

@@ -9,6 +9,9 @@ package lobster
 #Host: string
 #Port: int & >0 & <=65535
 
+#WsUri:   =~"^wss?://"
+#HttpUri: =~"^https?://"
+
 #LogLevel:         "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL"
 #Telemetry:        "Yes" | "No" | "LoadTest"
 #ParserMode:       "Strict" | "Lenient"

@@ -8,12 +8,15 @@ import cats.effect.IO
 import cats.effect.kernel.Resource
 import fs2.io.net.tls.TLSContext
 import org.http4s.client.Client
+import org.http4s.client.websocket.WSClient
 import org.http4s.ember.client.EmberClient
 import org.http4s.ember.client.EmberClientBuilder
+import org.http4s.netty.client.NettyWSClientBuilder
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.DurationInt
 import scala.concurrent.duration.FiniteDuration
+import scribe.cats.io.*
 
 object LobsterClient {
   def of(
@@ -57,4 +60,43 @@ object LobsterClient {
         )
     yield client
   }
+}
+
+object LobsterWsClient {
+
+  private def insecureSslContext: javax.net.ssl.SSLContext =
+    val trustAll = new javax.net.ssl.X509TrustManager {
+      def checkClientTrusted(chain: Array[java.security.cert.X509Certificate], authType: String): Unit = ()
+      def checkServerTrusted(chain: Array[java.security.cert.X509Certificate], authType: String): Unit = ()
+      def getAcceptedIssuers: Array[java.security.cert.X509Certificate]                                = Array.empty
+    }
+    val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
+    ctx.init(null, Array[javax.net.ssl.TrustManager](trustAll), new java.security.SecureRandom)
+    ctx
+
+  def of(
+      ignoreInvalidCert: Boolean = false,
+      idleTimeout: FiniteDuration = 1.hour
+  ): Resource[IO, WSClient[IO]] =
+    val builder =
+      val base = NettyWSClientBuilder[IO].withNioTransport.withIdleTimeout(idleTimeout)
+      if ignoreInvalidCert then base.withSSLContext(insecureSslContext) else base
+
+    val warnIfInsecure =
+      IO.whenA(ignoreInvalidCert)(
+        warn("[!] WS TLS certificate validation is DISABLED (ignoreInvalidCert) — dev/test only")
+      )
+
+    for
+      _     <- Resource.eval(warnIfInsecure)
+      raw   <- builder.resource
+      mutex <- Resource.eval(cats.effect.std.Mutex[IO])
+    yield withSequentialConnect(raw, mutex)
+
+  private def withSequentialConnect(raw: WSClient[IO], mutex: cats.effect.std.Mutex[IO]): WSClient[IO] =
+    WSClient[IO](respondToPings = false) { req =>
+      Resource
+        .make(mutex.lock.surround(raw.connect(req).allocated)) { case (_, release) => release }
+        .map(_._1)
+    }
 }
