@@ -22,13 +22,22 @@ object RemoteDesc:
 
   sealed trait Value extends RemoteDesc
 
-  case class Endpoint(
+  case class HttpEndpoint(
       name: String,
       uri: String,
       path: String = "",
       authToken: String = "",
       healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
       version: Version = Version.V2,
+      ignoreInvalidCert: Boolean = false,
+      timeout: Option[FiniteDuration] = None
+  ) extends Value
+
+  case class WsEndpoint(
+      name: String,
+      uri: String,
+      authToken: String = "",
+      healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
       ignoreInvalidCert: Boolean = false,
       timeout: Option[FiniteDuration] = None
   ) extends Value

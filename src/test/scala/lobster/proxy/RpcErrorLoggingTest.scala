@@ -76,7 +76,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
     val desc = LobsterDesc(
       remote = TopologyDesc(
         backends = Map(
-          "node" -> RemoteDesc.Endpoint(
+          "node" -> RemoteDesc.HttpEndpoint(
             "node",
             s"http://localhost:$fakeNodePort",
             healthDesc = HealthCheckDesc.AlwaysEnabled,
@@ -85,7 +85,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
         ),
         frontends = Map(
           "/" -> FrontendDesc(
-            Uri.Path.Root,
+            Some(Uri.Path.Root),
             RemoteDesc.Ref("node"),
             logRpcError = logPattern.map(FrontendRpcErrorLogDesc.apply)
           )

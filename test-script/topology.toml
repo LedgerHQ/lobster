@@ -26,7 +26,7 @@ telemetry = "No"
 # --- Endpoints (same real backend, duplicated) ---
 
 [remote.backends.primary]
-type = "Endpoint"
+type = "HttpEndpoint"
 name = "primary"
 uri = "${BACKEND_URL}"
 authToken = "${NODE_AUTH_TOKEN}"
@@ -43,7 +43,7 @@ id = 1
 method = "eth_chainId"
 
 [remote.backends.secondary]
-type = "Endpoint"
+type = "HttpEndpoint"
 name = "secondary"
 uri = "${BACKEND_URL}"
 authToken = "${NODE_AUTH_TOKEN}"

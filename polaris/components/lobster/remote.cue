@@ -10,14 +10,24 @@ package lobster
 // A backend referenced by its `remote.backends` name (bare string in TOML).
 #Ref: string
 
-#Endpoint: {
-	type:               "Endpoint"
+#HttpEndpoint: {
+	type:               "HttpEndpoint"
 	name:               string
-	uri:                string
+	uri:                #HttpUri
 	path?:              string
 	authToken?:         string
 	healthDesc?:        #HealthCheck
 	version?:           #Version
+	ignoreInvalidCert?: bool
+	timeout?:           #Duration
+}
+
+#WsEndpoint: {
+	type:               "WsEndpoint"
+	name:               string
+	uri:                #WsUri
+	authToken?:         string
+	healthDesc?:        #HealthCheck
 	ignoreInvalidCert?: bool
 	timeout?:           #Duration
 }
@@ -117,7 +127,8 @@ package lobster
 
 #Remote:
 	#Ref |
-	#Endpoint |
+	#HttpEndpoint |
+	#WsEndpoint |
 	#LoadBalancer |
 	#FallBack |
 	#JrpcFailover |
