@@ -42,7 +42,7 @@ class IntegrationTest extends munit.CatsEffectSuite:
 
   private def topology: TopologyDesc =
     val backends: Map[String, RemoteDesc] = Map(
-      "primary" -> RemoteDesc.Endpoint(
+      "primary" -> RemoteDesc.HttpEndpoint(
         "primary",
         s"http://localhost:$backendPort1",
         healthDesc = HealthCheckDesc.Periodic(
@@ -50,7 +50,7 @@ class IntegrationTest extends munit.CatsEffectSuite:
           period = 2.seconds
         )
       ),
-      "secondary" -> RemoteDesc.Endpoint(
+      "secondary" -> RemoteDesc.HttpEndpoint(
         "secondary",
         s"http://localhost:$backendPort2",
         healthDesc = HealthCheckDesc.AlwaysEnabled

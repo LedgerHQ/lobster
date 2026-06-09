@@ -44,7 +44,7 @@ class SimpleInterpreterHealthUrlTest extends munit.CatsEffectSuite:
       action: HealthCheckActionDesc
   ): IO[Uri] =
     IO.ref(Option.empty[Uri]).flatMap { ref =>
-      val endpoint = RemoteDesc.Endpoint(
+      val endpoint = RemoteDesc.HttpEndpoint(
         name = "test",
         uri = endpointUri,
         path = path,

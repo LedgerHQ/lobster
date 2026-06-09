@@ -10,7 +10,7 @@ import lobster.desc.*
 class FlowchartTest extends munit.CatsEffectSuite {
 
   val endpoint =
-    RemoteDesc.Endpoint(
+    RemoteDesc.HttpEndpoint(
       "localhost:8080",
       "http://localhost:8080"
     )
@@ -112,7 +112,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
         SwitchBranch(
           lobster.RpcMethod("send_rawTransaction"),
           RemoteDesc
-            .Endpoint(
+            .HttpEndpoint(
               "mevprotection.com",
               "http://mevprotection.com"
             )

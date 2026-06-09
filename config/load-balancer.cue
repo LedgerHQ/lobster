@@ -10,15 +10,15 @@ import lobster "ledger.com/lobster/polaris/components/lobster"
 examples: "load-balancer": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
-			node1: {type: "Endpoint", name: "node1", uri: "http://node1:8545"}
-			node2: {type: "Endpoint", name: "node2", uri: "http://node2:8545"}
-			node3: {type: "Endpoint", name: "node3", uri: "http://node3:8545"}
+			node1: {type: "HttpEndpoint", name: "node1", uri: "http://node1:8545"}
+			node2: {type: "HttpEndpoint", name: "node2", uri: "http://node2:8545"}
+			node3: {type: "HttpEndpoint", name: "node3", uri: "http://node3:8545"}
 			lb: {type: "LoadBalancer", remotes: [
 				{remote: "node1", weight: 1},
 				{remote: "node2", weight: 1},
 				{remote: "node3", weight: 1},
 			]}
 		}
-		frontends: "/": {path: "/", remote: "lb"}
+		frontends: "/": {httpPath: "/", remote: "lb"}
 	}
 }

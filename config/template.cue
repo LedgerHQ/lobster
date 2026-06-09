@@ -13,7 +13,7 @@ examples: "template": lobster.#LobsterConfig & {
 	log:       "INFO"
 	telemetry: "Yes"
 	remote: {
-		backends: backend: {type: "Endpoint", name: "backend", uri: "http://backend:8545"}
-		frontends: "/": {path: "/", remote: "backend"}
+		backends: backend: {type: "HttpEndpoint", name: "backend", uri: "http://backend:8545"}
+		frontends: "/": {httpPath: "/", remote: "backend"}
 	}
 }
