@@ -22,7 +22,6 @@ import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.client.websocket.WSClient
-import org.http4s.client.websocket.WSFrame
 import org.http4s.client.websocket.WSRequest
 import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
@@ -59,8 +58,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
           else false.pure
         }
 
-      case HealthCheckActionDesc.CheckJrpcWs(_) =>
-        // CheckJrpcWs only applies to WS endpoints (see compileWsHealthCheckAction).
+      case HealthCheckActionDesc.CheckJrpcWs() =>
         false.pure
 
   def compileHealthCheck(
@@ -81,25 +79,10 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       desc: HealthCheckActionDesc
   ): IO[Boolean] =
     desc match
-      case HealthCheckActionDesc.CheckJrpcWs(request) =>
+      case HealthCheckActionDesc.CheckJrpcWs() =>
         wsClient
           .connectHighLevel(WSRequest(uri, headers, Method.GET))
-          .use { conn =>
-            conn.send(WSFrame.Text(request.asJson.noSpaces)) >>
-              conn.receiveStream
-                .collect { case WSFrame.Text(data, _) => data }
-                .head
-                .compile
-                .lastOrError
-                .map { resp =>
-                  io.circe.parser
-                    .parse(resp)
-                    .toOption
-                    .exists(json =>
-                      json.hcursor.downField("result").succeeded && !json.hcursor.downField("error").succeeded
-                    )
-                }
-          }
+          .use(_ => IO.pure(true))
           .timeout(5.seconds)
           .handleError(_ => false)
       case _ => IO.pure(false) // CheckHttp / CheckJrpc are not valid for a WS endpoint

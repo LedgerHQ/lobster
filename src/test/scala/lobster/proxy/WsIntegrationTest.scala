@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
 import lobster.circe.given
 import lobster.desc.*
+import org.http4s.BasicCredentials
 import org.http4s.HttpRoutes
 import org.http4s.Uri
 import org.http4s.circe.CirceEntityCodec.*
@@ -22,6 +23,7 @@ import org.http4s.client.websocket.WSRequest
 import org.http4s.dsl.io.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
+import org.http4s.headers.Authorization
 import org.http4s.netty.client.NettyWSClientBuilder
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
@@ -180,6 +182,104 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
+  // ── Auth: WS backend protected with Basic credentials ─────────────────────
+
+  // Mock WS upstream that validates Basic auth on the HTTP upgrade request.
+  // Returns 403 if the Authorization header is missing or wrong.
+  private def wsUpstreamWithBasicAuth(
+      expectedUser: String,
+      expectedPass: String
+  )(ws: WebSocketBuilder2[IO]): HttpRoutes[IO] =
+    HttpRoutes.of[IO] { case req @ _ -> Root / "rpc" =>
+      val authed = req.headers.get[Authorization].exists {
+        case Authorization(BasicCredentials(`expectedUser`, `expectedPass`)) => true
+        case _                                                               => false
+      }
+      if authed then
+        ws.build { (in: Stream[IO, WebSocketFrame]) =>
+          in.collect { case WebSocketFrame.Text(s, _) => s }.flatMap { s =>
+            val json = io.circe.parser.parse(s).getOrElse(Json.Null)
+            val id   = json.hcursor.get[Json]("id").getOrElse(Json.Null)
+            val resp =
+              Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id, "result" -> "0xauth-ok".asJson)
+            Stream(WebSocketFrame.Text(resp.noSpaces))
+          }
+        }
+      else Forbidden()
+    }
+
+  private def authStack(authToken: String) =
+    val wsPort      = portNumber.getAndIncrement()
+    val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get
+    val lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
+    val topology    = TopologyDesc(
+      backends = Map(
+        "ws-node" -> RemoteDesc.WsEndpoint("ws-node", s"ws://localhost:$wsPort/rpc", authToken = authToken)
+      ),
+      frontends = Map(
+        "main" -> FrontendDesc(
+          wsPath = Some(Uri.Path.unsafeFromString("/ws")),
+          remote = RemoteDesc.Ref("ws-node")
+        )
+      )
+    )
+    for
+      _ <- serveWs(wsUpstreamWithBasicAuth("ethnode", "s3cr3t"), wsPort)
+      _ <- Lobster
+        .of(LobsterDesc(remote = topology, port = lobsterPort, adminPort = adminPort, telemetry = Telemetry.Enabled.No))
+        .background
+      client  <- NettyWSClientBuilder[IO].withNioTransport.resource
+      httpCli <- EmberClientBuilder.default[IO].build
+      _       <- retry(
+        httpCli.get(s"http://localhost:$adminPort/admin/probes/health")(r =>
+          IO.raiseUnless(r.status.isSuccess)(new Exception("not healthy"))
+        ),
+        20
+      ).toResource
+    yield (client, lobsterPort.value)
+
+  test("4: WS backend with Basic auth — Lobster forwards credentials and request succeeds") {
+    authStack("ZXRobm9kZTpzM2NyM3Q=").use { (client, lobsterPort) =>
+      client.connectHighLevel(WSRequest(Uri.unsafeFromString(s"ws://localhost:$lobsterPort/ws"))).use { conn =>
+        for
+          _     <- conn.send(WSFrame.Text(text(1, "eth_blockNumber")))
+          frame <- conn.receiveStream
+            .collect { case WSFrame.Text(s, _) => s }
+            .head
+            .compile
+            .lastOrError
+            .timeout(30.seconds)
+        yield
+          val json = io.circe.parser.parse(frame).toOption.get
+          assert(
+            json.hcursor.get[String]("result").contains("0xauth-ok"),
+            s"expected result 0xauth-ok, got: $json"
+          )
+      }
+    }
+  }
+
+  test("5: WS backend with Basic auth — missing authToken yields Lobster error response") {
+    authStack("").use { (client, lobsterPort) =>
+      client.connectHighLevel(WSRequest(Uri.unsafeFromString(s"ws://localhost:$lobsterPort/ws"))).use { conn =>
+        for
+          _     <- conn.send(WSFrame.Text(text(1, "eth_blockNumber")))
+          frame <- conn.receiveStream
+            .collect { case WSFrame.Text(s, _) => s }
+            .head
+            .compile
+            .lastOrError
+            .timeout(30.seconds)
+        yield
+          val json = io.circe.parser.parse(frame).toOption.get
+          assert(
+            json.hcursor.downField("error").succeeded,
+            s"expected error frame, got: $json"
+          )
+      }
+    }
+  }
+
   test("7: CheckJrpcWs marks a live WS backend healthy") {
     val wsPort      = portNumber.getAndIncrement()
     val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get
@@ -190,7 +290,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
           "ws",
           s"ws://localhost:$wsPort/rpc",
           healthDesc = HealthCheckDesc.Periodic(
-            HealthCheckActionDesc.CheckJrpcWs(Fixtures.mkJrpcRequest("eth_chainId")),
+            HealthCheckActionDesc.CheckJrpcWs(),
             period = 1.second
           )
         )

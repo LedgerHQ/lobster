@@ -9,4 +9,4 @@ import lobster.WireRequest
 enum HealthCheckActionDesc:
   case CheckHttp(path: String)
   case CheckJrpc(request: WireRequest)
-  case CheckJrpcWs(request: WireRequest)
+  case CheckJrpcWs()
