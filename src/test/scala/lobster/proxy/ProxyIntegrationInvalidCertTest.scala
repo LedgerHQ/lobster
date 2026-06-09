@@ -80,7 +80,7 @@ class ProxyIntegrationInvalidCertTest extends CatsEffectSuite {
   private def topology(uri: String, ignoreInvalidCert: Boolean): TopologyDesc =
     TopologyDesc(
       backends = Map(
-        "node" -> RemoteDesc.Endpoint(
+        "node" -> RemoteDesc.HttpEndpoint(
           "test",
           uri,
           healthDesc = HealthCheckDesc.AlwaysEnabled,

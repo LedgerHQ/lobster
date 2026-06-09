@@ -13,8 +13,8 @@ import org.typelevel.otel4s.metrics.Meter
 
 class FlatInterpreterTest extends munit.CatsEffectSuite {
 
-  val ep1: RemoteDesc.Endpoint =
-    RemoteDesc.Endpoint(
+  val ep1: RemoteDesc.HttpEndpoint =
+    RemoteDesc.HttpEndpoint(
       name = "ep1",
       uri = "http://localhost:8332",
       path = "",
@@ -23,8 +23,8 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       version = lobster.Version.V2
     )
 
-  val ep2: RemoteDesc.Endpoint =
-    RemoteDesc.Endpoint(
+  val ep2: RemoteDesc.HttpEndpoint =
+    RemoteDesc.HttpEndpoint(
       name = "ep2",
       uri = "http://localhost:8333",
       path = "",
