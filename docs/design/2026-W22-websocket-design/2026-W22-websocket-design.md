@@ -18,7 +18,7 @@ This document covers:
 - **Frontend (ingress)** — frame contract, batch rejection, slow-consumer policy
 - **Backend (egress / `WsRemote`)** — id correlation and minting, per-subscription lifecycle, reconnection strategy, and method classification
 - **`Remote` contract** — uniform RPC-in / stream-out interface, and where topology safety lives (Polaris CUE invariants, not the Scala algebra)
-- **Configuration model** — URI-scheme dispatch, dual-endpoint topology via `Switch`
+- **Configuration model** — `type`-discriminator dispatch (`Endpoint` vs `WsEndpoint`), dual-endpoint topology via `Switch`
 - **Protocol matrix** — allowed ingress/egress transport combinations
 - **Cross-cutting concerns** — metrics, authentication, health checks
 - **RPC-first direction** — planned removal of HTTP-shaped types from the `Remote` algebra
@@ -159,9 +159,7 @@ Two behaviours are explicit:
 
 ### 3.3 Batch handling on a WS upstream
 
-By default HTTP batches stay on HTTP (Design principle 1); WS ingress is one object per frame (§2); and HTTP-ingress batches containing a subscribe method are rejected at the frontend (§2). A `WsRemote` receiving a `RPCRequest.Batch` under this default configuration rejects it with a JSON-RPC error (topology misconfiguration).
-
-The controlled exception is `batchCompatible = false` (§3.6): when a node's WS endpoint does not support JSON-RPC batches natively, the `WsRemote` explodes the batch into individual single requests, sends them concurrently, and reassembles the responses before returning — so the caller still sees a batch-shaped result.
+HTTP batches stay on HTTP (Design principle 1); WS ingress is one object per frame (§2); HTTP-ingress batches containing a subscribe method are rejected at the frontend (§2). A `WsRemote` receiving a `RPCRequest.Batch` rejects it with a JSON-RPC error (`-32600`).
 
 ### 3.4 Reconnection on failure (no cross-provider failover)
 
@@ -193,29 +191,6 @@ Lobster is chain-agnostic. The WS surface is **configuration**, not hardcoded ch
 The configured method set is consulted **only at the edges**: the `Switch` (§5) routes WS-only methods to `WsRemote`; the HTTP-ingress batch rejection (§2) checks against the subscribe set. The multiplexer router and `WsRemote` consult nothing — they dispatch purely on frame structure.
 
 Porting to another chain = supply a different `WsMethods` config value. The scanner and routing stay unchanged.
-
-### 3.6 Batch explosion — `batchCompatible` parameter
-
-`WsRemote` exposes a parameter `batchCompatible: Boolean` (default `true`).
-
-**`batchCompatible = true` (default).** A `RPCRequest.Batch` is forwarded to the upstream as a single WS frame containing the JSON-RPC batch array. The upstream replies with a single frame containing an array of responses. This is the default: most WS-capable nodes that accept batches handle them natively.
-
-**`batchCompatible = false`.** The upstream WS endpoint does not speak JSON-RPC batches. When a `RPCRequest.Batch(bodies)` arrives the mux **explodes** it into `bodies.length` individual `RPCRequest.Single` requests and sends them **concurrently** on the shared connection — each going through the standard id-minting path (§3.1). Once all N responses have been received they are **reassembled in the original request order** (each sub-request's slot is matched by its minted `UpstreamID`) and emitted as N `ResponseFrame`s, in sequence, on the returned stream — identical in shape to what a native batch response would have produced.
-
-Reassembly invariants:
-
-- Each sub-request awaits exactly **one** `ResponseFrame` (it is a point-to-point call, not a subscription; the entry is removed from `awaitingAck` on receipt).
-- If a sub-request times out or the connection drops before its ack, the corresponding slot emits a `ResponseFrame.Error`; the rest of the batch is still assembled and emitted — a single sub-failure does not collapse the whole batch.
-- The reassembled stream terminates after emitting all N frames.
-
-The `batchCompatible` flag is declared on the `Endpoint` in the topology config (§5):
-
-```toml
-[remote.backends]
-alchemy-ws = { type = "Endpoint", uri = "wss://...", batchCompatible = false }
-```
-
-> **Why default `true`?** Silently exploding batches on a node that *does* support them would work but wastes round-trips and head-of-line capacity; the operator must opt in explicitly when the upstream is known to be batch-incompatible.
 
 ---
 
@@ -329,20 +304,17 @@ The full refactor is **not** a current deliverable, but the WS implementation mu
 
 ## 5. Configuration model
 
-The URI scheme is the source of truth for transport. `SimpleInterpreter` dispatches on the parsed `Uri.scheme` to instantiate the right endpoint:
+Transport is selected by the **`type` discriminator**: `HttpEndpoint` (`type = "HttpEndpoint"`) and `WsEndpoint` (`type = "WsEndpoint"`) are distinct kinds at the config interface. `SimpleInterpreter` instantiates the matching endpoint from the decoded type:
 
-- `http://` / `https://` → `HttpRemote`
-- `ws://` / `wss://` → `WsRemote`
+- `type = "HttpEndpoint"` (uri `http://` / `https://`) → `HttpRemote`
+- `type = "WsEndpoint"` (uri `ws://` / `wss://`) → `WsRemote`
 
-The only new field on `Endpoint` for WS is the optional `batchCompatible` flag (§3.6, default `true`). A backend that exposes both transports (the common case) is **two `Endpoint`s** — one HTTP, one WS — composed by a `Switch`:
+The uri scheme is additionally constrained per kind (`#HttpUri` / `#WsUri`) for validation, but it is **not** the dispatch key — the `type` is. A backend that exposes both transports (the common case) is **one `HttpEndpoint` and one `WsEndpoint`**, composed by a `Switch`:
 
 ```toml
 [remote.backends]
-alchemy-http = { type = "Endpoint", uri = "https://eth-mainnet.g.alchemy.com/v2/${KEY}" }
-alchemy-ws   = { type = "Endpoint", uri = "wss://eth-mainnet.g.alchemy.com/v2/${KEY}" }
-
-# Example: upstream WS endpoint does not support JSON-RPC batches natively.
-# alchemy-ws = { type = "Endpoint", uri = "wss://...", batchCompatible = false }
+alchemy-http = { type = "HttpEndpoint", uri = "https://eth-mainnet.g.alchemy.com/v2/${KEY}" }
+alchemy-ws   = { type = "WsEndpoint", uri = "wss://eth-mainnet.g.alchemy.com/v2/${KEY}" }
 
 [remote.backends.router]
 type = "Switch"
@@ -361,24 +333,27 @@ The `Switch` branches route the configured WS-only methods to the WS endpoint; `
 
 **URI scheme scalars and `#WsEndpoint`** — delta for `polaris/components/lobster/remote.cue`:
 
+The existing `#Endpoint` is renamed `#HttpEndpoint` with discriminator `type: "HttpEndpoint"`;
+`#WsEndpoint` is a sibling kind with its own `type: "WsEndpoint"`.
+
 ```cue
-// URI scheme scalars — the scheme is the sole dispatch key for SimpleInterpreter.
+// URI scheme scalars — used to validate each endpoint kind's uri (not for dispatch;
+// the `type` discriminator selects the kind).
 #WsUri:   =~"^wss?://"
 #HttpUri: =~"^https?://"
 
-// #WsEndpoint — WS-transport leaf Remote. Parallel to #Endpoint but uri is
-// constrained to #WsUri; HTTP-only fields (version, path, parsing) are absent.
-// batchCompatible controls batch explosion (§3.6); maxClients caps concurrent
-// active subscriptions on the shared connection.
+// #WsEndpoint — WS-transport leaf Remote. A distinct kind from #HttpEndpoint at the
+// config interface (`type: "WsEndpoint"`). uri is constrained to #WsUri; HTTP-only
+// fields (version, path, parsing) are absent.
+// maxClients caps concurrent active subscriptions on the shared connection.
 #WsEndpoint: {
-	type:               "Endpoint"
+	type:               "WsEndpoint"
 	name:               string
 	uri:                #WsUri
 	authToken?:         string
 	healthDesc?:        #HealthCheck
 	ignoreInvalidCert?: bool
 	timeout?:           lobster.#Duration
-	batchCompatible?:   bool
 	maxClients?:        int & >0
 	// Reconnect on transient drops is handled transparently by the mux (§3.4).
 }
@@ -387,14 +362,15 @@ The `Switch` branches route the configured WS-only methods to the WS endpoint; `
 **Frontend and topology types** — delta for `lobster.cue`:
 
 ```cue
-// #Frontend evolution: path becomes optional, wsPath added.
-// At least one of the two must be set (CUE disjunction enforces this).
+// #Frontend evolution: an HTTP `httpPath`, a WebSocket `wsPath`, or both.
+// At least one of the two must be set — enforced by the interpreter (a structural
+// CUE disjunction here does not survive `cue export`).
 #Frontend: {
-	path?:        string
+	httpPath?:    string
 	wsPath?:      string
 	remote:       #Remote
 	logRpcError?: lobster.#RpcErrorLog
-} & ({path: string} | {wsPath: string})
+}
 
 // #TopologyWs: backends accept the evolved #Remote (which includes #WsEndpoint).
 #TopologyWs: {
@@ -421,13 +397,12 @@ The `Switch` branches route the configured WS-only methods to the WS endpoint; `
 **Reference topology** — the TOML example above expressed in CUE:
 
 ```cue
-_exampleAlchemyHttp: {lobster.#Endpoint, type: "Endpoint", name: "alchemy-http", uri: "https://eth-mainnet.g.alchemy.com/v2/${KEY}"}
+_exampleAlchemyHttp: {lobster.#HttpEndpoint, type: "HttpEndpoint", name: "alchemy-http", uri: "https://eth-mainnet.g.alchemy.com/v2/${KEY}"}
 
 _exampleAlchemyWs: {
 	#WsEndpoint
-	name:            "alchemy-ws"
-	uri:             "wss://eth-mainnet.g.alchemy.com/v2/${KEY}"
-	batchCompatible: true
+	name: "alchemy-ws"
+	uri:  "wss://eth-mainnet.g.alchemy.com/v2/${KEY}"
 }
 
 _exampleRouter: {

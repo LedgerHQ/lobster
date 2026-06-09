@@ -18,17 +18,28 @@ final case class Frontend(
     logMethodPattern: Option[Regex]
 )
 
+// A frontend declaring both httpPath and wsPath appears (same instance) in both maps.
+final case class ResolvedFrontends(
+    http: Map[Uri.Path, Frontend],
+    ws: Map[Uri.Path, Frontend]
+):
+  def admin: Map[Uri.Path, Frontend] = http ++ ws
+
 class MultiInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
-  def run(desc: TopologyDesc): Eff[Map[Uri.Path, Frontend]] =
+  def run(desc: TopologyDesc): Eff[ResolvedFrontends] =
     desc.frontends.toList
       .traverse: (name, frontend) =>
         val pattern = frontend.logRpcError.map(l => new Regex(l.method))
         SimpleInterpreter(meter, cache)
           .runAndInstrument(name, frontend.remote, desc.backends)
-          .map(remote => frontend.path -> Frontend(remote, pattern))
-      .map(_.toMap)
+          .map(remote => frontend -> Frontend(remote, pattern))
+      .map { built =>
+        val http = built.collect { case (fd, f) if fd.httpPath.isDefined => fd.httpPath.get -> f }.toMap
+        val ws   = built.collect { case (fd, f) if fd.wsPath.isDefined => fd.wsPath.get -> f }.toMap
+        ResolvedFrontends(http, ws)
+      }
 
-  def runA(desc: TopologyDesc): Resource[IO, Map[Uri.Path, Frontend]] =
+  def runA(desc: TopologyDesc): Resource[IO, ResolvedFrontends] =
     run(desc).runA(Map.empty)
 }

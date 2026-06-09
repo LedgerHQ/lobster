@@ -155,8 +155,14 @@ object Flowchart {
       case remote: RemoteDesc.Ref => // token impl, as we want to interpret a Remote and not a Ref
         Context.define(desc, id => s"${id.show}[[Ref: ${remote.name}]]")
 
-      case remote: RemoteDesc.Endpoint =>
+      case remote: RemoteDesc.HttpEndpoint =>
         val label        = s"[🌏 ${remote.name}]"
+        def repr(id: Id) = s"${id.show}$label"
+
+        Context.define(desc, repr)
+
+      case remote: RemoteDesc.WsEndpoint =>
+        val label        = s"[🔌 ${remote.name}]"
         def repr(id: Id) = s"${id.show}$label"
 
         Context.define(desc, repr)
