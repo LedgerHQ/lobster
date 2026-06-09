@@ -165,7 +165,7 @@ object LobsterServer {
 
           logRequestBodyDebug(uri, request) *>
             frontend.remote(lobster.HttpRequest(uri, request, req.params)).map {
-              case RouteResult.Found(lobster.HttpResponse(status, response)) =>
+              case RouteResult.Found(lobster.HttpResponse(status, response), rateLimit) =>
                 val httpRequest = lobster.HttpRequest(uri, request, req.params)
                 val body        = response
                   .evalTap(
@@ -176,8 +176,15 @@ object LobsterServer {
                   .prefetch
                   .onFinalizeCase(logBodyCompleted(uri, request))
 
-                Response[IO](status)
+                val resp = Response[IO](status)
                   .withEntity(body)(using jsonBytesEncoder)
+
+                rateLimit.fold(resp): rl =>
+                  resp.putHeaders(
+                    Header.Raw(ci"X-RateLimit-Limit", rl.limit.toString),
+                    Header.Raw(ci"X-RateLimit-Remaining", rl.remaining.toString),
+                    Header.Raw(ci"X-RateLimit-Reset", rl.resetAt.getEpochSecond.toString)
+                  )
 
               case RouteResult.NotFound =>
                 val body = Stream.eval(logUnavailable(uri, request)) >>
@@ -192,15 +199,13 @@ object LobsterServer {
                   exhausted(request)
                     .through(streams.encode(request.shape))
 
-                val response = Response[IO](Status.TooManyRequests)
+                Response[IO](Status.TooManyRequests)
                   .withEntity(body)(using jsonBytesEncoder)
-
-                rateLimit.fold(response): rl =>
-                  response.putHeaders(
-                    `Retry-After`.unsafeFromLong(rl.retryAfter.toSeconds),
-                    Header.Raw(ci"X-RateLimit-Limit", rl.limit.toString),
-                    Header.Raw(ci"X-RateLimit-Remaining", rl.remaining.toString),
-                    Header.Raw(ci"X-RateLimit-Reset", rl.resetAt.getEpochSecond.toString)
+                  .putHeaders(
+                    `Retry-After`.unsafeFromLong(rateLimit.retryAfter.toSeconds),
+                    Header.Raw(ci"X-RateLimit-Limit", rateLimit.limit.toString),
+                    Header.Raw(ci"X-RateLimit-Remaining", rateLimit.remaining.toString),
+                    Header.Raw(ci"X-RateLimit-Reset", rateLimit.resetAt.getEpochSecond.toString)
                   )
             }
         }
@@ -247,7 +252,7 @@ object LobsterServer {
               Stream
                 .eval(logRequestBodyDebug(path, body) *> frontend.remote(httpReq))
                 .flatMap {
-                  case RouteResult.Found(lobster.HttpResponse(_, response)) =>
+                  case RouteResult.Found(lobster.HttpResponse(_, response), _) =>
                     response
                       .evalTap(logResponse(path, body, httpReq.byID, frontend.logMethodPattern))
                       .handleErrorWith(onErrorEmitFailure(path, body))

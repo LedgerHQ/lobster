@@ -28,6 +28,9 @@ class BackpressureTest extends munit.CatsEffectSuite {
 
   // ---- helpers -------------------------------------------------------------
 
+  private val dummyRateLimit =
+    RateLimitInfo(limit = 10, remaining = 9, resetAt = Instant.EPOCH, retryAfter = 1.second)
+
   private def strategyOf(admission: Admission): BackpressureStrategy = new BackpressureStrategy:
     override def acquire(cost: Long): IO[Admission] = IO.pure(admission)
 
@@ -45,11 +48,14 @@ class BackpressureTest extends munit.CatsEffectSuite {
     HttpRequest("uri", RequestBody.multiple(reqs), Map.empty)
 
   private def isFound(r: RouteResult): Boolean = r match
-    case RouteResult.Found(_) => true
-    case _                    => false
+    case RouteResult.Found(_, _) => true
+    case _                       => false
   private def isExhausted(r: RouteResult): Boolean = r match
     case RouteResult.Exhausted(_) => true
     case _                        => false
+  private def isAdmitted(a: Admission): Boolean = a match
+    case Admission.Admitted(_) => true
+    case _                     => false
   private def isRejected(a: Admission): Boolean = a match
     case Admission.Rejected(_) => true
     case _                     => false
@@ -62,7 +68,7 @@ class BackpressureTest extends munit.CatsEffectSuite {
   // ---- Backpressure node ---------------------------------------------------
 
   test("admits and forwards to the guarded remote when the strategy admits") {
-    val node = Backpressure(RemoteMock(42, healthy = true), strategyOf(Admission.Admitted))
+    val node = Backpressure(RemoteMock(42, healthy = true), strategyOf(Admission.Admitted(dummyRateLimit)))
     RemoteClient(node)
       .process(someRequest)
       .map(res => assertEquals(res, Some(CompletedResponse.simpleMock(42))))
@@ -70,10 +76,10 @@ class BackpressureTest extends munit.CatsEffectSuite {
 
   test("returns Exhausted (passing through the rate-limit info) when the strategy rejects") {
     val info = RateLimitInfo(limit = 10, remaining = 0, resetAt = Instant.ofEpochSecond(1000), retryAfter = 7.seconds)
-    val node = Backpressure(explodingRemote, strategyOf(Admission.Rejected(Some(info))))
+    val node = Backpressure(explodingRemote, strategyOf(Admission.Rejected(info)))
     node(someRequest).map {
-      case RouteResult.Exhausted(rateLimit) => assertEquals(rateLimit, Some(info))
-      case other                            => fail(s"expected Exhausted, got $other")
+      case RouteResult.Exhausted(rl) => assertEquals(rl, info)
+      case other                     => fail(s"expected Exhausted, got $other")
     }
   }
 
@@ -103,9 +109,9 @@ class BackpressureTest extends munit.CatsEffectSuite {
         c <- tb.acquire(1) // 1 -> 0
         d <- tb.acquire(1) // rejected
       yield
-        assertEquals(a, Admission.Admitted)
+        assert(isAdmitted(a), a)
         assert(isRejected(b), b)
-        assertEquals(c, Admission.Admitted)
+        assert(isAdmitted(c), c)
         assert(isRejected(d), d)
     }
   }
@@ -158,7 +164,7 @@ class BackpressureTest extends munit.CatsEffectSuite {
     }
     TestControl.executeEmbed(prog).map { (r1, r2) =>
       assert(isRejected(r1), r1)
-      assertEquals(r2, Admission.Admitted)
+      assert(isAdmitted(r2), r2)
     }
   }
 
@@ -176,7 +182,7 @@ class BackpressureTest extends munit.CatsEffectSuite {
     }
     TestControl.executeEmbed(prog).map { (r1, r2) =>
       assert(isRejected(r1), r1)
-      assertEquals(r2, Admission.Admitted)
+      assert(isAdmitted(r2), r2)
     }
   }
 
@@ -191,7 +197,7 @@ class BackpressureTest extends munit.CatsEffectSuite {
       yield (a1, a5)
     }
     TestControl.executeEmbed(prog).map {
-      case (Admission.Rejected(Some(i1)), Admission.Rejected(Some(i5))) =>
+      case (Admission.Rejected(i1), Admission.Rejected(i5)) =>
         assertEquals(i1.retryAfter, 9.seconds)
         assertEquals(i5.retryAfter, 5.seconds)
         assertEquals(i1.limit, 1L)     // capacity
@@ -209,7 +215,7 @@ class BackpressureTest extends munit.CatsEffectSuite {
 
   test("frontend renders Exhausted as 429 with Retry-After + X-RateLimit headers and a JSON-RPC error body") {
     val info = RateLimitInfo(limit = 100, remaining = 3, resetAt = Instant.ofEpochSecond(1000), retryAfter = 5.seconds)
-    val routes = LobsterServer.branch(Frontend(fixedRemote(RouteResult.Exhausted(Some(info))), None), ParserMode.Strict)
+    val routes = LobsterServer.branch(Frontend(fixedRemote(RouteResult.Exhausted(info)), None), ParserMode.Strict)
     routes.run(jrpcPost).value.flatMap {
       case Some(resp) =>
         resp.as[String].map { body =>
@@ -227,14 +233,21 @@ class BackpressureTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("frontend omits rate-limit headers when there is no info") {
-    val routes = LobsterServer.branch(Frontend(fixedRemote(RouteResult.Exhausted(None)), None), ParserMode.Strict)
+  test("frontend attaches X-RateLimit headers on 200 but omits Retry-After") {
+    val info =
+      RateLimitInfo(limit = 100, remaining = 90, resetAt = Instant.ofEpochSecond(2000), retryAfter = 10.seconds)
+    val found  = RouteResult.Found(HttpResponse(Status.Ok, fs2.Stream.empty), Some(info))
+    val routes = LobsterServer.branch(Frontend(fixedRemote(found), None), ParserMode.Strict)
     routes.run(jrpcPost).value.flatMap {
       case Some(resp) =>
         IO {
-          assertEquals(resp.status, Status.TooManyRequests)
-          assert(!resp.headers.headers.exists(_.name == CIString("Retry-After")), resp.headers.toString)
-          assert(!resp.headers.headers.exists(_.name == CIString("X-RateLimit-Limit")), resp.headers.toString)
+          def header(name: String): Option[String] =
+            resp.headers.headers.find(_.name == CIString(name)).map(_.value)
+          assertEquals(resp.status, Status.Ok)
+          assertEquals(header("X-RateLimit-Limit"), Some("100"))
+          assertEquals(header("X-RateLimit-Remaining"), Some("90"))
+          assertEquals(header("X-RateLimit-Reset"), Some("2000"))
+          assert(header("Retry-After").isEmpty, s"Retry-After must not be sent on 200, got ${resp.headers}")
         }
       case None => IO(fail("expected a response"))
     }

@@ -39,12 +39,12 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
     instruments.incomingRequestCount.inc(nameAttribute, layerAttribute) *>
       IO.ref(0L).flatMap { bytesRef =>
         downstream(req).map {
-          case RouteResult.Found(res) =>
+          case RouteResult.Found(res, rl) =>
             val updated = fs2.Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute))
               >> res.body
                 .evalTap(frame => bytesRef.update(_ + frame.byteSize) *> onFrame(req)(frame))
                 .onFinalize(bytesRef.get.flatMap(instruments.recordBatchBytes(_, nameAttribute, layerAttribute)))
-            RouteResult.Found(res.copy(body = updated))
+            RouteResult.Found(res.copy(body = updated), rl)
           case RouteResult.NotFound     => RouteResult.NotFound
           case RouteResult.Exhausted(d) => RouteResult.Exhausted(d)
         }

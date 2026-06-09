@@ -29,9 +29,9 @@ class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Che
       .map: responses =>
         val streams = fs2.Stream.emits(responses).map { (batch, response) =>
           response match
-            case RouteResult.NotFound        => Switch.onRemoteNotFound(batch)
-            case RouteResult.Exhausted(_)    => Switch.onRemoteExhausted(batch)
-            case RouteResult.Found(response) => response.body
+            case RouteResult.NotFound           => Switch.onRemoteNotFound(batch)
+            case RouteResult.Exhausted(_)       => Switch.onRemoteExhausted(batch)
+            case RouteResult.Found(response, _) => response.body
         }
 
         RouteResult.Found(HttpResponse(Status.Ok, streams.parJoinUnbounded))
@@ -83,9 +83,9 @@ class RegexpMethodSwitch(
       .map: responses =>
         val streams = fs2.Stream.emits(responses).map { (batch, response) =>
           response match
-            case RouteResult.NotFound        => Switch.onRemoteNotFound(batch)
-            case RouteResult.Exhausted(_)    => Switch.onRemoteExhausted(batch)
-            case RouteResult.Found(response) => response.body
+            case RouteResult.NotFound           => Switch.onRemoteNotFound(batch)
+            case RouteResult.Exhausted(_)       => Switch.onRemoteExhausted(batch)
+            case RouteResult.Found(response, _) => response.body
         }
         RouteResult.Found(HttpResponse(Status.Ok, streams.parJoinUnbounded))
 

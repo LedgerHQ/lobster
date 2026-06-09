@@ -14,10 +14,10 @@ trait Remote:
 
 enum RouteResult:
   case NotFound
-  case Found(response: HttpResponse)
-  case Exhausted(rateLimit: Option[RateLimitInfo])
+  case Found(response: HttpResponse, rateLimit: Option[RateLimitInfo] = None)
+  case Exhausted(rateLimit: RateLimitInfo)
 
   def toOption: Option[HttpResponse] = this match
-    case RouteResult.NotFound     => None
-    case RouteResult.Found(res)   => Some(res)
-    case RouteResult.Exhausted(_) => None
+    case RouteResult.NotFound      => None
+    case RouteResult.Found(res, _) => Some(res)
+    case RouteResult.Exhausted(_)  => None

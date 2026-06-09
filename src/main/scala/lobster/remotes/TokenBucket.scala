@@ -37,19 +37,15 @@ class TokenBucket private (
   override def acquire(cost: Long): IO[Admission] =
     tokens
       .modify { current =>
-        if current >= cost then (current - cost, None)
-        else (current, Some(current)) // rejected: report the tokens still available
+        if current >= cost then (current - cost, Right(current - cost))
+        else (current, Left(current))
       }
       .flatMap {
-        case None            => IO.pure(Admission.Admitted)
-        case Some(remaining) => rejection(remaining).map(info => Admission.Rejected(Some(info)))
+        case Right(remaining) => rateLimitInfo(remaining).map(Admission.Admitted(_))
+        case Left(remaining)  => rateLimitInfo(remaining).map(Admission.Rejected(_))
       }
 
-  /**
-   * Assemble rate-limit accounting for a rejection: retry hint from the monotonic deadline, reset
-   *  as a wall-clock instant.
-   */
-  private def rejection(remaining: Long): IO[RateLimitInfo] =
+  private def rateLimitInfo(remaining: Long): IO[RateLimitInfo] =
     (IO.monotonic, IO.realTimeInstant, nextRefill.get).mapN { (now, wallClock, next) =>
       val retryAfter = next.map(deadline => if deadline > now then deadline - now else 0.nanos).getOrElse(0.nanos)
       RateLimitInfo(

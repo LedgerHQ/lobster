@@ -14,8 +14,9 @@ import org.typelevel.otel4s.metrics.Meter
  * Guards an inner remote with a pluggable [[BackpressureStrategy]].
  *
  * Each incoming request debits one token per JSON-RPC call from the strategy, all-or-nothing.
- * When the strategy admits, the request is forwarded to `guarded`; when it refuses, the node
- * returns [[RouteResult.Exhausted]] (rendered as HTTP 429 + `Retry-After` by the frontend).
+ * When the strategy admits, the request is forwarded to `guarded` and the response carries
+ * `X-RateLimit-*` headers. When it refuses, the node returns [[RouteResult.Exhausted]]
+ * (rendered as HTTP 429 + `Retry-After` + `X-RateLimit-*` by the frontend).
  */
 class Backpressure(
     guarded: Remote,
@@ -26,9 +27,13 @@ class Backpressure(
   override def apply(req: HttpRequest): IO[RouteResult] =
     val cost = req.body.values.size.toLong // N tokens, one per JSON-RPC call
     strategy.acquire(cost).flatMap {
-      case Admission.Admitted             => guarded(req)
-      case Admission.Rejected(retryAfter) =>
-        instruments.recordRejected(cost).as(RouteResult.Exhausted(retryAfter))
+      case Admission.Admitted(rl) =>
+        guarded(req).map {
+          case RouteResult.Found(resp, _) => RouteResult.Found(resp, Some(rl))
+          case other                      => other
+        }
+      case Admission.Rejected(rl) =>
+        instruments.recordRejected(cost).as(RouteResult.Exhausted(rl))
     }
 
   override def healthCheck: Check = guarded.healthCheck
