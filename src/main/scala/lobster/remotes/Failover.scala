@@ -6,32 +6,47 @@ package lobster
 package remotes
 
 import cats.effect.IO
+import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pull
 import fs2.Stream
 import lobster.Check.*
 import scribe.cats.io.*
 
-class Failover(primary: Remote, secondary: Remote) extends Remote:
+object Failover:
+  def apply(primary: Remote, secondary: Remote, mode: FailoverHealthMode = FailoverHealthMode.All): Failover =
+    val hc = mode match
+      case FailoverHealthMode.All        => primary.healthCheck && secondary.healthCheck
+      case FailoverHealthMode.AtLeastOne => primary.healthCheck || secondary.healthCheck
+    new Failover(primary, secondary, hc)
+
+class Failover(primary: Remote, secondary: Remote, override val healthCheck: Check) extends Remote:
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
 
   override def apply(req: HttpRequest): IO[RouteResult] =
-    primary(req).map {
-      case RouteResult.Found(response) =>
-        if response.status.isSuccess then RouteResult.Found(response.copy(body = failoverErrors(response.body, req)))
-        else RouteResult.Found(response)
-      case RouteResult.NotFound => RouteResult.NotFound
-    }
+    primary.healthCheck.get.flatMap:
+      case false =>
+        secondary.healthCheck.get.flatMap:
+          case true  => secondary(req)
+          case false => RouteResult.NotFound.pure
+      case true =>
+        primary(req).flatMap:
+          case RouteResult.Found(response) if response.status.isSuccess =>
+            secondary.healthCheck.get.map:
+              case true  => RouteResult.Found(response.copy(body = failoverErrors(response.body, req, secondary)))
+              case false => RouteResult.Found(response)
+          case result => IO.pure(result)
 
   /**
-   * Walks the primary frame stream, forwarding success frames immediately and
-   * batching consecutive error for dispatch to the secondary.
+   * Walks the first remote's frame stream, forwarding success frames immediately and
+   * batching consecutive errors for dispatch to the second remote.
    */
   private def failoverErrors(
       body: Stream[IO, ResponseFrame],
-      req: HttpRequest
+      req: HttpRequest,
+      fallback: Remote
   ): Stream[IO, ResponseFrame] =
 
     def dispatchErrors(errors: List[ResponseFrame.Error]): Pull[IO, ResponseFrame, Unit] =
@@ -41,7 +56,7 @@ class Failover(primary: Remote, secondary: Remote) extends Remote:
         val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
         Pull.eval(info(errorLog(retries.size))) >>
           Stream
-            .eval(secondary(failoverReq))
+            .eval(fallback(failoverReq))
             .flatMap:
               case RouteResult.Found(resp) => resp.body
               case RouteResult.NotFound    => Stream.empty
@@ -60,9 +75,6 @@ class Failover(primary: Remote, secondary: Remote) extends Remote:
           else Pull.done
 
     go(body, Nil).stream
-
-  override val healthCheck: Check =
-    primary.healthCheck && secondary.healthCheck
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,
