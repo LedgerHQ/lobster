@@ -38,7 +38,7 @@ class FailoverTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("when primary is unhealthy, secondary goes first and errors failover to primary") {
+  test("when primary is unhealthy, secondary serves and errors are not failed over to the unhealthy primary") {
     // someJrpcRequest.id = RequestID.Num(1); ErrorRemoteMock uses its `i` as the error frame id
     val primaryRemote  = RemoteMock(42, healthy = false)
     val errorSecondary = ErrorRemoteMock(1, healthy = true)
@@ -49,15 +49,22 @@ class FailoverTest extends munit.CatsEffectSuite {
       )
     )
 
-    // secondary is tried first (healthy), returns error → primary handles the retry → result 42
-    remote.process(someRequest).flatMap { res =>
-      IO(
-        assertEquals(
-          res,
-          Some(CompletedResponse.simpleMockWithID(someJrpcRequest.id, 42))
+    // primary is unhealthy, so the secondary is the only attempt; its error is returned as-is
+    // (never bounced back to the unhealthy primary, so result 42 must not appear).
+    val expected = Some(
+      CompletedResponse(
+        Status.Ok,
+        HashSet(
+          Json.obj(
+            "jsonrpc" -> "2.0".asJson,
+            "id"      -> 1.asJson,
+            "error"   -> Json.obj("code" -> 1.asJson, "message" -> "fake".asJson)
+          )
         )
       )
-    }
+    )
+
+    remote.process(someRequest).flatMap(res => IO(assertEquals(res, expected)))
   }
 
   test("batched requests when primary is healthy but some responses are in error") {
