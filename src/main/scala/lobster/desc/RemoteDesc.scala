@@ -4,6 +4,7 @@
 
 package lobster.desc
 
+import lobster.FailoverHealthMode
 import lobster.RoutingMode
 import lobster.RpcMethod
 import lobster.SwitchHealthMode
@@ -46,7 +47,8 @@ object RemoteDesc:
 
   case class FallBack(primary: RemoteDesc, fallback: RemoteDesc) extends Value
 
-  case class Failover(primary: RemoteDesc, fallback: RemoteDesc) extends Value
+  case class Failover(primary: RemoteDesc, fallback: RemoteDesc, mode: FailoverHealthMode = FailoverHealthMode.All)
+      extends Value
 
   case class Switch(
       remotes: List[SwitchBranch],
