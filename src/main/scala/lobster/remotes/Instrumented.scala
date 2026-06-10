@@ -45,8 +45,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
                 .evalTap(frame => bytesRef.update(_ + frame.byteSize) *> onFrame(req)(frame))
                 .onFinalize(bytesRef.get.flatMap(instruments.recordBatchBytes(_, nameAttribute, layerAttribute)))
             RouteResult.Found(res.copy(body = updated))
-          case RouteResult.NotFound     => RouteResult.NotFound
-          case RouteResult.Exhausted(d) => RouteResult.Exhausted(d)
+          case RouteResult.NotFound => RouteResult.NotFound
         }
       }
 
