@@ -40,8 +40,6 @@ object RequestID:
       case Num(v) => v.toString
       case Txt(v) => s""""$v""""
 
-final case class JrpcError(code: Int, message: String, data: Option[Json])
-
 final case class WireRequest(
     id: RequestID,
     method: RpcMethod,

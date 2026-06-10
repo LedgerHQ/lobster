@@ -44,7 +44,7 @@ class WsRemote(
       case Shape.Multiple =>
         Stream.emits(
           req.body.values.toList.map(wire =>
-            ResponseFrame.lobsterErrorResponse(wire.id, JrpcError(-32600, "batches not supported on WebSocket", None))
+            ResponseFrame.lobsterErrorResponse(wire.id, JrpcErrors.invalidRequest("batches not supported on WebSocket"))
           )
         )
     IO.pure(RouteResult.Found(HttpResponse(Status.Ok, response)))
@@ -83,7 +83,7 @@ class WsRemote(
           Stream.emit(
             ResponseFrame.lobsterErrorResponse(
               wire.id,
-              JrpcError(-32603, s"Lobster WS upstream unavailable: ${err.getMessage}", None)
+              JrpcErrors.internalError(s"Lobster WS upstream unavailable: ${err.getMessage}")
             )
           )
     }

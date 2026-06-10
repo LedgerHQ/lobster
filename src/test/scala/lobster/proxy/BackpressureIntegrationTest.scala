@@ -26,8 +26,7 @@ import scala.concurrent.duration.*
 
 /**
  * End-to-end check that a backpressure rejection is delivered to the HTTP client as a real
- * `429 Too Many Requests` (status line + Retry-After header + JSON-RPC error body), not just as
- * an in-process [[RouteResult.Exhausted]].
+ * `429 Too Many Requests` (status line + JSON-RPC error body).
  */
 class BackpressureIntegrationTest extends munit.CatsEffectSuite {
 
@@ -105,19 +104,10 @@ class BackpressureIntegrationTest extends munit.CatsEffectSuite {
             assert(header("Retry-After").isEmpty, s"Retry-After must not appear on 200, got ${resp.headers}")
           }
         }
-        // #2 is rejected by backpressure and must reach the client as 429 with rate-limit headers.
+        // #2 is rejected by backpressure and must reach the client as 429 with a JSON-RPC error body.
         _ <- client.run(req).use { resp =>
           resp.as[Json].map { json =>
-            def header(name: String): Option[String] =
-              resp.headers.headers.find(_.name == CIString(name)).map(_.value)
             assertEquals(resp.status, Status.TooManyRequests)
-            assert(header("Retry-After").isDefined, s"expected a Retry-After header, got ${resp.headers}")
-            assertEquals(header("X-RateLimit-Limit"), Some("1"))     // capacity
-            assertEquals(header("X-RateLimit-Remaining"), Some("0")) // bucket emptied by request #1
-            assert(
-              header("X-RateLimit-Reset").exists(_.toLongOption.isDefined),
-              s"expected a numeric X-RateLimit-Reset, got ${resp.headers}"
-            )
             assertEquals(json.hcursor.downField("error").get[Int]("code"), Right(-32005))
             assertEquals(json.hcursor.get[Int]("id"), Right(1))
           }

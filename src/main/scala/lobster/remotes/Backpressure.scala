@@ -6,6 +6,8 @@ package lobster
 package remotes
 
 import cats.effect.IO
+import io.circe.Json
+import org.http4s.Status
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
@@ -15,8 +17,8 @@ import org.typelevel.otel4s.metrics.Meter
  *
  * Each incoming request debits one token per JSON-RPC call from the strategy, all-or-nothing.
  * When the strategy admits, the request is forwarded to `guarded` and the response carries
- * `X-RateLimit-*` headers. When it refuses, the node returns [[RouteResult.Exhausted]]
- * (rendered as HTTP 429 + `Retry-After` + `X-RateLimit-*` by the frontend).
+ * `X-RateLimit-*` headers. When it refuses, the node returns a `Found(429)` whose body
+ * contains a JSON-RPC error per request in the batch.
  */
 class Backpressure(
     guarded: Remote,
@@ -33,7 +35,18 @@ class Backpressure(
           case other                      => other
         }
       case Admission.Rejected(rl) =>
-        instruments.recordRejected(cost).as(RouteResult.Exhausted(rl))
+        val data = Json.obj(
+          "limit"      -> Json.fromLong(rl.limit),
+          "resetAt"    -> Json.fromLong(rl.resetAt.getEpochSecond),
+          "retryAfter" -> Json.fromLong(rl.retryAfter.toSeconds)
+        )
+        val errorStream = fs2.Stream
+          .emits(req.body.values.toList)
+          .map(r =>
+            ResponseFrame
+              .lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data))
+          )
+        instruments.recordRejected(cost).as(RouteResult.Found(HttpResponse(Status.TooManyRequests, errorStream), None))
     }
 
   override def healthCheck: Check = guarded.healthCheck
