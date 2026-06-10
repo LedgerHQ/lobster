@@ -12,7 +12,14 @@ import fs2.Stream
 import lobster.Check.*
 import scribe.cats.io.*
 
-class Failover(primary: Remote, secondary: Remote, mode: FailoverHealthMode = FailoverHealthMode.All) extends Remote:
+object Failover:
+  def apply(primary: Remote, secondary: Remote, mode: FailoverHealthMode = FailoverHealthMode.All): Failover =
+    val hc = mode match
+      case FailoverHealthMode.All        => primary.healthCheck && secondary.healthCheck
+      case FailoverHealthMode.AtLeastOne => primary.healthCheck || secondary.healthCheck
+    new Failover(primary, secondary, hc)
+
+class Failover(primary: Remote, secondary: Remote, override val healthCheck: Check) extends Remote:
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
@@ -66,11 +73,6 @@ class Failover(primary: Remote, secondary: Remote, mode: FailoverHealthMode = Fa
           else Pull.done
 
     go(body, Nil).stream
-
-  override val healthCheck: Check =
-    mode match
-      case FailoverHealthMode.All        => primary.healthCheck && secondary.healthCheck
-      case FailoverHealthMode.AtLeastOne => primary.healthCheck || secondary.healthCheck
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,

@@ -134,7 +134,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
         lobster.Instruments.noop,
         HttpRemote(noopClient, uri, Check.always, V2, name = "")
       )
-    val failover = new Failover(primary, secondary)
+    val failover = Failover(primary, secondary)
 
     val expected =
       """flowchart LR
