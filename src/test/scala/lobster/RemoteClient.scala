@@ -10,6 +10,5 @@ case class RemoteClient(remote: Remote):
 
   def process(req: HttpRequest): IO[Option[CompletedResponse]] =
     remote(req).flatMap:
-      case RouteResult.NotFound     => IO.pure(None)
-      case RouteResult.Exhausted(_) => IO.pure(None)
-      case RouteResult.Found(res)   => CompletedResponse.fromHttpResponse(res).map(Some(_))
+      case RouteResult.NotFound   => IO.pure(None)
+      case RouteResult.Found(res) => CompletedResponse.fromHttpResponse(res).map(Some(_))

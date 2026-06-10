@@ -48,7 +48,7 @@ class HttpRemote(
       case Version.V2 => identity
 
   private def makeError(status: Status, req: HttpRequest, message: String, data: Json) =
-    val error = JrpcError(-32603, message, data.some)
+    val error = JrpcErrors.internalError(message, data.some)
     HttpResponse(
       status,
       fs2.Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
@@ -103,7 +103,7 @@ class HttpRemote(
             .as(makeError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson))
 
   override def apply(req: HttpRequest): IO[RouteResult] =
-    call(req, retries = 5).map(RouteResult.Found.apply)
+    call(req, retries = 5).map(RouteResult.Found(_))
 
   override def healthCheck: Check = check
 }
