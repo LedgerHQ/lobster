@@ -43,7 +43,7 @@ class Backpressure(
             ResponseFrame
               .lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data))
           )
-        instruments.recordRejected(cost).as(RouteResult.Found(HttpResponse(Status.TooManyRequests, errorStream), None))
+        instruments.recordRejected(cost).as(RouteResult.Found(HttpResponse(Status.TooManyRequests, errorStream)))
     }
 
   override def healthCheck: Check = guarded.healthCheck

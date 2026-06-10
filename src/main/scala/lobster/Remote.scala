@@ -5,8 +5,6 @@
 package lobster
 
 import cats.effect.IO
-import lobster.remotes.RateLimitInfo
-
 trait Remote:
   def apply(req: HttpRequest): IO[RouteResult]
   def healthCheck: Check
@@ -14,8 +12,8 @@ trait Remote:
 
 enum RouteResult:
   case NotFound
-  case Found(response: HttpResponse, rateLimit: Option[RateLimitInfo] = None)
+  case Found(response: HttpResponse)
 
   def toOption: Option[HttpResponse] = this match
-    case RouteResult.NotFound      => None
-    case RouteResult.Found(res, _) => Some(res)
+    case RouteResult.NotFound   => None
+    case RouteResult.Found(res) => Some(res)

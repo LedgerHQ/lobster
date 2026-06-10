@@ -20,7 +20,6 @@ import org.http4s.Request
 import org.http4s.Status
 import org.http4s.headers.`Content-Type`
 import org.http4s.implicits.*
-import org.typelevel.ci.CIString
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
@@ -34,10 +33,6 @@ class BackpressureTest extends munit.CatsEffectSuite {
   private def strategyOf(admission: Admission): BackpressureStrategy = new BackpressureStrategy:
     override def acquire(cost: Long): IO[Admission] = IO.pure(admission)
 
-  private def fixedRemote(result: RouteResult): Remote = new Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] = IO.pure(result)
-    override def healthCheck: Check                       = Check.always
-
   private val explodingRemote: Remote = new Remote:
     override def apply(req: HttpRequest): IO[RouteResult] =
       IO(fail("guarded remote must not be called when the strategy rejects"))
@@ -48,11 +43,11 @@ class BackpressureTest extends munit.CatsEffectSuite {
     HttpRequest("uri", RequestBody.multiple(reqs), Map.empty)
 
   private def isFound(r: RouteResult): Boolean = r match
-    case RouteResult.Found(_, _) => true
-    case _                       => false
+    case RouteResult.Found(_) => true
+    case _                    => false
   private def is429Found(r: RouteResult): Boolean = r match
-    case RouteResult.Found(HttpResponse(Status.TooManyRequests, _), _) => true
-    case _                                                             => false
+    case RouteResult.Found(HttpResponse(Status.TooManyRequests, _)) => true
+    case _                                                          => false
   private def isAdmitted(a: Admission): Boolean = a match
     case Admission.Admitted => true
     case _                  => false
@@ -77,8 +72,8 @@ class BackpressureTest extends munit.CatsEffectSuite {
   test("returns Found(429) with a JSON-RPC error body when the strategy rejects") {
     val node = Backpressure(explodingRemote, strategyOf(Admission.Rejected(dummyRateLimit)))
     node(someRequest).map {
-      case RouteResult.Found(HttpResponse(Status.TooManyRequests, _), _) => ()
-      case other                                                         => fail(s"expected Found(429), got $other")
+      case RouteResult.Found(HttpResponse(Status.TooManyRequests, _)) => ()
+      case other                                                      => fail(s"expected Found(429), got $other")
     }
   }
 
@@ -221,26 +216,6 @@ class BackpressureTest extends munit.CatsEffectSuite {
           assertEquals(resp.status, Status.TooManyRequests)
           assert(body.contains("-32005"), body)
           assert(body.contains("rate limit exhausted"), body)
-        }
-      case None => IO(fail("expected a response"))
-    }
-  }
-
-  test("frontend attaches X-RateLimit headers on 200 but omits Retry-After") {
-    val info =
-      RateLimitInfo(limit = 100, remaining = 90, resetAt = Instant.ofEpochSecond(2000), retryAfter = 10.seconds)
-    val found  = RouteResult.Found(HttpResponse(Status.Ok, fs2.Stream.empty), Some(info))
-    val routes = LobsterServer.branch(Frontend(fixedRemote(found), None), ParserMode.Strict)
-    routes.run(jrpcPost).value.flatMap {
-      case Some(resp) =>
-        IO {
-          def header(name: String): Option[String] =
-            resp.headers.headers.find(_.name == CIString(name)).map(_.value)
-          assertEquals(resp.status, Status.Ok)
-          assertEquals(header("X-RateLimit-Limit"), Some("100"))
-          assertEquals(header("X-RateLimit-Remaining"), Some("90"))
-          assertEquals(header("X-RateLimit-Reset"), Some("2000"))
-          assert(header("Retry-After").isEmpty, s"Retry-After must not be sent on 200, got ${resp.headers}")
         }
       case None => IO(fail("expected a response"))
     }

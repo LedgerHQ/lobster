@@ -37,7 +37,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
         Map.empty
       )
       response <- Resource.eval(remote(request).flatMap:
-        case RouteResult.Found(res, _) =>
+        case RouteResult.Found(res) =>
           res.body.compile.toList.map(items => Some(HttpResponse(res.status, fs2.Stream.emits(items))))
         case RouteResult.NotFound => IO.pure(None))
     } yield response
