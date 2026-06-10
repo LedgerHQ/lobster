@@ -54,8 +54,8 @@ class BackpressureTest extends munit.CatsEffectSuite {
     case RouteResult.Found(HttpResponse(Status.TooManyRequests, _), _) => true
     case _                                                             => false
   private def isAdmitted(a: Admission): Boolean = a match
-    case Admission.Admitted(_) => true
-    case _                     => false
+    case Admission.Admitted => true
+    case _                  => false
   private def isRejected(a: Admission): Boolean = a match
     case Admission.Rejected(_) => true
     case _                     => false
@@ -68,7 +68,7 @@ class BackpressureTest extends munit.CatsEffectSuite {
   // ---- Backpressure node ---------------------------------------------------
 
   test("admits and forwards to the guarded remote when the strategy admits") {
-    val node = Backpressure(RemoteMock(42, healthy = true), strategyOf(Admission.Admitted(dummyRateLimit)))
+    val node = Backpressure(RemoteMock(42, healthy = true), strategyOf(Admission.Admitted))
     RemoteClient(node)
       .process(someRequest)
       .map(res => assertEquals(res, Some(CompletedResponse.simpleMock(42))))

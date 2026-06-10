@@ -29,11 +29,8 @@ class Backpressure(
   override def apply(req: HttpRequest): IO[RouteResult] =
     val cost = req.body.values.size.toLong // N tokens, one per JSON-RPC call
     strategy.acquire(cost).flatMap {
-      case Admission.Admitted(rl) =>
-        guarded(req).map {
-          case RouteResult.Found(resp, _) => RouteResult.Found(resp, Some(rl))
-          case other                      => other
-        }
+      case Admission.Admitted =>
+        guarded(req)
       case Admission.Rejected(rl) =>
         val data = Json.obj(
           "limit"      -> Json.fromLong(rl.limit),

@@ -10,8 +10,8 @@ import java.time.Instant
 import scala.concurrent.duration.FiniteDuration
 
 /**
- * Rate-limit accounting surfaced on every admission and rejection, rendered into the standard
- * `X-RateLimit-*` headers by the frontend (plus `Retry-After` on rejections).
+ * Rate-limit accounting surfaced on rejection, rendered into the standard
+ * `X-RateLimit-*` and `Retry-After` headers by the frontend.
  *
  *   - `limit`      total quota authorized for the window (e.g. token-bucket capacity)
  *   - `remaining`  units still available in the current window (0 ≤ remaining < cost on rejection)
@@ -29,7 +29,7 @@ case class RateLimitInfo(
  * Outcome of asking a [[BackpressureStrategy]] to admit a request.
  */
 enum Admission:
-  case Admitted(rateLimit: RateLimitInfo)
+  case Admitted
   case Rejected(rateLimit: RateLimitInfo)
 
 /**

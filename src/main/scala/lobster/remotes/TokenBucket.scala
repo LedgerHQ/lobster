@@ -41,8 +41,8 @@ class TokenBucket private (
         else (current, Left(current))
       }
       .flatMap {
-        case Right(remaining) => rateLimitInfo(remaining).map(Admission.Admitted(_))
-        case Left(remaining)  => rateLimitInfo(remaining).map(Admission.Rejected(_))
+        case Right(_)        => IO.pure(Admission.Admitted)
+        case Left(remaining) => rateLimitInfo(remaining).map(Admission.Rejected(_))
       }
 
   private def rateLimitInfo(remaining: Long): IO[RateLimitInfo] =

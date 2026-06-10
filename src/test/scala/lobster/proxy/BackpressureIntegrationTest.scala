@@ -21,7 +21,6 @@ import org.http4s.Status
 import org.http4s.Uri
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.ember.client.EmberClientBuilder
-import org.typelevel.ci.CIString
 import scala.concurrent.duration.*
 
 /**
@@ -89,19 +88,10 @@ class BackpressureIntegrationTest extends munit.CatsEffectSuite {
         .withEntity(RequestBody.single(Fixtures.someJrpcRequest))
 
       for
-        // #1 consumes the only token and is forwarded upstream with rate-limit headers.
+        // #1 consumes the only token and is forwarded upstream.
         _ <- client.run(req).use { resp =>
           resp.as[Json].map { _ =>
-            def header(name: String): Option[String] =
-              resp.headers.headers.find(_.name == CIString(name)).map(_.value)
             assertEquals(resp.status, Status.Ok)
-            assertEquals(header("X-RateLimit-Limit"), Some("1"))
-            assertEquals(header("X-RateLimit-Remaining"), Some("0")) // 1 token consumed
-            assert(
-              header("X-RateLimit-Reset").exists(_.toLongOption.isDefined),
-              s"expected a numeric X-RateLimit-Reset on 200, got ${resp.headers}"
-            )
-            assert(header("Retry-After").isEmpty, s"Retry-After must not appear on 200, got ${resp.headers}")
           }
         }
         // #2 is rejected by backpressure and must reach the client as 429 with a JSON-RPC error body.
