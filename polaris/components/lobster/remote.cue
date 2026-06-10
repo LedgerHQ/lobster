@@ -49,10 +49,13 @@ package lobster
 }
 
 // Replays JSON-RPC error frames from primary on fallback.
+#FailoverHealthMode: "All" | "AtLeastOne"
+
 #JrpcFailover: {
-	type:     "JrpcFailover"
-	primary:  #Remote
-	fallback: #Remote
+	type:       "JrpcFailover"
+	primary:    #Remote
+	fallback:   #Remote
+	healthMode: #FailoverHealthMode | *"All"
 }
 
 #SwitchBranch: {
