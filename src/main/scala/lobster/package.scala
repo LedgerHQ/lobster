@@ -26,6 +26,10 @@ enum SwitchHealthMode:
   case AllHealthy
   case AlwaysEnabled // To be retro compatible and it is set as default
 
+enum FailoverHealthMode:
+  case All
+  case AtLeastOne
+
 enum RoutingMode:
   case Exact
   case Regexp

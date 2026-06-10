@@ -12,26 +12,32 @@ import fs2.Stream
 import lobster.Check.*
 import scribe.cats.io.*
 
-class Failover(primary: Remote, secondary: Remote) extends Remote:
+class Failover(primary: Remote, secondary: Remote, mode: FailoverHealthMode = FailoverHealthMode.All) extends Remote:
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
 
   override def apply(req: HttpRequest): IO[RouteResult] =
-    primary(req).map {
-      case RouteResult.Found(response) =>
-        if response.status.isSuccess then RouteResult.Found(response.copy(body = failoverErrors(response.body, req)))
-        else RouteResult.Found(response)
-      case RouteResult.NotFound => RouteResult.NotFound
-    }
+    primary.healthCheck.get
+      .map:
+        case true  => (primary, secondary)
+        case false => (secondary, primary)
+      .flatMap: (first, second) =>
+        first(req).map:
+          case RouteResult.Found(response) =>
+            if response.status.isSuccess then
+              RouteResult.Found(response.copy(body = failoverErrors(response.body, req, second)))
+            else RouteResult.Found(response)
+          case RouteResult.NotFound => RouteResult.NotFound
 
   /**
-   * Walks the primary frame stream, forwarding success frames immediately and
-   * batching consecutive error for dispatch to the secondary.
+   * Walks the first remote's frame stream, forwarding success frames immediately and
+   * batching consecutive errors for dispatch to the second remote.
    */
   private def failoverErrors(
       body: Stream[IO, ResponseFrame],
-      req: HttpRequest
+      req: HttpRequest,
+      fallback: Remote
   ): Stream[IO, ResponseFrame] =
 
     def dispatchErrors(errors: List[ResponseFrame.Error]): Pull[IO, ResponseFrame, Unit] =
@@ -41,7 +47,7 @@ class Failover(primary: Remote, secondary: Remote) extends Remote:
         val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
         Pull.eval(info(errorLog(retries.size))) >>
           Stream
-            .eval(secondary(failoverReq))
+            .eval(fallback(failoverReq))
             .flatMap:
               case RouteResult.Found(resp) => resp.body
               case RouteResult.NotFound    => Stream.empty
@@ -62,7 +68,9 @@ class Failover(primary: Remote, secondary: Remote) extends Remote:
     go(body, Nil).stream
 
   override val healthCheck: Check =
-    primary.healthCheck && secondary.healthCheck
+    mode match
+      case FailoverHealthMode.All        => primary.healthCheck && secondary.healthCheck
+      case FailoverHealthMode.AtLeastOne => primary.healthCheck || secondary.healthCheck
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,
