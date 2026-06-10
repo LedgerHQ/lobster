@@ -6,6 +6,7 @@ package lobster
 package remotes
 
 import cats.effect.IO
+import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pull
 import fs2.Stream
@@ -25,17 +26,18 @@ class Failover(primary: Remote, secondary: Remote, override val healthCheck: Che
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
 
   override def apply(req: HttpRequest): IO[RouteResult] =
-    primary.healthCheck.get
-      .map:
-        case true  => (primary, secondary)
-        case false => (secondary, primary)
-      .flatMap: (first, second) =>
-        first(req).map:
-          case RouteResult.Found(response) =>
-            if response.status.isSuccess then
-              RouteResult.Found(response.copy(body = failoverErrors(response.body, req, second)))
-            else RouteResult.Found(response)
-          case RouteResult.NotFound => RouteResult.NotFound
+    primary.healthCheck.get.flatMap:
+      case false =>
+        secondary.healthCheck.get.flatMap:
+          case true  => secondary(req)
+          case false => RouteResult.NotFound.pure
+      case true =>
+        primary(req).flatMap:
+          case RouteResult.Found(response) if response.status.isSuccess =>
+            secondary.healthCheck.get.map:
+              case true  => RouteResult.Found(response.copy(body = failoverErrors(response.body, req, secondary)))
+              case false => RouteResult.Found(response)
+          case result => IO.pure(result)
 
   /**
    * Walks the first remote's frame stream, forwarding success frames immediately and
