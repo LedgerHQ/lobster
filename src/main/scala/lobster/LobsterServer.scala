@@ -26,11 +26,9 @@ import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
-import org.http4s.headers.`Retry-After`
 import org.http4s.server.Server
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
-import org.typelevel.ci.*
 import scala.io.Source
 import scala.util.matching.Regex
 import scribe.cats.io.*
@@ -41,10 +39,7 @@ object LobsterServer {
     Stream.emits(body.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
 
   private def unavailable(body: RequestBody): Stream[IO, ResponseFrame] =
-    errorResponse(body, JrpcError(-32603, "No remote available", None))
-
-  private def exhausted(body: RequestBody): Stream[IO, ResponseFrame] =
-    errorResponse(body, JrpcError(-32005, "Backpressure: rate limit exhausted", None))
+    errorResponse(body, JrpcErrors.internalError("No remote available"))
 
   private inline def logRequestBody(inline log: String => IO[Unit])(uri: String, body: RequestBody): IO[Unit] =
     body.values.traverse_ : request =>
@@ -116,9 +111,6 @@ object LobsterServer {
   private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
     warn(s"[${body.fingerprint}] [?] $uri No remote available")
 
-  private def logExhausted(uri: String, body: RequestBody): IO[Unit] =
-    warn(s"[${body.fingerprint}] [⏳] $uri rate limit exhausted")
-
   private def onErrorEmitFailure(uri: String, body: RequestBody)(error: Throwable): Stream[IO, ResponseFrame] =
     Stream.eval {
       IO.delay {
@@ -134,7 +126,7 @@ object LobsterServer {
 
         ResponseFrame.lobsterErrorResponse(
           id = RequestID.Txt("__lobster_internal_error__"),
-          error = JrpcError(-32603, errorName, Some(details))
+          error = JrpcErrors.internalError(errorName, Some(details))
         )
       }.flatTap(_ =>
         warn(
@@ -186,22 +178,6 @@ object LobsterServer {
 
                 Response[IO](Status.ServiceUnavailable)
                   .withEntity(body)(using jsonBytesEncoder)
-
-              case RouteResult.Exhausted(rateLimit) =>
-                val body = Stream.eval(logExhausted(uri, request)) >>
-                  exhausted(request)
-                    .through(streams.encode(request.shape))
-
-                val response = Response[IO](Status.TooManyRequests)
-                  .withEntity(body)(using jsonBytesEncoder)
-
-                rateLimit.fold(response): rl =>
-                  response.putHeaders(
-                    `Retry-After`.unsafeFromLong(rl.retryAfter.toSeconds),
-                    Header.Raw(ci"X-RateLimit-Limit", rl.limit.toString),
-                    Header.Raw(ci"X-RateLimit-Remaining", rl.remaining.toString),
-                    Header.Raw(ci"X-RateLimit-Reset", rl.resetAt.getEpochSecond.toString)
-                  )
             }
         }
         // Catch decoding errors for RequestBody and return a Bad Request empty response
@@ -222,18 +198,18 @@ object LobsterServer {
           else Pull.output1(WebSocketFrame.Text(new String(acc.toArray, "UTF-8")))
     in => go(in, Chunk.empty).stream
 
-  private def rejectFrame(code: Int, message: String): ResponseFrame =
-    ResponseFrame.lobsterErrorResponse(RequestID.Num(0), JrpcError(code, message, None))
+  private def rejectFrame(error: JrpcError): ResponseFrame =
+    ResponseFrame.lobsterErrorResponse(RequestID.Num(0), error)
 
   private def parseWsFrame(str: String)(using ParserMode): Either[ResponseFrame, RequestBody] =
     io.circe.parser.parse(str) match
-      case Left(_)                     => Left(rejectFrame(-32700, "Parse error"))
+      case Left(_)                     => Left(rejectFrame(JrpcErrors.parseError("Parse error")))
       case Right(json) if json.isArray =>
-        Left(rejectFrame(-32600, "Invalid Request: batches are not supported on WebSocket"))
+        Left(rejectFrame(JrpcErrors.invalidRequest("Invalid Request: batches are not supported on WebSocket")))
       case Right(json) =>
         json.as[RequestBody] match
           case Right(body) => Right(body)
-          case Left(err)   => Left(rejectFrame(-32600, s"Invalid Request: ${err.getMessage}"))
+          case Left(err)   => Left(rejectFrame(JrpcErrors.invalidRequest(s"Invalid Request: ${err.getMessage}")))
 
   def wsPipe(frontend: Frontend, path: String)(using ParserMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
@@ -253,8 +229,6 @@ object LobsterServer {
                       .handleErrorWith(onErrorEmitFailure(path, body))
                   case RouteResult.NotFound =>
                     Stream.eval(logUnavailable(path, body)) >> unavailable(body)
-                  case RouteResult.Exhausted(_) =>
-                    Stream.eval(logExhausted(path, body)) >> exhausted(body)
                 }
                 .through(framesToWsText)
         }

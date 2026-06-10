@@ -147,7 +147,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                   else
                     ResponseFrame.lobsterErrorResponse(
                       id,
-                      JrpcError(-32603, "invalid wire response: no result and/or no error", None)
+                      JrpcErrors.internalError("invalid wire response: no result and/or no error")
                     )
                 Pull.output1(frame) >>
                   scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
