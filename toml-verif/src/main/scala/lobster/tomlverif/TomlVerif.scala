@@ -97,10 +97,10 @@ object TomlVerif extends IOApp:
       case RemoteDesc.Instrumented(inner, n) =>
         lines += s"${indent(depth)}$name -> Instrumented($n)"
         renderRemote("inner   ", inner, depth + 1)
-      case RemoteDesc.Cache(inner, ttl) =>
+      case RemoteDesc.Cache(inner, ttl, _) =>
         lines += s"${indent(depth)}$name -> Cache (ttl=$ttl)"
         renderRemote("inner   ", inner, depth + 1)
-      case RemoteDesc.Backpressure(inner, strategy) =>
+      case RemoteDesc.Backpressure(inner, strategy, _) =>
         val descr = strategy match
           case BackpressureStrategyDesc.TokenBucket(capacity, refresh) =>
             val anchor = refresh.time.fold("")(t => s" @ $t ${refresh.zone}")

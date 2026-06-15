@@ -21,6 +21,7 @@ examples: "backpressure": lobster.#LobsterConfig & {
 			paid_node: {type: "HttpEndpoint", name: "paid_node", uri: "http://paid-node:8545"}
 			guarded: {
 				type:   "Backpressure"
+				name:   "guarded"
 				remote: "paid_node"
 				strategy: {
 					type:     "TokenBucket"

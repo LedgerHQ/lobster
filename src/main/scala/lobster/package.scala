@@ -28,7 +28,7 @@ enum SwitchHealthMode:
 
 enum FailoverHealthMode:
   case All
-  case AtLeastOne
+  case Any
 
 enum RoutingMode:
   case Exact

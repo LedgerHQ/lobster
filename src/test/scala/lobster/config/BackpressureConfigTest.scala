@@ -20,6 +20,7 @@ class BackpressureConfigTest extends munit.FunSuite {
        |
        |[remote.backends.guarded]
        |type = "Backpressure"
+       |name = "guarded"
        |remote = "node"
        |
        |[remote.backends.guarded.strategy]
@@ -35,7 +36,7 @@ class BackpressureConfigTest extends munit.FunSuite {
 
   private def tokenBucket(desc: LobsterDesc): BackpressureStrategyDesc.TokenBucket =
     desc.remote.backends("guarded") match
-      case RemoteDesc.Backpressure(_, tb: BackpressureStrategyDesc.TokenBucket) => tb
+      case RemoteDesc.Backpressure(_, tb: BackpressureStrategyDesc.TokenBucket, _) => tb
       case other => fail(s"expected a Backpressure/TokenBucket backend, got $other")
 
   test("parses a TokenBucket and defaults time to None and zone to UTC") {

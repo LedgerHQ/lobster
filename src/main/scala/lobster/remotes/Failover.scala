@@ -16,8 +16,8 @@ import scribe.cats.io.*
 object Failover:
   def apply(primary: Remote, secondary: Remote, mode: FailoverHealthMode = FailoverHealthMode.All): Failover =
     val hc = mode match
-      case FailoverHealthMode.All        => primary.healthCheck && secondary.healthCheck
-      case FailoverHealthMode.AtLeastOne => primary.healthCheck || secondary.healthCheck
+      case FailoverHealthMode.All => primary.healthCheck && secondary.healthCheck
+      case FailoverHealthMode.Any => primary.healthCheck || secondary.healthCheck
     new Failover(primary, secondary, hc)
 
 class Failover(primary: Remote, secondary: Remote, override val healthCheck: Check) extends Remote:

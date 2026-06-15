@@ -141,9 +141,9 @@ given Codec[RemoteDesc.LoadBalancer] = Codec.derived
 given Codec[RemoteDesc.FallBack]     = Codec.derived
 given Codec[FailoverHealthMode]      =
   Codec.stringCodec.emap:
-    case "All"        => Right(FailoverHealthMode.All)
-    case "AtLeastOne" => Right(FailoverHealthMode.AtLeastOne)
-    case str          => Left(s"Expected 'All' or 'AtLeastOne' for FailoverHealthMode, got: $str")
+    case "All" => Right(FailoverHealthMode.All)
+    case "Any" => Right(FailoverHealthMode.Any)
+    case str   => Left(s"Expected 'All' or 'Any' for FailoverHealthMode, got: $str")
 
 given Codec[RemoteDesc.Failover]         = Codec.derived
 given Codec[RemoteDesc.Switch]           = Codec.derived
