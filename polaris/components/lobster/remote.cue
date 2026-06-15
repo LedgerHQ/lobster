@@ -49,7 +49,7 @@ package lobster
 }
 
 // Replays JSON-RPC error frames from primary on fallback.
-#FailoverHealthMode: "All" | "AtLeastOne"
+#FailoverHealthMode: "All" | "Any"
 
 #JrpcFailover: {
 	type:       "JrpcFailover"
@@ -101,6 +101,7 @@ package lobster
 	type:   "Cache"
 	remote: #Remote
 	ttl:    #Duration
+	name?:  string
 }
 
 // Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side
@@ -126,6 +127,7 @@ package lobster
 	type:     "Backpressure"
 	remote:   #Remote
 	strategy: #BackpressureStrategy
+	name?:    string
 }
 
 #Remote:

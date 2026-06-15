@@ -58,8 +58,6 @@ class TokenBucket private (
 
 object TokenBucket:
 
-  private val nameAttribute = Attribute("remote.name", "backpressure")
-
   /**
    * Delay from `now` to the next point of the `time`-anchored grid spaced `interval` apart.
    * Result is in `(0, interval]` — exactly `interval` when `now` already sits on a grid point,
@@ -74,7 +72,13 @@ object TokenBucket:
     val delay  = if mod == 0 then step else step - mod
     FiniteDuration(delay, NANOSECONDS)
 
-  def resource(capacity: Long, refresh: RefreshConfig, meter: Meter[IO]): ResourceIO[BackpressureStrategy] =
+  def resource(
+      capacity: Long,
+      refresh: RefreshConfig,
+      name: String,
+      meter: Meter[IO]
+  ): ResourceIO[BackpressureStrategy] =
+    val nameAttribute = Attribute("remote.name", name)
     for
       tokens     <- Ref.of[IO, Long](capacity).toResource // starts full
       nextRefill <- Ref.of[IO, Option[FiniteDuration]](None).toResource

@@ -33,6 +33,7 @@ class Cached(
     inner: Remote,
     cache: ResponseCache,
     ttl: FiniteDuration,
+    name: String = "cache",
     instruments: Instruments = Instruments.noop
 ) extends Remote:
 
@@ -64,7 +65,7 @@ class Cached(
       val hitStream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry))).evalTap {
         case ResponseFrame.BodyEnd(_, Some(ctx)) =>
           instruments.requestCount.inc(
-            Attribute("remote.name", "cache"),
+            Attribute("remote.name", name),
             Attribute("layer", Layer.Backend.value),
             Attribute("method", req.byID.get(ctx.value).fold("unknown")(_.method.value)),
             Attribute("success", true)
