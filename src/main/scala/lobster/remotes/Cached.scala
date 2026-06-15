@@ -33,7 +33,7 @@ class Cached(
     inner: Remote,
     cache: ResponseCache,
     ttl: FiniteDuration,
-    name: String = "cache",
+    name: String,
     instruments: Instruments = Instruments.noop
 ) extends Remote:
 

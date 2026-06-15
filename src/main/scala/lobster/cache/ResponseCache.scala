@@ -13,6 +13,7 @@ import com.github.benmanes.caffeine.cache.Weigher
 import java.time.Duration
 import lobster.RequestID
 import lobster.desc.CacheDesc
+import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.FiniteDuration
 
@@ -30,8 +31,8 @@ object ResponseCache:
 
   final case class Entry(bytes: Array[Byte], originalId: RequestID, bounds: (Int, Int), ttlNanos: Duration, weight: Int)
 
-  def of(desc: CacheDesc, meter: Meter[IO]): Resource[IO, ResponseCache] =
-    build(desc, Ticker.systemTicker(), meter)
+  def of(desc: CacheDesc, name: String, meter: Meter[IO]): Resource[IO, ResponseCache] =
+    build(desc, name, Ticker.systemTicker(), meter)
 
   /**
    * Synchronous constructor — no OTel metrics registered.
@@ -55,10 +56,10 @@ object ResponseCache:
   /**
    * Test-only: provide a custom Ticker (e.g., a fake ticker) for deterministic TTL/eviction tests.
    */
-  def withTicker(desc: CacheDesc, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
-    build(desc, ticker, meter)
+  def withTicker(desc: CacheDesc, name: String, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
+    build(desc, name, ticker, meter)
 
-  private def build(desc: CacheDesc, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
+  private def build(desc: CacheDesc, name: String, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
     val expiry: Expiry[Key, Entry]   = Expiry.writing((_, value) => value.ttlNanos)
     val weigher: Weigher[Key, Entry] = (_, entry) => entry.weight
     Resource
@@ -84,21 +85,33 @@ object ResponseCache:
             .observableGauge[Long]("lobster_cache_hits")
             .withDescription("Cumulative cache hits since process start")
             .withUnit("{request}")
-            .createWithCallback(obs => IO.delay(underlying.stats().hitCount()).flatMap(obs.record(_)))
+            .createWithCallback(obs =>
+              IO.delay(underlying.stats().hitCount())
+                .flatMap(obs.record(_, Attribute("remote.name", name), Attribute("layer", "backend")))
+            )
           _ <- meter
             .observableGauge[Long]("lobster_cache_misses")
             .withDescription("Cumulative cache misses since process start")
             .withUnit("{request}")
-            .createWithCallback(obs => IO.delay(underlying.stats().missCount()).flatMap(obs.record(_)))
+            .createWithCallback(obs =>
+              IO.delay(underlying.stats().missCount())
+                .flatMap(obs.record(_, Attribute("remote.name", name), Attribute("layer", "backend")))
+            )
           _ <- meter
             .observableGauge[Long]("lobster_cache_evictions")
             .withDescription("Cumulative evicted entries since process start")
             .withUnit("{entry}")
-            .createWithCallback(obs => IO.delay(underlying.stats().evictionCount()).flatMap(obs.record(_)))
+            .createWithCallback(obs =>
+              IO.delay(underlying.stats().evictionCount())
+                .flatMap(obs.record(_, Attribute("remote.name", name), Attribute("layer", "backend")))
+            )
           _ <- meter
             .observableGauge[Long]("lobster_cache_eviction_weight")
             .withDescription("Cumulative evicted weight in bytes since process start")
             .withUnit("B")
-            .createWithCallback(obs => IO.delay(underlying.stats().evictionWeight()).flatMap(obs.record(_)))
+            .createWithCallback(obs =>
+              IO.delay(underlying.stats().evictionWeight())
+                .flatMap(obs.record(_, Attribute("remote.name", name), Attribute("layer", "backend")))
+            )
         yield cache
       }

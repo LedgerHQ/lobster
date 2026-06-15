@@ -13,7 +13,6 @@ import io.circe.syntax.*
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import lobster.*
-import lobster.cache.ResponseCache
 import lobster.circe.given
 import lobster.desc.*
 import org.http4s.HttpRoutes
@@ -115,7 +114,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
         )
         scribe.Logger.root.withHandler(handler).replace()
       })
-      remotes <- MultiInterpreter(Meter.noop[IO], ResponseCache.make(CacheDesc(maxBytes = 1024L))).runA(desc.remote)
+      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(desc.remote)
       _       <- (
         LobsterServer
           .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)

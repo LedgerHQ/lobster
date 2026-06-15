@@ -6,7 +6,6 @@ package lobster
 
 import cats.effect.IO
 import cats.effect.kernel.Ref
-import lobster.cache.ResponseCache
 import lobster.desc.*
 import org.http4s.*
 import org.http4s.Response as Http4sResponse
@@ -25,8 +24,7 @@ import org.typelevel.otel4s.metrics.Meter
 class SimpleInterpreterHealthUrlTest extends munit.CatsEffectSuite:
 
   private val meter: Meter[IO]               = Meter.noop[IO]
-  private val cache: ResponseCache           = ResponseCache.make(CacheDesc(maxBytes = 1024L))
-  private val interpreter: SimpleInterpreter = new SimpleInterpreter(meter, cache)
+  private val interpreter: SimpleInterpreter = new SimpleInterpreter(meter, CacheDesc(maxBytes = 1024L))
 
   private val okJrpcBody = """{"jsonrpc":"2.0","id":"healthCheck","result":"0x1"}"""
 

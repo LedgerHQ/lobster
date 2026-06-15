@@ -13,6 +13,7 @@ import lobster.*
 import lobster.cache.ResponseCache
 import lobster.circe.given
 import lobster.desc.BackpressureStrategyDesc
+import lobster.desc.CacheDesc
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.RemoteDesc
@@ -27,7 +28,7 @@ import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
-class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
+class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
 
   def compileHealthCheckAction(
       client: Client[IO],
@@ -198,9 +199,10 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
       case remote: RemoteDesc.Cache =>
         next(remote.remote).flatMap { child =>
-          Eff
-            .fromIO(Instruments.init(meter))
-            .map(instruments => new Cached(child, cache, remote.ttl, remote.name, instruments))
+          for
+            perCache    <- Eff.fromResourceIO(ResponseCache.of(cacheDesc, remote.name, meter))
+            instruments <- Eff.fromIO(Instruments.init(meter))
+          yield new Cached(child, perCache, remote.ttl, remote.name, instruments)
         }
 
       case remote: RemoteDesc.Backpressure =>

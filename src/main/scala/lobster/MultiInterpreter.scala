@@ -7,7 +7,7 @@ package lobster
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
-import lobster.cache.ResponseCache
+import lobster.desc.CacheDesc
 import lobster.desc.TopologyDesc
 import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
@@ -25,13 +25,13 @@ final case class ResolvedFrontends(
 ):
   def admin: Map[Uri.Path, Frontend] = http ++ ws
 
-class MultiInterpreter(meter: Meter[IO], cache: ResponseCache) {
+class MultiInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
 
   def run(desc: TopologyDesc): Eff[ResolvedFrontends] =
     desc.frontends.toList
       .traverse: (name, frontend) =>
         val pattern = frontend.logRpcError.map(l => new Regex(l.method))
-        SimpleInterpreter(meter, cache)
+        SimpleInterpreter(meter, cacheDesc)
           .runAndInstrument(name, frontend.remote, desc.backends)
           .map(remote => frontend -> Frontend(remote, pattern))
       .map { built =>

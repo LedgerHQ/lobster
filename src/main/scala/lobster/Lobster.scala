@@ -9,7 +9,6 @@ import cats.effect.IO
 import cats.effect.IOApp
 import fs2.io.file.Files
 import fs2.io.file.Path
-import lobster.cache.ResponseCache
 import lobster.desc.*
 import scribe.cats.io.*
 import scribe.writer.ConsoleWriter
@@ -33,10 +32,9 @@ object Lobster extends IOApp:
     (for {
       _     <- initializeLogging(desc.log).toResource
       meter <- Telemetry.initialize(desc.telemetry, desc.telemetryServiceName)
-      cache <- ResponseCache.of(desc.cache, meter)
       _     <-
         for
-          remotes <- MultiInterpreter(meter, cache).runA(desc.remote)
+          remotes <- MultiInterpreter(meter, desc.cache).runA(desc.remote)
           _       <- (
             LobsterServer
               .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)

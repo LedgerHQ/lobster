@@ -28,10 +28,10 @@ class CachedTest extends munit.CatsEffectSuite {
   private val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
 
   private def withCached[A](mkInner: AtomicInteger => Remote)(body: (RemoteClient, AtomicInteger) => IO[A]): IO[A] =
-    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = mkInner(counter)
-      val cached  = new Cached(inner, cache, ttl)
+      val cached  = new Cached(inner, cache, ttl, "test")
       body(RemoteClient(cached), counter)
     }
 
@@ -110,11 +110,11 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("two Cached instances do not share entries") {
-    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
-      val cachedA = new Cached(inner, cache, ttl)
-      val cachedB = new Cached(inner, cache, ttl)
+      val cachedA = new Cached(inner, cache, ttl, "test")
+      val cachedB = new Cached(inner, cache, ttl, "test")
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
 
       for
@@ -126,10 +126,10 @@ class CachedTest extends munit.CatsEffectSuite {
 
   test("entries expire after ttl") {
     val ticker = FakeTicker()
-    ResponseCache.withTicker(cacheDesc, ticker, Meter.noop[IO]).use { cache =>
+    ResponseCache.withTicker(cacheDesc, "test", ticker, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
-      val cached  = new Cached(inner, cache, ttl = 30.seconds)
+      val cached  = new Cached(inner, cache, ttl = 30.seconds, name = "test")
       val client  = RemoteClient(cached)
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
 
@@ -300,12 +300,12 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("NotFound from inner propagates when there are both cache hits and misses") {
-    ResponseCache.of(cacheDesc, Meter.noop[IO]).use { cache =>
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
       // Warm method_a into the cache
-      val warming = new Cached(CountingMock(AtomicInteger(0), result = 42), cache, ttl)
+      val warming = new Cached(CountingMock(AtomicInteger(0), result = 42), cache, ttl, "test")
       val warmReq = httpRequestOf(mkJrpcRequest("method_a", id = 1))
       // Mixed batch: method_a (hit) + method_b (miss); inner returns NotFound for the miss
-      val cached = new Cached(NotFoundRemote, cache, ttl)
+      val cached = new Cached(NotFoundRemote, cache, ttl, "test")
       val mixed  = httpRequestOf(
         RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("method_a", id = 2), mkJrpcRequest("method_b", id = 3)))
       )
@@ -321,10 +321,10 @@ class CachedTest extends munit.CatsEffectSuite {
     // task evicts the oversized entry. cleanUp forces that eviction synchronously, otherwise
     // the second get may still observe the entry depending on scheduling.
     val tinyDesc = CacheDesc(maxBytes = 8L)
-    ResponseCache.of(tinyDesc, Meter.noop[IO]).use { cache =>
+    ResponseCache.of(tinyDesc, "test", Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = "x".repeat(200))
-      val cached  = new Cached(inner, cache, ttl)
+      val cached  = new Cached(inner, cache, ttl, "test")
       val client  = RemoteClient(cached)
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
 
