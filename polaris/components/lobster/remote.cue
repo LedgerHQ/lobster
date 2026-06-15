@@ -101,7 +101,7 @@ package lobster
 	type:   "Cache"
 	remote: #Remote
 	ttl:    #Duration
-	name?:  string
+	name:   string
 }
 
 // Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side
@@ -127,7 +127,7 @@ package lobster
 	type:     "Backpressure"
 	remote:   #Remote
 	strategy: #BackpressureStrategy
-	name?:    string
+	name:     string
 }
 
 #Remote:

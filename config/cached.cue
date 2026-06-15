@@ -18,7 +18,7 @@ examples: "cached": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
 			node: {type: "HttpEndpoint", name: "node", uri: "http://node:8545"}
-			cached_node: {type: "Cache", remote: "node", ttl: "60s"}
+			cached_node: {type: "Cache", name: "cached_node", remote: "node", ttl: "60s"}
 		}
 		frontends: "/": {httpPath: "/", remote: "cached_node"}
 	}
