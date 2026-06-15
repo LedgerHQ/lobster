@@ -47,7 +47,8 @@ class BackpressureIntegrationTest extends munit.CatsEffectSuite {
           Uri.Path.Root,
           RemoteDesc.Backpressure(
             RemoteDesc.Ref("node"),
-            BackpressureStrategyDesc.TokenBucket(capacity = 1, refresh = RefreshConfig(interval = 1.hour))
+            BackpressureStrategyDesc.TokenBucket(capacity = 1, refresh = RefreshConfig(interval = 1.hour)),
+            "node"
           )
         )
       )

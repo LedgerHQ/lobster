@@ -198,17 +198,19 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
       case remote: RemoteDesc.Cache =>
         next(remote.remote).flatMap { child =>
-          Eff.fromIO(Instruments.init(meter)).map(instruments => new Cached(child, cache, remote.ttl, instruments))
+          Eff
+            .fromIO(Instruments.init(meter))
+            .map(instruments => new Cached(child, cache, remote.ttl, remote.name, instruments))
         }
 
       case remote: RemoteDesc.Backpressure =>
         next(remote.remote).flatMap { child =>
           val strategyRes = remote.strategy match
             case d: BackpressureStrategyDesc.TokenBucket =>
-              TokenBucket.resource(d.capacity, d.refresh, meter)
+              TokenBucket.resource(d.capacity, d.refresh, remote.name, meter)
           for
             strategy    <- Eff.fromResourceIO(strategyRes)
-            instruments <- Eff.fromIO(BackpressureInstruments.init(meter))
+            instruments <- Eff.fromIO(BackpressureInstruments.init(remote.name, meter))
           yield new Backpressure(child, strategy, instruments)
         }
 

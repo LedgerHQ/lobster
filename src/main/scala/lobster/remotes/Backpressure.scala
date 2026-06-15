@@ -50,18 +50,18 @@ class Backpressure(
 
   override def dependencies: Map[String, Remote] = Map("guarded" -> guarded)
 
-case class BackpressureInstruments(rejected: Counter[IO, Long]):
-  private val nameAttribute = Attribute("remote.name", "backpressure")
+case class BackpressureInstruments(name: String, rejected: Counter[IO, Long]):
+  private val nameAttribute = Attribute("remote.name", name)
 
   def recordRejected(cost: Long): IO[Unit] = rejected.add(cost, nameAttribute)
 
 object BackpressureInstruments:
-  def init(meter: Meter[IO]): IO[BackpressureInstruments] =
+  def init(name: String, meter: Meter[IO]): IO[BackpressureInstruments] =
     meter
       .counter[Long]("lobster_backpressure_rejected_number")
       .withDescription("Number of JSON-RPC calls rejected by backpressure")
       .withUnit("{request}")
       .create
-      .map(BackpressureInstruments(_))
+      .map(BackpressureInstruments(name, _))
 
-  def noop: BackpressureInstruments = BackpressureInstruments(Counter.noop[IO, Long])
+  def noop: BackpressureInstruments = BackpressureInstruments("backpressure", Counter.noop[IO, Long])
