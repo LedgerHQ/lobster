@@ -56,7 +56,7 @@ class BackpressureTest extends munit.CatsEffectSuite {
     case _                     => false
 
   private def bucket(capacity: Long, refresh: RefreshConfig) =
-    TokenBucket.resource(capacity, refresh, Meter.noop[IO])
+    TokenBucket.resource(capacity, refresh, "test", Meter.noop[IO])
 
   private val noRefill = RefreshConfig(interval = 1.hour, time = None)
 
