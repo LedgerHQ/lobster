@@ -66,6 +66,7 @@ object RemoteDesc:
 
   case class Rewrite(remote: RemoteDesc, mapping: Map[RpcMethod, RpcMethod])        extends Value
   case class Instrumented(remote: RemoteDesc, name: String)                         extends Value
-  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String) extends Value
+  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String = "cache") extends Value
 
-  case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String) extends Value
+  case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String = "backpressure")
+      extends Value
