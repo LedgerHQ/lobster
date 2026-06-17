@@ -181,7 +181,16 @@ object LobsterServer {
             }
         }
         // Catch decoding errors for RequestBody and return a Bad Request empty response
-        .handleErrorWith(e => info(e.getMessage) *> Response[IO](Status.BadRequest).withEmptyBody.pure)
+        .handleErrorWith { e =>
+          val isWsUpgrade = req.headers
+            .get[org.http4s.headers.Upgrade]
+            .exists(_.values.exists(_.name.toString.equalsIgnoreCase("websocket")))
+          val hint = if isWsUpgrade then " [WS upgrade intercepted by HTTP route — check frontend path config]" else ""
+          warn(
+            s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}$hint"
+          ) *>
+            Response[IO](Status.BadRequest).withEmptyBody.pure
+        }
     }
 
   private def framesToWsText: Pipe[IO, ResponseFrame, WebSocketFrame] =
@@ -242,8 +251,19 @@ object LobsterServer {
     given ParserMode = parserMode
     Kleisli: req =>
       frontends.get(req.uri.path) match
-        case Some(frontend) => OptionT.liftF(wsb.build(wsPipe(frontend, req.uri.path.renderString)))
-        case None           => OptionT.none
+        case Some(frontend) =>
+          OptionT.liftF(
+            info(s"[WS] upgrade ${req.uri.path.renderString}") *>
+              wsb
+                .build(wsPipe(frontend, req.uri.path.renderString))
+                .handleErrorWith(e =>
+                  warn(
+                    s"[WS] upgrade failed for ${req.uri.path.renderString}: ${e.getClass.getSimpleName}: ${e.getMessage}",
+                    e
+                  ) *> IO.raiseError(e)
+                )
+          )
+        case None => OptionT.none
 
   def multiEntrypoint(
       host: Host,
