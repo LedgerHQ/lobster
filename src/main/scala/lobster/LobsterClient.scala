@@ -9,6 +9,7 @@ import cats.effect.kernel.Resource
 import fs2.io.net.tls.TLSContext
 import org.http4s.client.Client
 import org.http4s.client.websocket.WSClient
+import org.http4s.client.websocket.WSFrame
 import org.http4s.ember.client.EmberClient
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.netty.client.NettyWSClientBuilder
@@ -96,7 +97,9 @@ object LobsterWsClient {
   private def withSequentialConnect(raw: WSClient[IO], mutex: cats.effect.std.Mutex[IO]): WSClient[IO] =
     WSClient[IO](respondToPings = false) { req =>
       Resource
-        .make(mutex.lock.surround(raw.connect(req).allocated)) { case (_, release) => release }
+        .make(mutex.lock.surround(raw.connect(req).allocated)) { case (conn, release) =>
+          conn.send(WSFrame.Close(1000, "")).attempt.void >> release
+        }
         .map(_._1)
     }
 }

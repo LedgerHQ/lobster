@@ -27,6 +27,7 @@ import org.http4s.client.websocket.WSRequest
 import org.http4s.headers.Authorization
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
+import scribe.cats.io.*
 
 class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
 
@@ -40,24 +41,34 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
     desc match
       case HealthCheckActionDesc.CheckHttp(path) =>
         val base = Request[IO](Method.GET, if path.isEmpty then uri else uri.addPath(path))
-        client.run(base).use(res => IO.pure(res.status == Status.Ok))
+        client
+          .run(base)
+          .use(res => IO.pure(res.status == Status.Ok))
+          .handleErrorWith(err =>
+            warn(s"[HTTP health] GET $uri failed: ${err.getClass.getSimpleName}: ${err.getMessage}").as(false)
+          )
 
       case HealthCheckActionDesc.CheckJrpc(request) =>
         val base = Request[IO](Method.POST, uri).withEntity(request.asJson)
-        client.run(base).use { response =>
-          val jrpcOK = response.body
-            .through(decode)
-            .collect:
-              case _: ResponseFrame.BodyEnd => true
-              case _: ResponseFrame.Error   => false
-            .compile
-            .last
-            .map(_.getOrElse(false))
+        client
+          .run(base)
+          .use { response =>
+            val jrpcOK = response.body
+              .through(decode)
+              .collect:
+                case _: ResponseFrame.BodyEnd => true
+                case _: ResponseFrame.Error   => false
+              .compile
+              .last
+              .map(_.getOrElse(false))
 
-          if response.status == Status.Ok
-          then jrpcOK
-          else false.pure
-        }
+            if response.status == Status.Ok
+            then jrpcOK
+            else false.pure
+          }
+          .handleErrorWith(err =>
+            warn(s"[JRPC health] POST $uri failed: ${err.getClass.getSimpleName}: ${err.getMessage}").as(false)
+          )
 
       case HealthCheckActionDesc.CheckJrpcWs() =>
         false.pure
@@ -85,7 +96,9 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
           .connectHighLevel(WSRequest(uri, headers, Method.GET))
           .use(_ => IO.pure(true))
           .timeout(5.seconds)
-          .handleError(_ => false)
+          .handleErrorWith(err =>
+            warn(s"[WS health] connection to $uri failed: ${err.getClass.getSimpleName}: ${err.getMessage}").as(false)
+          )
       case _ => IO.pure(false) // CheckHttp / CheckJrpc are not valid for a WS endpoint
 
   def compileWsHealthCheck(

@@ -8,6 +8,7 @@ package remotes
 import cats.effect.*
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
+import scribe.cats.io.*
 
 enum Layer:
   case Frontend, Backend
@@ -66,6 +67,7 @@ object Instrumented {
         .evalMap(instruments.recordHealth(_, nameAttr, layerAttr))
         .compile
         .drain
+        .handleErrorWith(err => error(s"[$name] health signal stream terminated unexpectedly: ${err.getMessage}", err))
         .background
     yield instr
 
