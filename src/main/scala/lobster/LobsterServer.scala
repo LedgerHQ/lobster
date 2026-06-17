@@ -147,50 +147,57 @@ object LobsterServer {
         case Some(route) => route(req)
         case None        => OptionT.none
 
+  private def isWsUpgrade(req: Request[IO]): Boolean =
+    req.headers
+      .get[org.http4s.headers.Upgrade]
+      .exists(_.values.exists(_.name.toString.equalsIgnoreCase("websocket")))
+
   def branch(frontend: Frontend, parserMode: ParserMode): HttpRoutes[IO] =
-    HttpRoutes.of[IO] { case req =>
-      given ParserMode = parserMode
-      req
-        .as[RequestBody]
-        .flatMap { request =>
-          val uri = req.uri.renderString
+    HttpRoutes.of[IO] {
+      case req if !isWsUpgrade(req) =>
+        given ParserMode = parserMode
+        req
+          .as[RequestBody]
+          .flatMap { request =>
+            val uri = req.uri.renderString
 
-          logRequestBodyDebug(uri, request) *>
-            frontend.remote(lobster.HttpRequest(uri, request, req.params)).map {
-              case RouteResult.Found(lobster.HttpResponse(status, response)) =>
-                val httpRequest = lobster.HttpRequest(uri, request, req.params)
-                val body        = response
-                  .evalTap(
-                    logResponse(uri, request, httpRequest.byID, frontend.logMethodPattern)
-                  )
-                  .handleErrorWith(onErrorEmitFailure(uri, request))
-                  .through(streams.encode(request.shape))
-                  .prefetch
-                  .onFinalizeCase(logBodyCompleted(uri, request))
-
-                Response[IO](status)
-                  .withEntity(body)(using jsonBytesEncoder)
-
-              case RouteResult.NotFound =>
-                val body = Stream.eval(logUnavailable(uri, request)) >>
-                  unavailable(request)
+            logRequestBodyDebug(uri, request) *>
+              frontend.remote(lobster.HttpRequest(uri, request, req.params)).map {
+                case RouteResult.Found(lobster.HttpResponse(status, response)) =>
+                  val httpRequest = lobster.HttpRequest(uri, request, req.params)
+                  val body        = response
+                    .evalTap(
+                      logResponse(uri, request, httpRequest.byID, frontend.logMethodPattern)
+                    )
+                    .handleErrorWith(onErrorEmitFailure(uri, request))
                     .through(streams.encode(request.shape))
+                    .prefetch
+                    .onFinalizeCase(logBodyCompleted(uri, request))
 
-                Response[IO](Status.ServiceUnavailable)
-                  .withEntity(body)(using jsonBytesEncoder)
-            }
-        }
-        // Catch decoding errors for RequestBody and return a Bad Request empty response
-        .handleErrorWith { e =>
-          val isWsUpgrade = req.headers
-            .get[org.http4s.headers.Upgrade]
-            .exists(_.values.exists(_.name.toString.equalsIgnoreCase("websocket")))
-          val hint = if isWsUpgrade then " [WS upgrade intercepted by HTTP route — check frontend path config]" else ""
-          warn(
-            s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}$hint"
-          ) *>
-            Response[IO](Status.BadRequest).withEmptyBody.pure
-        }
+                  Response[IO](status)
+                    .withEntity(body)(using jsonBytesEncoder)
+
+                case RouteResult.NotFound =>
+                  val body = Stream.eval(logUnavailable(uri, request)) >>
+                    unavailable(request)
+                      .through(streams.encode(request.shape))
+
+                  Response[IO](Status.ServiceUnavailable)
+                    .withEntity(body)(using jsonBytesEncoder)
+              }
+          }
+          // Catch decoding errors for RequestBody and return a Bad Request empty response
+          .handleErrorWith { e =>
+            val isWsUpgrade = req.headers
+              .get[org.http4s.headers.Upgrade]
+              .exists(_.values.exists(_.name.toString.equalsIgnoreCase("websocket")))
+            val hint =
+              if isWsUpgrade then " [WS upgrade intercepted by HTTP route — check frontend path config]" else ""
+            warn(
+              s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}$hint"
+            ) *>
+              Response[IO](Status.BadRequest).withEmptyBody.pure
+          }
     }
 
   private def framesToWsText: Pipe[IO, ResponseFrame, WebSocketFrame] =
