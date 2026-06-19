@@ -20,7 +20,7 @@ jobs:
     name: Check formatting
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/check-formatting
 
   test:
@@ -32,7 +32,7 @@ jobs:
     name: Check PR title matches Conventional Commits
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Lint squash commit message
         uses: ./.github/actions/lint-commit-message
         with:
