@@ -27,12 +27,12 @@ jobs:
         run: sbt makeBom
 
       - name: Copy SBOM to repo root
-        run: cp target/sbom.json sbom.json
+        run: cp target/*.bom.json sbom.json
 
       - name: Verify sbom.json is up to date
         run: |
           if ! git diff --exit-code sbom.json; then
-            echo "sbom.json is out of date. Run 'sbt makeBom && cp target/sbom.json sbom.json' and commit the result."
+            echo "sbom.json is out of date. Run 'sbt makeBom && cp target/*.bom.json sbom.json' and commit the result."
             exit 1
           fi
 

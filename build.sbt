@@ -31,11 +31,9 @@ ThisBuild / licenseCheckAllow := Seq(
 ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) =>
   true
 }
-// SBOM generation — produces a CycloneDX BOM file in target/
+// SBOM generation — produces a CycloneDX 1.6 BOM JSON in target/
 // Regenerate with: sbt makeBom
-// The generated file is copied to sbom.json at repo root by the CI workflow.
-ThisBuild / bomFileName := "sbom.json"
-ThisBuild / bomFormat   := "json"
+// CI copies the generated file to sbom.json at the repo root.
 
 
 val http4sVersion          = "0.23.34"
