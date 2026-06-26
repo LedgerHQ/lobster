@@ -36,3 +36,9 @@ path = ["docs/**", "AGENTS.md", "agents/**", "conventional-types.json"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2025 Ledger SAS"
 SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "sbom.json"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2025 Ledger SAS"
+SPDX-License-Identifier = "Apache-2.0"

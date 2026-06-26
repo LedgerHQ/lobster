@@ -31,6 +31,11 @@ ThisBuild / licenseCheckAllow := Seq(
 ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) =>
   true
 }
+// SBOM generation — produces sbom.json in CycloneDX 1.4 JSON format
+// Regenerate with: sbt makeBom
+ThisBuild / cyclonedxSchemaVersion   := com.github.sbt.cyclonedx.model.CycloneDXSchemaVersion.Version14
+ThisBuild / cyclonedxProjectType      := com.github.sbt.cyclonedx.model.CycloneDXProjectType.Library
+
 
 val http4sVersion          = "0.23.34"
 val http4sNettyVersion     = "0.5.31"
