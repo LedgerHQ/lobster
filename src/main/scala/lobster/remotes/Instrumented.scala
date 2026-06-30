@@ -6,6 +6,7 @@ package lobster
 package remotes
 
 import cats.effect.*
+import fs2.Stream
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
 import scribe.cats.io.*
@@ -21,7 +22,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
   private val nameAttribute  = Attribute("remote.name", name)
   private val layerAttribute = Attribute("layer", layer.value)
 
-  private def updateMetrics(req: HttpRequest, id: RequestID, errored: Boolean): IO[Unit] =
+  private def updateMetrics(req: RPCRequest, id: RequestID, errored: Boolean): IO[Unit] =
     val attributes = Vector(
       nameAttribute,
       layerAttribute,
@@ -30,24 +31,22 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
     )
     instruments.requestCount.inc(attributes*)
 
-  private def onFrame(req: HttpRequest)(frame: ResponseFrame): IO[Unit] =
+  private def onFrame(req: RPCRequest)(frame: ResponseFrame): IO[Unit] =
     frame match
       case ResponseFrame.BodyEnd(_, Some(ctx)) => updateMetrics(req, ctx.value, errored = false)
       case ResponseFrame.Error(id, _, _)       => updateMetrics(req, id, errored = true)
       case _                                   => IO.unit
 
-  def apply(req: HttpRequest): IO[RouteResult] =
-    instruments.incomingRequestCount.inc(nameAttribute, layerAttribute) *>
-      IO.ref(0L).flatMap { bytesRef =>
-        downstream(req).map {
-          case RouteResult.Found(res) =>
-            val updated = fs2.Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute))
-              >> res.body
-                .evalTap(frame => bytesRef.update(_ + frame.byteSize) *> onFrame(req)(frame))
-                .onFinalize(bytesRef.get.flatMap(instruments.recordBatchBytes(_, nameAttribute, layerAttribute)))
-            RouteResult.Found(res.copy(body = updated))
-          case RouteResult.NotFound => RouteResult.NotFound
-        }
+  def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    Stream
+      .eval(
+        instruments.incomingRequestCount.inc(nameAttribute, layerAttribute) *> IO.ref(0L)
+      )
+      .flatMap { bytesRef =>
+        Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute)) >>
+          downstream(req)
+            .evalTap(frame => bytesRef.update(_ + frame.byteSize) *> onFrame(req)(frame))
+            .onFinalize(bytesRef.get.flatMap(instruments.recordBatchBytes(_, nameAttribute, layerAttribute)))
       }
 
   override def healthCheck: Check = downstream.healthCheck

@@ -32,7 +32,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       IO(
         assertEquals(
           res,
-          Some(CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))
+          CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2)
         )
       )
     }
@@ -51,7 +51,7 @@ class FailoverTest extends munit.CatsEffectSuite {
 
     // primary is unhealthy, so the secondary is the only attempt; its error is returned as-is
     // (never bounced back to the unhealthy primary, so result 42 must not appear).
-    val expected = Some(
+    val expected =
       CompletedResponse(
         Status.Ok,
         HashSet(
@@ -62,7 +62,6 @@ class FailoverTest extends munit.CatsEffectSuite {
           )
         )
       )
-    )
 
     remote.process(someRequest).flatMap(res => IO(assertEquals(res, expected)))
   }
@@ -87,7 +86,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       )
     )
 
-    val expected = Some(
+    val expected =
       CompletedResponse(
         Status.Ok,
         HashSet(
@@ -97,7 +96,6 @@ class FailoverTest extends munit.CatsEffectSuite {
           Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 4.asJson, "result" -> 2.asJson)
         )
       )
-    )
 
     remote
       .process(request)
@@ -121,38 +119,37 @@ object FailoverTest:
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      val body = Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
-      IO.pure(RouteResult.Found(HttpResponse(Status.Ok, body)))
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
 
     override val healthCheck: Check = Check(healthy)
 
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): IO[RouteResult] =
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
       val responses = req.body.toList.flatMap { req =>
         req.id match
           case RequestID.Num(id) if id % 2 == 0 =>
             List(ResponseFrame.lobsterErrorResponse(req.id, jrpcError(Json.Null).get))
           case _ => mkFrames(req.id, i.asJson)
       }
-      IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
+      Stream.emits(responses)
 
     override val healthCheck: Check = Check(healthy)
 
   case class EmptyResultErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.delay(println(s"$this got request with body: ${req.body}")) *> {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO.delay(println(s"$this got request with body: ${req.body}"))).flatMap { _ =>
         val responses = req.body.toList.flatMap { req =>
           req.id match
             case RequestID.Num(id) if id % 2 == 1 =>
               List(ResponseFrame.lobsterErrorResponse(req.id, jrpcError(Json.Null).get))
             case _ => mkFrames(req.id, s"remote $i".asJson)
         }
-        IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
+        Stream.emits(responses)
       }
 
     override val healthCheck: Check = Check(healthy)

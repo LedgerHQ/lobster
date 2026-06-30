@@ -5,12 +5,13 @@
 package lobster.remotes
 
 import cats.effect.IO
+import fs2.Stream
 import lobster.*
 
 class Rewrite(parent: Remote, mapping: Map[RpcMethod, RpcMethod]) extends Remote {
-  override def apply(req: HttpRequest): IO[RouteResult] =
+  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     val rewritten =
-      req.body.copy(values = req.body.values.map(req => req.copy(method = mapping.getOrElse(req.method, req.method))))
+      req.body.copy(values = req.body.values.map(r => r.copy(method = mapping.getOrElse(r.method, r.method))))
     parent(req.copy(body = rewritten))
 
   override def healthCheck: Check = parent.healthCheck
