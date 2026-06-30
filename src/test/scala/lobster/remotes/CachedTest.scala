@@ -40,7 +40,7 @@ class CachedTest extends munit.CatsEffectSuite {
       val req = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
       client.process(req).map { res =>
         assertEquals(counter.get(), 1)
-        assertEquals(res, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
+        assertEquals(res, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
       }
     }
   }
@@ -55,8 +55,8 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        assertEquals(r1, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
-        assertEquals(r2, Some(CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)))
+        assertEquals(r1, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
+        assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(99), 42))
     }
   }
 
@@ -105,7 +105,7 @@ class CachedTest extends munit.CatsEffectSuite {
           jsonResp(RequestID.Num(12), Json.fromString("method_b")),
           jsonResp(RequestID.Num(13), Json.fromString("method_c"))
         )
-        assertEquals(res, Some(CompletedResponse(Status.Ok, expected)))
+        assertEquals(res, CompletedResponse(Status.Ok, expected))
     }
   }
 
@@ -152,8 +152,8 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        assertEquals(r1, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
-        assertEquals(r2, Some(CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)))
+        assertEquals(r1, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
+        assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(99), 42))
     }
   }
 
@@ -167,8 +167,8 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        assertEquals(r1, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
-        assertEquals(r2, Some(CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)))
+        assertEquals(r1, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
+        assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(99), 42))
     }
   }
 
@@ -182,8 +182,8 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        assertEquals(r1, Some(CompletedResponse.simpleMockWithID(RequestID.Num(1), 42)))
-        assertEquals(r2, Some(CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)))
+        assertEquals(r1, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
+        assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(99), 42))
     }
   }
 
@@ -202,7 +202,7 @@ class CachedTest extends munit.CatsEffectSuite {
       yield
         assertEquals(counter.get(), 1)
         // result content must be unchanged; only the outer "id" field is rewritten
-        val expected = Some(
+        val expected =
           CompletedResponse(
             Status.Ok,
             HashSet(
@@ -213,7 +213,6 @@ class CachedTest extends munit.CatsEffectSuite {
               )
             )
           )
-        )
         assertEquals(r2, expected)
     }
   }
@@ -228,7 +227,7 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        val expected = Some(
+        val expected =
           CompletedResponse(
             Status.Ok,
             HashSet(
@@ -239,7 +238,6 @@ class CachedTest extends munit.CatsEffectSuite {
               )
             )
           )
-        )
         assertEquals(r2, expected)
     }
   }
@@ -257,7 +255,7 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        val expected = Some(
+        val expected =
           CompletedResponse(
             Status.Ok,
             HashSet(
@@ -268,7 +266,6 @@ class CachedTest extends munit.CatsEffectSuite {
               )
             )
           )
-        )
         assertEquals(r2, expected)
     }
   }
@@ -283,7 +280,7 @@ class CachedTest extends munit.CatsEffectSuite {
         r2 <- client.process(req2)
       yield
         assertEquals(counter.get(), 1)
-        val expected = Some(
+        val expected =
           CompletedResponse(
             Status.Ok,
             HashSet(
@@ -294,17 +291,16 @@ class CachedTest extends munit.CatsEffectSuite {
               )
             )
           )
-        )
         assertEquals(r2, expected)
     }
   }
 
-  test("NotFound from inner propagates when there are both cache hits and misses") {
+  test("errors from inner are returned when there are both cache hits and misses") {
     ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
       // Warm method_a into the cache
       val warming = new Cached(CountingMock(AtomicInteger(0), result = 42), cache, ttl, "test")
       val warmReq = httpRequestOf(mkJrpcRequest("method_a", id = 1))
-      // Mixed batch: method_a (hit) + method_b (miss); inner returns NotFound for the miss
+      // Mixed batch: method_a (hit) + method_b (miss); inner returns an error for the miss
       val cached = new Cached(NotFoundRemote, cache, ttl, "test")
       val mixed  = httpRequestOf(
         RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("method_a", id = 2), mkJrpcRequest("method_b", id = 3)))
@@ -312,7 +308,7 @@ class CachedTest extends munit.CatsEffectSuite {
       for
         _      <- RemoteClient(warming).process(warmReq)
         result <- RemoteClient(cached).process(mixed)
-      yield assertEquals(result, None)
+      yield assertEquals(result.body.size, 2)
     }
   }
 
@@ -341,11 +337,11 @@ class CachedTest extends munit.CatsEffectSuite {
 
 object CachedTest:
 
-  private def httpRequestOf(req: WireRequest): HttpRequest =
-    HttpRequest(uri = "u", body = RequestBody.single(req), queryParams = Map.empty)
+  private def httpRequestOf(req: WireRequest): RPCRequest =
+    RPCRequest(body = RequestBody.single(req))
 
-  private def httpRequestOf(body: RequestBody): HttpRequest =
-    HttpRequest(uri = "u", body = body, queryParams = Map.empty)
+  private def httpRequestOf(body: RequestBody): RPCRequest =
+    RPCRequest(body = body)
 
   private def jsonResp(id: RequestID, result: Json): Json =
     val idJson = id match
@@ -357,13 +353,13 @@ object CachedTest:
    * Mock that always replies with the same `result`, counting how many times it was called.
    */
   case class CountingMock[A: io.circe.Encoder](counter: AtomicInteger, result: A) extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.delay(counter.incrementAndGet()) *> IO.pure {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map { r =>
           val bytes = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
           Fixtures.bodyEnd(bytes, r.id)
         }
-        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+        Stream.emits(frames)
       }
     override def healthCheck: Check = Check.always
 
@@ -371,21 +367,20 @@ object CachedTest:
    * Mock whose result is the request method name; counts each forwarded WireRequest.
    */
   case class CountingPerRequestMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] = IO.pure {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
       val frames = req.body.toList.map { r =>
         counter.incrementAndGet()
         val bytes = jsonResp(r.id, Json.fromString(r.method.value)).noSpaces.getBytes("UTF-8")
         Fixtures.bodyEnd(bytes, r.id)
       }
-      RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
-    }
+      Stream.emits(frames)
     override def healthCheck: Check = Check.always
 
   case class ErrorMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.delay(counter.incrementAndGet()) *> IO.pure {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcError(1, "fake", None)))
-        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+        Stream.emits(frames)
       }
     override def healthCheck: Check = Check.always
 
@@ -394,8 +389,8 @@ object CachedTest:
    * The id field may land in any of the three chunks depending on response length.
    */
   case class MultiFrameMock(counter: AtomicInteger, result: Int) extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.delay(counter.incrementAndGet()) *> IO.pure {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.flatMap { r =>
           val full  = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
           val third = full.length / 3
@@ -406,7 +401,7 @@ object CachedTest:
             ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(third * 2)), Some(ctx))
           )
         }
-        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+        Stream.emits(frames)
       }
     override def healthCheck: Check = Check.always
 
@@ -414,8 +409,8 @@ object CachedTest:
    * Mock that puts all bytes (including the id field) in the Header chunk; BodyEnd chunk is empty.
    */
   case class HeaderOnlyIdMock(counter: AtomicInteger, result: Int) extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.delay(counter.incrementAndGet()) *> IO.pure {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.flatMap { r =>
           val full = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
           val ctx  = Fixtures.idContextOf(full, r.id)
@@ -424,7 +419,7 @@ object CachedTest:
             ResponseFrame.BodyEnd(fs2.Chunk.empty, Some(ctx))
           )
         }
-        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+        Stream.emits(frames)
       }
     override def healthCheck: Check = Check.always
 
@@ -434,8 +429,8 @@ object CachedTest:
    * This exercises the cross-frame id-splice path in [[Cached.synthesize]].
    */
   case class SplitIdMock(counter: AtomicInteger, result: Int) extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.delay(counter.incrementAndGet()) *> IO.pure {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.flatMap { r =>
           val idValue = r.id match
             case RequestID.Num(v) => v.toString
@@ -449,7 +444,7 @@ object CachedTest:
             ResponseFrame.BodyEnd(fs2.Chunk.array(bodyEndBytes), Some(ctx))
           )
         }
-        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+        Stream.emits(frames)
       }
     override def healthCheck: Check = Check.always
 
@@ -458,8 +453,8 @@ object CachedTest:
    * Exercises the depth tracking for '['/']' pairs in id-context computation.
    */
   case class ResultArrayMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.delay(counter.incrementAndGet()) *> IO.pure {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map { r =>
           val idValue = r.id match
             case RequestID.Num(v) => v.toString
@@ -467,7 +462,7 @@ object CachedTest:
           val bytes = s"""{"jsonrpc":"2.0","result":[{"id":$idValue}],"id":$idValue}""".getBytes("UTF-8")
           Fixtures.bodyEnd(bytes, r.id)
         }
-        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+        Stream.emits(frames)
       }
     override def healthCheck: Check = Check.always
 
@@ -477,8 +472,8 @@ object CachedTest:
    * exposing `}` to the depth counter and corrupting it from 1 to 0.
    */
   case class EscapedStringResultMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.delay(counter.incrementAndGet()) *> IO.pure {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map { r =>
           val idValue = r.id match
             case RequestID.Num(v) => v.toString
@@ -486,7 +481,7 @@ object CachedTest:
           val bytes = s"""{"jsonrpc":"2.0","result":"\\"}","id":$idValue}""".getBytes("UTF-8")
           Fixtures.bodyEnd(bytes, r.id)
         }
-        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+        Stream.emits(frames)
       }
     override def healthCheck: Check = Check.always
 
@@ -497,8 +492,8 @@ object CachedTest:
    * before the outer one, so depth-tracking is required to pick the correct field.
    */
   case class ResultBeforeIdMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO.delay(counter.incrementAndGet()) *> IO.pure {
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map { r =>
           val idValue = r.id match
             case RequestID.Num(v) => v.toString
@@ -506,13 +501,16 @@ object CachedTest:
           val bytes = s"""{"jsonrpc":"2.0","result":{"id":$idValue},"id":$idValue}""".getBytes("UTF-8")
           Fixtures.bodyEnd(bytes, r.id)
         }
-        RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(frames)))
+        Stream.emits(frames)
       }
     override def healthCheck: Check = Check.always
 
   case object NotFoundRemote extends Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] = IO.pure(RouteResult.NotFound)
-    override def healthCheck: Check                       = Check.always
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream
+        .emits(req.body.toList)
+        .map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcErrors.internalError("not found")))
+    override def healthCheck: Check = Check.always
 
   final class FakeTicker extends Ticker:
     private val nanos                    = AtomicLong(0L)

@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2025 Ledger SAS
+# SPDX-License-Identifier: Apache-2.0
+
+name: SBOM
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+
+      - name: Generate SBOM
+        run: sbt makeBom
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: target/*.bom.json

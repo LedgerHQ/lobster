@@ -8,14 +8,17 @@ package remotes
 import cats.effect.IO
 import cats.effect.Ref
 import cats.syntax.all.*
+import fs2.Stream
 import lobster.*
 import scala.annotation.tailrec
 
 class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends Remote:
-  override def apply(req: HttpRequest): IO[RouteResult] =
-    select.flatMap:
-      case Some(remote) => remote(req)
-      case None         => RouteResult.NotFound.pure
+  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    Stream
+      .eval(select)
+      .flatMap:
+        case Some(remote) => remote(req)
+        case None         => Remote.unavailable(req.body)
 
   override val healthCheck: Check = Check.anyOf(remotes.map(_.healthCheck))
 

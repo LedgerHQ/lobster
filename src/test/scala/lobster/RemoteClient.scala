@@ -5,10 +5,14 @@
 package lobster
 
 import cats.effect.IO
+import org.http4s.Status
+import scala.collection.immutable.HashSet
 
 case class RemoteClient(remote: Remote):
 
-  def process(req: HttpRequest): IO[Option[CompletedResponse]] =
-    remote(req).flatMap:
-      case RouteResult.NotFound   => IO.pure(None)
-      case RouteResult.Found(res) => CompletedResponse.fromHttpResponse(res).map(Some(_))
+  def process(req: RPCRequest): IO[CompletedResponse] =
+    remote(req)
+      .through(ResponseFrameTestSupport.toJson)
+      .compile
+      .to(HashSet)
+      .map(CompletedResponse(Status.Ok, _))

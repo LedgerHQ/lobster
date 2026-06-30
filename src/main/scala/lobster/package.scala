@@ -81,6 +81,9 @@ final case class HttpRequest(
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
+final case class RPCRequest(body: RequestBody, metadata: Map[String, String] = Map.empty):
+  lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
+
 final case class HttpResponse(
     status: Status,
     body: Stream[IO, ResponseFrame]

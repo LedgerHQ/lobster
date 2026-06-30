@@ -11,6 +11,8 @@ import cats.effect.Resource
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
+import fs2.Pull
+import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
@@ -51,7 +53,7 @@ class HttpRemote(
     val error = JrpcErrors.internalError(message, data.some)
     HttpResponse(
       status,
-      fs2.Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
+      Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
     )
 
   private def callWithInstruments(req: HttpRequest)(
@@ -84,11 +86,26 @@ class HttpRemote(
     callWithInstruments(req)(client.run(_).allocated)
       .flatTap((response, _) => logUpstreamError(req, response.status))
       .map { (response, release) =>
-        val rpcs = response.body
-          .through(decode)
-          .through(applyJsonRPCVersionPatch)
-          .onFinalize(release)
-        HttpResponse(response.status, rpcs)
+        val decoded = response.body.through(decode).through(applyJsonRPCVersionPatch)
+        if response.status.isSuccess then HttpResponse(response.status, decoded.onFinalize(release))
+        else
+          val fallback = makeError(
+            response.status,
+            req,
+            s"Upstream returned ${response.status.code}",
+            Json.fromString(response.status.reason)
+          ).body
+          val rpcs = decoded
+            .handleErrorWith(_ => fallback)
+            .pull
+            .uncons
+            .flatMap {
+              case Some((chunk, tail)) => Pull.output(chunk) >> tail.pull.echo
+              case None                => fallback.pull.echo
+            }
+            .stream
+            .onFinalize(release)
+          HttpResponse(response.status, rpcs)
       }
       .handleErrorWith:
         case NonFatal(e) =>
@@ -102,8 +119,9 @@ class HttpRemote(
           error(s"[remote $uri] Unrecoverable error", fatal)
             .as(makeError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson))
 
-  override def apply(req: HttpRequest): IO[RouteResult] =
-    call(req, retries = 5).map(RouteResult.Found(_))
+  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    val httpReq = HttpRequest(uri.renderString, req.body, req.metadata)
+    Stream.eval(call(httpReq, retries = 5)).flatMap(_.body)
 
   override def healthCheck: Check = check
 }

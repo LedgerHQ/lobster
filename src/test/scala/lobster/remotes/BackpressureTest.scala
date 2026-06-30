@@ -8,6 +8,7 @@ package remotes
 import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.testkit.TestControl
+import fs2.Stream
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZonedDateTime
@@ -34,20 +35,18 @@ class BackpressureTest extends munit.CatsEffectSuite {
     override def acquire(cost: Long): IO[Admission] = IO.pure(admission)
 
   private val explodingRemote: Remote = new Remote:
-    override def apply(req: HttpRequest): IO[RouteResult] =
-      IO(fail("guarded remote must not be called when the strategy rejects"))
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.eval(IO(fail("guarded remote must not be called when the strategy rejects")))
     override def healthCheck: Check = Check.always
 
-  private def batchOf(n: Int): HttpRequest =
+  private def batchOf(n: Int): RPCRequest =
     val reqs = NonEmptyList.fromListUnsafe((1 to n).toList.map(i => mkJrpcRequest("m", id = i)))
-    HttpRequest("uri", RequestBody.multiple(reqs), Map.empty)
+    RPCRequest(RequestBody.multiple(reqs))
 
-  private def isFound(r: RouteResult): Boolean = r match
-    case RouteResult.Found(_) => true
-    case _                    => false
-  private def is429Found(r: RouteResult): Boolean = r match
-    case RouteResult.Found(HttpResponse(Status.TooManyRequests, _)) => true
-    case _                                                          => false
+  private def hasOnlyErrors(frames: List[ResponseFrame]): Boolean =
+    frames.nonEmpty && frames.forall(_.isInstanceOf[ResponseFrame.Error])
+  private def hasOnlySuccesses(frames: List[ResponseFrame]): Boolean =
+    frames.nonEmpty && frames.forall(!_.isInstanceOf[ResponseFrame.Error])
   private def isAdmitted(a: Admission): Boolean = a match
     case Admission.Admitted => true
     case _                  => false
@@ -66,14 +65,13 @@ class BackpressureTest extends munit.CatsEffectSuite {
     val node = Backpressure(RemoteMock(42, healthy = true), strategyOf(Admission.Admitted))
     RemoteClient(node)
       .process(someRequest)
-      .map(res => assertEquals(res, Some(CompletedResponse.simpleMock(42))))
+      .map(res => assertEquals(res, CompletedResponse.simpleMock(42)))
   }
 
-  test("returns Found(429) with a JSON-RPC error body when the strategy rejects") {
+  test("returns error frames with a JSON-RPC error body when the strategy rejects") {
     val node = Backpressure(explodingRemote, strategyOf(Admission.Rejected(dummyRateLimit)))
-    node(someRequest).map {
-      case RouteResult.Found(HttpResponse(Status.TooManyRequests, _)) => ()
-      case other                                                      => fail(s"expected Found(429), got $other")
+    node(someRequest).compile.toList.map { frames =>
+      assert(hasOnlyErrors(frames), frames)
     }
   }
 
@@ -81,15 +79,15 @@ class BackpressureTest extends munit.CatsEffectSuite {
     bucket(5, noRefill).use { strategy =>
       val node = Backpressure(RemoteMock(1, healthy = true), strategy)
       for
-        r3a <- node(batchOf(3)) // 5 -> 2, admitted
-        r3b <- node(batchOf(3)) // needs 3, only 2 left -> whole batch rejected
-        r2  <- node(batchOf(2)) // 2 -> 0, admitted
-        r1  <- node(batchOf(1)) // needs 1, none left -> rejected
+        r3a <- node(batchOf(3)).compile.toList // 5 -> 2, admitted
+        r3b <- node(batchOf(3)).compile.toList // needs 3, only 2 left -> whole batch rejected
+        r2  <- node(batchOf(2)).compile.toList // 2 -> 0, admitted
+        r1  <- node(batchOf(1)).compile.toList // needs 1, none left -> rejected
       yield
-        assert(isFound(r3a), r3a)
-        assert(is429Found(r3b), r3b)
-        assert(isFound(r2), r2)
-        assert(is429Found(r1), r1)
+        assert(hasOnlySuccesses(r3a), r3a)
+        assert(hasOnlyErrors(r3b), r3b)
+        assert(hasOnlySuccesses(r2), r2)
+        assert(hasOnlyErrors(r1), r1)
     }
   }
 
@@ -207,13 +205,13 @@ class BackpressureTest extends munit.CatsEffectSuite {
       .withEntity("""{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber"}""")
       .withContentType(`Content-Type`(MediaType.application.json))
 
-  test("backpressure rejection renders as 429 with a JSON-RPC error body") {
+  test("backpressure rejection renders as JSON-RPC error body") {
     val node   = Backpressure(explodingRemote, strategyOf(Admission.Rejected(dummyRateLimit)))
     val routes = LobsterServer.branch(Frontend(node, None), ParserMode.Strict)
     routes.run(jrpcPost).value.flatMap {
       case Some(resp) =>
         resp.as[String].map { body =>
-          assertEquals(resp.status, Status.TooManyRequests)
+          assertEquals(resp.status, Status.Ok)
           assert(body.contains("-32005"), body)
           assert(body.contains("rate limit exhausted"), body)
         }
