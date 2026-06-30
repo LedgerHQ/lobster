@@ -56,7 +56,11 @@ class Cached(
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(
-        req.body.values.toList.traverse(wr => cache.get(keyFor(wr)).tupleLeft(wr))
+        Stream
+          .emits(req.body.values.toList)
+          .evalMap(wr => cache.get(keyFor(wr)).tupleLeft(wr))
+          .compile
+          .toList
       )
       .flatMap { lookups =>
         val (hits, misses) = lookups.partitionMap {

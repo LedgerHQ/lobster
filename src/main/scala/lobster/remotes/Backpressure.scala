@@ -39,7 +39,7 @@ class Backpressure(
         )
         Stream.exec(instruments.recordRejected(cost)) ++
           Stream
-            .emits(req.body.values.toList)
+            .emits(req.body.toList)
             .map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data)))
     }
 
