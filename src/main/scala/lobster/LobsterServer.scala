@@ -35,12 +35,6 @@ import scribe.cats.io.*
 
 object LobsterServer {
 
-  private def errorResponse(body: RequestBody, error: JrpcError): Stream[IO, ResponseFrame] =
-    Stream.emits(body.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
-
-  private def unavailable(body: RequestBody): Stream[IO, ResponseFrame] =
-    errorResponse(body, JrpcErrors.internalError("No remote available"))
-
   private inline def logRequestBody(inline log: String => IO[Unit])(uri: String, body: RequestBody): IO[Unit] =
     body.values.traverse_ : request =>
       import request.*
@@ -108,9 +102,6 @@ object LobsterServer {
           error
         )
 
-  private def logUnavailable(uri: String, body: RequestBody): IO[Unit] =
-    warn(s"[${body.fingerprint}] [?] $uri No remote available")
-
   private def onErrorEmitFailure(uri: String, body: RequestBody)(error: Throwable): Stream[IO, ResponseFrame] =
     Stream.eval {
       IO.delay {
@@ -161,30 +152,17 @@ object LobsterServer {
           .flatMap { request =>
             val uri = req.uri.renderString
 
-            logRequestBodyDebug(uri, request) *>
-              frontend.remote(lobster.HttpRequest(uri, request, req.params)).map {
-                case RouteResult.Found(lobster.HttpResponse(status, response)) =>
-                  val httpRequest = lobster.HttpRequest(uri, request, req.params)
-                  val body        = response
-                    .evalTap(
-                      logResponse(uri, request, httpRequest.byID, frontend.logMethodPattern)
-                    )
-                    .handleErrorWith(onErrorEmitFailure(uri, request))
-                    .through(streams.encode(request.shape))
-                    .prefetch
-                    .onFinalizeCase(logBodyCompleted(uri, request))
-
-                  Response[IO](status)
-                    .withEntity(body)(using jsonBytesEncoder)
-
-                case RouteResult.NotFound =>
-                  val body = Stream.eval(logUnavailable(uri, request)) >>
-                    unavailable(request)
-                      .through(streams.encode(request.shape))
-
-                  Response[IO](Status.ServiceUnavailable)
-                    .withEntity(body)(using jsonBytesEncoder)
-              }
+            val rpcReq = RPCRequest(request, req.params)
+            val body   = frontend
+              .remote(rpcReq)
+              .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern))
+              .handleErrorWith(onErrorEmitFailure(uri, request))
+              .through(streams.encode(request.shape))
+              .prefetch
+              .onFinalizeCase(logBodyCompleted(uri, request))
+            logRequestBodyDebug(uri, request).as(
+              Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
+            )
           }
           // Catch decoding errors for RequestBody and return a Bad Request empty response
           .handleErrorWith { e =>
@@ -235,17 +213,12 @@ object LobsterServer {
           parseWsFrame(str) match
             case Left(err)   => Stream.emit(err).through(framesToWsText)
             case Right(body) =>
-              val httpReq = lobster.HttpRequest(path, body, Map.empty)
-              Stream
-                .eval(logRequestBodyDebug(path, body) *> frontend.remote(httpReq))
-                .flatMap {
-                  case RouteResult.Found(lobster.HttpResponse(_, response)) =>
-                    response
-                      .evalTap(logResponse(path, body, httpReq.byID, frontend.logMethodPattern))
-                      .handleErrorWith(onErrorEmitFailure(path, body))
-                  case RouteResult.NotFound =>
-                    Stream.eval(logUnavailable(path, body)) >> unavailable(body)
-                }
+              val rpcReq = RPCRequest(body, Map.empty)
+              (Stream.exec(logRequestBodyDebug(path, body)) ++
+                frontend
+                  .remote(rpcReq)
+                  .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern))
+                  .handleErrorWith(onErrorEmitFailure(path, body)))
                 .through(framesToWsText)
         }
         .parJoinUnbounded

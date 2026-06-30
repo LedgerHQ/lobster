@@ -7,6 +7,7 @@ package lobster.loadtest
 import cats.effect.IO
 import cats.effect.Resource
 import com.comcast.ip4s.*
+import fs2.Stream
 import fs2.io.file.Files
 import fs2.io.file.Path
 import java.time.LocalDateTime
@@ -160,7 +161,7 @@ class LoadTest extends munit.CatsEffectSuite:
         val batchBody =
           """[{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1},{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":2},{"jsonrpc":"2.0","method":"eth_getLogs","params":[{"fromBlock":"0x0","toBlock":"latest"}],"id":3}]"""
 
-        fs2.Stream
+        Stream
           .range(0, count)
           .covary[IO]
           .parEvalMapUnordered(50): i =>
@@ -199,7 +200,7 @@ class LoadTest extends munit.CatsEffectSuite:
           for
             (exitCode, logs) <- runK6Script(lobsterPort)
             _                <- Files[IO].createDirectories(dir, None)
-            _                <- fs2.Stream
+            _                <- Stream
               .emit(logs)
               .through(fs2.text.utf8.encode)
               .through(Files[IO].writeAll(filePath))

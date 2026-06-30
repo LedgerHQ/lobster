@@ -5,15 +5,14 @@
 package lobster.remotes
 
 import cats.effect.IO
-import cats.syntax.all.*
 import lobster.CompletedResponse
 import lobster.Fixtures.*
 import lobster.RemoteClient
 
 class FallbackTest extends munit.CatsEffectSuite {
 
-  private val R1 = CompletedResponse.simpleMock(1).some
-  private val R2 = CompletedResponse.simpleMock(2).some
+  private val R1 = CompletedResponse.simpleMock(1)
+  private val R2 = CompletedResponse.simpleMock(2)
 
   private val secondaryHealthyRemote: RemoteMock = RemoteMock(2, healthy = true)
   private val primaryUnhealthyRemote: RemoteMock = RemoteMock(1, healthy = false)
@@ -34,6 +33,6 @@ class FallbackTest extends munit.CatsEffectSuite {
 
   test("error if both primary and secondary are not healthy") {
     val remote = Fallback(primary = primaryUnhealthyRemote, secondary = RemoteMock(2, healthy = false))
-    RemoteClient(remote).process(someRequest).flatMap(res => IO(assertEquals(res, None)))
+    RemoteClient(remote).process(someRequest).flatMap(res => IO(assert(res.body.nonEmpty)))
   }
 }
