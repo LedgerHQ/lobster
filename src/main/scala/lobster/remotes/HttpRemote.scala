@@ -11,6 +11,7 @@ import cats.effect.Resource
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
+import fs2.Pull
 import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
@@ -85,20 +86,26 @@ class HttpRemote(
     callWithInstruments(req)(client.run(_).allocated)
       .flatTap((response, _) => logUpstreamError(req, response.status))
       .map { (response, release) =>
-        if response.status.isSuccess then
-          val rpcs = response.body
-            .through(decode)
-            .through(applyJsonRPCVersionPatch)
-            .onFinalize(release)
-          HttpResponse(response.status, rpcs)
+        val decoded = response.body.through(decode).through(applyJsonRPCVersionPatch)
+        if response.status.isSuccess then HttpResponse(response.status, decoded.onFinalize(release))
         else
-          val err = makeError(
+          val fallback = makeError(
             response.status,
             req,
             s"Upstream returned ${response.status.code}",
             Json.fromString(response.status.reason)
-          )
-          err.copy(body = err.body.onFinalize(release))
+          ).body
+          val rpcs = decoded
+            .handleErrorWith(_ => fallback)
+            .pull
+            .uncons
+            .flatMap {
+              case Some((chunk, tail)) => Pull.output(chunk) >> tail.pull.echo
+              case None                => fallback.pull.echo
+            }
+            .stream
+            .onFinalize(release)
+          HttpResponse(response.status, rpcs)
       }
       .handleErrorWith:
         case NonFatal(e) =>
