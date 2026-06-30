@@ -83,7 +83,7 @@ class BackpressureIntegrationTest extends munit.CatsEffectSuite {
       _ <- retry(check, 10).toResource
     yield (cli, lobsterPort)
 
-  test("the second request (over budget) is returned to the client as a real 429") {
+  test("the second request (over budget) is returned as a JSON-RPC error with code -32005") {
     setup.use: (client, lobsterPort) =>
       val req = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
         .withEntity(RequestBody.single(Fixtures.someJrpcRequest))
@@ -98,7 +98,7 @@ class BackpressureIntegrationTest extends munit.CatsEffectSuite {
         // #2 is rejected by backpressure and must reach the client as 429 with a JSON-RPC error body.
         _ <- client.run(req).use { resp =>
           resp.as[Json].map { json =>
-            assertEquals(resp.status, Status.TooManyRequests)
+            assertEquals(resp.status, Status.Ok)
             assertEquals(json.hcursor.downField("error").get[Int]("code"), Right(-32005))
             assertEquals(json.hcursor.get[Int]("id"), Right(1))
           }

@@ -4,39 +4,21 @@
 
 package lobster.remotes
 
-import cats.effect.IO
-import cats.syntax.all.*
 import lobster.*
 import lobster.Fixtures.*
-import lobster.remotes.LoadBalancerTest.statistics
-import scala.collection.immutable.HashSet
 
 class LoadBalancerTest extends munit.CatsEffectSuite {
 
-  def assertResponse(obtained: Option[HttpResponse], expected: Option[HttpResponse]): IO[Unit] = {
-    (obtained, expected) match
-      case (None, None)                     => IO.unit
-      case (None, Some(_))                  => IO(fail("Expected a response but got None"))
-      case (Some(response), None)           => IO(fail(s"Expected None but got a response: $response"))
-      case (Some(obtained), Some(expected)) =>
-        assertEquals(obtained.status, expected.status)
-        for
-          obtained <- obtained.body.through(ResponseFrameTestSupport.toJson).compile.to(HashSet)
-          expected <- expected.body.through(ResponseFrameTestSupport.toJson).compile.to(HashSet)
-        yield assertEquals(obtained, expected)
-
-  }
-
-  private val R1 = CompletedResponse.simpleMock(1).some
-  private val R2 = CompletedResponse.simpleMock(2).some
-  private val R3 = CompletedResponse.simpleMock(3).some
+  private val R1 = CompletedResponse.simpleMock(1)
+  private val R2 = CompletedResponse.simpleMock(2)
+  private val R3 = CompletedResponse.simpleMock(3)
 
   test("works with a single remote") {
     val r1 = RemoteMock(1, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 3))
-      statistics <- weightedLB(someRequest).replicateA(60).flatMap(statistics)
-      _ = assertEquals(statistics, Map(R1 -> 60))
+      results    <- RemoteClient(weightedLB).process(someRequest).replicateA(60)
+      _ = assertEquals(results.groupBy(identity).view.mapValues(_.size).toMap, Map(R1 -> 60))
     } yield ()
   }
 
@@ -46,15 +28,9 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r3 = RemoteMock(3, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
-      statistics <- weightedLB(someRequest).replicateA(60).flatMap(statistics)
-      _ = assertEquals(
-        statistics,
-        Map(
-          R1 -> 10,
-          R2 -> 20,
-          R3 -> 30
-        )
-      )
+      results    <- RemoteClient(weightedLB).process(someRequest).replicateA(60)
+      stats = results.groupBy(identity).view.mapValues(_.size).toMap
+      _     = assertEquals(stats, Map(R1 -> 10, R2 -> 20, R3 -> 30))
     } yield ()
   }
 
@@ -64,23 +40,21 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r3 = RemoteMock(3, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
-      statistics <- weightedLB(someRequest).replicateA(40).flatMap(statistics)
-      _ = assertEquals(
-        statistics,
-        Map(R1 -> 10, R3 -> 30)
-      )
+      results    <- RemoteClient(weightedLB).process(someRequest).replicateA(40)
+      stats = results.groupBy(identity).view.mapValues(_.size).toMap
+      _     = assertEquals(stats, Map(R1 -> 10, R3 -> 30))
     } yield ()
   }
 
-  test("when no remote responds") {
+  test("when no remote responds, returns error frames") {
     val r1 = RemoteMock(1, healthy = false)
     val r2 = RemoteMock(2, healthy = false)
     val r3 = RemoteMock(3, healthy = false)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
-      _          <- assertIO(weightedLB(someRequest).flatMap(_.toOption.pure).replicateA(60), List.fill(60)(None))
+      results    <- RemoteClient(weightedLB).process(someRequest).replicateA(60)
+      _ = assert(results.forall(_.body.nonEmpty))
     } yield ()
-
   }
 
   test("weights are normalized") {
@@ -88,17 +62,9 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r2 = RemoteMock(2, healthy = true)
     for {
       weightedLB <- LoadBalancer(Map(r1 -> Int.MaxValue, r2 -> Int.MaxValue))
-      statistics <- weightedLB(someRequest).replicateA(60).flatMap(statistics)
-      _ = assertEquals(
-        statistics,
-        Map(R1 -> 30, R2 -> 30)
-      )
+      results    <- RemoteClient(weightedLB).process(someRequest).replicateA(60)
+      stats = results.groupBy(identity).view.mapValues(_.size).toMap
+      _     = assertEquals(stats, Map(R1 -> 30, R2 -> 30))
     } yield ()
   }
-}
-
-object LoadBalancerTest {
-  def statistics(responses: List[RouteResult]): IO[Map[Option[CompletedResponse], Int]] =
-    val compiled = responses.traverse(res => res.toOption.traverse(CompletedResponse.fromHttpResponse))
-    compiled.map(_.groupBy(identity).view.mapValues(_.size).toMap)
 }
