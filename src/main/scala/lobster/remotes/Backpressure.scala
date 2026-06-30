@@ -6,8 +6,8 @@ package lobster
 package remotes
 
 import cats.effect.IO
+import fs2.Stream
 import io.circe.Json
-import org.http4s.Status
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
@@ -26,9 +26,9 @@ class Backpressure(
     instruments: BackpressureInstruments = BackpressureInstruments.noop
 ) extends Remote:
 
-  override def apply(req: HttpRequest): IO[RouteResult] =
-    val cost = req.body.values.size.toLong // N tokens, one per JSON-RPC call
-    strategy.acquire(cost).flatMap {
+  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    val cost = req.body.values.size.toLong
+    Stream.eval(strategy.acquire(cost)).flatMap {
       case Admission.Admitted =>
         guarded(req)
       case Admission.Rejected(rl) =>
@@ -37,13 +37,10 @@ class Backpressure(
           "resetAt"    -> Json.fromLong(rl.resetAt.getEpochSecond),
           "retryAfter" -> Json.fromLong(rl.retryAfter.toSeconds)
         )
-        val errorStream = fs2.Stream
-          .emits(req.body.values.toList)
-          .map(r =>
-            ResponseFrame
-              .lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data))
-          )
-        instruments.recordRejected(cost).as(RouteResult.Found(HttpResponse(Status.TooManyRequests, errorStream)))
+        Stream.exec(instruments.recordRejected(cost)) ++
+          Stream
+            .emits(req.body.values.toList)
+            .map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data)))
     }
 
   override def healthCheck: Check = guarded.healthCheck

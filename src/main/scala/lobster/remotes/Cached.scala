@@ -14,7 +14,6 @@ import fs2.Pull
 import fs2.Stream
 import lobster.cache.ResponseCache
 import lobster.cache.ResponseCache.Entry
-import org.http4s.Status
 import org.typelevel.otel4s.Attribute
 import scala.concurrent.duration.FiniteDuration
 
@@ -54,41 +53,39 @@ class Cached(
     val ctx          = IDContext(req.id, start, start + newId.length)
     List(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx)))
 
-  override def apply(req: HttpRequest): IO[RouteResult] =
-    val requests = req.body.values.toList
-    requests.traverse(wr => cache.get(keyFor(wr)).tupleLeft(wr)).flatMap { lookups =>
-      val (hits, misses) = lookups.partitionMap {
-        case (wr, Some(entry)) => Left(wr -> entry)
-        case (wr, None)        => Right(wr)
+  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    Stream
+      .eval(
+        req.body.values.toList.traverse(wr => cache.get(keyFor(wr)).tupleLeft(wr))
+      )
+      .flatMap { lookups =>
+        val (hits, misses) = lookups.partitionMap {
+          case (wr, Some(entry)) => Left(wr -> entry)
+          case (wr, None)        => Right(wr)
+        }
+
+        val hitStream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry))).evalTap {
+          case ResponseFrame.BodyEnd(_, Some(ctx)) =>
+            instruments.requestCount.inc(
+              Attribute("remote.name", name),
+              Attribute("layer", Layer.Backend.value),
+              Attribute("method", req.byID.get(ctx.value).fold("unknown")(_.method.value)),
+              Attribute("success", true)
+            )
+          case _ => IO.unit
+        }
+
+        NonEmptyList.fromList(misses) match
+          case None =>
+            hitStream
+          case Some(missList) =>
+            val missBody =
+              if missList.tail.isEmpty then RequestBody.single(missList.head)
+              else RequestBody.multiple(missList)
+            val missByID    = missList.toList.map(wr => wr.id -> wr).toMap
+            val intercepted = inner(req.copy(body = missBody)).through(intercept(missByID))
+            hitStream ++ intercepted
       }
-
-      val hitStream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry))).evalTap {
-        case ResponseFrame.BodyEnd(_, Some(ctx)) =>
-          instruments.requestCount.inc(
-            Attribute("remote.name", name),
-            Attribute("layer", Layer.Backend.value),
-            Attribute("method", req.byID.get(ctx.value).fold("unknown")(_.method.value)),
-            Attribute("success", true)
-          )
-        case _ => IO.unit
-      }
-
-      NonEmptyList.fromList(misses) match
-        case None =>
-          IO.pure(RouteResult.Found(HttpResponse(Status.Ok, hitStream)))
-
-        case Some(missList) =>
-          val missBody =
-            if missList.tail.isEmpty then RequestBody.single(missList.head)
-            else RequestBody.multiple(missList)
-          val missByID = missList.toList.map(wr => wr.id -> wr).toMap
-          inner(req.copy(body = missBody)).flatMap {
-            case RouteResult.NotFound   => IO.pure(RouteResult.NotFound)
-            case RouteResult.Found(res) =>
-              val intercepted = res.body.through(intercept(missByID))
-              IO.pure(RouteResult.Found(res.copy(body = hitStream ++ intercepted)))
-          }
-    }
 
   /**
    * Accumulate all frame bytes per response object; on BodyEnd, store the flat chunk in the cache

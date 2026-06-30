@@ -6,7 +6,6 @@ package lobster.remotes
 
 import cats.data.NonEmptyList
 import cats.effect.IO
-import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.*
@@ -40,18 +39,16 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
   )
 
   private def mkRequest(method: String) = {
-    HttpRequest(
-      uri = "/",
-      body = RequestBody.single(mkJrpcRequest(method)),
-      queryParams = Map.empty
+    RPCRequest(
+      body = RequestBody.single(mkJrpcRequest(method))
     )
   }
 
   test("Switch the method to the correct remote") {
 
-    val R1  = CompletedResponse.simpleMock(1).some
-    val R2  = CompletedResponse.simpleMock(2).some
-    val R42 = CompletedResponse.simpleMock(42).some
+    val R1  = CompletedResponse.simpleMock(1)
+    val R2  = CompletedResponse.simpleMock(2)
+    val R42 = CompletedResponse.simpleMock(42)
 
     for {
       _ <- assertIO(remote.process(mkRequest("method1")), R1)
@@ -66,13 +63,11 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     val r2 = mkJrpcRequest("method2", id = 2)
 
     val request =
-      HttpRequest(
-        uri = "/",
-        body = RequestBody.multiple(NonEmptyList.of(r1, r2)),
-        queryParams = Map.empty
+      RPCRequest(
+        body = RequestBody.multiple(NonEmptyList.of(r1, r2))
       )
 
-    val expected = Some(
+    val expected =
       CompletedResponse(
         status = Status.Ok,
         body = HashSet(
@@ -80,7 +75,6 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
           Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 2.asJson, "result" -> 2.asJson)
         )
       )
-    )
 
     remote.process(request).flatMap { obtained =>
       IO(assertEquals(obtained, expected))
@@ -88,7 +82,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
   }
 
   test("Regexp: eth_* routes to remote1") {
-    val R1 = CompletedResponse.simpleMock(1).some
+    val R1 = CompletedResponse.simpleMock(1)
     for {
       _ <- assertIO(regexpRemote.process(mkRequest("eth_call")), R1)
       _ <- assertIO(regexpRemote.process(mkRequest("eth_getLogs")), R1)
@@ -97,12 +91,12 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
   }
 
   test("Regexp: net_* routes to remote2") {
-    val R2 = CompletedResponse.simpleMock(2).some
+    val R2 = CompletedResponse.simpleMock(2)
     assertIO(regexpRemote.process(mkRequest("net_version")), R2)
   }
 
   test("Regexp: unmatched method routes to default") {
-    val R42 = CompletedResponse.simpleMock(42).some
+    val R42 = CompletedResponse.simpleMock(42)
     assertIO(regexpRemote.process(mkRequest("debug_traceTransaction")), R42)
   }
 
@@ -110,13 +104,11 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     val r1 = mkJrpcRequest("eth_call", id = 1)
     val r2 = mkJrpcRequest("net_version", id = 2)
 
-    val request = HttpRequest(
-      uri = "/",
-      body = RequestBody.multiple(NonEmptyList.of(r1, r2)),
-      queryParams = Map.empty
+    val request = RPCRequest(
+      body = RequestBody.multiple(NonEmptyList.of(r1, r2))
     )
 
-    val expected = Some(
+    val expected =
       CompletedResponse(
         status = Status.Ok,
         body = HashSet(
@@ -124,7 +116,6 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
           Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 2.asJson, "result" -> 2.asJson)
         )
       )
-    )
 
     regexpRemote.process(request).flatMap(obtained => IO(assertEquals(obtained, expected)))
   }

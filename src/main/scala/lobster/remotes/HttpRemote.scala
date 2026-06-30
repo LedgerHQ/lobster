@@ -11,6 +11,7 @@ import cats.effect.Resource
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
+import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
@@ -51,7 +52,7 @@ class HttpRemote(
     val error = JrpcErrors.internalError(message, data.some)
     HttpResponse(
       status,
-      fs2.Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
+      Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
     )
 
   private def callWithInstruments(req: HttpRequest)(
@@ -102,8 +103,9 @@ class HttpRemote(
           error(s"[remote $uri] Unrecoverable error", fatal)
             .as(makeError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson))
 
-  override def apply(req: HttpRequest): IO[RouteResult] =
-    call(req, retries = 5).map(RouteResult.Found(_))
+  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    val httpReq = HttpRequest(uri.renderString, req.body, req.metadata)
+    Stream.eval(call(httpReq, retries = 5)).flatMap(_.body)
 
   override def healthCheck: Check = check
 }

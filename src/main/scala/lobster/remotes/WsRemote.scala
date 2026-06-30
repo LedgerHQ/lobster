@@ -12,7 +12,6 @@ import io.circe.syntax.*
 import lobster.circe.given
 import org.http4s.Headers
 import org.http4s.Method
-import org.http4s.Status
 import org.http4s.Uri
 import org.http4s.client.websocket.WSClient
 import org.http4s.client.websocket.WSFrame
@@ -38,8 +37,8 @@ class WsRemote(
 
   override def healthCheck: Check = check
 
-  override def apply(req: HttpRequest): IO[RouteResult] =
-    val response = req.body.shape match
+  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    req.body.shape match
       case Shape.Single   => streamWithReconnect(req.body.values.head, policy.maxRetries)
       case Shape.Multiple =>
         Stream.emits(
@@ -47,7 +46,6 @@ class WsRemote(
             ResponseFrame.lobsterErrorResponse(wire.id, JrpcErrors.invalidRequest("batches not supported on WebSocket"))
           )
         )
-    IO.pure(RouteResult.Found(HttpResponse(Status.Ok, response)))
 
   private def parseFrame(text: String): ResponseFrame =
     val bytes = Chunk.array(text.getBytes("UTF-8"))
