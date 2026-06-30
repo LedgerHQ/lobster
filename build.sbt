@@ -53,7 +53,7 @@ val caffeineVersion        = "3.2.4"
 // files are the single source of truth. Requires the `cue` CLI (via mise).
 lazy val generateConfigToml = taskKey[Seq[File]]("Generate config/gen/*.toml from the CUE examples in config/")
 
-lazy val generateConfigTomlImpl = Def.task {
+lazy val generateConfigTomlImpl = Def.uncached {
   val log    = streams.value.log
   val cueDir = (ThisBuild / baseDirectory).value / "config"
   val genDir = cueDir / "gen"
@@ -89,7 +89,7 @@ lazy val root = (project in file("."))
     // Tests read the generated configs from config/gen, so make them present
     // before test sources are compiled (and thus before any test runs).
     Test / compile                := (Test / compile).dependsOn(generateConfigToml).value,
-    assembly / assemblyOutputPath := file("target/lobster-uber.jar"),
+    assembly / assemblyOutputPath := (ThisBuild / baseDirectory).value / "target" / "lobster-uber.jar",
     // The module-info.class file is present in slf4j libraries.
     assembly / assemblyMergeStrategy := {
       case PathList("META-INF", "maven", "org.webjars", "swagger-ui", "pom.properties") =>
@@ -112,7 +112,7 @@ lazy val root = (project in file("."))
       "-Xms512m",
       "-Xmx2g",
       "-XX:+AlwaysPreTouch",
-      "-Xlog:gc*:file=target/gc.log:time,uptime,level,tags"
+      s"-Xlog:gc*:file=${((ThisBuild / baseDirectory).value / "target" / "gc.log").getPath}:time,uptime,level,tags"
     ),
     Test / envVars := Map("RELEASE_NAME" -> name.value),
     Test / testOptions ++= (if (sys.env.contains("LOADTEST")) Nil
