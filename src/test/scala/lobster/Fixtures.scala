@@ -64,7 +64,7 @@ object Fixtures {
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: HttpRequest): IO[RouteResult] =
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
       val responses = req.body.toList.flatMap { r =>
         val idJson = r.id match
           case RequestID.Num(v) => v.asJson
@@ -73,7 +73,7 @@ object Fixtures {
         val bytes = json.noSpaces.getBytes("UTF-8")
         List(bodyEnd(bytes, r.id))
       }
-      IO.pure(RouteResult.Found(HttpResponse(Status.Ok, Stream.emits(responses))))
+      Stream.emits(responses)
 
     override val healthCheck: Check = Check(healthy)
 
@@ -81,10 +81,8 @@ object Fixtures {
     WireRequest(RequestID.Num(id), RpcMethod(method), params)
 
   val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = RpcMethod("method"), params = None)
-  val someRequest: HttpRequest     = HttpRequest(
-    uri = "uri",
-    body = RequestBody.single(someJrpcRequest),
-    queryParams = Map.empty
+  val someRequest: RPCRequest      = RPCRequest(
+    body = RequestBody.single(someJrpcRequest)
   )
 
   def serve(routes: HttpRoutes[IO], port: Int): ResourceIO[Server] = {

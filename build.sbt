@@ -31,10 +31,13 @@ ThisBuild / licenseCheckAllow := Seq(
 ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) =>
   true
 }
+// SBOM generation — produces a CycloneDX 1.6 BOM JSON in target/
+// Run with: sbt makeBom
+// CI regenerates it on every run and uploads it as a build artifact.
 
 val http4sVersion          = "0.23.34"
 val http4sNettyVersion     = "0.5.31"
-val circeVersion           = "0.14.15"
+val circeVersion           = "0.14.16"
 val munitVersion           = "1.3.3"
 val fs2Version             = "3.13.0"
 val otel4sVersion          = "0.19.0"
@@ -51,33 +54,8 @@ val caffeineVersion        = "3.2.4"
 // value type-checked against the #LobsterConfig schema in
 // polaris/components/lobster. config/gen is generated (git-ignored); the CUE
 // files are the single source of truth. Requires the `cue` CLI (via mise).
-lazy val generateConfigToml = taskKey[Seq[File]]("Generate config/gen/*.toml from the CUE examples in config/")
-
-lazy val generateConfigTomlImpl = Def.task {
-  val log    = streams.value.log
-  val cueDir = (ThisBuild / baseDirectory).value / "config"
-  val genDir = cueDir / "gen"
-  val header = "# SPDX-FileCopyrightText: 2025 Ledger SAS\n#\n# SPDX-License-Identifier: Apache-2.0\n\n"
-
-  def cue(args: String*): String = Process("cue" +: args, cueDir).!!
-
-  cue("vet", ".") // type-check every example against the schema; throws on failure
-
-  IO.delete(genDir)
-  IO.createDirectory(genDir)
-
-  // One file per example: the file name is the example key.
-  val names = (cueDir * "*.cue").get.toList.map(_.getName.stripSuffix(".cue")).sorted
-
-  val tomls = names.map { name =>
-    val out = genDir / s"$name.toml"
-    IO.write(out, header + cue("export", ".", "-e", s"""examples["$name"]""", "--out", "toml"))
-    out
-  }
-
-  log.info(s"Generated ${tomls.size} config(s) into $genDir")
-  tomls
-}
+// @transient + Def.uncached: opt out of sbt 2.x caching (Seq[File] isn't a cacheable output; always regenerate).
+@transient val generateConfigToml = taskKey[Seq[File]]("Generate config/gen/*.toml from the CUE examples in config/")
 
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin)
@@ -85,11 +63,35 @@ lazy val root = (project in file("."))
   .settings(
     name               := "lobster",
     description        := "Lobster is a jrpc proxy",
-    generateConfigToml := generateConfigTomlImpl.value,
+    generateConfigToml := Def.uncached {
+      val log    = streams.value.log
+      val cueDir = (ThisBuild / baseDirectory).value / "config"
+      val genDir = cueDir / "gen"
+      val header = "# SPDX-FileCopyrightText: 2025 Ledger SAS\n#\n# SPDX-License-Identifier: Apache-2.0\n\n"
+
+      def cue(args: String*): String = Process("cue" +: args, cueDir).!!
+
+      cue("vet", ".") // type-check every example against the schema; throws on failure
+
+      IO.delete(genDir)
+      IO.createDirectory(genDir)
+
+      // One file per example: the file name is the example key.
+      val names = (cueDir * "*.cue").get().toList.map(_.getName.stripSuffix(".cue")).sorted
+
+      val tomls = names.map { name =>
+        val out = genDir / s"$name.toml"
+        IO.write(out, header + cue("export", ".", "-e", s"""examples["$name"]""", "--out", "toml"))
+        out
+      }
+
+      log.info(s"Generated ${tomls.size} config(s) into $genDir")
+      tomls
+    },
     // Tests read the generated configs from config/gen, so make them present
     // before test sources are compiled (and thus before any test runs).
-    Test / compile                := (Test / compile).dependsOn(generateConfigToml).value,
-    assembly / assemblyOutputPath := file("target/lobster-uber.jar"),
+    Test / compile                := Def.uncached((Test / compile).dependsOn(generateConfigToml).value),
+    assembly / assemblyOutputPath := Def.uncached((ThisBuild / baseDirectory).value / "target" / "lobster-uber.jar"),
     // The module-info.class file is present in slf4j libraries.
     assembly / assemblyMergeStrategy := {
       case PathList("META-INF", "maven", "org.webjars", "swagger-ui", "pom.properties") =>

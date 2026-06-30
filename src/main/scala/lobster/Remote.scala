@@ -5,15 +5,14 @@
 package lobster
 
 import cats.effect.IO
+import fs2.Stream
+
 trait Remote:
-  def apply(req: HttpRequest): IO[RouteResult]
+  def apply(req: RPCRequest): Stream[IO, ResponseFrame]
   def healthCheck: Check
   def dependencies: Map[String, Remote] = Map.empty
 
-enum RouteResult:
-  case NotFound
-  case Found(response: HttpResponse)
-
-  def toOption: Option[HttpResponse] = this match
-    case RouteResult.NotFound   => None
-    case RouteResult.Found(res) => Some(res)
+object Remote:
+  def unavailable(body: RequestBody): Stream[IO, ResponseFrame] =
+    val error = JrpcErrors.internalError("No remote available")
+    Stream.emits(body.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))

@@ -7,6 +7,7 @@ package lobster.loadtest
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.Resource
+import fs2.Stream
 import fs2.io.file.Files
 import fs2.io.file.Flags
 import fs2.io.file.Path
@@ -135,7 +136,7 @@ object JvmProfileRecorder:
         val histoPath = outputDir / s"$scenario-heap-histogram.txt"
         val top100    = output.linesIterator.take(102).mkString("\n")
         IO.println(s"\n--- Heap Histogram (top 100): $scenario ---\n$top100\n") *>
-          fs2.Stream
+          Stream
             .emit(output)
             .through(fs2.text.utf8.encode)
             .through(Files[IO].writeAll(histoPath))
@@ -150,7 +151,7 @@ object JvmProfileRecorder:
       .flatMap: exists =>
         val header  = if exists then "" else csvHeader
         val content = header + samples.map(toCsvLine(scenario, _)).mkString
-        fs2.Stream
+        Stream
           .emit(content)
           .through(fs2.text.utf8.encode)
           .through(Files[IO].writeAll(outputPath, Flags.Append))

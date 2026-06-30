@@ -9,6 +9,9 @@ import cats.effect.Ref
 import cats.effect.Resource
 import cats.syntax.all.*
 import com.comcast.ip4s.*
+import fs2.Chunk
+import fs2.Pure
+import fs2.Stream
 import io.circe.*
 import io.circe.parser.parse as parseJson
 import io.circe.syntax.*
@@ -56,13 +59,13 @@ object MockJsonRpcBackend:
   private val largeLogsResponseBytes: Array[Byte] =
     largeLogsResponseStr.getBytes(StandardCharsets.UTF_8)
 
-  private val largeLogsResponseSlices: IndexedSeq[fs2.Chunk.ArraySlice[Byte]] =
+  private val largeLogsResponseSlices: IndexedSeq[Chunk.ArraySlice[Byte]] =
     (0 until largeLogsResponseBytes.length by networkChunkSize).map(offset =>
-      fs2.Chunk.ArraySlice(largeLogsResponseBytes, offset, networkChunkSize.min(largeLogsResponseBytes.length - offset))
+      Chunk.ArraySlice(largeLogsResponseBytes, offset, networkChunkSize.min(largeLogsResponseBytes.length - offset))
     )
 
-  private val largeLogsChunkedBodyStream: fs2.Stream[fs2.Pure, Byte] =
-    fs2.Stream.emits(largeLogsResponseSlices).flatMap(fs2.Stream.chunk)
+  private val largeLogsChunkedBodyStream: Stream[Pure, Byte] =
+    Stream.emits(largeLogsResponseSlices).flatMap(Stream.chunk)
 
   private def smallResult(method: String, backendName: String): Json =
     method match
@@ -149,9 +152,9 @@ object MockJsonRpcBackend:
                     responses.map: rs =>
                       val bytes  = Json.arr(rs*).noSpaces.getBytes(StandardCharsets.UTF_8)
                       val slices = (0 until bytes.length by networkChunkSize).map: offset =>
-                        fs2.Chunk.ArraySlice(bytes, offset, networkChunkSize.min(bytes.length - offset))
+                        Chunk.ArraySlice(bytes, offset, networkChunkSize.min(bytes.length - offset))
                       Response[IO](Status.Ok)
-                        .withBodyStream(fs2.Stream.emits(slices).flatMap(fs2.Stream.chunk).covary[IO])
+                        .withBodyStream(Stream.emits(slices).flatMap(Stream.chunk).covary[IO])
                         .withContentType(`Content-Type`(MediaType.application.json))
                 case Left(_) =>
                   Ok(
