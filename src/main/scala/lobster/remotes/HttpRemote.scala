@@ -85,11 +85,20 @@ class HttpRemote(
     callWithInstruments(req)(client.run(_).allocated)
       .flatTap((response, _) => logUpstreamError(req, response.status))
       .map { (response, release) =>
-        val rpcs = response.body
-          .through(decode)
-          .through(applyJsonRPCVersionPatch)
-          .onFinalize(release)
-        HttpResponse(response.status, rpcs)
+        if response.status.isSuccess then
+          val rpcs = response.body
+            .through(decode)
+            .through(applyJsonRPCVersionPatch)
+            .onFinalize(release)
+          HttpResponse(response.status, rpcs)
+        else
+          val err = makeError(
+            response.status,
+            req,
+            s"Upstream returned ${response.status.code}",
+            Json.fromString(response.status.reason)
+          )
+          err.copy(body = err.body.onFinalize(release))
       }
       .handleErrorWith:
         case NonFatal(e) =>
