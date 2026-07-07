@@ -144,7 +144,7 @@ The upstream WS connection interleaves three frame types: **method responses**, 
 
 **A response's meaning is decided by what Lobster sent, never guessed from what comes back.** The `awaitingAck` index (keyed by `UpstreamID`) records, at send time, *why* the request was sent — a plain call for one client, the leader subscribe for a fresh `(method, params)` key, or an unsubscribe Lobster issued on refcount-to-zero (§3.2). Two acks with the identical shape `{id, result: <string>}` are told apart because the entry that minted their `UpstreamID` already says which is which — not by inspecting whether `result` looks like a subscription id. This is what §3.5 means by "classification is config-driven, not guessed."
 
-**Clients never see the upstream's `subscriptionId`.** A subscription can be shared by many clients (§3.2), so the server-assigned `subscriptionId` is purely internal bookkeeping: it identifies *which shared entry* a notification belongs to, keyed in `activeSubscriptions`. Each *attached client* instead gets its own Lobster-minted `ClientSubscriptionID`, returned as the `result` of its subscribe ack and spliced into `params.subscription` on every notification forwarded to it. Fan-out to N attached clients means N splices of the same notification, not N upstream subscriptions.
+**Clients never see the upstream's `subscriptionId`.** A subscription can be shared by many clients (§3.2), so the server-assigned `subscriptionId` is purely internal bookkeeping: it identifies *which shared entry* a notification belongs to, resolved through the `byUpstreamId` alias (§3.2). Each *attached client* instead gets its own Lobster-minted `ClientSubscriptionID`, returned as the `result` of its subscribe ack and spliced into `params.subscription` on every notification forwarded to it. Fan-out to N attached clients means N splices of the same notification, not N upstream subscriptions.
 
 > **Diagram note.** `ws-mux-call-flow.png` below predates subscription sharing — it shows the upstream `subscriptionId` forwarded raw to clients, and the ack-classified-by-guessing behaviour §3.5 replaces. It still documents the *request-id* minting/splice mechanics accurately, but needs a redraw to cover leader/follower coalescing and the `ClientSubscriptionID` splice (§3.2).
 
@@ -162,7 +162,7 @@ The upstream WS connection interleaves three frame types: **method responses**, 
 2. **Pending (leader / followers)** — the first client's subscribe (the *leader*) was sent upstream and is awaiting its ack, held in `awaitingAck` behind a `Deferred`. Any further client subscribing to the *same* key while the ack is outstanding becomes a *follower*: it registers on that same `Deferred` instead of sending its own upstream subscribe. Because completing a `Deferred` wakes every fiber awaiting it, the leader's ack (or failure) resolves every follower queued up alongside it — no separate fan-out mechanism is needed for this transient window.
 3. **Active** — the ack landed: `activeSubscriptions[key]` holds the real upstream `subscriptionId`, a refcount, and the set of attached clients' queues. A client subscribing to an **active** key attaches directly, with no upstream call at all.
 
-**Notification fan-out is independent of the lifecycle state machine.** When a notification frame arrives from upstream, neither the `Ref` nor any `Deferred` is consulted — they are lifecycle primitives, not the notification path. `Ref` is only read or modified on subscribe/unsubscribe lifecycle events (attach, detach, ack receipt). `Deferred` is a one-shot used solely during the `Pending → Active` transition: it completes once, carries the ack outcome to every waiting follower, and is then unreachable. A notification in the `Active` state goes directly to the attached-client queues: look up `activeSubscriptions[upstreamSubId]` → for each attached client, enqueue the frame with the client's own `ClientSubscriptionID` spliced into `params.subscription` (§3.1). No state is mutated; no fiber is woken via a concurrency primitive.
+**Notification fan-out is independent of the lifecycle state machine.** When a notification frame arrives from upstream, neither the `Ref` nor any `Deferred` is consulted — they are lifecycle primitives, not the notification path. `Ref` is only read or modified on subscribe/unsubscribe lifecycle events (attach, detach, ack receipt). `Deferred` is a one-shot used solely during the `Pending → Active` transition: it completes once, carries the ack outcome to every waiting follower, and is then unreachable. A notification in the `Active` state goes directly to the attached-client queues: resolve the entry from the upstream `subscriptionId` via the `byUpstreamId` alias (§3.2) → for each attached client, enqueue the frame with the client's own `ClientSubscriptionID` spliced into `params.subscription` (§3.1). No state is mutated; no fiber is woken via a concurrency primitive.
 
 **Leader failure resets the key, it never strands it.** If the upstream ack is an error (the node rejects the subscribe) or the connection drops before any ack arrives, two independent lock-free updates run in sequence — not one transaction spanning both structures, which cats-effect has no primitive for. First the pending map entry for `key` is removed with a single `Ref` update; this alone is what re-arms the key as **Absent**. Then the leader's `Deferred` is completed with the failure, waking every follower that already holds a reference to it. Removing the map entry first means a brand-new arrival never contends on, or even inspects, the dying entry — it just observes `Absent` and becomes a fresh leader immediately; followers don't need the map at all to get their answer, since they hold the `Deferred` directly and are resolved regardless of what has since happened to the map entry. Nothing needs to remember the failed attempt: a `Pending` key never produced an upstream `subscriptionId`, and no client ever received a notification from it, so there is no state to unwind.
 
@@ -173,33 +173,86 @@ In every case the attaching client mints its own `ClientSubscriptionID` (§3.1) 
 **Attach and detach share one atomic step**, so "did the refcount reach zero" and "is the entry still in the map" are never observed as two separate facts:
 
 - **Attach** (new subscribe, or a follower/late joiner on a pending/active key): refcount += 1.
-- **Detach** (explicit client `unsubscribe`, or stream release on disconnect): refcount -= 1 under the same `Ref` update that checks the result. Above zero, nothing else happens — the other attached clients are undisturbed. At **zero**, the entry is removed from `activeSubscriptions` in that same step, and Lobster mints a fresh `UpstreamID` and sends the configured `unsubscribe` method (§3.5) upstream with the real `subscriptionId` as its param.
+- **Detach** (explicit client `unsubscribe`, or stream release on disconnect): refcount -= 1 under the same `Ref` update that checks the result. Above zero, nothing else happens — the other attached clients are undisturbed. At **zero**, the entry is removed from `activeSubscriptions` (and its `byUpstreamId` alias) in that same step, and Lobster mints a fresh `UpstreamID` and sends the configured `unsubscribe` method (§3.5) upstream with the real `subscriptionId` as its param.
 
 **No `Draining` state is needed for the attach-during-teardown race.** A new attach to a key whose refcount is heading to zero either (a) lands *before* the decrement — it increments the count that was about to reach zero, so it never does, and no upstream unsubscribe is ever sent; or (b) lands *after* the entry was already removed — indistinguishable from a fresh subscribe on an absent key, at the cost of one extra round trip re-subscribing upstream. Both are correct; neither leaks an entry or needs a revival path.
 
 **No blocking lock anywhere in this state machine.** `Ref` and `Deferred` are both lock-free: a losing `Ref.modify` just retries its pure function against the new value (a CAS retry loop, not a mutex wait queue), and a `get` on an incomplete `Deferred` suspends only the fiber — a callback registration, not a blocked OS thread. Two disciplines keep this fast under load rather than merely non-blocking: **(1)** the per-key map is sharded (`MapRef.ofShardedImmutableMap`, not one bare `Ref` wrapping a single `Map`), so a hot key's retries never force an unrelated key's attach/detach to retry too — one global `Ref[F, Map[Key, State]]` would funnel every key through the same CAS loop; **(2)** upstream I/O — sending the subscribe/unsubscribe frame — never happens *inside* the atomic update function, only the pure state transition (refcount arithmetic, map insert/remove) does. The frame is sent after the update commits, once the outcome (leader vs follower, zero vs non-zero) is already decided.
 
+**One authoritative map; the other access paths are alternate keys or connection-local, never copies of its state.** The single source of truth is `activeSubscriptions: Map[Key, Entry]`, keyed by the canonical `(method, params)` `Key`; `Entry` owns the upstream `subscriptionId`, the refcount, and the attached clients' queues (`Map[ClientSubscriptionID, Queue]`). The two other accesses deliberately do **not** duplicate that state, so there is nothing to keep in sync:
+
+- **Notification routing** (inbound frames carry the upstream `subscriptionId`) goes through `byUpstreamId: Map[subscriptionId, Key]` — an **alias that holds only the `Key`**, never a second copy of the `Entry`, so it can never carry a stale refcount or client set. The only cross-map operation is membership (insert/remove/re-point), done in the same atomic transition that sets `Entry.subscriptionId`; a transient miss (mid-reconnect re-key) resolves to an absent key and the frame is dropped, never misrouted.
+- **Client unsubscribe** carries the client's own `ClientSubscriptionID`. The mapping back to the `Key` is **per-connection state**, not a global mux index: each client connection already tracks its own `ClientSubscriptionID → Key` — it must, to tear its subscriptions down on disconnect — so this is the connection's private record of *what it requested*, not a duplicate of the shared attachment. The queue lives in exactly one place (`Entry`), and is never copied into this per-connection map. On unsubscribe the connection resolves its `Key` locally and calls `detach(key, clientSubId)`; a stale local entry resolves to an absent key and is a harmless no-op.
+
+So the shared state has **one** owner (`activeSubscriptions`), one pure alias that carries no `Entry` state (`byUpstreamId`), and **no** per-client global index — the `ClientSubscriptionID → Key` fact is connection-local and cannot desynchronise the shared refcount because it never holds it.
+
+**Unsubscribe acks are synthesised locally.** The mux detaches (refcount −= 1, above) and returns `{id: <client's original id>, result: true}` at once — **no upstream round trip** while the refcount stays above zero. Only the refcount-to-zero case sends the configured `unsubscribe` upstream, and even then the ack is synthesised immediately rather than gated on the upstream reply: the upstream unsubscribe is fire-and-forget, its own ack lands in `awaitingAck` classified as an unsubscribe (§3.1) and is forwarded to no client.
+
 **Slow-consumer policy is per attached client, not per key.** Each attached client owns its own bounded queue. On overflow the policy is **drop-newest + metric** (`lobster_ws_drops`) — *not* blocking, because the router is the single reader of the shared socket, and blocking on one slow client would head-of-line-block every other client, including co-subscribers sharing the *same* key. One slow attached client never affects the others. Unbounded queues are not allowed (OOM risk under notification storms).
 
-### 3.x Zero-copy fan-out and `NonBlockingJsonScanner` extension
+### 3.x Notification routing scan and zero-copy fan-out
 
-**Problem.** Fan-out to N attached clients requires splicing each client's `ClientSubscriptionID` into `params.subscription` (§3.1). A naïve implementation allocates and copies the full frame N times — once per client. Under high notification rates (e.g. a popular `newHeads` with many attached clients), this is N × frame-size bytes of allocation per notification.
+Two distinct pieces of scanner work live here, and the design keeps them separate
+because they land in **different phases**:
 
-**Approach.** The splice is a single contiguous in-place replacement: the upstream subscription id is a string value at a known byte range `[spliceFrom, spliceTo)` within the frame. Per-client spliced view:
+1. **Reading `params.subscription`'s *value*** — required to *route* a notification to
+   its shared entry (which upstream subscription, hence which attached clients). This is
+   a hard prerequisite of the shared-connection mux itself: it demultiplexes every
+   inbound notification. It is not an optimisation, and it ships with the mux (phase 2).
+2. **Capturing that value's *byte range*** and building per-client rope views — the
+   zero-copy fan-out optimisation, layered on top (phase 3).
+
+**The current scanner reads top-level members only.** On a nested object such as
+`params` it transitions to `InObjectSkipping` (`DepthToSkip(1)`) and never descends — so
+today it does **not** see `params.subscription`. Routing therefore needs the scanner
+*extended to descend into `params`* before any zero-copy concern applies. Honouring
+Design principle 1 / §3.1 (never build a full AST over the frame) means routing must use
+this scan, **not** a full `circe` parse of the notification — a bulk notification
+`result` parsed to an AST is exactly the heap blow-up the WS carve-out exists to avoid.
+
+**Scanner extension — descend into `params` (routing, phase 2).** A new `InParamsObject`
+state is entered when `previousKey == "params"` on
+`START_OBJECT_IN_OBJECT_HAS_PREV_KEY`, instead of going straight to `InObjectSkipping`.
+In `InParamsObject` the scanner:
+
+- **tracks nesting depth** so nested objects/arrays inside `params` (notably a large
+  `result`) are skipped as a unit — a `"subscription"` key *nested inside* `result` is
+  never mistaken for the routing key;
+- matches `"subscription"` only as a **direct child** of `params`, **at any position** —
+  JSON field order is not guaranteed (§3.1), so `subscription` may follow a large
+  `result`;
+- on that key's scalar value, records the value for routing, then resumes skipping the
+  remainder of `params`.
+
+**Zero-copy fan-out (layered on the above, phase 3).** Fan-out to N attached clients
+requires splicing each client's `ClientSubscriptionID` into `params.subscription`
+(§3.1). A naïve implementation copies the full frame N times — N × frame-size bytes per
+notification. Instead the splice is a single contiguous replacement of the upstream
+id's byte range `[spliceFrom, spliceTo)`:
 
 ```
 frame[0 .. spliceFrom) ++ clientSubId_bytes ++ frame[spliceTo .. end)
 ```
 
-If `frame` is a `ByteVector` (or an `fs2.Chunk` backed by a shared array), all three segments are O(1) views over the original backing bytes — no copy. Each per-client representation is a three-segment rope; only the `clientSubId_bytes` segment differs between clients. The original frame is never mutated.
+- **`Acc` gains `subscriptionRange: Option[(Int, Int)]`** — the `[from, to)` byte range
+  of the `params.subscription` value, captured in the **same** `InParamsObject` pass
+  that already reads it for routing. No second scan.
+- Each per-client view is a three-segment rope over the original backing bytes; only
+  `clientSubId_bytes` differs per client, and the original frame is never mutated.
+- **"Zero-copy" means no *per-client* copy.** A WS text frame arrives as a `String`, and
+  the scanner is byte-based (`ByteArrayFeeder`), so there is exactly one
+  `String → bytes` materialisation up front, into a shared `ByteVector` /
+  array-backed `fs2.Chunk`. The rope views are O(1) over that single buffer — the win is
+  the N−1 per-client copies saved, not literally zero allocation.
 
-**Scanner extension required.** The routing scan (§3.1) already traverses the frame once to find the `params.subscription` routing key. To capture the splice offsets in the same pass — no second scan — `NonBlockingJsonScanner` must be extended:
+**Disambiguating a `None` `subscriptionRange`.** `subscriptionRange == None` is not by
+itself "this is a response." Two frames produce `None`: a genuine method response (has a
+top-level `id`) and a notification whose `subscription` fell **beyond the scan cap** (no
+top-level `id`, §3.1). The mux decides on the **top-level `id`**:
 
-- **`Acc` gains `subscriptionRange: Option[(Int, Int)]`** — the `[from, to)` byte range of the `params.subscription` value (the upstream id string), relative to the start of the frame chunk.
-- **A new `InParamsObject` state** is entered when `previousKey == "params"` on `START_OBJECT_IN_OBJECT_HAS_PREV_KEY` instead of immediately going to `InObjectSkipping`. In `InParamsObject`, the scanner listens for the `"subscription"` key and, on the following scalar value, records its byte range in `subscriptionRange`, then resumes skipping the rest of `params`.
-- **No second scan.** The routing-key lookup (§3.1) and the splice-offset capture are the same single pass.
-
-The WS mux receives a `CutResult.Done` with `acc.subscriptionRange` populated (for notification frames) and constructs the per-client views without touching the original backing array. For non-notification frames (`subscriptionRange` is `None`), the frame is forwarded as-is to the single awaiting client.
+- `None` + `id` present → response; forwarded (id spliced back, §3.1) to the single
+  awaiting client.
+- `None` + no `id` → unroutable; dropped with `lobster_ws_scan_drops`, never forwarded.
 
 ### 3.3 Batch handling on a WS upstream
 
@@ -215,9 +268,12 @@ A transient drop (network blip, server restart) is absorbed by the mux without t
 
 1. The multiplexer enters a `Reconnecting` state.
 2. Any key still `Pending` when the drop happens fails immediately, per the leader-failure rule (§3.2): its `Deferred` completes with the disconnect error, resetting the key to `Absent`. There is nothing to preserve — a `Pending` key has no upstream `subscriptionId` yet and no client has received a notification from it, so it gets no special treatment across the gap.
-3. **Active** subscription streams stay alive — downstream subscribers observe a quiet gap, not a stream end.
-4. A new WS connection to the **same** backend is established (with backoff).
-5. Every **active key** — not every attached client — is re-issued as a subscribe, once, getting a new upstream `subscriptionId`. The mux re-keys `activeSubscriptions[key]` onto the new id and keeps feeding every attached client's existing queue from it. Notifications resume.
+3. Any **plain call** still in `awaitingAck` (a non-subscription method that reached `WsRemote`, §3.5) cannot be replayed blindly — its response was lost with the socket — so it is completed with a `ResponseFrame.Error` to the single client that issued it. (Subscribe/unsubscribe acks in `awaitingAck` are handled by the leader-failure rule in step 2, not here.)
+4. **Active** subscription streams stay alive — downstream subscribers observe a quiet gap, not a stream end.
+5. A new WS connection to the **same** backend is established (with backoff).
+6. Every **active key** — not every attached client — is re-issued as a subscribe, once, getting a new upstream `subscriptionId`. The mux updates the entry's `subscriptionId` and re-points the `byUpstreamId` alias to the new id, and keeps feeding every attached client's existing queue from it. Notifications resume.
+
+> **Missed notifications are not backfilled.** Notifications the upstream emitted during the gap (between drop and re-subscribe) are lost — Lobster holds no cursor to replay from. Downstream sees a quiet gap, never a duplicate; a consumer that cannot tolerate a gap (e.g. gap-sensitive `newHeads` bookkeeping) must reconcile out of band after any reconnect. This is inherent to WS subscriptions, not a Lobster-specific limitation.
 
 #### Permanent failure
 
@@ -260,7 +316,7 @@ import "ledger.com/lobster/polaris/components/lobster"
 
 The response is a `Stream[IO, ResponseFrame]`, which uniformly covers a single response, a batch, and a subscription. `HttpRemote` happens to produce a finite stream; `WsRemote` a possibly-infinite one. **The interface does not distinguish them.** `RPCRequest.Single` and `RPCRequest.Batch` carry the two arities; there is deliberately **no** `supports(method)` / `arity` on `Remote`.
 
-> Today the codebase still uses the HTTP-shaped `apply(req: HttpRequest)` as a stopgap; WS code fabricates a synthetic `HttpRequest`. The shape — request value in, frame stream out — is identical. The planned RPC-first migration is described in the last subsection below.
+> The `Remote` trait already accepts `apply(req: RPCRequest)` and `WsRemote` is written against it directly — there is **no** synthetic `HttpRequest` on the WS path. What remains HTTP-shaped is elsewhere in the algebra (`uri`, `queryParams`, `HttpResponse.status` riding through combinators); the planned RPC-first cleanup below removes those. The shape — request value in, frame stream out — is already uniform.
 
 ### Where the "subscribe can't go to HTTP / through Cached" safety lives
 
@@ -342,8 +398,8 @@ Three HTTP-specific fields (`uri`, `queryParams`, `HttpResponse.status`) ride th
 
 The full refactor is **not** a current deliverable, but the WS implementation must not work against it:
 
-- Until the rename lands, WS ingress wraps each frame in an `HttpRequest` with a synthetic `uri` and empty `queryParams` as a deliberate **stopgap**.
-- All new WS code reads **only `body` and `metadata`** and **never reads `uri`**, so the eventual migration to `RPCRequest` is purely mechanical.
+- WS ingress builds an `RPCRequest.Single` directly from each frame — no synthetic `HttpRequest` (`WsRemote.apply` already takes `RPCRequest`).
+- New WS code reads only `body` (and, once it exists, `metadata`) and never `uri` / `queryParams`, so the remaining algebra-wide RPC-first cleanup stays mechanical.
 - `WsRemote` signals failure with `ResponseFrame.Error` frames (§3.4) — it already lives in the post-`Status` world and needs no migration.
 
 ---
@@ -409,6 +465,12 @@ The existing `#Endpoint` is renamed `#HttpEndpoint` with discriminator `type: "H
 // maxActiveSubscriptions caps concurrent *distinct* (method, params) upstream
 // subscriptions on the shared connection — not attached clients, which can
 // outnumber it arbitrarily once they share entries (§3.2).
+// maxAttachedClients caps total attached clients across all keys on this backend
+// — the ingress-side bound. maxActiveSubscriptions bounds heap on the shared
+// upstream socket; maxAttachedClients bounds the number of per-client queues
+// (heap on the ingress side), which sharing lets grow independently of the
+// upstream count. Without it a connection flood allocates unbounded per-client
+// queues → OOM even though each individual queue is capped.
 #WsEndpoint: {
 	type:               "WsEndpoint"
 	name:               string
@@ -419,6 +481,7 @@ The existing `#Endpoint` is renamed `#HttpEndpoint` with discriminator `type: "H
 	timeout?:           lobster.#Duration
 	subscriptionMethods: [#WsSubscriptionMethod, ...#WsSubscriptionMethod]
 	maxActiveSubscriptions?: int & >0
+	maxAttachedClients?:     int & >0
 	// Reconnect on transient drops is handled transparently by the mux (§3.4).
 }
 ```
@@ -511,6 +574,7 @@ WS-specific counters and gauges (produced by the multiplexer):
 - `lobster_ws_active_attachments{backend}` (gauge) — total attached clients across all active keys; can exceed `lobster_ws_active_subscriptions` arbitrarily once sharing kicks in
 - `lobster_ws_subscription_coalesced{backend}` (counter) — a client subscribe attached to an existing or pending key instead of minting a new upstream subscription (§3.2); the direct measure of what sharing is saving
 - `lobster_ws_drops{reason=slow_consumer|queue_full}` (counter)
+- `lobster_ws_rejected{backend, reason=max_active_subscriptions|max_attached_clients}` (counter) — a subscribe/attach refused at the cap (§5); the request gets an error frame
 - `lobster_ws_reconnects{backend}` (counter)
 - `lobster_ws_pending_calls{backend}` (gauge)
 - `lobster_ws_frame_rate{direction=in|out, backend}` (histogram or counter)
@@ -524,14 +588,14 @@ WS-specific counters and gauges (produced by the multiplexer):
 
 ### Health check
 
-`HealthCheckActionDesc.CheckJrpc` over WS: open a temporary WS connection, send the test request, await one response by id, close.
+`CheckJrpcWs` for WS backends: **open a temporary WS connection and, on success, mark the backend reachable — no request is sent.** No provider exposes a dedicated WS health method, and a bare connect already exercises the handshake (TLS, auth, upgrade). It therefore carries **no `request` field** (a WS subscribe would open an infinite stream, not a single by-id reply). This is the connect-only shape phase 1 shipped; the earlier "send the test request, await one response by id" design is superseded.
 
 ```cue
-// #HealthCheckAction evolution — adds CheckJrpcWs for WS backends.
-// Delta for polaris/components/lobster/health.cue.
+// #HealthCheckAction evolution — adds CheckJrpcWs for WS backends (connect-only,
+// no request field). Delta for polaris/components/lobster/health.cue.
 #HealthCheckAction:
 	lobster.#HealthCheckAction |
-	{type: "CheckJrpcWs", request: lobster.#WireRequest}
+	{type: "CheckJrpcWs"}
 
 // #HealthCheck re-declared against the evolved action so #WsEndpoint.healthDesc
 // can express CheckJrpcWs. Structurally identical to lobster.#HealthCheck.
