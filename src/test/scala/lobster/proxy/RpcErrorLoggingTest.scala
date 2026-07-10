@@ -102,18 +102,20 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
     for {
       _ <- Fixtures.serve(errorBackend, fakeNodePort)
       _ <- Resource.eval(Lobster.initializeLogging(desc.log))
-      _ <- Resource.eval(IO.delay {
-        val handler = scribe.handler.FunctionalLogHandler(
-          record => {
-            if record.level == scribe.Level.Warn then
-              val json = JsonLogTransformer.logRecord2Json(record)
-              warnJsons.updateAndGet(_ :+ json)
-            ()
-          },
-          Nil
-        )
-        scribe.Logger.root.withHandler(handler).replace()
-      })
+      _ <- Resource.eval(
+        IO.delay {
+          val handler = scribe.handler.FunctionalLogHandler(
+            record => {
+              if record.level == scribe.Level.Warn then
+                val json = JsonLogTransformer.logRecord2Json(record)
+                warnJsons.updateAndGet(_ :+ json)
+              ()
+            },
+            Nil
+          )
+          scribe.Logger.root.withHandler(handler).replace()
+        }
+      )
       remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(desc.remote)
       _       <- (
         LobsterServer
