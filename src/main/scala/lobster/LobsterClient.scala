@@ -64,7 +64,7 @@ object LobsterClient {
         .createWithCallback(m =>
           client.asInstanceOf[EmberClient[IO]].state.flatMap { (total, _) => m.record(total.toLong, nameAttr) }
         )
-      _      <- meter
+      _ <- meter
         .observableGauge[Long]("lobster_remote_http_inflight")
         .withDescription(
           "client.run connections checked out (acquired but not released) per remote. " +
