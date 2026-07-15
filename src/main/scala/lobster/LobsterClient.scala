@@ -53,11 +53,10 @@ object LobsterClient {
     // INCIDENT measurement: count client.run connections currently CHECKED OUT (acquired but not
     // released). Healthy pools return this to ~0 at low traffic; a floor that ratchets up = leaked
     // connections/permits for this backend (the data-plane-wedge precursor). Pure instrumentation.
-    val inflight = new java.util.concurrent.atomic.AtomicLong(0L)
-
     for
-      client <- rawClient
-      _      <- meter
+      client   <- rawClient
+      inflight <- Resource.eval(IO.ref(0L))
+      _        <- meter
         .observableGauge[Long]("lobster_remote_http_pool_connections")
         .withDescription("Total number of connections currently held in the ember pool per remote")
         .withUnit("{connection}")
@@ -71,11 +70,11 @@ object LobsterClient {
             "A floor ratcheting up at low traffic = leaked connections/permits."
         )
         .withUnit("{connection}")
-        .createWithCallback(m => IO.delay(inflight.get()).flatMap(v => m.record(v, nameAttr)))
+        .createWithCallback(m => inflight.get.flatMap(v => m.record(v, nameAttr)))
     yield Client[IO] { req =>
       client.run(req).flatMap { resp =>
         Resource
-          .make(IO.delay(inflight.incrementAndGet()).void)(_ => IO.delay(inflight.decrementAndGet()).void)
+          .make(inflight.update(_ + 1L))(_ => inflight.update(_ - 1L))
           .map(_ => resp)
       }
     }
