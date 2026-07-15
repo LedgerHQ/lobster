@@ -91,7 +91,8 @@ lazy val root = (project in file("."))
     // Tests read the generated configs from config/gen, so make them present
     // before test sources are compiled (and thus before any test runs).
     Test / compile                := Def.uncached((Test / compile).dependsOn(generateConfigToml).value),
-    assembly / assemblyOutputPath := Def.uncached((ThisBuild / baseDirectory).value / "target" / "lobster-uber.jar"),
+    assembly / assemblyOutputPath  := Def.uncached((ThisBuild / baseDirectory).value / "target" / "lobster-uber.jar"),
+    Docker / com.typesafe.sbt.packager.universal.UniversalPlugin.autoImport.stagingDirectory := (ThisBuild / baseDirectory).value / "target" / "docker" / "stage",
     // The module-info.class file is present in slf4j libraries.
     assembly / assemblyMergeStrategy := {
       case PathList("META-INF", "maven", "org.webjars", "swagger-ui", "pom.properties") =>
