@@ -50,6 +50,11 @@ object LobsterClient {
 
     val nameAttr = Attribute("remote.name", name)
 
+    // INCIDENT measurement: count client.run connections currently CHECKED OUT (acquired but not
+    // released). Healthy pools return this to ~0 at low traffic; a floor that ratchets up = leaked
+    // connections/permits for this backend (the data-plane-wedge precursor). Pure instrumentation.
+    val inflight = new java.util.concurrent.atomic.AtomicLong(0L)
+
     for
       client <- rawClient
       _      <- meter
@@ -59,7 +64,21 @@ object LobsterClient {
         .createWithCallback(m =>
           client.asInstanceOf[EmberClient[IO]].state.flatMap { (total, _) => m.record(total.toLong, nameAttr) }
         )
-    yield client
+      _      <- meter
+        .observableGauge[Long]("lobster_remote_http_inflight")
+        .withDescription(
+          "client.run connections checked out (acquired but not released) per remote. " +
+            "A floor ratcheting up at low traffic = leaked connections/permits."
+        )
+        .withUnit("{connection}")
+        .createWithCallback(m => IO.delay(inflight.get()).flatMap(v => m.record(v, nameAttr)))
+    yield Client[IO] { req =>
+      client.run(req).flatMap { resp =>
+        Resource
+          .make(IO.delay(inflight.incrementAndGet()).void)(_ => IO.delay(inflight.decrementAndGet()).void)
+          .map(_ => resp)
+      }
+    }
   }
 }
 
