@@ -40,10 +40,10 @@ runs:
           ${{ github.workspace }}/**/target
           ~/.ivy2/local
           ~/.cache/scalablytyped
-        key: build-${{ github.ref }}-${{ github.run_id }}
+        key: build-${{ inputs.command }}-${{ github.ref }}-${{ github.run_id }}
         restore-keys: |
-          build-${{ github.ref }}
-          build-
+          build-${{ inputs.command }}-${{ github.ref }}-
+          build-${{ inputs.command }}-
 
     - name: Install sbt
       uses: sbt/setup-sbt@v1
@@ -64,4 +64,4 @@ runs:
           ${{ github.workspace }}/**/target
           ~/.ivy2/local
           ~/.cache/scalablytyped
-        key: build-${{ github.ref }}-${{ github.run_id }}
+        key: build-${{ inputs.command }}-${{ github.ref }}-${{ github.run_id }}
