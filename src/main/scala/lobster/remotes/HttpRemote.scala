@@ -56,13 +56,10 @@ class HttpRemote(
       Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
     )
 
-  // Bracket-safe acquisition of the upstream response (INCIDENT-2026-07-10 fix): the connection
-  // is held by the returned Resource, so its release is guaranteed by the enclosing fs2 scope in
-  // `call` (via `Stream.resource`). This replaces the previous `client.run(_).allocated`, whose
-  // manually-returned `release` was wired only into the body stream's `onFinalize` and was LOST
-  // whenever that stream's scope was orphaned (stalled upstream body + client disconnect) —
-  // leaking the pool connection + permit until the ember keypool exhausted and :8082 wedged.
-  // Retries connection-level failures (bounded); a failed acquisition is cleaned up by `.attempt`.
+  // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
+  // every exit incl. cancellation — unlike `client.run(_).allocated`, whose release was lost on a
+  // mid-stream client disconnect, leaking the pool permit until the keypool exhausted (:8082 wedge).
+  // Bounded retry on connection failures; a failed acquire is cleaned up by `.attempt`.
   private def acquire(req: HttpRequest, retries: Int): Resource[IO, Response[IO]] =
     val request    = base.withEntity(req.body.asJson)
     val nameAttr   = Attribute("remote.name", name)
