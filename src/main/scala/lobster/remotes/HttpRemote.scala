@@ -8,6 +8,7 @@ package remotes
 import _root_.scribe.cats.io.*
 import cats.effect.IO
 import cats.effect.Resource
+import cats.effect.syntax.all.*
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
@@ -69,16 +70,13 @@ class HttpRemote(
         case Shape.Single   => req.body.values.head.method.value
         case Shape.Multiple => "batch"
     )
-    Resource
-      .eval(IO.monotonic)
-      .flatMap { t0 =>
-        client
-          .run(request)
-          .evalTap { response =>
-            IO.monotonic.flatMap(t1 => httpTtfb.record((t1 - t0).toMillis, nameAttr, methodAttr)) *>
-              logUpstreamError(req, response.status)
-          }
+    client
+      .run(request)
+      .timed
+      .evalTap { case (ttfb, response) =>
+        httpTtfb.record(ttfb.toMillis, nameAttr, methodAttr) *> logUpstreamError(req, response.status)
       }
+      .map(_._2)
       .handleErrorWith { e =>
         if retries > 0 then
           Resource.eval(
