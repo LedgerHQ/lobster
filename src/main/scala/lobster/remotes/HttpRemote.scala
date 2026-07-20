@@ -59,7 +59,7 @@ class HttpRemote(
   // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
   // every exit incl. cancellation — unlike `client.run(_).allocated`, whose release was lost on a
   // mid-stream client disconnect, leaking the pool permit until the keypool exhausted (:8082 wedge).
-  // Bounded retry on connection failures; a failed acquire is cleaned up by `.attempt`.
+  // Bounded retry on connection failures (`handleErrorWith`); a failed acquire holds no connection.
   private def acquire(req: HttpRequest, retries: Int): Resource[IO, Response[IO]] =
     val request    = base.withEntity(req.body.asJson)
     val nameAttr   = Attribute("remote.name", name)
@@ -69,23 +69,23 @@ class HttpRemote(
         case Shape.Single   => req.body.values.head.method.value
         case Shape.Multiple => "batch"
     )
-    Resource.eval(IO.monotonic).flatMap { t0 =>
-      client.run(request).attempt.flatMap {
-        case Right(response) =>
-          Resource
-            .eval(
-              IO.monotonic.flatMap(t1 => httpTtfb.record((t1 - t0).toMillis, nameAttr, methodAttr)) *>
-                logUpstreamError(req, response.status)
-            )
-            .as(response)
-        case Left(e) if retries > 0 =>
+    Resource
+      .eval(IO.monotonic)
+      .flatMap { t0 =>
+        client
+          .run(request)
+          .evalTap { response =>
+            IO.monotonic.flatMap(t1 => httpTtfb.record((t1 - t0).toMillis, nameAttr, methodAttr)) *>
+              logUpstreamError(req, response.status)
+          }
+      }
+      .handleErrorWith { e =>
+        if retries > 0 then
           Resource.eval(
             warn(s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)").andWait(50.millis)
           ) *> acquire(req, retries - 1)
-        case Left(e) =>
-          Resource.raiseError[IO, Response[IO], Throwable](e)
+        else Resource.raiseError[IO, Response[IO], Throwable](e)
       }
-    }
 
   private def logUpstreamError(req: HttpRequest, status: Status): IO[Unit] =
     IO.whenA(status.code >= 400) {
