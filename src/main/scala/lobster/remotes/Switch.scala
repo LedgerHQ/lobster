@@ -6,9 +6,32 @@ package lobster
 package remotes
 
 import cats.effect.IO
+import cats.effect.std.Semaphore
 import cats.syntax.all.*
+import fs2.Pipe
+import fs2.Pull
 import fs2.Stream
 import scala.util.matching.Regex
+
+private def guardedPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, ResponseFrame] =
+  stream =>
+    def go(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
+      s.pull.uncons1.flatMap:
+        case None                                  => Pull.done
+        case Some((h: ResponseFrame.Header, rest)) =>
+          Pull.eval(sem.acquire) >> Pull.output1(h) >> goTunnel(rest)
+        case Some((e: ResponseFrame.Error, rest)) =>
+          Pull.eval(sem.acquire) >> Pull.output1(e) >> Pull.eval(sem.release) >> go(rest)
+        case Some((f, rest)) => Pull.output1(f) >> go(rest)
+
+    def goTunnel(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
+      s.pull.uncons1.flatMap:
+        case None                                   => Pull.eval(sem.release) >> Pull.done
+        case Some((e: ResponseFrame.BodyEnd, rest)) =>
+          Pull.output1(e) >> Pull.eval(sem.release) >> go(rest)
+        case Some((f, rest)) => Pull.output1(f) >> goTunnel(rest)
+
+    go(stream).stream
 
 class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Check) extends Remote:
 
@@ -23,12 +46,14 @@ class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Che
         case None       => Some(RequestBody.single(r))
         case Some(body) => Some(body.prepend(r))
 
-    Stream
-      .emits(groups.toList)
-      .parEvalMapUnordered(Int.MaxValue) { (remote, batch) =>
-        remote(req.copy(body = batch)).compile.toList
-      }
-      .flatMap(Stream.emits)
+    Stream.eval(Semaphore[IO](1)).flatMap { sem =>
+      Stream
+        .emits(groups.toList)
+        .map { (remote, batch) =>
+          remote(req.copy(body = batch)).through(guardedPipe(sem))
+        }
+        .parJoinUnbounded
+    }
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
@@ -71,12 +96,14 @@ class RegexpMethodSwitch(
         case None       => Some(RequestBody.single(r))
         case Some(body) => Some(body.prepend(r))
 
-    Stream
-      .emits(groups.toList)
-      .parEvalMapUnordered(Int.MaxValue) { (remote, batch) =>
-        remote(req.copy(body = batch)).compile.toList
-      }
-      .flatMap(Stream.emits)
+    Stream.eval(Semaphore[IO](1)).flatMap { sem =>
+      Stream
+        .emits(groups.toList)
+        .map { (remote, batch) =>
+          remote(req.copy(body = batch)).through(guardedPipe(sem))
+        }
+        .parJoinUnbounded
+    }
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
