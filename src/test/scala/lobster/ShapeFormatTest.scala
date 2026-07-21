@@ -111,4 +111,3 @@ class ShapeFormatTest extends CatsEffectSuite {
   }
 
 }
-

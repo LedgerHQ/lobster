@@ -10,18 +10,6 @@ import cats.syntax.all.*
 import fs2.Stream
 import scala.util.matching.Regex
 
-private def parBatch(
-    groups: Map[Remote, RequestBody],
-    req: RPCRequest
-): Stream[IO, ResponseFrame] =
-  Stream
-    .eval(
-      groups.toList.parTraverse { (remote, batch) =>
-        remote(req.copy(body = batch)).compile.toList
-      }
-    )
-    .flatMap(results => Stream.emits(results.flatten))
-
 class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Check) extends Remote:
 
   private def onSingleRequest(req: RPCRequest): Stream[IO, ResponseFrame] =
@@ -34,7 +22,13 @@ class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Che
       acc.updatedWith(remote):
         case None       => Some(RequestBody.single(r))
         case Some(body) => Some(body.prepend(r))
-    parBatch(groups, req)
+
+    Stream
+      .emits(groups.toList)
+      .parEvalMapUnordered(Int.MaxValue) { (remote, batch) =>
+        remote(req.copy(body = batch)).compile.toList
+      }
+      .flatMap(Stream.emits)
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
@@ -76,7 +70,13 @@ class RegexpMethodSwitch(
       acc.updatedWith(remote):
         case None       => Some(RequestBody.single(r))
         case Some(body) => Some(body.prepend(r))
-    parBatch(groups, req)
+
+    Stream
+      .emits(groups.toList)
+      .parEvalMapUnordered(Int.MaxValue) { (remote, batch) =>
+        remote(req.copy(body = batch)).compile.toList
+      }
+      .flatMap(Stream.emits)
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.body.values.tail.isEmpty then onSingleRequest(req) else onBatchRequest(req)
