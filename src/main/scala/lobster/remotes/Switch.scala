@@ -15,23 +15,17 @@ import scala.util.matching.Regex
 
 private def guardedPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, ResponseFrame] =
   stream =>
-    def go(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
+    def loop(s: Stream[IO, ResponseFrame], inTunnel: Boolean): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons1.flatMap:
-        case None                                  => Pull.done
+        case None                                  => Pull.eval(IO.whenA(inTunnel)(sem.release)) >> Pull.done
         case Some((h: ResponseFrame.Header, rest)) =>
-          Pull.eval(sem.acquire) >> Pull.output1(h) >> goTunnel(rest)
-        case Some((e: ResponseFrame.Error, rest)) =>
-          Pull.eval(sem.acquire) >> Pull.output1(e) >> Pull.eval(sem.release) >> go(rest)
-        case Some((f, rest)) => Pull.output1(f) >> go(rest)
-
-    def goTunnel(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
-      s.pull.uncons1.flatMap:
-        case None                                   => Pull.eval(sem.release) >> Pull.done
+          Pull.eval(sem.acquire) >> Pull.output1(h) >> loop(rest, true)
         case Some((e: ResponseFrame.BodyEnd, rest)) =>
-          Pull.output1(e) >> Pull.eval(sem.release) >> go(rest)
-        case Some((f, rest)) => Pull.output1(f) >> goTunnel(rest)
-
-    go(stream).stream
+          Pull.output1(e) >> Pull.eval(sem.release) >> loop(rest, false)
+        case Some((e: ResponseFrame.Error, rest)) =>
+          Pull.eval(sem.acquire) >> Pull.output1(e) >> Pull.eval(sem.release) >> loop(rest, false)
+        case Some((f, rest)) => Pull.output1(f) >> loop(rest, inTunnel)
+    loop(stream, false).stream
 
 class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Check) extends Remote:
 
