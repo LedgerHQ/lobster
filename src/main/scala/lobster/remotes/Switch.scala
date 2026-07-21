@@ -26,7 +26,7 @@ private def rpcObjectSyncPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, Respo
 
     def inRpcObject(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons1.flatMap:
-        case None => Pull.raiseError[IO](new Exception("remote stream ended mid-object"))
+        case None => Pull.raiseError[IO](new RuntimeException("remote stream ended mid-object"))
         case Some((e: ResponseFrame.BodyEnd, rest)) =>
           Pull.output1(e) >> Pull.eval(sem.release) >> go(rest)
         case Some((f, rest)) => Pull.output1(f) >> inRpcObject(rest)
