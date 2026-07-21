@@ -17,7 +17,9 @@ private def guardedPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, ResponseFra
   stream =>
     def loop(s: Stream[IO, ResponseFrame], inTunnel: Boolean): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons1.flatMap:
-        case None                                  => Pull.eval(IO.whenA(inTunnel)(sem.release)) >> Pull.done
+        case None =>
+          if inTunnel then Pull.raiseError[IO](new Exception("remote stream ended mid-object"))
+          else Pull.done
         case Some((h: ResponseFrame.Header, rest)) =>
           Pull.eval(sem.acquire) >> Pull.output1(h) >> loop(rest, true)
         case Some((e: ResponseFrame.BodyEnd, rest)) =>
