@@ -19,17 +19,17 @@ private def guardedPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, ResponseFra
       s.pull.uncons1.flatMap:
         case None                                  => Pull.done
         case Some((h: ResponseFrame.Header, rest)) =>
-          Pull.eval(sem.acquire) >> Pull.output1(h) >> tunnel(rest)
+          Pull.eval(sem.acquire) >> Pull.output1(h) >> inRpcObject(rest)
         case Some((e: ResponseFrame.Error, rest)) =>
           Pull.eval(sem.acquire) >> Pull.output1(e) >> Pull.eval(sem.release) >> go(rest)
         case Some((f, rest)) => Pull.output1(f) >> go(rest)
 
-    def tunnel(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
+    def inRpcObject(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons1.flatMap:
         case None => Pull.raiseError[IO](new Exception("remote stream ended mid-object"))
         case Some((e: ResponseFrame.BodyEnd, rest)) =>
           Pull.output1(e) >> Pull.eval(sem.release) >> go(rest)
-        case Some((f, rest)) => Pull.output1(f) >> tunnel(rest)
+        case Some((f, rest)) => Pull.output1(f) >> inRpcObject(rest)
 
     go(stream).stream
 
