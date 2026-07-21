@@ -8,6 +8,7 @@ package remotes
 import _root_.scribe.cats.io.*
 import cats.effect.IO
 import cats.effect.Resource
+import cats.effect.syntax.all.*
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
@@ -56,9 +57,11 @@ class HttpRemote(
       Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
     )
 
-  private def callWithInstruments(req: HttpRequest)(
-      f: Request[IO] => IO[(Response[IO], IO[Unit])]
-  ): IO[(Response[IO], IO[Unit])] =
+  // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
+  // every exit incl. cancellation — unlike `client.run(_).allocated`, whose release was lost on a
+  // mid-stream client disconnect, leaking the pool permit until the keypool exhausted (:8082 wedge).
+  // Bounded retry on connection failures (`handleErrorWith`); a failed acquire holds no connection.
+  private def acquire(req: HttpRequest, retries: Int): Resource[IO, Response[IO]] =
     val request    = base.withEntity(req.body.asJson)
     val nameAttr   = Attribute("remote.name", name)
     val methodAttr = Attribute(
@@ -67,12 +70,20 @@ class HttpRemote(
         case Shape.Single   => req.body.values.head.method.value
         case Shape.Multiple => "batch"
     )
-    for
-      t0                  <- IO.monotonic
-      (response, release) <- f(request)
-      t1                  <- IO.monotonic
-      _                   <- httpTtfb.record((t1 - t0).toMillis, nameAttr, methodAttr)
-    yield (response, release)
+    client
+      .run(request)
+      .timed
+      .evalTap { case (ttfb, response) =>
+        httpTtfb.record(ttfb.toMillis, nameAttr, methodAttr) *> logUpstreamError(req, response.status)
+      }
+      .map(_._2)
+      .handleErrorWith { e =>
+        if retries > 0 then
+          Resource.eval(
+            warn(s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)").andWait(50.millis)
+          ) *> acquire(req, retries - 1)
+        else Resource.raiseError[IO, Response[IO], Throwable](e)
+      }
 
   private def logUpstreamError(req: HttpRequest, status: Status): IO[Unit] =
     IO.whenA(status.code >= 400) {
@@ -82,12 +93,12 @@ class HttpRemote(
       )
     }
 
-  def call(req: HttpRequest, retries: Int): IO[HttpResponse] =
-    callWithInstruments(req)(client.run(_).allocated)
-      .flatTap((response, _) => logUpstreamError(req, response.status))
-      .map { (response, release) =>
+  def call(req: HttpRequest, retries: Int): Stream[IO, ResponseFrame] =
+    Stream
+      .resource(acquire(req, retries))
+      .flatMap { response =>
         val decoded = response.body.through(decode).through(applyJsonRPCVersionPatch)
-        if response.status.isSuccess then HttpResponse(response.status, decoded.onFinalize(release))
+        if response.status.isSuccess then decoded
         else
           val fallback = makeError(
             response.status,
@@ -95,7 +106,7 @@ class HttpRemote(
             s"Upstream returned ${response.status.code}",
             Json.fromString(response.status.reason)
           ).body
-          val rpcs = decoded
+          decoded
             .handleErrorWith(_ => fallback)
             .pull
             .uncons
@@ -104,29 +115,25 @@ class HttpRemote(
               case None                => fallback.pull.echo
             }
             .stream
-            .onFinalize(release)
-          HttpResponse(response.status, rpcs)
       }
-      .handleErrorWith:
+      .handleErrorWith {
         case NonFatal(e) =>
-          def msg = s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)"
-          if retries > 0
-          then warn(msg).andWait(50.millis) *> call(req, retries - 1)
-          else
-            error(msg)
-              .as(makeError(Status.InternalServerError, req, "Lobster upstream call failed", e.toString.asJson))
-        case fatal: Throwable =>
-          error(s"[remote $uri] Unrecoverable error", fatal)
-            .as(makeError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson))
+          Stream.exec(error(s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries exhausted)")) ++
+            makeError(Status.InternalServerError, req, "Lobster upstream call failed", e.toString.asJson).body
+        case fatal =>
+          Stream.exec(error(s"[remote $uri] Unrecoverable error", fatal)) ++
+            makeError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson).body
+      }
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     val httpReq = HttpRequest(uri.renderString, req.body, req.metadata)
-    Stream.eval(call(httpReq, retries = 5)).flatMap(_.body)
+    call(httpReq, retries = 5)
 
   override def healthCheck: Check = check
 }
 
 object HttpRemote:
+
   def of(
       client: Client[IO],
       uri: Uri,
