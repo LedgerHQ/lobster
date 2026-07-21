@@ -10,6 +10,7 @@ import io.circe.Json
 import io.circe.literal.*
 import lobster.ParserMode.Strict
 import lobster.remotes.HttpRemote
+import lobster.remotes.Switch
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.client.Client
@@ -77,6 +78,34 @@ class ShapeFormatTest extends CatsEffectSuite {
       response.as[Json].flatMap { json =>
         IO(assert(json.isArray, "Must be an Array"))
           >> IO(assert(json.asArray.get.forall(_.isObject), "All elements must be objects"))
+      }
+    }
+  }
+
+  test("shape format: batch routed to two distinct remotes produces valid JSON array (BACK-11908)") {
+    val remoteA = HttpRemote(echoClient, uri = uri"http://remote-a.foo", true.pure, Version.V2, name = "remoteA")
+    val remoteB = HttpRemote(echoClient, uri = uri"http://remote-b.foo", true.pure, Version.V2, name = "remoteB")
+
+    val switchRemote = Switch.method(
+      IndexedSeq(RpcMethod("methodA") -> remoteA),
+      remoteB,
+      SwitchHealthMode.AlwaysEnabled
+    )
+
+    val switchRoutes = LobsterServer.branch(Frontend(switchRemote, None), Strict)
+    val switchClient = Client.fromHttpApp(switchRoutes.orNotFound)
+
+    val request = Request[IO](method = Method.POST, uri = uri"/")
+      .withEntity(json"""[
+        {"jsonrpc": "2.0", "id": 0, "method": "methodA", "params": []},
+        {"jsonrpc": "2.0", "id": 1, "method": "methodB", "params": []}
+      ]""")
+
+    switchClient.run(request).use { response =>
+      response.as[Json].flatMap { json =>
+        IO(assert(json.isArray, s"Response must be a JSON array, got: $json"))
+          >> IO(assertEquals(json.asArray.get.size, 2, "Array must have 2 elements"))
+          >> IO(assert(json.asArray.get.forall(_.isObject), "All elements must be JSON objects"))
       }
     }
   }
