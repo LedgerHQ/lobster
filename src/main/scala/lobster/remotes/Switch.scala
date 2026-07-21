@@ -23,7 +23,8 @@ private def guardedPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, ResponseFra
         case Some((h: ResponseFrame.Header, rest)) =>
           Pull.eval(sem.acquire) >> Pull.output1(h) >> loop(rest, true)
         case Some((e: ResponseFrame.BodyEnd, rest)) =>
-          Pull.output1(e) >> Pull.eval(sem.release) >> loop(rest, false)
+          if inTunnel then Pull.output1(e) >> Pull.eval(sem.release) >> loop(rest, false)
+          else Pull.raiseError[IO](new Exception("BodyEnd without Header"))
         case Some((e: ResponseFrame.Error, rest)) =>
           Pull.eval(sem.acquire) >> Pull.output1(e) >> Pull.eval(sem.release) >> loop(rest, false)
         case Some((f, rest)) => Pull.output1(f) >> loop(rest, inTunnel)
