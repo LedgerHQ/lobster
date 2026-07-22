@@ -26,7 +26,8 @@ ThisBuild / licenseCheckAllow := Seq(
   LicenseCategory.MIT,
   LicenseCategory.BSD,
   LicenseCategory.Mozilla,
-  LicenseCategory.PublicDomain
+  LicenseCategory.PublicDomain,
+  LicenseCategory.CC0
 )
 ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) =>
   true
