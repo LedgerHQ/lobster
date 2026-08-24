@@ -20,13 +20,17 @@ case class Instruments(
     batchDuration: Histogram[IO, Long],
     requestCount: Counter[IO, Long],
     incomingRequestCount: Counter[IO, Long],
-    batchResponseBytes: Histogram[IO, Long]
+    responseBytes: Histogram[IO, Long],
+    cacheHitCount: Counter[IO, Long]
 ):
   def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
     if check then health.record(1L, attributes) else health.record(0L, attributes)
 
-  def recordBatchBytes(bytes: Long, attributes: Attribute[?]*): IO[Unit] =
-    batchResponseBytes.record(bytes, attributes)
+  def recordResponseBytes(bytes: Long, attributes: Attribute[?]*): IO[Unit] =
+    responseBytes.record(bytes, attributes)
+
+  def recordCacheOutcome(reqs: List[WireRequest], hit: Boolean, attributes: Attribute[?]*): IO[Unit] =
+    Instruments.addByMethod(cacheHitCount, reqs, attributes :+ Attribute("hit", hit))
 
   def recordBatch(attributes: Attribute[?]*): Resource[IO, Unit] =
     batchDuration
@@ -40,6 +44,16 @@ case class Instruments(
           batchCount.inc(attributes :+ Attribute("status", "canceled"))
 
 object Instruments {
+
+  /**
+   * Adds one point per JSON-RPC method. The value is the number of calls that use the method.
+   */
+  def addByMethod(counter: Counter[IO, Long], reqs: List[WireRequest], attributes: Seq[Attribute[?]]): IO[Unit] =
+    reqs
+      .groupMapReduce(_.method.value)(_ => 1L)(_ + _)
+      .toList
+      .traverse_((method, count) => counter.add(count, attributes :+ Attribute("method", method)))
+
   def init(meter: Meter[IO]): IO[Instruments] =
     // for units conventions, see https://opentelemetry.io/docs/specs/semconv/general/metrics/#instrument-units
 
@@ -73,13 +87,19 @@ object Instruments {
       .withUnit("{request}")
       .create
 
-    val batchResponseBytesHistogram = meter
-      .histogram[Long]("lobster_remote_batch_response_bytes")
-      .withDescription("Size in bytes of the response body streamed back per batch")
+    val responseBytesHistogram = meter
+      .histogram[Long]("lobster_remote_response_bytes")
+      .withDescription("Size in bytes of a single JSON-RPC response object")
       .withUnit("By")
       .create
 
-    (health, batchNumber, batchDuration, requestNumber, incomingRequestNumber, batchResponseBytesHistogram)
+    val cacheHitNumber = meter
+      .counter[Long]("lobster_remote_cache_hit_number")
+      .withDescription("Number of JSON-RPC calls looked up in the response cache, split by hit and miss")
+      .withUnit("{request}")
+      .create
+
+    (health, batchNumber, batchDuration, requestNumber, incomingRequestNumber, responseBytesHistogram, cacheHitNumber)
       .mapN(Instruments.apply)
 
   def noop: Instruments = Instruments(
@@ -88,6 +108,7 @@ object Instruments {
     batchDuration = Histogram.noop[IO, Long],
     requestCount = Counter.noop[IO, Long],
     incomingRequestCount = Counter.noop[IO, Long],
-    batchResponseBytes = Histogram.noop[IO, Long]
+    responseBytes = Histogram.noop[IO, Long],
+    cacheHitCount = Counter.noop[IO, Long]
   )
 }

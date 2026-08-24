@@ -38,6 +38,8 @@ class Cached(
 
   private val nodeId: Int = System.identityHashCode(this)
 
+  private val nameAttribute = Attribute("remote.name", name)
+
   private def keyFor(wr: WireRequest): ResponseCache.Key =
     ResponseCache.Key(nodeId, wr.method.value, wr.params.map(_.noSpaces))
 
@@ -68,18 +70,14 @@ class Cached(
           case (wr, None)        => Right(wr)
         }
 
-        val hitStream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry))).evalTap {
-          case ResponseFrame.BodyEnd(_, Some(ctx)) =>
-            instruments.requestCount.inc(
-              Attribute("remote.name", name),
-              Attribute("layer", Layer.Backend.value),
-              Attribute("method", req.byID.get(ctx.value).fold("unknown")(_.method.value)),
-              Attribute("success", true)
-            )
-          case _ => IO.unit
-        }
+        val recordOutcome = Stream.exec(
+          instruments.recordCacheOutcome(hits.map((wr, _) => wr), hit = true, nameAttribute) *>
+            instruments.recordCacheOutcome(misses, hit = false, nameAttribute)
+        )
 
-        NonEmptyList.fromList(misses) match
+        val hitStream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
+
+        val responses = NonEmptyList.fromList(misses) match
           case None =>
             hitStream
           case Some(missList) =>
@@ -89,6 +87,8 @@ class Cached(
             val missByID    = missList.toList.map(wr => wr.id -> wr).toMap
             val intercepted = inner(req.copy(body = missBody)).through(intercept(missByID))
             hitStream ++ intercepted
+
+        recordOutcome ++ responses
       }
 
   /**

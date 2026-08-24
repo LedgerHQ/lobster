@@ -37,7 +37,7 @@ class Backpressure(
           "resetAt"    -> Json.fromLong(rl.resetAt.getEpochSecond),
           "retryAfter" -> Json.fromLong(rl.retryAfter.toSeconds)
         )
-        Stream.exec(instruments.recordRejected(cost)) ++
+        Stream.exec(instruments.recordRejected(req.body)) ++
           Stream
             .emits(req.body.toList)
             .map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data)))
@@ -50,7 +50,9 @@ class Backpressure(
 case class BackpressureInstruments(name: String, rejected: Counter[IO, Long]):
   private val nameAttribute = Attribute("remote.name", name)
 
-  def recordRejected(cost: Long): IO[Unit] = rejected.add(cost, nameAttribute)
+  // One token is debited per JSON-RPC call, so the per-method count is the call count.
+  def recordRejected(body: RequestBody): IO[Unit] =
+    Instruments.addByMethod(rejected, body.toList, Seq(nameAttribute))
 
 object BackpressureInstruments:
   def init(name: String, meter: Meter[IO]): IO[BackpressureInstruments] =
