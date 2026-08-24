@@ -56,7 +56,7 @@ mise exec -- polaris search "slow consumer policy"
 ### Polaris MCP server (preferred for agents)
 
 The repo registers a `polaris` MCP server in `.mcp.json` (stdio, launched via
-`mise exec -- polaris mcp` so the pinned `0.5.5` is used). Prefer its tools over
+`mise exec -- polaris mcp` so the pinned `0.7.0` is used). Prefer its tools over
 shelling out — they run against the on-disk `.polaris-index`:
 
 | Tool | Use |
