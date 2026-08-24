@@ -22,31 +22,40 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
   private val nameAttribute  = Attribute("remote.name", name)
   private val layerAttribute = Attribute("layer", layer.value)
 
+  private def methodAttribute(req: RPCRequest, id: RequestID): Attribute[String] =
+    Attribute("method", req.byID.get(id).fold("unknown")(_.method.value))
+
   private def updateMetrics(req: RPCRequest, id: RequestID, errored: Boolean): IO[Unit] =
     val attributes = Vector(
       nameAttribute,
       layerAttribute,
-      Attribute("method", req.byID.get(id).fold("unknown")(_.method.value)),
+      methodAttribute(req, id),
       Attribute("success", !errored)
     )
     instruments.requestCount.inc(attributes*)
 
-  private def onFrame(req: RPCRequest)(frame: ResponseFrame): IO[Unit] =
+  // `pending` holds the bytes of the response object being read. Frames of one object always
+  // arrive together, and `BodyEnd`/`Error` close the object, so the counter resets on both.
+  private def onFrame(req: RPCRequest, pending: Ref[IO, Long])(frame: ResponseFrame): IO[Unit] =
     frame match
-      case ResponseFrame.BodyEnd(_, Some(ctx)) => updateMetrics(req, ctx.value, errored = false)
-      case ResponseFrame.Error(id, _, _)       => updateMetrics(req, id, errored = true)
-      case _                                   => IO.unit
+      case ResponseFrame.BodyEnd(_, Some(ctx)) =>
+        updateMetrics(req, ctx.value, errored = false) *>
+          pending
+            .getAndSet(0L)
+            .flatMap(instruments.recordResponseBytes(_, nameAttribute, layerAttribute, methodAttribute(req, ctx.value)))
+      case ResponseFrame.BodyEnd(_, None) => pending.set(0L)
+      case ResponseFrame.Error(id, _, _)  => updateMetrics(req, id, errored = true) *> pending.set(0L)
+      case _                              => IO.unit
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(
         instruments.incomingRequestCount.inc(nameAttribute, layerAttribute) *> IO.ref(0L)
       )
-      .flatMap { bytesRef =>
+      .flatMap { responseBytes =>
         Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute)) >>
           downstream(req)
-            .evalTap(frame => bytesRef.update(_ + frame.byteSize) *> onFrame(req)(frame))
-            .onFinalize(bytesRef.get.flatMap(instruments.recordBatchBytes(_, nameAttribute, layerAttribute)))
+            .evalTap(frame => responseBytes.update(_ + frame.byteSize) *> onFrame(req, responseBytes)(frame))
       }
 
   override def healthCheck: Check = downstream.healthCheck

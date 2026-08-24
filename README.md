@@ -419,9 +419,32 @@ Lobster provides comprehensive OpenTelemetry metrics:
 
 ### Metrics
 
-- `lobster.remote.{name}.health`: Health status of each remote (0/1)
-- `lobster.remote.{name}.batch.number`: Number of request batches
-- `lobster.remote.{name}.batch.duration`: Batch processing time histogram
-- `lobster.remote.{name}.request.number`: Total number of requests
-- `lobster_backpressure_tokens_available`: Tokens currently available in a `Backpressure` bucket (gauge)
-- `lobster_backpressure_rejected_number`: JSON-RPC calls rejected by `Backpressure` (counter)
+Every instrument below carries a `remote.name` attribute. The `Instrumented` node adds a `layer`
+attribute (`frontend` or `backend`).
+
+| Metric | Type | Extra attributes | Meaning |
+|--------|------|------------------|---------|
+| `lobster_remote_health` | gauge | — | Health of the remote (0 or 1) |
+| `lobster_remote_batch_number` | counter | `status`, `error.class` | Network round trips |
+| `lobster_remote_batch_duration` | histogram | — | Round trip time in milliseconds |
+| `lobster_remote_request_number` | counter | `method`, `success` | JSON-RPC calls a remote answered |
+| `lobster_incoming_request_number` | counter | — | HTTP requests received before routing |
+| `lobster_remote_response_bytes` | histogram | `method` | Response body size per JSON-RPC call |
+| `lobster_remote_cache_hit_number` | counter | `method`, `hit` | `Cache` lookups, split by hit and miss |
+| `lobster_cache_evictions` | gauge | — | Entries evicted from a `Cache` since start |
+| `lobster_cache_eviction_weight` | gauge | — | Bytes evicted from a `Cache` since start |
+| `lobster_backpressure_tokens_available` | gauge | — | Tokens left in a `Backpressure` bucket |
+| `lobster_backpressure_rejected_number` | counter | `method` | JSON-RPC calls rejected by `Backpressure` |
+| `lobster_remote_http_ttfb` | histogram | — | Time to first byte from the remote |
+| `lobster_remote_http_pool_connections` | gauge | — | Connections in the HTTP pool |
+| `lobster_remote_http_inflight` | gauge | — | Connections checked out of the pool |
+
+Each metric counts one thing only, so per-method traffic is a sum of disjoint parts:
+
+- `lobster_remote_request_number` counts the calls a remote answered.
+- `lobster_remote_cache_hit_number{hit="true"}` counts the calls a `Cache` answered. A `Cache` never
+  reports to `lobster_remote_request_number`.
+- `lobster_backpressure_rejected_number` counts the calls `Backpressure` dropped before any remote
+  saw them.
+
+Add the three to get the true inbound count per method.
