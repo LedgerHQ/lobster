@@ -155,6 +155,7 @@ lazy val root = (project in file("."))
       "co.fs2"                       %% "fs2-io"              % fs2Version,
       "org.typelevel"                %% "otel4s-sdk"          % otel4sVersion,
       "org.typelevel"                %% "otel4s-sdk-exporter" % otel4sVersion,
+      "org.typelevel" %% "otel4s-sdk-metrics-testkit" % otel4sVersion % Test,
       "com.outr"                     %% "scribe"              % scribeVersion,
       "com.outr"                     %% "scribe-slf4j2"       % scribeVersion,
       "com.outr"                     %% "scribe-cats"         % scribeVersion,

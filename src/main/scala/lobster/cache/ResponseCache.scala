@@ -80,23 +80,8 @@ object ResponseCache:
             IO.delay { underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length)) }
           def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
 
+        // Hits and misses are reported per method by lobster_remote_cache_hit_number, in Cached.
         for
-          _ <- meter
-            .observableGauge[Long]("lobster_cache_hits")
-            .withDescription("Cumulative cache hits since process start")
-            .withUnit("{request}")
-            .createWithCallback(obs =>
-              IO.delay(underlying.stats().hitCount())
-                .flatMap(obs.record(_, Attribute("remote.name", name), Attribute("layer", "backend")))
-            )
-          _ <- meter
-            .observableGauge[Long]("lobster_cache_misses")
-            .withDescription("Cumulative cache misses since process start")
-            .withUnit("{request}")
-            .createWithCallback(obs =>
-              IO.delay(underlying.stats().missCount())
-                .flatMap(obs.record(_, Attribute("remote.name", name), Attribute("layer", "backend")))
-            )
           _ <- meter
             .observableGauge[Long]("lobster_cache_evictions")
             .withDescription("Cumulative evicted entries since process start")
