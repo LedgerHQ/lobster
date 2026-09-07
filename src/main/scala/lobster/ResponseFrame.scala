@@ -14,7 +14,7 @@ final case class IDContext(value: RequestID, from: Int, to: Int)
 enum ResponseFrame:
   case Header(chunk: Chunk[Byte])
   case Body(chunk: Chunk[Byte])
-  case BodyEnd(chunk: Chunk[Byte], id: Option[IDContext])
+  case BodyEnd(chunk: Chunk[Byte], id: Option[IDContext], metadata: Option[Chunk[Byte]] = None)
   case Error(
       id: RequestID,
       raw: Chunk[Byte],
@@ -26,10 +26,10 @@ enum ResponseFrame:
     case _        => false
 
   def bytes: Chunk[Byte] = this match
-    case Header(chunk)     => chunk
-    case Body(chunk)       => chunk
-    case BodyEnd(chunk, _) => chunk
-    case Error(_, raw, _)  => raw
+    case Header(chunk)        => chunk
+    case Body(chunk)          => chunk
+    case BodyEnd(chunk, _, _) => chunk
+    case Error(_, raw, _)     => raw
 
   def byteSize: Int = bytes.size
 

@@ -33,7 +33,7 @@ object ResponseFrameTestSupport:
               go(rest, acc ++ bytes)
             case ResponseFrame.Body(bytes) =>
               go(rest, acc ++ bytes)
-            case ResponseFrame.BodyEnd(bytes, _) =>
+            case ResponseFrame.BodyEnd(bytes, _, _) =>
               parseChunk(acc ++ bytes) match
                 case Right(json) => Pull.output1(json) >> go(rest, Chunk.empty)
                 case Left(err)   => Pull.raiseError[F](err)

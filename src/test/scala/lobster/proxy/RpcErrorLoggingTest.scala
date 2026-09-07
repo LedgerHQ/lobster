@@ -101,6 +101,10 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
 
     for {
       _ <- Fixtures.serve(errorBackend, fakeNodePort)
+      // The root logger is process-global and suites share one JVM, so restore
+      // it on release instead of leaving this suite's level and capture handler
+      // installed for everything that runs afterwards.
+      _ <- Resource.make(IO.delay(scribe.Logger.root))(root => IO.delay(root.replace()).void)
       _ <- Resource.eval(Lobster.initializeLogging(desc.log))
       _ <- Resource.eval(
         IO.delay {

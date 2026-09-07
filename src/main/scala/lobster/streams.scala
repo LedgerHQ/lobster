@@ -130,12 +130,14 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
               Pull.output1(ResponseFrame.BodyEnd(slice, acc.id)) >>
                 scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
 
-            // Object complete, header mode — decide whether to stream or buffer
+            // Object complete, header mode — emit Header + BodyEnd.
+            // BodyEnd always carries at least the closing `}` so that wireBytes can inject
+            // metadata uniformly without needing to know whether the response fit in one chunk.
             case (StreamState.Header(pending), CutResult.Done(objectStartAt, objectEndAt, acc)) =>
               val slice = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
               if isHeaderPassed(acc) then
                 val (headerChunk, bodyEndChunk) =
-                  if pending.isEmpty then (slice, Chunk.empty[Byte]) else (pending, slice)
+                  if pending.isEmpty then (slice.dropRight(1), slice.takeRight(1)) else (pending, slice)
                 Pull.output1(ResponseFrame.Header(headerChunk)) >>
                   Pull.output1(ResponseFrame.BodyEnd(bodyEndChunk, acc.id)) >>
                   scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
@@ -162,9 +164,21 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
 
   stream => go(stream, StreamState.Header(Chunk.empty), initialState).stream
 
-private val open  = Chunk.array("[".getBytes("UTF-8"))
-private val comma = Chunk.array(",".getBytes("UTF-8"))
-private val close = Chunk.array("]".getBytes("UTF-8"))
+private val open         = Chunk.array("[".getBytes("UTF-8"))
+private val comma        = Chunk.array(",".getBytes("UTF-8"))
+private val close        = Chunk.array("]".getBytes("UTF-8"))
+private val closingBrace = Chunk.array("}".getBytes("UTF-8"))
+
+/**
+ * Serialises a [[ResponseFrame]] to the bytes that go on the wire.
+ *
+ * For [[ResponseFrame.BodyEnd]] frames that carry a [[ResponseFrame.BodyEnd.metadata]] payload the
+ * closing `}` is stripped, the metadata bytes are appended, and the object is re-closed. All other
+ * frames are emitted verbatim via [[ResponseFrame.bytes]].
+ */
+private def wireBytes(frame: ResponseFrame): Chunk[Byte] = frame match
+  case ResponseFrame.BodyEnd(chunk, _, Some(meta)) => chunk.dropRight(1) ++ meta ++ closingBrace
+  case f                                           => f.bytes
 
 /**
  * fs2 [[Pipe]] that encodes a [[ResponseFrame]] stream into a raw byte stream.
@@ -177,7 +191,7 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
 
   shape match
     case Shape.Single =>
-      frames => frames.map(frame => frame.bytes)
+      frames => frames.map(wireBytes)
 
     case Shape.Multiple =>
       def go(s: Stream[IO, ResponseFrame], pendingComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
@@ -187,7 +201,7 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
             val nextPending = frame match
               case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error => true
               case _                                                 => false
-            prefix >> Pull.output1(frame.bytes) >> go(rest, nextPending)
+            prefix >> Pull.output1(wireBytes(frame)) >> go(rest, nextPending)
           case None => Pull.done
 
       frames => Stream.emit(open) ++ go(frames, false).stream ++ Stream.emit(close)

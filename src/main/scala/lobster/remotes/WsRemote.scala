@@ -30,10 +30,16 @@ class WsRemote(
     uri: Uri,
     headers: Headers,
     check: Check,
-    name: String
+    name: String,
+    exposeMetadata: Boolean = false
 ) extends Remote:
 
   private val policy = WsReconnectPolicy()
+
+  private val originMetaBytes: Option[Chunk[Byte]] =
+    Option.when(exposeMetadata)(
+      Chunk.array(s""", "__metadata": {"__lobster_origin": "$name"}""".getBytes("UTF-8"))
+    )
 
   override def healthCheck: Check = check
 
@@ -55,9 +61,9 @@ class WsRemote(
         ResponseFrame.Error(id, bytes)
       case Right(json) =>
         val id = json.hcursor.get[RequestID]("id").toOption
-        ResponseFrame.BodyEnd(bytes, id.map(IDContext(_, 0, bytes.size)))
+        ResponseFrame.BodyEnd(bytes, id.map(IDContext(_, 0, bytes.size)), originMetaBytes)
       case Left(_) =>
-        ResponseFrame.BodyEnd(bytes, None)
+        ResponseFrame.BodyEnd(bytes, None, originMetaBytes)
 
   // Opens one upstream WS connection, sends the request, and streams all incoming frames.
   // Raises UpstreamClosed when the server closes — the caller decides whether to reconnect.

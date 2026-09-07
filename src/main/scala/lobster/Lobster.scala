@@ -28,9 +28,12 @@ object Lobster extends IOApp:
         .replace()
     }
 
+  /**
+   * Wires the application. Process-global concerns such as logging are the
+   * caller's job: `of` is also used from tests, which share one JVM.
+   */
   def of(desc: LobsterDesc): IO[Unit] =
     (for {
-      _     <- initializeLogging(desc.log).toResource
       meter <- Telemetry.initialize(desc.telemetry, desc.telemetryServiceName)
       _     <-
         for
@@ -54,7 +57,8 @@ object Lobster extends IOApp:
             config.parse(data, env) match
               case Left(error) =>
                 IO.println(s"Failed to parse configuration file : $error").as(ExitCode.Error)
-              case Right(value) => Lobster.of(value).as(ExitCode.Error)
+              case Right(value) =>
+                initializeLogging(value.log) *> Lobster.of(value).as(ExitCode.Error)
           }
         }
 

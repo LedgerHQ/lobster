@@ -12,7 +12,8 @@ case class FrontendDesc(
     httpPath: Option[Uri.Path] = None,
     remote: RemoteDesc,
     logRpcError: Option[FrontendRpcErrorLogDesc] = None,
-    wsPath: Option[Uri.Path] = None
+    wsPath: Option[Uri.Path] = None,
+    exposeMetadata: Boolean = false
 ):
   require(httpPath.isDefined || wsPath.isDefined, "A frontend must define at least one of httpPath / wsPath")
 

@@ -33,12 +33,26 @@ class HttpRemote(
     check: Check,
     version: Version,
     name: String,
+    exposeMetadata: Boolean = false,
     httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long]
 ) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
   private def patchJsonRpcV1Prefix(chunk: Chunk[Byte]): Chunk[Byte] =
     if chunk.isEmpty then chunk else Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8")) ++ chunk.drop(1)
+
+  private val originMetaBytes: Option[Chunk[Byte]] =
+    Option.when(exposeMetadata)(
+      Chunk.array(s""", "__metadata": {"__lobster_origin": "$name"}""".getBytes("UTF-8"))
+    )
+
+  private val injectOriginMetadata: Pipe[IO, ResponseFrame, ResponseFrame] =
+    originMetaBytes match
+      case None       => identity
+      case Some(meta) =>
+        _.map:
+          case bodyEnd: ResponseFrame.BodyEnd => bodyEnd.copy(metadata = Some(meta))
+          case frame                          => frame
 
   private def applyJsonRPCVersionPatch: Pipe[IO, ResponseFrame, ResponseFrame] =
     version match
@@ -97,7 +111,7 @@ class HttpRemote(
     Stream
       .resource(acquire(req, retries))
       .flatMap { response =>
-        val decoded = response.body.through(decode).through(applyJsonRPCVersionPatch)
+        val decoded = response.body.through(decode).through(applyJsonRPCVersionPatch).through(injectOriginMetadata)
         if response.status.isSuccess then decoded
         else
           val fallback = makeError(
@@ -140,7 +154,8 @@ object HttpRemote:
       check: Check,
       version: Version,
       meter: Meter[IO],
-      name: String
+      name: String,
+      exposeMetadata: Boolean = false
   ): Resource[IO, HttpRemote] =
     Resource
       .eval(
@@ -152,4 +167,4 @@ object HttpRemote:
           .withUnit("ms")
           .create
       )
-      .map(ttfb => new HttpRemote(client, uri, check, version, name, ttfb))
+      .map(ttfb => new HttpRemote(client, uri, check, version, name, exposeMetadata, ttfb))
