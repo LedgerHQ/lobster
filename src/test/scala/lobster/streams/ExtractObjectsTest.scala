@@ -259,15 +259,15 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
   }
 
   test("encode(Multiple) injects metadata in every BodyEnd frame of an array") {
-    val raw1  = """{"jsonrpc":"2.0","id":1,"result":"a"}""".getBytes("UTF-8")
-    val raw2  = """{"jsonrpc":"2.0","id":2,"result":"b"}""".getBytes("UTF-8")
+    val raw1   = """{"jsonrpc":"2.0","id":1,"result":"a"}""".getBytes("UTF-8")
+    val raw2   = """{"jsonrpc":"2.0","id":2,"result":"b"}""".getBytes("UTF-8")
     val frames = List[ResponseFrame](
       ResponseFrame.BodyEnd(fs2.Chunk.array(raw1), None, Some(originMeta)),
       ResponseFrame.BodyEnd(fs2.Chunk.array(raw2), None, Some(originMeta))
     )
     for out <- encodeToString(frames, Shape.Multiple)
     yield
-      val arr = io.circe.parser.parse(out).fold(e => fail(e.toString), identity)
+      val arr   = io.circe.parser.parse(out).fold(e => fail(e.toString), identity)
       val elems = arr.asArray.getOrElse(fail(s"expected JSON array, got: $out"))
       assertEquals(elems.size, 2)
       elems.foreach { json =>
@@ -281,7 +281,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
   test("encode(Multiple) mixes frames with and without metadata correctly") {
     val withMeta    = """{"jsonrpc":"2.0","id":1,"result":"ok"}""".getBytes("UTF-8")
     val withoutMeta = """{"jsonrpc":"2.0","id":2,"result":"ok"}""".getBytes("UTF-8")
-    val frames = List[ResponseFrame](
+    val frames      = List[ResponseFrame](
       ResponseFrame.BodyEnd(fs2.Chunk.array(withMeta), None, Some(originMeta)),
       ResponseFrame.BodyEnd(fs2.Chunk.array(withoutMeta), None)
     )
