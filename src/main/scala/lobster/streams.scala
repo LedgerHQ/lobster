@@ -130,12 +130,14 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
               Pull.output1(ResponseFrame.BodyEnd(slice, acc.id)) >>
                 scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
 
-            // Object complete, header mode — decide whether to stream or buffer
+            // Object complete, header mode — emit Header + BodyEnd.
+            // BodyEnd always carries at least the closing `}` so that wireBytes can inject
+            // metadata uniformly without needing to know whether the response fit in one chunk.
             case (StreamState.Header(pending), CutResult.Done(objectStartAt, objectEndAt, acc)) =>
               val slice = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
               if isHeaderPassed(acc) then
                 val (headerChunk, bodyEndChunk) =
-                  if pending.isEmpty then (slice, Chunk.empty[Byte]) else (pending, slice)
+                  if pending.isEmpty then (slice.dropRight(1), slice.takeRight(1)) else (pending, slice)
                 Pull.output1(ResponseFrame.Header(headerChunk)) >>
                   Pull.output1(ResponseFrame.BodyEnd(bodyEndChunk, acc.id)) >>
                   scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)

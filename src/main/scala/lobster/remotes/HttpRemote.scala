@@ -48,44 +48,11 @@ class HttpRemote(
 
   private val injectOriginMetadata: Pipe[IO, ResponseFrame, ResponseFrame] =
     originMetaBytes match
-      case None => identity
+      case None       => identity
       case Some(meta) =>
-        // When the full JSON object fits in a single upstream chunk the scanner emits
-        // `Header(full_json_ending_with_})` followed by `BodyEnd(Chunk.empty)`.
-        // In that case `wireBytes` cannot strip `}` from an empty BodyEnd, so we instead
-        // inject the metadata directly into the Header bytes and leave the BodyEnd as-is.
-        // For multi-chunk responses BodyEnd carries the closing `}` and the normal copy
-        // path below is used.
-        val closingBrace = Chunk.array("}".getBytes("UTF-8"))
-        def go(
-            s: Stream[IO, ResponseFrame],
-            bufferedHeader: Option[ResponseFrame.Header]
-        ): Pull[IO, ResponseFrame, Unit] =
-          s.pull.uncons1.flatMap {
-            case Some((frame, rest)) =>
-              frame match
-                case h: ResponseFrame.Header =>
-                  bufferedHeader.fold[Pull[IO, ResponseFrame, Unit]](Pull.done)(Pull.output1) >>
-                    go(rest, Some(h))
-                case bodyEnd: ResponseFrame.BodyEnd =>
-                  bufferedHeader match
-                    case Some(h) if bodyEnd.chunk.isEmpty =>
-                      // Small response: full object (including `}`) is in the Header.
-                      Pull.output1[IO, ResponseFrame](
-                        ResponseFrame.Header(h.chunk.dropRight(1) ++ meta ++ closingBrace)
-                      ) >> Pull.output1(bodyEnd) >> go(rest, None)
-                    case _ =>
-                      bufferedHeader.fold[Pull[IO, ResponseFrame, Unit]](Pull.done)(Pull.output1) >>
-                        Pull.output1(bodyEnd.copy(metadata = Some(meta))) >>
-                        go(rest, None)
-                case other =>
-                  bufferedHeader.fold[Pull[IO, ResponseFrame, Unit]](Pull.done)(Pull.output1) >>
-                    Pull.output1(other) >>
-                    go(rest, None)
-            case None =>
-              bufferedHeader.fold[Pull[IO, ResponseFrame, Unit]](Pull.done)(Pull.output1)
-          }
-        s => go(s, None).stream
+        _.map:
+          case bodyEnd: ResponseFrame.BodyEnd => bodyEnd.copy(metadata = Some(meta))
+          case frame                          => frame
 
   private def applyJsonRPCVersionPatch: Pipe[IO, ResponseFrame, ResponseFrame] =
     version match
