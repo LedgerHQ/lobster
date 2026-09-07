@@ -11,6 +11,7 @@ import cats.effect.kernel.Resource
 import fs2.Stream
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
+import lobster.streams.encode
 import org.http4s.HttpRoutes
 import org.http4s.Response as Http4sResponse
 import org.http4s.Status
@@ -20,7 +21,12 @@ import org.http4s.ember.client.EmberClientBuilder
 class HttpRemoteTest extends munit.CatsEffectSuite {
   private val portNumber: AtomicInteger = AtomicInteger(10_200)
 
-  def sut(server: HttpRoutes[IO], version: Version = Version.V2): ResourceIO[List[ResponseFrame]] = {
+  def sut(
+      server: HttpRoutes[IO],
+      version: Version = Version.V2,
+      name: String = "test",
+      exposeMetadata: Boolean = false
+  ): ResourceIO[List[ResponseFrame]] = {
     val port = portNumber.getAndIncrement()
     for {
       _            <- Fixtures.serve(server, port)
@@ -30,7 +36,8 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
         Uri.unsafeFromString(s"http://localhost:$port"),
         Check.always,
         version,
-        name = "test"
+        name = name,
+        exposeMetadata = exposeMetadata
       )
       request = RPCRequest(
         body = RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None))
@@ -75,6 +82,49 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
         }
       }
     }
+  }
+
+  test("sets __lobster_origin to the remote name on successful responses") {
+    sut(Http4sRemoteTest.okJrpc, name = "eth-mainnet", exposeMetadata = true).use { frames =>
+      Stream
+        .emits[IO, ResponseFrame](frames)
+        .through(encode(Shape.Single))
+        .compile
+        .toList
+        .map(_.flatMap(_.toArray.toSeq).toArray)
+        .map(new String(_, "UTF-8"))
+        .flatMap { out =>
+          IO {
+            val json = io.circe.parser.parse(out).fold(e => fail(s"invalid JSON: $e\n$out"), identity)
+            assertEquals(
+              json.hcursor.downField("__metadata").get[String]("__lobster_origin"),
+              Right("eth-mainnet")
+            )
+            // original result field still present and correct
+            assertEquals(json.hcursor.get[Int]("result"), Right(42))
+          }
+        }
+    }
+  }
+
+  test("__lobster_origin is not present when BodyEnd carries no metadata") {
+    // frames produced by decode + no injectOriginMetadata pipe (metadata = None by default)
+    val raw    = """{"jsonrpc":"2.0","id":1,"result":99}""".getBytes("UTF-8")
+    val frames = List[ResponseFrame](ResponseFrame.BodyEnd(fs2.Chunk.array(raw), None))
+    Stream
+      .emits[IO, ResponseFrame](frames)
+      .through(encode(Shape.Single))
+      .compile
+      .toList
+      .map(_.flatMap(_.toArray.toSeq).toArray)
+      .map(new String(_, "UTF-8"))
+      .flatMap { out =>
+        IO {
+          val json = io.circe.parser.parse(out).fold(e => fail(s"invalid JSON: $e\n$out"), identity)
+          assert(json.hcursor.downField("__metadata").focus.isEmpty, s"unexpected __metadata in: $out")
+          assertEquals(json.hcursor.get[Int]("result"), Right(99))
+        }
+      }
   }
 
 }

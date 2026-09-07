@@ -59,7 +59,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
   // IDs from boundary frames
   private def ids(frames: List[ResponseFrame]): List[Option[RequestID]] =
     frames.collect:
-      case ResponseFrame.BodyEnd(_, ctx) => ctx.map(_.value)
+      case ResponseFrame.BodyEnd(_, ctx, _) => ctx.map(_.value)
       case ResponseFrame.Error(id, _, _) => Some(id)
 
   // Concatenates all raw bytes from a list of frames (spanning one complete object)
@@ -67,7 +67,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     val bytes = frames.flatMap:
       case ResponseFrame.Header(chunk)     => chunk.toArray.toSeq
       case ResponseFrame.Body(chunk)       => chunk.toArray.toSeq
-      case ResponseFrame.BodyEnd(chunk, _) => chunk.toArray.toSeq
+      case ResponseFrame.BodyEnd(chunk, _, _) => chunk.toArray.toSeq
       case ResponseFrame.Error(_, raw, _)  => raw.toArray.toSeq
     new String(bytes.toArray, StandardCharsets.UTF_8)
 
@@ -77,9 +77,9 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
       val combined = group.flatMap:
         case ResponseFrame.Header(c)     => c.toArray.toSeq
         case ResponseFrame.Body(c)       => c.toArray.toSeq
-        case ResponseFrame.BodyEnd(c, _) => c.toArray.toSeq
+        case ResponseFrame.BodyEnd(c, _, _) => c.toArray.toSeq
         case _                           => Seq.empty
-      val ctxOpt = group.collectFirst { case ResponseFrame.BodyEnd(_, Some(ctx)) => ctx }
+      val ctxOpt = group.collectFirst { case ResponseFrame.BodyEnd(_, Some(ctx), _) => ctx }
       ctxOpt.map(ctx => new String(combined.slice(ctx.from, ctx.to).toArray, StandardCharsets.UTF_8))
     }
 

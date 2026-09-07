@@ -75,8 +75,8 @@ object LobsterServer {
       byID: Map[RequestID, WireRequest],
       logMethodPattern: Option[Regex]
   ): ResponseFrame => IO[Unit] =
-    case ResponseFrame.BodyEnd(_, Some(ctx)) => debug(s"[${body.fingerprint}] <-- $uri ${ctx.value}")
-    case ResponseFrame.BodyEnd(_, None)      => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
+    case ResponseFrame.BodyEnd(_, Some(ctx), _) => debug(s"[${body.fingerprint}] <-- $uri ${ctx.value}")
+    case ResponseFrame.BodyEnd(_, None, _)      => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
     case ResponseFrame.Error(id, raw, None)  =>
       byID.get(id) match
         case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
