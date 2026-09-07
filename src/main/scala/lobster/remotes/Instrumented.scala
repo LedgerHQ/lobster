@@ -44,8 +44,8 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
             .getAndSet(0L)
             .flatMap(instruments.recordResponseBytes(_, nameAttribute, layerAttribute, methodAttribute(req, ctx.value)))
       case ResponseFrame.BodyEnd(_, None, _) => pending.set(0L)
-      case ResponseFrame.Error(id, _, _)  => updateMetrics(req, id, errored = true) *> pending.set(0L)
-      case _                              => IO.unit
+      case ResponseFrame.Error(id, _, _)     => updateMetrics(req, id, errored = true) *> pending.set(0L)
+      case _                                 => IO.unit
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream

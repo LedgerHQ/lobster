@@ -26,10 +26,10 @@ enum ResponseFrame:
     case _        => false
 
   def bytes: Chunk[Byte] = this match
-    case Header(chunk)     => chunk
-    case Body(chunk)       => chunk
+    case Header(chunk)        => chunk
+    case Body(chunk)          => chunk
     case BodyEnd(chunk, _, _) => chunk
-    case Error(_, raw, _)  => raw
+    case Error(_, raw, _)     => raw
 
   def byteSize: Int = bytes.size
 
