@@ -4,7 +4,7 @@
 import com.typesafe.sbt.packager.docker.ExecCmd
 import scala.sys.process.Process
 
-ThisBuild / scalaVersion  := "3.8.4"
+ThisBuild / scalaVersion  := "3.9.0"
 ThisBuild / versionScheme := Some("semver-spec")
 ThisBuild / organization  := "co.ledger"
 
