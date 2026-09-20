@@ -46,7 +46,7 @@ val scribeVersion          = "3.19.0"
 val jacksonVersion         = "3.2.2"
 val catsCoreVersion        = "2.13.0"
 val catsEffectVersion      = "3.7.1"
-val munitCatsEffectVersion = "2.2.0"
+val munitCatsEffectVersion = "2.2.1"
 val tomlVersion            = "0.3.0"
 val caffeineVersion        = "3.2.4"
 
