@@ -36,7 +36,7 @@ ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) 
 // Run with: sbt makeBom
 // CI regenerates it on every run and uploads it as a build artifact.
 
-val http4sVersion          = "0.23.36"
+val http4sVersion          = "0.23.37"
 val http4sNettyVersion     = "0.7.0"
 val circeVersion           = "0.14.16"
 val munitVersion           = "1.3.6"
