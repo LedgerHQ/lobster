@@ -37,7 +37,7 @@ ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) 
 // CI regenerates it on every run and uploads it as a build artifact.
 
 val http4sVersion          = "0.23.36"
-val http4sNettyVersion     = "0.7.0"
+val http4sNettyVersion     = "0.7.1"
 val circeVersion           = "0.14.16"
 val munitVersion           = "1.3.6"
 val fs2Version             = "3.14.0"
