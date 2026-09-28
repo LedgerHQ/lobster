@@ -130,7 +130,22 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
       .map(metrics => assertEquals(MetricsProbe.counterPoints(metrics, "lobster_backpressure_rejected_number"), Nil))
   }
 
-  // ---- 3. per-method cache hit and miss ------------------------------------
+  // ---- 3. per-method oversized-batch rejection count (BACK-12543) ----------
+
+  test("rejected oversized batches are counted per method") {
+    val req = batchOf(List("eth_blockNumber", "eth_getBalance", "eth_blockNumber"))
+
+    MetricsProbe
+      .collect { meter =>
+        OversizedBatchInstruments.init(meter).flatMap(_.recordRejected(req.body))
+      }
+      .map { metrics =>
+        val points = MetricsProbe.counterPoints(metrics, "lobster_incoming_batch_rejected_number")
+        assertEquals(countByMethod(points), Map("eth_blockNumber" -> 2L, "eth_getBalance" -> 1L))
+      }
+  }
+
+  // ---- 4. per-method cache hit and miss ------------------------------------
 
   test("cache hits and misses are counted per method") {
     val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)

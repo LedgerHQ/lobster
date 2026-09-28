@@ -29,9 +29,26 @@ import org.http4s.headers.`Content-Type`
 import org.http4s.server.Server
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
+import org.typelevel.otel4s.metrics.Counter
+import org.typelevel.otel4s.metrics.Meter
 import scala.io.Source
 import scala.util.matching.Regex
 import scribe.cats.io.*
+
+case class OversizedBatchInstruments(rejected: Counter[IO, Long]):
+  def recordRejected(body: RequestBody): IO[Unit] =
+    Instruments.addByMethod(rejected, body.toList, Seq.empty)
+
+object OversizedBatchInstruments:
+  def init(meter: Meter[IO]): IO[OversizedBatchInstruments] =
+    meter
+      .counter[Long]("lobster_incoming_batch_rejected_number")
+      .withDescription("Number of JSON-RPC calls in incoming batches rejected for exceeding the maximum batch size")
+      .withUnit("{request}")
+      .create
+      .map(OversizedBatchInstruments(_))
+
+  def noop: OversizedBatchInstruments = OversizedBatchInstruments(Counter.noop[IO, Long])
 
 object LobsterServer {
 
@@ -46,6 +63,12 @@ object LobsterServer {
 
   private def logRequestBodyWarn(uri: String, body: RequestBody): IO[Unit] =
     logRequestBody(warn)(uri, body)
+
+  private def logOversizedBatchWarn(uri: String, body: RequestBody, maxBatchSize: Int): IO[Unit] =
+    val methods = body.values.toList.map(_.method.value).distinct.mkString(",")
+    warn(
+      s"[${body.fingerprint}] --> $uri Rejected: batch size ${body.values.size} exceeds limit of $maxBatchSize (methods=$methods)"
+    )
 
   private def logNodeRpcError(
       uri: String,
@@ -131,8 +154,14 @@ object LobsterServer {
     .streamEncoder[IO, Chunk[Byte]]
     .withContentType(`Content-Type`(MediaType.application.json))
 
-  def routes(frontends: Map[Uri.Path, Frontend], parserMode: ParserMode): HttpRoutes[IO] =
-    val dispatch = frontends.view.mapValues(frontend => branch(frontend, parserMode)).toMap
+  def routes(
+      frontends: Map[Uri.Path, Frontend],
+      parserMode: ParserMode,
+      maxBatchSize: Int,
+      oversizedBatchInstruments: OversizedBatchInstruments
+  ): HttpRoutes[IO] =
+    val dispatch =
+      frontends.view.mapValues(frontend => branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments)).toMap
     Kleisli: req =>
       dispatch.get(req.uri.path) match
         case Some(route) => route(req)
@@ -143,7 +172,12 @@ object LobsterServer {
       .get[org.http4s.headers.Upgrade]
       .exists(_.values.exists(_.name.toString.equalsIgnoreCase("websocket")))
 
-  def branch(frontend: Frontend, parserMode: ParserMode): HttpRoutes[IO] =
+  def branch(
+      frontend: Frontend,
+      parserMode: ParserMode,
+      maxBatchSize: Int = 100,
+      oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop
+  ): HttpRoutes[IO] =
     HttpRoutes.of[IO] {
       case req if !isWsUpgrade(req) =>
         given ParserMode = parserMode
@@ -152,17 +186,24 @@ object LobsterServer {
           .flatMap { request =>
             val uri = req.uri.renderString
 
-            val rpcReq = RPCRequest(request, req.params)
-            val body   = frontend
-              .remote(rpcReq)
-              .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern))
-              .handleErrorWith(onErrorEmitFailure(uri, request))
-              .through(streams.encode(request.shape))
-              .prefetch
-              .onFinalizeCase(logBodyCompleted(uri, request))
-            logRequestBodyDebug(uri, request).as(
-              Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
-            )
+            if request.values.size > maxBatchSize then
+              (logOversizedBatchWarn(uri, request, maxBatchSize) *> oversizedBatchInstruments.recordRejected(
+                request
+              )).as(
+                Response[IO](Status.PayloadTooLarge).withEmptyBody
+              )
+            else
+              val rpcReq = RPCRequest(request, req.params)
+              val body   = frontend
+                .remote(rpcReq)
+                .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern))
+                .handleErrorWith(onErrorEmitFailure(uri, request))
+                .through(streams.encode(request.shape))
+                .prefetch
+                .onFinalizeCase(logBodyCompleted(uri, request))
+              logRequestBodyDebug(uri, request).as(
+                Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
+              )
           }
           // Catch decoding errors for RequestBody and return a Bad Request empty response
           .handleErrorWith { e =>
@@ -249,16 +290,25 @@ object LobsterServer {
       host: Host,
       port: Port,
       frontends: ResolvedFrontends,
-      parserMode: ParserMode
+      parserMode: ParserMode,
+      meter: Meter[IO],
+      maxBatchSize: Int = 100
   ): Resource[IO, Server] =
-    EmberServerBuilder
-      .default[IO]
-      .withHost(host)
-      .withPort(port)
-      .withHttpWebSocketApp { wsb =>
-        (routes(frontends.http, parserMode) <+> wsRoutes(frontends.ws, parserMode, wsb)).orNotFound
-      }
-      .build
+    for
+      oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
+      server                    <- EmberServerBuilder
+        .default[IO]
+        .withHost(host)
+        .withPort(port)
+        .withHttpWebSocketApp { wsb =>
+          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments) <+> wsRoutes(
+            frontends.ws,
+            parserMode,
+            wsb
+          )).orNotFound
+        }
+        .build
+    yield server
 
   def health(check: IO[Boolean]): IO[Response[IO]] =
     check.flatMap {

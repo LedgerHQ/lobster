@@ -52,6 +52,7 @@ import "list"
 	telemetryServiceName?: string
 	parsing?:              #ParserMode
 	cache?:                #CacheBudget
+	maxIncomingBatchSize?: int & >0
 }
 
 // Referential integrity tests
