@@ -225,7 +225,11 @@ given Codec[ParserMode] =
     case str       => Left(s"Expected 'Strict' or 'Lenient' for ParsingRequest, got: $str")
   }
 
-given Codec[LobsterDesc] = Codec.derived
+given Codec[LobsterDesc] =
+  val derived = Codec.derived[LobsterDesc]
+  derived.emap: desc =>
+    if desc.maxIncomingBatchSize > 0 then Right(desc)
+    else Left(s"maxIncomingBatchSize must be strictly positive, got ${desc.maxIncomingBatchSize}")
 
 enum ConfigError:
   case TomlParseError(error: Parse.Error)

@@ -1,3 +1,36 @@
 // SPDX-FileCopyrightText: 2025 Ledger SAS
 //
 // SPDX-License-Identifier: Apache-2.0
+
+package lobster.config
+
+class LobsterDescParsingTest extends munit.FunSuite {
+
+  private def config(maxIncomingBatchSize: Option[Int]): String =
+    s"""host = "0.0.0.0"
+       |port = 8082
+       |${maxIncomingBatchSize.fold("")(v => s"maxIncomingBatchSize = $v")}
+       |
+       |[remote.backends]
+       |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
+       |
+       |[remote.frontends]
+       |"/" = { httpPath = "/", remote = "node" }
+       |""".stripMargin
+
+  test("maxIncomingBatchSize defaults to 100 when omitted") {
+    parse(config(None)) match
+      case Right(desc) => assertEquals(desc.maxIncomingBatchSize, 100)
+      case Left(err)   => fail(s"expected a valid config, got $err")
+  }
+
+  test("maxIncomingBatchSize is read from config when set") {
+    parse(config(Some(250))) match
+      case Right(desc) => assertEquals(desc.maxIncomingBatchSize, 250)
+      case Left(err)   => fail(s"expected a valid config, got $err")
+  }
+
+  test("maxIncomingBatchSize rejects a non-positive value") {
+    assert(parse(config(Some(0))).isLeft, "maxIncomingBatchSize <= 0 must be rejected")
+  }
+}

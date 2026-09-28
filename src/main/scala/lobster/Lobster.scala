@@ -40,7 +40,7 @@ object Lobster extends IOApp:
           remotes <- MultiInterpreter(meter, desc.cache).runA(desc.remote)
           _       <- (
             LobsterServer
-              .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, meter)
+              .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, meter, desc.maxIncomingBatchSize)
               .onFinalize(info("Lobster server stopped")),
             LobsterServer
               .multiAdmin(desc.adminHost, desc.adminPort, remotes)

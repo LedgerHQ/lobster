@@ -64,12 +64,10 @@ object LobsterServer {
   private def logRequestBodyWarn(uri: String, body: RequestBody): IO[Unit] =
     logRequestBody(warn)(uri, body)
 
-  private val MaxBatchSize = 100
-
-  private def logOversizedBatchWarn(uri: String, body: RequestBody): IO[Unit] =
+  private def logOversizedBatchWarn(uri: String, body: RequestBody, maxBatchSize: Int): IO[Unit] =
     val methods = body.values.toList.map(_.method.value).distinct.mkString(",")
     warn(
-      s"[${body.fingerprint}] --> $uri Rejected: batch size ${body.values.size} exceeds limit of $MaxBatchSize (methods=$methods)"
+      s"[${body.fingerprint}] --> $uri Rejected: batch size ${body.values.size} exceeds limit of $maxBatchSize (methods=$methods)"
     )
 
   private def logNodeRpcError(
@@ -159,9 +157,11 @@ object LobsterServer {
   def routes(
       frontends: Map[Uri.Path, Frontend],
       parserMode: ParserMode,
+      maxBatchSize: Int,
       oversizedBatchInstruments: OversizedBatchInstruments
   ): HttpRoutes[IO] =
-    val dispatch = frontends.view.mapValues(frontend => branch(frontend, parserMode, oversizedBatchInstruments)).toMap
+    val dispatch =
+      frontends.view.mapValues(frontend => branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments)).toMap
     Kleisli: req =>
       dispatch.get(req.uri.path) match
         case Some(route) => route(req)
@@ -175,6 +175,7 @@ object LobsterServer {
   def branch(
       frontend: Frontend,
       parserMode: ParserMode,
+      maxBatchSize: Int = 100,
       oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop
   ): HttpRoutes[IO] =
     HttpRoutes.of[IO] {
@@ -185,8 +186,10 @@ object LobsterServer {
           .flatMap { request =>
             val uri = req.uri.renderString
 
-            if request.values.size > MaxBatchSize then
-              (logOversizedBatchWarn(uri, request) *> oversizedBatchInstruments.recordRejected(request)).as(
+            if request.values.size > maxBatchSize then
+              (logOversizedBatchWarn(uri, request, maxBatchSize) *> oversizedBatchInstruments.recordRejected(
+                request
+              )).as(
                 Response[IO](Status.PayloadTooLarge).withEmptyBody
               )
             else
@@ -288,7 +291,8 @@ object LobsterServer {
       port: Port,
       frontends: ResolvedFrontends,
       parserMode: ParserMode,
-      meter: Meter[IO]
+      meter: Meter[IO],
+      maxBatchSize: Int = 100
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
@@ -297,7 +301,7 @@ object LobsterServer {
         .withHost(host)
         .withPort(port)
         .withHttpWebSocketApp { wsb =>
-          (routes(frontends.http, parserMode, oversizedBatchInstruments) <+> wsRoutes(
+          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments) <+> wsRoutes(
             frontends.ws,
             parserMode,
             wsb
