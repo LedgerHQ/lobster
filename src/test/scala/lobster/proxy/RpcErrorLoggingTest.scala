@@ -123,7 +123,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
       remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(desc.remote)
       _       <- (
         LobsterServer
-          .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing)
+          .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, Meter.noop[IO])
           .onFinalize(IO.unit),
         LobsterServer
           .multiAdmin(desc.adminHost, desc.adminPort, remotes)

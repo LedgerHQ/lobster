@@ -110,4 +110,48 @@ class ShapeFormatTest extends CatsEffectSuite {
     }
   }
 
+  test("batch larger than 100 items is rejected with 413 Payload Too Large (BACK-12543)") {
+    val items = (1 to 101).map { id =>
+      json"""{"jsonrpc": "2.0", "id": $id, "method": "echo", "params": []}"""
+    }
+    val request = Request[IO](method = Method.POST, uri = uri"/")
+      .withEntity(Json.arr(items*))
+
+    echoServerClient.run(request).use { response =>
+      IO(assertEquals(response.status, Status.PayloadTooLarge))
+    }
+  }
+
+  test("batch of exactly 100 items is accepted (BACK-12543)") {
+    val items = (1 to 100).map { id =>
+      json"""{"jsonrpc": "2.0", "id": $id, "method": "echo", "params": []}"""
+    }
+    val request = Request[IO](method = Method.POST, uri = uri"/")
+      .withEntity(Json.arr(items*))
+
+    echoServerClient.run(request).use { response =>
+      IO(assertEquals(response.status, Status.Ok))
+    }
+  }
+
+  test("the batch size limit is configurable (BACK-12543)") {
+    val customRoutes = LobsterServer.branch(Frontend(echoRemote, None), Strict, maxBatchSize = 2)
+    val customClient = Client.fromHttpApp(customRoutes.orNotFound)
+
+    val underLimit = Request[IO](method = Method.POST, uri = uri"/")
+      .withEntity(json"""[
+        {"jsonrpc": "2.0", "id": 1, "method": "echo", "params": []},
+        {"jsonrpc": "2.0", "id": 2, "method": "echo", "params": []}
+      ]""")
+    val overLimit = Request[IO](method = Method.POST, uri = uri"/")
+      .withEntity(json"""[
+        {"jsonrpc": "2.0", "id": 1, "method": "echo", "params": []},
+        {"jsonrpc": "2.0", "id": 2, "method": "echo", "params": []},
+        {"jsonrpc": "2.0", "id": 3, "method": "echo", "params": []}
+      ]""")
+
+    customClient.run(underLimit).use(response => IO(assertEquals(response.status, Status.Ok))) *>
+      customClient.run(overLimit).use(response => IO(assertEquals(response.status, Status.PayloadTooLarge)))
+  }
+
 }

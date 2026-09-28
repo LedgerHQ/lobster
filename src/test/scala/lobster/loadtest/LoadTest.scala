@@ -95,7 +95,8 @@ class LoadTest extends munit.CatsEffectSuite:
           host"0.0.0.0",
           Port.fromInt(lobsterPort).get,
           ResolvedFrontends(Map(Uri.Path.Root -> Frontend(fallbackChain, None)), Map.empty),
-          ParserMode.Lenient
+          ParserMode.Lenient,
+          Meter.noop[IO]
         )
       _ <- LobsterServer
         .multiAdmin(
