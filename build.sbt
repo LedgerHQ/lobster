@@ -36,19 +36,19 @@ ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) 
 // Run with: sbt makeBom
 // CI regenerates it on every run and uploads it as a build artifact.
 
-val http4sVersion          = "0.23.36"
-val http4sNettyVersion     = "0.7.0"
+val http4sVersion          = "0.23.37"
+val http4sNettyVersion     = "0.7.1"
 val circeVersion           = "0.14.16"
 val munitVersion           = "1.3.6"
 val fs2Version             = "3.14.0"
-val otel4sVersion          = "0.19.1"
+val otel4sVersion          = "0.19.4"
 val scribeVersion          = "3.19.0"
 val jacksonVersion         = "3.2.3"
 val catsCoreVersion        = "2.13.0"
 val catsEffectVersion      = "3.7.1"
 val munitCatsEffectVersion = "2.2.1"
 val tomlVersion            = "0.3.0"
-val caffeineVersion        = "3.2.4"
+val caffeineVersion        = "3.3.0"
 
 // Regenerate config/gen/<name>.toml from the typed CUE examples in config/.
 // There is one `<name>.cue` per example, each holding a `examples.<name>`
