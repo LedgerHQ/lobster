@@ -48,7 +48,7 @@ val catsCoreVersion        = "2.13.0"
 val catsEffectVersion      = "3.7.1"
 val munitCatsEffectVersion = "2.2.1"
 val tomlVersion            = "0.3.0"
-val caffeineVersion        = "3.3.0"
+val caffeineVersion        = "3.3.1"
 
 // Regenerate config/gen/<name>.toml from the typed CUE examples in config/.
 // There is one `<name>.cue` per example, each holding a `examples.<name>`
