@@ -20,7 +20,7 @@ lazy val scalacFromEnv = Seq.concat(
 )
 ThisBuild / scalacOptions ++= scalacFromEnv
 
-// License check — only permissive OSS licenses are allowed
+// License check ??? only permissive OSS licenses are allowed
 ThisBuild / licenseCheckAllow := Seq(
   LicenseCategory.Apache,
   LicenseCategory.MIT,
@@ -32,13 +32,13 @@ ThisBuild / licenseCheckAllow := Seq(
 ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) =>
   true
 }
-// SBOM generation — produces a CycloneDX 1.6 BOM JSON in target/
+// SBOM generation ??? produces a CycloneDX 1.6 BOM JSON in target/
 // Run with: sbt makeBom
 // CI regenerates it on every run and uploads it as a build artifact.
 
 val http4sVersion          = "0.23.37"
 val http4sNettyVersion     = "0.7.1"
-val circeVersion           = "0.14.16"
+val circeVersion           = "0.14.17"
 val munitVersion           = "1.3.6"
 val fs2Version             = "3.14.0"
 val otel4sVersion          = "0.19.4"
