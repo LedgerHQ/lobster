@@ -1,10 +1,9 @@
-// SPDX-FileCopyrightText: 2025 Ledger SAS
-//
-// SPDX-License-Identifier: Apache-2.0
-
 package lobster.proxy
 
 import cats.effect.IO
+import cats.effect.Ref
+import cats.effect.Resource
+import cats.syntax.all.*
 import com.comcast.ip4s.Port
 import com.comcast.ip4s.host
 import fs2.Stream
@@ -16,15 +15,20 @@ import lobster.circe.given
 import lobster.desc.*
 import org.http4s.BasicCredentials
 import org.http4s.HttpRoutes
+import org.http4s.Method
+import org.http4s.Request
 import org.http4s.Uri
 import org.http4s.circe.CirceEntityCodec.*
+import org.http4s.client.Client
+import org.http4s.client.websocket.WSClient
+import org.http4s.client.websocket.WSConnection
+import org.http4s.client.websocket.WSConnectionHighLevel
 import org.http4s.client.websocket.WSFrame
 import org.http4s.client.websocket.WSRequest
 import org.http4s.dsl.io.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.Authorization
-import org.http4s.netty.client.NettyWSClientBuilder
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
 import scala.concurrent.duration.*
@@ -35,41 +39,54 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
 
   private val portNumber: AtomicInteger = AtomicInteger(11_300)
 
-  // ---- mock upstreams -------------------------------------------------------
+  /**
+   * Connections of the mock WS node: opened since start, and open now.
+   */
+  final case class UpstreamStats(opened: Ref[IO, Int], open: Ref[IO, Int])
 
-  // A WS upstream node: replies to `eth_subscribe` with an ack + one notification,
-  // and to any other single request with a one-shot result.
-  private def wsUpstream(ws: WebSocketBuilder2[IO]): HttpRoutes[IO] =
+  private def reply(id: Json, result: Json): WebSocketFrame =
+    WebSocketFrame.Text(Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id, "result" -> result).noSpaces)
+
+  // A node that keeps subscriptions per connection, as real nodes do.
+  private def wsUpstream(stats: UpstreamStats)(ws: WebSocketBuilder2[IO]): HttpRoutes[IO] =
     HttpRoutes.of[IO] { case _ -> Root / "rpc" =>
       ws.build { (in: Stream[IO, WebSocketFrame]) =>
-        in.collect { case WebSocketFrame.Text(s, _) => s }.flatMap { s =>
-          val json   = io.circe.parser.parse(s).getOrElse(Json.Null)
-          val id     = json.hcursor.get[Json]("id").getOrElse(Json.Null)
-          val method = json.hcursor.get[String]("method").getOrElse("")
-          if method == "eth_subscribe" then
-            val ack          = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id, "result" -> "0xsub".asJson)
-            val notification = Json.obj(
-              "jsonrpc" -> "2.0".asJson,
-              "method"  -> "eth_subscription".asJson,
-              "params"  -> Json.obj("subscription" -> "0xsub".asJson, "result" -> Json.obj("number" -> "0x1".asJson))
-            )
-            Stream(WebSocketFrame.Text(ack.noSpaces), WebSocketFrame.Text(notification.noSpaces))
-          else
-            val resp = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id, "result" -> "0xws".asJson)
-            Stream(WebSocketFrame.Text(resp.noSpaces))
+        val connection =
+          Resource.make(stats.opened.update(_ + 1) *> stats.open.update(_ + 1))(_ => stats.open.update(_ - 1))
+        Stream.resource(connection) >> Stream.eval(IO.ref(Set.empty[String])).flatMap { subs =>
+          in.collect { case WebSocketFrame.Text(s, _) => s }
+            .evalMap { s =>
+              val json   = io.circe.parser.parse(s).getOrElse(Json.Null)
+              val id     = json.hcursor.get[Json]("id").getOrElse(Json.Null)
+              val method = json.hcursor.get[String]("method").getOrElse("")
+              method match
+                case "eth_subscribe" =>
+                  subs.modify(set => (set + s"0xsub${set.size + 1}", s"0xsub${set.size + 1}")).map { sub =>
+                    val notification = Json.obj(
+                      "jsonrpc" -> "2.0".asJson,
+                      "method"  -> "eth_subscription".asJson,
+                      "params" -> Json.obj("subscription" -> sub.asJson, "result" -> Json.obj("number" -> "0x1".asJson))
+                    )
+                    List(reply(id, sub.asJson), WebSocketFrame.Text(notification.noSpaces))
+                  }
+                case "eth_unsubscribe" =>
+                  val sub = json.hcursor.downField("params").downArray.as[String].getOrElse("")
+                  subs.modify(set => (set - sub, set.contains(sub))).map(found => List(reply(id, found.asJson)))
+                case "debug_drop" => IO.pure(List(WebSocketFrame.Close(1001, "going away").toOption.get))
+                case _            => IO.pure(List(reply(id, "0xws".asJson)))
+            }
+            .flatMap(Stream.emits)
         }
       }
     }
 
-  // An HTTP upstream node: replies to any JSON-RPC request with a fixed result.
   private def httpUpstream: HttpRoutes[IO] =
     HttpRoutes.of[IO] { case req @ POST -> Root / "rpc" =>
       given ParserMode = ParserMode.Lenient
       req.decode[RequestBody] { body =>
-        val id = body.values.head.id match
-          case RequestID.Num(v) => v.asJson
-          case RequestID.Txt(v) => v.asJson
-        Ok(Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id, "result" -> "0xhttp".asJson))
+        val replies =
+          body.toList.map(r => Json.obj("jsonrpc" -> "2.0".asJson, "id" -> r.id.asJson, "result" -> "0xhttp".asJson))
+        Ok(if body.shape == Shape.Single then replies.head else Json.arr(replies*))
       }
     }
 
@@ -84,8 +101,21 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   private def retry[A](io: IO[A], n: Int): IO[A] =
     io.handleErrorWith(e => if n > 0 then retry(io, n - 1).delayBy(300.millis) else IO.raiseError(e))
 
-  // Full Lobster with a Switch: eth_subscribe/eth_unsubscribe -> WS upstream, else -> HTTP.
-  private def fullStack =
+  private def eventually(check: IO[Boolean]): IO[Unit] =
+    retry(check.flatMap(ok => IO.raiseUnless(ok)(Exception("condition not reached"))), 30)
+
+  final case class Stack(ws: WSClient[IO], http: Client[IO], lobsterPort: Int, upstream: UpstreamStats):
+    private val request = WSRequest(Uri.unsafeFromString(s"ws://localhost:$lobsterPort/ws"))
+
+    def connect: Resource[IO, WSConnectionHighLevel[IO]] = ws.connectHighLevel(request)
+
+    // The JDK client cannot send back a 1012 or 1013 close frame, which the high-level connection does.
+    def connectLowLevel: Resource[IO, WSConnection[IO]] = ws.connect(request)
+
+  private def wsRoutes(methods: String*): List[SwitchBranch] =
+    methods.toList.map(m => SwitchBranch(RpcMethod(m), RemoteDesc.Ref("ws")))
+
+  private def fullStack(limits: WsServerDesc = WsServerDesc()): Resource[IO, Stack] =
     val wsPort      = portNumber.getAndIncrement()
     val httpPort    = portNumber.getAndIncrement()
     val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get
@@ -100,22 +130,26 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
           httpPath = Some(Uri.Path.unsafeFromString("/")),
           wsPath = Some(Uri.Path.unsafeFromString("/ws")),
           remote = RemoteDesc.Switch(
-            remotes = List(
-              SwitchBranch(RpcMethod("eth_subscribe"), RemoteDesc.Ref("ws")),
-              SwitchBranch(RpcMethod("eth_unsubscribe"), RemoteDesc.Ref("ws"))
-            ),
+            remotes = wsRoutes("eth_subscribe", "eth_unsubscribe", "eth_chainId", "debug_drop"),
             default = RemoteDesc.Ref("http")
           )
         )
       )
     )
+    val desc =
+      LobsterDesc(
+        remote = topology,
+        port = lobsterPort,
+        adminPort = adminPort,
+        telemetry = Telemetry.Enabled.No,
+        ws = limits
+      )
     for
-      _ <- serveWs(wsUpstream, wsPort)
-      _ <- Fixtures.serve(httpUpstream, httpPort)
-      _ <- Lobster
-        .of(LobsterDesc(remote = topology, port = lobsterPort, adminPort = adminPort, telemetry = Telemetry.Enabled.No))
-        .background
-      client  <- NettyWSClientBuilder[IO].withNioTransport.resource
+      stats   <- (IO.ref(0), IO.ref(0)).mapN(UpstreamStats.apply).toResource
+      _       <- serveWs(wsUpstream(stats), wsPort)
+      _       <- Fixtures.serve(httpUpstream, httpPort)
+      _       <- Lobster.of(desc).background
+      ws      <- LobsterWsClient.of()
       httpCli <- EmberClientBuilder.default[IO].build
       _       <- retry(
         httpCli.get(s"http://localhost:$adminPort/admin/probes/health")(r =>
@@ -123,69 +157,158 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         ),
         20
       ).toResource
-    yield (client, lobsterPort.value)
+    yield Stack(ws, httpCli, lobsterPort.value, stats)
 
-  private def text(id: Int, method: String): String =
-    Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id.asJson, "method" -> method.asJson).noSpaces
+  private def rpc(id: Int, method: String, params: Json*): String =
+    Json
+      .obj("jsonrpc" -> "2.0".asJson, "id" -> id.asJson, "method" -> method.asJson, "params" -> Json.arr(params*))
+      .noSpaces
 
-  // ---- acceptance criteria --------------------------------------------------
+  private def receive(conn: WSConnectionHighLevel[IO], n: Int): IO[List[Json]] =
+    conn.receiveStream
+      .collect { case WSFrame.Text(s, _) => io.circe.parser.parse(s).toOption.get }
+      .take(n.toLong)
+      .compile
+      .toList
+      .timeout(30.seconds)
 
-  test("1 & 2: WS client subscribes (notifications stream) and interleaves a query routed to HTTP") {
-    fullStack.use { (client, lobsterPort) =>
-      client.connectHighLevel(WSRequest(Uri.unsafeFromString(s"ws://localhost:$lobsterPort/ws"))).use { conn =>
+  private def call(conn: WSConnectionHighLevel[IO], frame: String): IO[Json] =
+    conn.send(WSFrame.Text(frame)) *> receive(conn, 1).map(_.head)
+
+  private def resultOf(json: Json): Option[Json] = json.hcursor.downField("result").focus
+
+  private def hasId(id: Int)(json: Json): Boolean = json.hcursor.get[Int]("id").contains(id)
+
+  test("a subscription streams notifications while other calls of the client go to HTTP") {
+    fullStack().use { stack =>
+      stack.connect.use { conn =>
         for
-          _      <- conn.send(WSFrame.Text(text(1, "eth_subscribe")))
-          _      <- conn.send(WSFrame.Text(text(2, "eth_blockNumber")))
-          frames <- conn.receiveStream
-            .collect { case WSFrame.Text(s, _) => s }
-            .take(3)
-            .compile
-            .toList
-            .timeout(30.seconds)
+          _      <- conn.send(WSFrame.Text(rpc(1, "eth_subscribe", "newHeads".asJson)))
+          _      <- conn.send(WSFrame.Text(rpc(2, "eth_blockNumber")))
+          frames <- receive(conn, 3)
         yield
-          val parsed = frames.flatMap(s => io.circe.parser.parse(s).toOption)
-          // subscribe ack (id 1, result 0xsub)
+          assert(frames.exists(j => hasId(1)(j) && resultOf(j).contains("0xsub1".asJson)), frames)
+          assert(frames.exists(j => hasId(2)(j) && resultOf(j).contains("0xhttp".asJson)), frames)
           assert(
-            parsed
-              .exists(j => j.hcursor.get[Int]("id").contains(1) && j.hcursor.get[String]("result").contains("0xsub"))
-          )
-          // at least one notification (eth_subscription, no top-level id)
-          assert(parsed.exists(j => j.hcursor.get[String]("method").contains("eth_subscription")))
-          // interleaved query answered by the HTTP upstream (id 2, result 0xhttp)
-          assert(
-            parsed
-              .exists(j => j.hcursor.get[Int]("id").contains(2) && j.hcursor.get[String]("result").contains("0xhttp"))
+            frames.exists(_.hcursor.downField("params").get[String]("subscription").contains("0xsub1")),
+            frames
           )
       }
     }
   }
 
-  test("3: a JSON-RPC batch frame over WS is rejected with -32600") {
-    fullStack.use { (client, lobsterPort) =>
-      client.connectHighLevel(WSRequest(Uri.unsafeFromString(s"ws://localhost:$lobsterPort/ws"))).use { conn =>
-        val batch = Json.arr(
-          io.circe.parser.parse(text(1, "eth_blockNumber")).toOption.get,
-          io.circe.parser.parse(text(2, "eth_blockNumber")).toOption.get
+  test("eth_unsubscribe reaches the upstream connection that holds the subscription") {
+    fullStack().use { stack =>
+      stack.connect.use { conn =>
+        for
+          _     <- conn.send(WSFrame.Text(rpc(1, "eth_subscribe", "newHeads".asJson)))
+          _     <- receive(conn, 2)
+          unsub <- call(conn, rpc(2, "eth_unsubscribe", "0xsub1".asJson))
+        yield assertEquals(resultOf(unsub), Some(true.asJson))
+      }
+    }
+  }
+
+  test("each client has one upstream connection, closed with the client") {
+    fullStack().use { stack =>
+      val calls = stack.connect.use { conn =>
+        (1 to 3).toList.traverse(i => call(conn, rpc(i, "eth_chainId"))).map { answers =>
+          assert(answers.forall(j => resultOf(j).contains("0xws".asJson)), answers)
+        }
+      }
+      for
+        _      <- calls
+        _      <- calls
+        opened <- stack.upstream.opened.get
+        _      <- eventually(stack.upstream.open.get.map(_ == 0))
+      yield assertEquals(opened, 2)
+    }
+  }
+
+  private def closeCode(conn: WSConnection[IO]): IO[Int] =
+    conn.receiveStream
+      .collectFirst { case close: WSFrame.Close => close.statusCode }
+      .compile
+      .lastOrError
+      .timeout(30.seconds)
+
+  test("an upstream drop closes the client with 1012") {
+    fullStack().use { stack =>
+      stack.connectLowLevel.use { conn =>
+        for
+          _    <- conn.send(WSFrame.Text(rpc(1, "eth_subscribe", "newHeads".asJson)))
+          _    <- conn.send(WSFrame.Text(rpc(2, "debug_drop")))
+          code <- closeCode(conn)
+        yield assertEquals(code, WsCloseCode.ServiceRestart)
+      }
+    }
+  }
+
+  test("the server pings a quiet client") {
+    fullStack(WsServerDesc(pingInterval = 200.millis)).use { stack =>
+      stack.connectLowLevel.use { conn =>
+        conn.receiveStream.collectFirst { case ping: WSFrame.Ping => ping }.compile.lastOrError.timeout(10.seconds).void
+      }
+    }
+  }
+
+  test("a batch frame is answered with one array frame") {
+    fullStack().use { stack =>
+      stack.connect.use { conn =>
+        val batch = s"[${rpc(1, "eth_blockNumber")},${rpc(2, "eth_chainId")}]"
+        call(conn, batch).map { answer =>
+          val items = answer.asArray.getOrElse(Vector.empty)
+          assertEquals(items.size, 2, answer)
+          assert(items.exists(j => hasId(1)(j) && resultOf(j).contains("0xhttp".asJson)), answer)
+          assert(items.exists(j => hasId(2)(j) && resultOf(j).contains("0xws".asJson)), answer)
+        }
+      }
+    }
+  }
+
+  test("an invalid frame is answered with a JSON-RPC error and the connection stays open") {
+    fullStack().use { stack =>
+      stack.connect.use { conn =>
+        for
+          parse <- call(conn, "not json")
+          ok    <- call(conn, rpc(1, "eth_chainId"))
+        yield
+          assertEquals(parse.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.ParseError))
+          assertEquals(resultOf(ok), Some("0xws".asJson))
+      }
+    }
+  }
+
+  test("a client over maxClients is closed with 1013") {
+    fullStack(WsServerDesc(maxClients = 1)).use { stack =>
+      stack.connect.use { first =>
+        for
+          _     <- call(first, rpc(1, "eth_chainId"))
+          code  <- stack.connectLowLevel.use(closeCode)
+          still <- call(first, rpc(2, "eth_chainId"))
+        yield
+          assertEquals(code, WsCloseCode.TryAgainLater)
+          assertEquals(resultOf(still), Some("0xws".asJson))
+      }
+    }
+  }
+
+  test("an HTTP client can call a WebSocket remote, but not subscribe") {
+    fullStack().use { stack =>
+      def post(frame: String): IO[Json] =
+        stack.http.expect[Json](
+          Request[IO](Method.POST, Uri.unsafeFromString(s"http://localhost:${stack.lobsterPort}/"))
+            .withEntity(io.circe.parser.parse(frame).toOption.get)
         )
-        for
-          _     <- conn.send(WSFrame.Text(batch.noSpaces))
-          frame <- conn.receiveStream
-            .collect { case WSFrame.Text(s, _) => s }
-            .head
-            .compile
-            .lastOrError
-            .timeout(30.seconds)
-        yield
-          val json = io.circe.parser.parse(frame).toOption.get
-          assertEquals(json.hcursor.downField("error").get[Int]("code"), Right(-32600))
-      }
+      for
+        plain <- post(rpc(1, "eth_chainId"))
+        sub   <- post(rpc(2, "eth_subscribe", "newHeads".asJson))
+      yield
+        assertEquals(resultOf(plain), Some("0xws".asJson))
+        assertEquals(sub.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.InvalidRequest))
     }
   }
 
-  // ── Auth: WS backend protected with Basic credentials ─────────────────────
-
-  // Mock WS upstream that validates Basic auth on the HTTP upgrade request.
-  // Returns 403 if the Authorization header is missing or wrong.
   private def wsUpstreamWithBasicAuth(
       expectedUser: String,
       expectedPass: String
@@ -197,12 +320,9 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       }
       if authed then
         ws.build { (in: Stream[IO, WebSocketFrame]) =>
-          in.collect { case WebSocketFrame.Text(s, _) => s }.flatMap { s =>
+          in.collect { case WebSocketFrame.Text(s, _) => s }.map { s =>
             val json = io.circe.parser.parse(s).getOrElse(Json.Null)
-            val id   = json.hcursor.get[Json]("id").getOrElse(Json.Null)
-            val resp =
-              Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id, "result" -> "0xauth-ok".asJson)
-            Stream(WebSocketFrame.Text(resp.noSpaces))
+            reply(json.hcursor.get[Json]("id").getOrElse(Json.Null), "0xauth-ok".asJson)
           }
         }
       else Forbidden()
@@ -228,7 +348,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       _ <- Lobster
         .of(LobsterDesc(remote = topology, port = lobsterPort, adminPort = adminPort, telemetry = Telemetry.Enabled.No))
         .background
-      client  <- NettyWSClientBuilder[IO].withNioTransport.resource
+      client  <- LobsterWsClient.of()
       httpCli <- EmberClientBuilder.default[IO].build
       _       <- retry(
         httpCli.get(s"http://localhost:$adminPort/admin/probes/health")(r =>
@@ -238,49 +358,27 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       ).toResource
     yield (client, lobsterPort.value)
 
-  test("4: WS backend with Basic auth — Lobster forwards credentials and request succeeds") {
+  test("WS backend with Basic auth — Lobster forwards credentials and request succeeds") {
     authStack("ZXRobm9kZTpzM2NyM3Q=").use { (client, lobsterPort) =>
       client.connectHighLevel(WSRequest(Uri.unsafeFromString(s"ws://localhost:$lobsterPort/ws"))).use { conn =>
-        for
-          _     <- conn.send(WSFrame.Text(text(1, "eth_blockNumber")))
-          frame <- conn.receiveStream
-            .collect { case WSFrame.Text(s, _) => s }
-            .head
-            .compile
-            .lastOrError
-            .timeout(30.seconds)
-        yield
-          val json = io.circe.parser.parse(frame).toOption.get
-          assert(
-            json.hcursor.get[String]("result").contains("0xauth-ok"),
-            s"expected result 0xauth-ok, got: $json"
-          )
+        call(conn, rpc(1, "eth_blockNumber")).map { json =>
+          assertEquals(resultOf(json), Some("0xauth-ok".asJson), json)
+        }
       }
     }
   }
 
-  test("5: WS backend with Basic auth — missing authToken yields Lobster error response") {
+  test("WS backend with Basic auth — missing authToken yields Lobster error response") {
     authStack("").use { (client, lobsterPort) =>
       client.connectHighLevel(WSRequest(Uri.unsafeFromString(s"ws://localhost:$lobsterPort/ws"))).use { conn =>
-        for
-          _     <- conn.send(WSFrame.Text(text(1, "eth_blockNumber")))
-          frame <- conn.receiveStream
-            .collect { case WSFrame.Text(s, _) => s }
-            .head
-            .compile
-            .lastOrError
-            .timeout(30.seconds)
-        yield
-          val json = io.circe.parser.parse(frame).toOption.get
-          assert(
-            json.hcursor.downField("error").succeeded,
-            s"expected error frame, got: $json"
-          )
+        call(conn, rpc(1, "eth_blockNumber")).map { json =>
+          assert(json.hcursor.downField("error").succeeded, s"expected error frame, got: $json")
+        }
       }
     }
   }
 
-  test("7: CheckJrpcWs marks a live WS backend healthy") {
+  test("CheckJrpcWs marks a live WS backend healthy") {
     val wsPort      = portNumber.getAndIncrement()
     val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
@@ -299,8 +397,9 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         Map("main" -> FrontendDesc(wsPath = Some(Uri.Path.unsafeFromString("/ws")), remote = RemoteDesc.Ref("ws")))
     )
     val setup = for
-      _ <- serveWs(wsUpstream, wsPort)
-      _ <- Lobster
+      stats <- (IO.ref(0), IO.ref(0)).mapN(UpstreamStats.apply).toResource
+      _     <- serveWs(wsUpstream(stats), wsPort)
+      _     <- Lobster
         .of(LobsterDesc(remote = topology, port = lobsterPort, adminPort = adminPort, telemetry = Telemetry.Enabled.No))
         .background
       httpCli <- EmberClientBuilder.default[IO].build

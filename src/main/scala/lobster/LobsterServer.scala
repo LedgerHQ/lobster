@@ -8,18 +8,21 @@ import cats.data.Kleisli
 import cats.data.OptionT
 import cats.effect.IO
 import cats.effect.kernel.Resource
+import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
 import fs2.Chunk
 import fs2.Pipe
-import fs2.Pull
 import fs2.Stream
+import io.circe.DecodingFailure
 import io.circe.Json
 import io.circe.JsonObject
+import io.circe.ParsingFailure
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
+import lobster.desc.WsServerDesc
 import lobster.mermaid.Flowchart
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
@@ -33,6 +36,7 @@ import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
 import scala.io.Source
 import scala.util.matching.Regex
+import scodec.bits.ByteVector
 import scribe.cats.io.*
 
 case class OversizedBatchInstruments(rejected: Counter[IO, Long]):
@@ -235,87 +239,106 @@ object LobsterServer {
           }
           // Catch decoding errors for RequestBody and return a Bad Request empty response
           .handleErrorWith { e =>
-            val hint =
-              if isWsUpgrade(req) then " [WS upgrade intercepted by HTTP route — check frontend path config]" else ""
             warn(
               withUserAgent(userAgent)(
-                s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}$hint"
+                s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}"
               )
             ) *>
               Response[IO](Status.BadRequest).withEmptyBody.pure
           }
     }
 
-  private def framesToWsText: Pipe[IO, ResponseFrame, WebSocketFrame] =
-    def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte]): Pull[IO, WebSocketFrame, Unit] =
-      s.pull.uncons1.flatMap:
-        case Some((frame, rest)) =>
-          val next = acc ++ frame.bytes
-          frame match
-            case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error =>
-              Pull.output1(WebSocketFrame.Text(new String(next.toArray, "UTF-8"))) >> go(rest, Chunk.empty)
-            case _ => go(rest, next)
-        case None =>
-          if acc.isEmpty then Pull.done
-          else Pull.output1(WebSocketFrame.Text(new String(acc.toArray, "UTF-8")))
-    in => go(in, Chunk.empty).stream
+  private def wsError(error: JrpcError): WebSocketFrame =
+    WebSocketFrame.Text(ResponseFrame.lobsterErrorResponse(RequestID.Num(0), error).bytes.toByteVector)
 
-  private def rejectFrame(error: JrpcError): ResponseFrame =
-    ResponseFrame.lobsterErrorResponse(RequestID.Num(0), error)
+  private def decodeWsFrame(frame: WebSocketFrame.Text)(using ParserMode): Either[JrpcError, RequestBody] =
+    io.circe.jawn.decodeByteBuffer[RequestBody](frame.data.toByteBuffer).leftMap {
+      case _: ParsingFailure  => JrpcErrors.parseError("Parse error")
+      case e: DecodingFailure => JrpcErrors.invalidRequest(s"Invalid Request: ${e.getMessage}")
+    }
 
-  private def parseWsFrame(str: String)(using ParserMode): Either[ResponseFrame, RequestBody] =
-    io.circe.parser.parse(str) match
-      case Left(_)                     => Left(rejectFrame(JrpcErrors.parseError("Parse error")))
-      case Right(json) if json.isArray =>
-        Left(rejectFrame(JrpcErrors.invalidRequest("Invalid Request: batches are not supported on WebSocket")))
-      case Right(json) =>
-        json.as[RequestBody] match
-          case Right(body) => Right(body)
-          case Left(err)   => Left(rejectFrame(JrpcErrors.invalidRequest(s"Invalid Request: ${err.getMessage}")))
+  // One text frame holds one JSON-RPC request or batch; the answer goes back as one frame.
+  private def onWsRequest(
+      frontend: Frontend,
+      path: String,
+      metadata: Map[String, String],
+      userAgent: UserAgent,
+      session: WsSession,
+      maxBatchSize: Int,
+      oversizedBatchInstruments: OversizedBatchInstruments
+  )(frame: WebSocketFrame.Text)(using ParserMode): IO[Unit] =
+    decodeWsFrame(frame) match
+      case Left(error) => session.send(wsError(error))
 
-  def wsPipe(frontend: Frontend, path: String, userAgent: UserAgent = UserAgent.Unknown)(using
-      ParserMode
-  ): Pipe[IO, WebSocketFrame, WebSocketFrame] =
+      case Right(body) if body.values.size > maxBatchSize =>
+        logOversizedBatchWarn(path, body, maxBatchSize, userAgent) *>
+          oversizedBatchInstruments.recordRejected(body, userAgent) *>
+          session.send(
+            wsError(JrpcErrors.invalidRequest(s"Invalid Request: batch size exceeds limit of $maxBatchSize"))
+          )
+
+      case Right(body) =>
+        val rpcReq   = RPCRequest(body, metadata, userAgent, Transport.Ws(session))
+        val response = frontend
+          .remote(rpcReq)
+          .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, userAgent))
+          .through(streams.encode(body.shape))
+          .flatMap(Stream.chunk)
+          .compile
+          .to(ByteVector)
+          .handleErrorWith(e =>
+            onErrorEmitFailure(path, body, userAgent)(e).compile.lastOrError.map(_.bytes.toByteVector)
+          )
+        logRequestBodyDebug(path, body, userAgent) *>
+          response.flatMap(bytes => session.send(WebSocketFrame.Text(bytes)).unlessA(bytes.isEmpty))
+
+  def wsPipe(
+      frontend: Frontend,
+      path: String,
+      metadata: Map[String, String],
+      userAgent: UserAgent,
+      limits: WsServerDesc,
+      clients: Semaphore[IO],
+      maxBatchSize: Int,
+      oversizedBatchInstruments: OversizedBatchInstruments
+  )(using ParserMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
-      inbound
-        .collect { case t: WebSocketFrame.Text => t.str }
-        .map { str =>
-          parseWsFrame(str) match
-            case Left(err)   => Stream.emit(err).through(framesToWsText)
-            case Right(body) =>
-              val rpcReq = RPCRequest(body, Map.empty, userAgent)
-              (Stream.exec(logRequestBodyDebug(path, body, userAgent)) ++
-                frontend
-                  .remote(rpcReq)
-                  .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, userAgent))
-                  .handleErrorWith(onErrorEmitFailure(path, body, userAgent)))
-                .through(framesToWsText)
-        }
-        .parJoinUnbounded
+      Stream.resource(Resource.make(clients.tryAcquire)(clients.release.whenA)).flatMap {
+        case false =>
+          Stream.exec(warn(withUserAgent(userAgent)(s"[WS] $path rejected: ${limits.maxClients} clients connected"))) ++
+            Stream.fromEither[IO](WebSocketFrame.Close(WsCloseCode.TryAgainLater, "too many clients"))
+        case true =>
+          Stream.resource(WsSession.make(limits)).flatMap { session =>
+            val handle =
+              onWsRequest(frontend, path, metadata, userAgent, session, maxBatchSize, oversizedBatchInstruments)
+            val requests = inbound
+              .collect { case text: WebSocketFrame.Text => text }
+              .parEvalMapUnordered(limits.maxInFlightPerClient)(handle)
+            session.frames.mergeHaltBoth(requests.drain)
+          }
+      }
 
   def wsRoutes(
       frontends: Map[Uri.Path, Frontend],
       parserMode: ParserMode,
+      limits: WsServerDesc,
+      clients: Semaphore[IO],
+      maxBatchSize: Int,
+      oversizedBatchInstruments: OversizedBatchInstruments,
       wsb: WebSocketBuilder2[IO]
   ): HttpRoutes[IO] =
     given ParserMode = parserMode
     Kleisli: req =>
       frontends.get(req.uri.path) match
         case Some(frontend) =>
+          val path      = req.uri.path.renderString
           val userAgent = UserAgent.fromHeaders(req.headers)
+          val pipe      =
+            wsPipe(frontend, path, req.params, userAgent, limits, clients, maxBatchSize, oversizedBatchInstruments)
           OptionT.liftF(
             logUnlistedUserAgent(req.headers, userAgent) *>
-              info(withUserAgent(userAgent)(s"[WS] upgrade ${req.uri.path.renderString}")) *>
-              wsb
-                .build(wsPipe(frontend, req.uri.path.renderString, userAgent))
-                .handleErrorWith(e =>
-                  warn(
-                    withUserAgent(userAgent)(
-                      s"[WS] upgrade failed for ${req.uri.path.renderString}: ${e.getClass.getSimpleName}: ${e.getMessage}"
-                    ),
-                    e
-                  ) *> IO.raiseError(e)
-                )
+              debug(withUserAgent(userAgent)(s"[WS] upgrade $path")) *>
+              wsb.build(pipe)
           )
         case None => OptionT.none
 
@@ -325,20 +348,24 @@ object LobsterServer {
       frontends: ResolvedFrontends,
       parserMode: ParserMode,
       meter: Meter[IO],
-      maxBatchSize: Int = 100
+      maxBatchSize: Int = 100,
+      ws: WsServerDesc = WsServerDesc()
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
-      server                    <- EmberServerBuilder
+      clients                   <- Resource.eval(Semaphore[IO](ws.maxClients.toLong))
+      _                         <- meter
+        .observableGauge[Long]("lobster_ws_clients")
+        .withDescription("Number of connected WebSocket clients")
+        .withUnit("{client}")
+        .createWithCallback(m => clients.available.flatMap(free => m.record(ws.maxClients - free)))
+      server <- EmberServerBuilder
         .default[IO]
         .withHost(host)
         .withPort(port)
         .withHttpWebSocketApp { wsb =>
-          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments) <+> wsRoutes(
-            frontends.ws,
-            parserMode,
-            wsb
-          )).orNotFound
+          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments) <+>
+            wsRoutes(frontends.ws, parserMode, ws, clients, maxBatchSize, oversizedBatchInstruments, wsb)).orNotFound
         }
         .build
     yield server

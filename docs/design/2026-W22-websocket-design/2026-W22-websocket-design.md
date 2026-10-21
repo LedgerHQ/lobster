@@ -14,7 +14,7 @@ To support subscriptions, Lobster needs both a **WS ingress** (accepting WS conn
 This document covers:
 
 - **Design principles** — orthogonality of ingress/egress transports, two-endpoint model, and mandatory connection multiplexing
-- **Technology choices** — WS server (Ember) and WS client (http4s Netty) on JVM
+- **Technology choices** — WS server (Ember) and WS client (JDK `java.net.http`, through `http4s-jdk-http-client`) on JVM
 - **Frontend (ingress)** — frame contract, batch rejection, slow-consumer policy
 - **Backend (egress / `WsRemote`)** — id correlation and minting, subscription sharing (dedup + fan-out) across clients, per-subscription lifecycle, reconnection strategy, and method classification
 - **`Remote` contract** — uniform RPC-in / stream-out interface, and where topology safety lives (Polaris CUE invariants, not the Scala algebra)
@@ -89,18 +89,27 @@ The deciding factor is the **provider-side connection *and* subscription cap** �
 
 http4s integration matrix on JVM:
 
-| Backend | WS Client (JVM) | WS Server (JVM) |
-| ------- | --------------- | --------------- |
-| Ember   | ❌               | ✅               |
-| Netty   | ✅               | ❌               |
+| Backend  | WS Client (JVM) | WS Server (JVM) |
+| -------- | --------------- | --------------- |
+| Ember    | ❌               | ✅               |
+| Netty    | ✅               | ❌               |
+| JDK 11+  | ✅               | ❌               |
 
-Ember has no WS client on JVM. We use `http4s-netty-client` (`NettyWSClient[IO]`) — the Netty-backed WS client for http4s. It shares the same Netty event-loop as the rest of the Netty stack and stays on the CE compute pool, avoiding the external selector thread introduced by the JDK Http Client.
+Ember has no WS client on JVM. We use `http4s-jdk-http-client` (`JdkWSClient[IO]`), which wraps the JDK `java.net.http.WebSocket`. Its callbacks run on the CE compute pool.
+
+We do not use `http4s-netty-client` 0.7.1, for these reasons:
+
+- Each connect changes one shared `Bootstrap` (`bs.handler(...)`, then `bs.connect(...)`). Two connects at the same time can get the handler of the other connect. A workaround must serialize all handshakes of the process.
+- The receive queue is unbounded and the event loop blocks on `unsafeRunSync`. Thus a slow consumer does not apply backpressure to the socket.
+- The default frame limit is 64 KiB, and `close` does nothing.
+
+The JDK client has no shared state per connect, reads one frame per `request(1)`, and has no frame limit. It sends only the close codes 1000 and 3000-4999. Thus Lobster uses the low-level connection and does not send back the close frame of the node.
 
 The Ember HTTP client (`LobsterClient`) is kept for HTTP traffic. The two clients are independent.
 
 ### `ignoreInvalidCert` for WS backends
 
-The Netty WS path requires a custom `SslContext` to replicate the HTTP side's insecure TLS option. **This path must be gated and logged loudly at startup** — it disables both certificate validation and hostname identification, and must only be used in dev/test environments.
+The JDK WS client uses an `SSLContext` with an `X509ExtendedTrustManager` that accepts all certificates. Because the trust manager is extended, the JDK does not add its own host name check. **This path must be gated and logged loudly at startup** — it disables both certificate validation and hostname identification, and must only be used in dev/test environments.
 
 ---
 
@@ -110,9 +119,9 @@ The frontend accepts a WS upgrade on a configured path, and translates frames to
 
 ### Frame contract
 
-- **One WS frame = one JSON-RPC request object.** No batching over WS.
-- A multi-element JSON array in a frame is **rejected** with a JSON-RPC error reply (`-32600 Invalid Request, batches not supported on WebSocket`).
-- Each frame becomes a `RequestBody(Shape.Single, ...)` — there is no `Shape.Multiple` on the WS ingress path.
+- **One WS frame = one JSON-RPC request object or one batch.** The answer goes back as one frame.
+- A batch larger than `maxIncomingBatchSize` is rejected with `-32600`.
+- Phase 1 sends each element of a batch that reaches a `WsRemote` as its own upstream frame. The mux phases can change this rule (Design principle 1).
 
 ### HTTP-ingress batch containing a subscribe method
 

@@ -82,10 +82,17 @@ final case class HttpRequest(
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
+// How the client reached Lobster. A WebSocket client carries its session, so that
+// WebSocket remotes can keep one upstream connection for the whole client connection.
+enum Transport:
+  case Http
+  case Ws(session: WsSession)
+
 final case class RPCRequest(
     body: RequestBody,
     metadata: Map[String, String] = Map.empty,
-    userAgent: UserAgent = UserAgent.Unknown
+    userAgent: UserAgent = UserAgent.Unknown,
+    transport: Transport = Transport.Http
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 

@@ -19,5 +19,6 @@ final case class LobsterDesc(
     telemetryServiceName: Option[String] = None, // Only used for load testing
     parsing: ParserMode = ParserMode.Strict,
     cache: CacheDesc = CacheDesc(maxBytes = 64L * 1024L * 1024L), // 64 MiB default
-    maxIncomingBatchSize: Int = 100
+    maxIncomingBatchSize: Int = 100,
+    ws: WsServerDesc = WsServerDesc()
 )

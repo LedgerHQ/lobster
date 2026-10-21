@@ -146,7 +146,14 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
         case Some(token) => Headers(Authorization(token))
         case None        => Headers.empty
       check <- Eff.fromResourceIO(compileWsHealthCheck(wsClient, uri, headers, remote.healthDesc))
-      ws = WsRemote(wsClient, uri, headers, check, remote.name, exposeMetadata)
+      ws = WsRemote(
+        wsClient,
+        WSRequest(uri, headers, Method.GET),
+        check,
+        remote.name,
+        remote.timeout.getOrElse(WsRemote.defaultTimeout),
+        exposeMetadata
+      )
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, ws))
     yield instr
 
