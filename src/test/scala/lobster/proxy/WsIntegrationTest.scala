@@ -146,6 +146,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
 
   private def fullStack(
       maxWsClients: Int = 10_000,
+      default: RemoteDesc = RemoteDesc.Ref("http"),
       wsTimeout: Option[FiniteDuration] = None
   ): Resource[IO, Stack] =
     val wsPort      = portNumber.getAndIncrement()
@@ -174,7 +175,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
               "stall_call",
               "never_call"
             ) :+ SwitchBranch(RpcMethod("big_cached"), RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")),
-            default = RemoteDesc.Ref("http")
+            default = default
           )
         )
       )
@@ -343,6 +344,19 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         yield
           assert(timedOut.hcursor.downField("error").succeeded, timedOut)
           assertEquals(resultOf(reused), Some("0xws".asJson))
+      }
+    }
+  }
+
+  test("a Switch with a Deny default allows only its branches") {
+    fullStack(default = RemoteDesc.Deny).use { stack =>
+      stack.connect.use { conn =>
+        for
+          denied  <- call(conn, rpc(1, "eth_blockNumber"))
+          allowed <- call(conn, rpc(2, "eth_chainId"))
+        yield
+          assertEquals(denied.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.MethodNotFound))
+          assertEquals(resultOf(allowed), Some("0xws".asJson))
       }
     }
   }

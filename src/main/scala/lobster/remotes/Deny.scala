@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package lobster
+package remotes
+
+import cats.effect.IO
+import fs2.Stream
+
+/**
+ * Answers every request with `-32601 Method not found`, without a call to a node.
+ *
+ * As the `default` of a `Switch`, it allows only the methods of the switch branches. The error
+ * is not a Lobster failure, so it is logged at debug level only.
+ */
+object Deny extends Remote:
+
+  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    Stream.emits(req.body.toList).map { wire =>
+      val error = JrpcErrors.methodNotFound(s"Method not found: ${wire.method.value}")
+      ResponseFrame.lobsterErrorResponse(wire.id, error).copy(lobsterErrorMessage = None)
+    }
+
+  override def healthCheck: Check = Check.always

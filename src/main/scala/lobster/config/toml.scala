@@ -179,6 +179,7 @@ given Codec[RemoteDesc] =
     case "Instrumented"     => Codec.summon[RemoteDesc.Instrumented].widen
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
     case "Backpressure"     => Codec.summon[RemoteDesc.Backpressure].widen
+    case "Deny"             => Codec.constant(RemoteDesc.Deny)
 
   val shortRef = Codec.stringCodec.map: str =>
     RemoteDesc.Ref(str)

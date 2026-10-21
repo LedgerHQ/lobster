@@ -69,3 +69,6 @@ object RemoteDesc:
   case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String)    extends Value
 
   case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String) extends Value
+
+  // Rejects every method; the default of a `Switch` that allows only its branches.
+  case object Deny extends Value

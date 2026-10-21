@@ -208,6 +208,8 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
           Switch.queryParam(remote.key, branches.toMap, default, remote.healthMode)
         }
 
+      case RemoteDesc.Deny => Eff.fromIO(IO.pure(Deny))
+
       case remote: RemoteDesc.Rewrite =>
         for parent <- next(remote.remote)
         yield Rewrite(parent, remote.mapping)

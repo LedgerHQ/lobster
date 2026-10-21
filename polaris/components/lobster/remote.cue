@@ -130,6 +130,12 @@ package lobster
 	name:     string
 }
 
+// Answers every method with -32601 Method not found. As the `default` of a
+// #Switch, it allows only the methods of the switch branches.
+#Deny: {
+	type: "Deny"
+}
+
 #Remote:
 	#Ref |
 	#HttpEndpoint |
@@ -142,4 +148,5 @@ package lobster
 	#Rewrite |
 	#Instrumented |
 	#Cache |
-	#Backpressure
+	#Backpressure |
+	#Deny
