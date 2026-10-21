@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Route subscription methods to a WebSocket upstream, everything else to HTTP.
-// The frontend serves both an HTTP path and a WebSocket path; subscriptions sent
-// over the WS connection are switched to the wss:// endpoint, regular queries to
-// the https:// endpoint.
+// The frontend serves both an HTTP path and a WebSocket path. Each WebSocket client
+// gets its own upstream connection to the wss:// endpoint, so eth_unsubscribe reaches
+// the connection that holds the subscription. Regular queries go to the https:// endpoint.
 package config
 
 import lobster "ledger.com/lobster/polaris/components/lobster"

@@ -7,12 +7,19 @@ package lobster
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import fs2.io.net.tls.TLSContext
+import java.net.Socket
+import java.net.http.HttpClient
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509ExtendedTrustManager
 import org.http4s.client.Client
 import org.http4s.client.websocket.WSClient
-import org.http4s.client.websocket.WSFrame
 import org.http4s.ember.client.EmberClient
 import org.http4s.ember.client.EmberClientBuilder
-import org.http4s.netty.client.NettyWSClientBuilder
+import org.http4s.jdkhttpclient.JdkWSClient
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.DurationInt
@@ -81,43 +88,40 @@ object LobsterClient {
   }
 }
 
-object LobsterWsClient {
+object LobsterWsClient:
 
-  private def insecureSslContext: javax.net.ssl.SSLContext =
-    val trustAll = new javax.net.ssl.X509TrustManager {
-      def checkClientTrusted(chain: Array[java.security.cert.X509Certificate], authType: String): Unit = ()
-      def checkServerTrusted(chain: Array[java.security.cert.X509Certificate], authType: String): Unit = ()
-      def getAcceptedIssuers: Array[java.security.cert.X509Certificate]                                = Array.empty
-    }
-    val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
-    ctx.init(null, Array[javax.net.ssl.TrustManager](trustAll), new java.security.SecureRandom)
+  // Accepts any certificate and any host name. The extended trust manager stops the JDK
+  // from adding its own host name check.
+  private def insecureSslContext: SSLContext =
+    val trustAll = new X509ExtendedTrustManager:
+      def checkClientTrusted(chain: Array[X509Certificate], authType: String): Unit                    = ()
+      def checkServerTrusted(chain: Array[X509Certificate], authType: String): Unit                    = ()
+      def checkClientTrusted(chain: Array[X509Certificate], authType: String, socket: Socket): Unit    = ()
+      def checkServerTrusted(chain: Array[X509Certificate], authType: String, socket: Socket): Unit    = ()
+      def checkClientTrusted(chain: Array[X509Certificate], authType: String, engine: SSLEngine): Unit = ()
+      def checkServerTrusted(chain: Array[X509Certificate], authType: String, engine: SSLEngine): Unit = ()
+      def getAcceptedIssuers: Array[X509Certificate]                                                   = Array.empty
+    val ctx = SSLContext.getInstance("TLS")
+    ctx.init(null, Array[TrustManager](trustAll), SecureRandom())
     ctx
 
-  def of(
-      ignoreInvalidCert: Boolean = false,
-      idleTimeout: FiniteDuration = 1.hour
-  ): Resource[IO, WSClient[IO]] =
-    val builder =
-      val base = NettyWSClientBuilder[IO].withNioTransport.withIdleTimeout(idleTimeout)
-      if ignoreInvalidCert then base.withSSLContext(insecureSslContext) else base
-
+  def of(ignoreInvalidCert: Boolean = false, connectTimeout: FiniteDuration = 10.seconds): Resource[IO, WSClient[IO]] =
     val warnIfInsecure =
       IO.whenA(ignoreInvalidCert)(
         warn("[!] WS TLS certificate validation is DISABLED (ignoreInvalidCert) — dev/test only")
       )
+    val httpClient =
+      IO.executor.flatMap { executor =>
+        IO.delay {
+          val builder = HttpClient
+            .newBuilder()
+            .executor(executor)
+            .connectTimeout(java.time.Duration.ofNanos(connectTimeout.toNanos))
+          (if ignoreInvalidCert then builder.sslContext(insecureSslContext) else builder).build()
+        }
+      }
 
     for
-      _     <- Resource.eval(warnIfInsecure)
-      raw   <- builder.resource
-      mutex <- Resource.eval(cats.effect.std.Mutex[IO])
-    yield withSequentialConnect(raw, mutex)
-
-  private def withSequentialConnect(raw: WSClient[IO], mutex: cats.effect.std.Mutex[IO]): WSClient[IO] =
-    WSClient[IO](respondToPings = false) { req =>
-      Resource
-        .make(mutex.lock.surround(raw.connect(req).allocated)) { case (conn, release) =>
-          conn.send(WSFrame.Close(1000, "")).attempt.void >> release
-        }
-        .map(_._1)
-    }
-}
+      _      <- Resource.eval(warnIfInsecure)
+      client <- Resource.make(httpClient)(c => IO.blocking(c.shutdownNow()))
+    yield JdkWSClient[IO](client)

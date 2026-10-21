@@ -37,7 +37,7 @@ ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) 
 // CI regenerates it on every run and uploads it as a build artifact.
 
 val http4sVersion          = "0.23.38"
-val http4sNettyVersion     = "0.7.2"
+val http4sJdkClientVersion = "0.10.0"
 val circeVersion           = "0.14.17"
 val munitVersion           = "1.3.6"
 val fs2Version             = "3.14.0"
@@ -102,8 +102,6 @@ lazy val root = (project in file("."))
         MergeStrategy.singleOrError
       case PathList("module-info.class")                    => MergeStrategy.discard
       case x if x.endsWith("/module-info.class")            => MergeStrategy.discard
-      case x if x.endsWith("/io.netty.versions.properties") => MergeStrategy.discard
-      case PathList("io.netty.versions.properties")         => MergeStrategy.discard
       case x                                                =>
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
@@ -142,7 +140,7 @@ lazy val root = (project in file("."))
       "org.http4s"                   %% "http4s-dsl"                 % http4sVersion,
       "org.http4s"                   %% "http4s-ember-client"        % http4sVersion,
       "org.http4s"                   %% "http4s-ember-server"        % http4sVersion,
-      "org.http4s"                   %% "http4s-netty-client"        % http4sNettyVersion,
+      "org.http4s"                   %% "http4s-jdk-http-client"     % http4sJdkClientVersion,
       "io.circe"                     %% "circe-generic"              % circeVersion,
       "io.circe"                     %% "circe-literal"              % circeVersion,
       "io.circe"                     %% "circe-parser"               % circeVersion,

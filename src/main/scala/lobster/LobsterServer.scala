@@ -6,6 +6,7 @@ package lobster
 
 import cats.data.Kleisli
 import cats.data.OptionT
+import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
@@ -235,87 +236,140 @@ object LobsterServer {
           }
           // Catch decoding errors for RequestBody and return a Bad Request empty response
           .handleErrorWith { e =>
-            val hint =
-              if isWsUpgrade(req) then " [WS upgrade intercepted by HTTP route — check frontend path config]" else ""
             warn(
               withUserAgent(userAgent)(
-                s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}$hint"
+                s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}"
               )
             ) *>
               Response[IO](Status.BadRequest).withEmptyBody.pure
           }
     }
 
-  private def framesToWsText: Pipe[IO, ResponseFrame, WebSocketFrame] =
-    def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte]): Pull[IO, WebSocketFrame, Unit] =
-      s.pull.uncons1.flatMap:
-        case Some((frame, rest)) =>
-          val next = acc ++ frame.bytes
-          frame match
-            case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error =>
-              Pull.output1(WebSocketFrame.Text(new String(next.toArray, "UTF-8"))) >> go(rest, Chunk.empty)
-            case _ => go(rest, next)
-        case None =>
-          if acc.isEmpty then Pull.done
-          else Pull.output1(WebSocketFrame.Text(new String(acc.toArray, "UTF-8")))
-    in => go(in, Chunk.empty).stream
+  private def wsError(error: JrpcError): Stream[IO, WebSocketFrame] =
+    Stream.emit(WebSocketFrame.Text(ResponseFrame.lobsterErrorResponse(RequestID.Num(0), error).bytes.toByteVector))
 
-  private def rejectFrame(error: JrpcError): ResponseFrame =
-    ResponseFrame.lobsterErrorResponse(RequestID.Num(0), error)
+  private enum ClientMessage:
+    case Request(body: RequestBody)
+    case Notification(method: String)
+    case Invalid(error: JrpcError)
 
-  private def parseWsFrame(str: String)(using ParserMode): Either[ResponseFrame, RequestBody] =
-    io.circe.parser.parse(str) match
-      case Left(_)                     => Left(rejectFrame(JrpcErrors.parseError("Parse error")))
-      case Right(json) if json.isArray =>
-        Left(rejectFrame(JrpcErrors.invalidRequest("Invalid Request: batches are not supported on WebSocket")))
+  // A message with a `method` and no `id` is a JSON-RPC notification: a node does not answer it
+  // (for example the `ping` that @solana/web3.js sends every 5 s), so neither does Lobster.
+  private def decodeWsFrame(frame: WebSocketFrame.Text)(using ParserMode): ClientMessage =
+    io.circe.jawn.parseByteBuffer(frame.data.toByteBuffer) match
+      case Left(_)     => ClientMessage.Invalid(JrpcErrors.parseError("Parse error"))
       case Right(json) =>
-        json.as[RequestBody] match
-          case Right(body) => Right(body)
-          case Left(err)   => Left(rejectFrame(JrpcErrors.invalidRequest(s"Invalid Request: ${err.getMessage}")))
+        json.asObject.filterNot(_.contains("id")).flatMap(_("method")).flatMap(_.asString) match
+          case Some(method) => ClientMessage.Notification(method)
+          case None         =>
+            json
+              .as[RequestBody]
+              .fold(
+                e => ClientMessage.Invalid(JrpcErrors.invalidRequest(s"Invalid Request: ${e.getMessage}")),
+                ClientMessage.Request(_)
+              )
 
-  def wsPipe(frontend: Frontend, path: String, userAgent: UserAgent = UserAgent.Unknown)(using
-      ParserMode
-  ): Pipe[IO, WebSocketFrame, WebSocketFrame] =
-    inbound =>
-      inbound
-        .collect { case t: WebSocketFrame.Text => t.str }
-        .map { str =>
-          parseWsFrame(str) match
-            case Left(err)   => Stream.emit(err).through(framesToWsText)
-            case Right(body) =>
-              val rpcReq = RPCRequest(body, Map.empty, userAgent)
-              (Stream.exec(logRequestBodyDebug(path, body, userAgent)) ++
-                frontend
-                  .remote(rpcReq)
-                  .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, userAgent))
-                  .handleErrorWith(onErrorEmitFailure(path, body, userAgent)))
-                .through(framesToWsText)
+  private[lobster] val wsFragmentSize = 32 * 1024
+
+  // Cuts the encoded response into fragments of one message, of at most `wsFragmentSize` bytes:
+  // Text, then Continuation frames. A large chunk (a cache hit) is cut too.
+  private[lobster] val wsMessage: Pipe[IO, Chunk[Byte], WebSocketFrame] =
+    def fragment(bytes: Chunk[Byte], first: Boolean, last: Boolean): WebSocketFrame =
+      if first then WebSocketFrame.Text(bytes.toByteVector, last)
+      else WebSocketFrame.Continuation(bytes.toByteVector, last)
+
+    def go(s: Stream[IO, Chunk[Byte]], held: Chunk[Byte], first: Boolean): Pull[IO, WebSocketFrame, Unit] =
+      s.pull.uncons1.flatMap {
+        case Some((next, rest)) => Pull.output1(fragment(held, first, last = false)) >> go(rest, next, first = false)
+        case None               => Pull.output1(fragment(held, first, last = true))
+      }
+
+    chunks =>
+      chunks
+        .flatMap(Stream.chunk)
+        .chunkN(wsFragmentSize)
+        .pull
+        .uncons1
+        .flatMap {
+          case Some((head, rest)) => go(rest, head, first = true)
+          case None               => Pull.done
         }
-        .parJoinUnbounded
+        .stream
+
+  // One text message holds one JSON-RPC request; the answer goes back as one message, streamed in fragments.
+  // Batches are rejected: a batch can wait on several upstream sockets, and a message that holds the
+  // client connection while it waits for one socket can block the notification that this socket must write first.
+  private def onWsRequest(
+      frontend: Frontend,
+      path: String,
+      metadata: Map[String, String],
+      userAgent: UserAgent,
+      session: WsSession
+  )(frame: WebSocketFrame.Text)(using ParserMode): IO[Unit] =
+    val output = session.output
+    decodeWsFrame(frame) match
+      case ClientMessage.Invalid(error) => output.send(wsError(error))
+
+      case ClientMessage.Notification(method) =>
+        debug(withUserAgent(userAgent)(s"[WS] $path notification $method dropped"))
+
+      case ClientMessage.Request(body) if body.shape == Shape.Multiple =>
+        output.send(wsError(JrpcErrors.invalidRequest("Invalid Request: batches are not supported on WebSocket")))
+
+      case ClientMessage.Request(body) =>
+        Deferred[IO, Unit].flatMap { written =>
+          val rpcReq   = RPCRequest(body, metadata, userAgent, Transport.Ws(session, written))
+          val response = frontend
+            .remote(rpcReq)
+            .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, userAgent))
+            .through(streams.encode(Shape.Single))
+            .through(wsMessage)
+          val failure = (e: Throwable) =>
+            output.send(
+              onErrorEmitFailure(path, body, userAgent)(e).map(f => WebSocketFrame.Text(f.bytes.toByteVector))
+            )
+          logRequestBodyDebug(path, body, userAgent) *>
+            output.send(response).handleErrorWith(failure).guarantee(written.complete(()).void)
+        }
+
+  def wsPipe(
+      frontend: Frontend,
+      path: String,
+      metadata: Map[String, String],
+      userAgent: UserAgent,
+      clients: WsClients
+  )(using ParserMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
+    inbound =>
+      Stream.resource(clients.connect).flatMap {
+        case None =>
+          Stream.exec(warn(withUserAgent(userAgent)(s"[WS] $path rejected: too many clients"))) ++
+            Stream.fromEither[IO](WebSocketFrame.Close(WsCloseCode.TryAgainLater, "too many clients"))
+        case Some(session) =>
+          val handle   = onWsRequest(frontend, path, metadata, userAgent, session)
+          val requests = inbound
+            .collect { case text: WebSocketFrame.Text => text }
+            .parEvalMapUnordered(clients.maxInFlightPerClient)(handle)
+          session.output.frames.mergeHaltBoth(requests.drain)
+      }
 
   def wsRoutes(
       frontends: Map[Uri.Path, Frontend],
       parserMode: ParserMode,
+      clients: WsClients,
       wsb: WebSocketBuilder2[IO]
   ): HttpRoutes[IO] =
     given ParserMode = parserMode
     Kleisli: req =>
       frontends.get(req.uri.path) match
         case Some(frontend) =>
+          val path      = req.uri.path.renderString
           val userAgent = UserAgent.fromHeaders(req.headers)
+          val pipe      =
+            wsPipe(frontend, path, req.params, userAgent, clients)
           OptionT.liftF(
             logUnlistedUserAgent(req.headers, userAgent) *>
-              info(withUserAgent(userAgent)(s"[WS] upgrade ${req.uri.path.renderString}")) *>
-              wsb
-                .build(wsPipe(frontend, req.uri.path.renderString, userAgent))
-                .handleErrorWith(e =>
-                  warn(
-                    withUserAgent(userAgent)(
-                      s"[WS] upgrade failed for ${req.uri.path.renderString}: ${e.getClass.getSimpleName}: ${e.getMessage}"
-                    ),
-                    e
-                  ) *> IO.raiseError(e)
-                )
+              debug(withUserAgent(userAgent)(s"[WS] upgrade $path")) *>
+              wsb.build(pipe)
           )
         case None => OptionT.none
 
@@ -325,20 +379,20 @@ object LobsterServer {
       frontends: ResolvedFrontends,
       parserMode: ParserMode,
       meter: Meter[IO],
-      maxBatchSize: Int = 100
+      maxBatchSize: Int = 100,
+      maxWsClients: Int = 10_000,
+      maxWsInFlightPerClient: Int = 64
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
+      clients                   <- WsClients.make(meter, maxWsClients, maxWsInFlightPerClient)
       server                    <- EmberServerBuilder
         .default[IO]
         .withHost(host)
         .withPort(port)
         .withHttpWebSocketApp { wsb =>
-          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments) <+> wsRoutes(
-            frontends.ws,
-            parserMode,
-            wsb
-          )).orNotFound
+          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments) <+>
+            wsRoutes(frontends.ws, parserMode, clients, wsb)).orNotFound
         }
         .build
     yield server

@@ -17,6 +17,7 @@ import lobster.scanner.JsonTokenReader
 import lobster.scanner.NonBlockingJsonScanner
 import lobster.scanner.NonBlockingJsonScanner.Acc
 import lobster.scanner.NonBlockingJsonScanner.CutResult
+import scala.annotation.tailrec
 import tools.jackson.core.JsonToken
 
 /**
@@ -27,37 +28,55 @@ private enum StreamState:
   case Body
 
 /**
+ * Reads the top-level members of a JSON-RPC response: `id` (with its byte range), `result` and `error`.
+ */
+private[lobster] def responseMember(
+    acc: Acc,
+    key: String,
+    valueType: JsonToken,
+    valueReader: JsonTokenReader,
+    from: Int,
+    to: Int
+): Acc =
+  import JsonToken.*
+  key match
+    case "id" =>
+      valueType match
+        case VALUE_NUMBER_INT => acc.copy(id = Some(IDContext(RequestID.Num(valueReader.readInt), from, to)))
+        case VALUE_STRING     => acc.copy(id = Some(IDContext(RequestID.Txt(valueReader.readString), from, to)))
+        case _                => acc
+    case "result" =>
+      if acc.resultNonNull.isDefined then acc
+      else if valueType == VALUE_NULL then acc.copy(resultNonNull = Some(false))
+      else acc.copy(resultNonNull = Some(true))
+    case "error" =>
+      if valueType != VALUE_NULL then acc.copy(errorNonNull = true)
+      else acc
+    case _ => acc
+
+/**
  * fs2 [[Pipe]] that incrementally scans a raw byte stream and emits [[ResponseFrame]]s.
  */
 def decode: Pipe[IO, Byte, ResponseFrame] =
-  import JsonToken.*
-
-  def handleJsonMember(
-      acc: Acc,
-      key: String,
-      valueType: JsonToken,
-      valueReader: JsonTokenReader,
-      from: Int,
-      to: Int
-  ): Acc =
-    key match
-      case "id" =>
-        valueType match
-          case VALUE_NUMBER_INT => acc.copy(id = Some(IDContext(RequestID.Num(valueReader.readInt), from, to)))
-          case VALUE_STRING     => acc.copy(id = Some(IDContext(RequestID.Txt(valueReader.readString), from, to)))
-          case _                => acc
-      case "result" =>
-        if acc.resultNonNull.isDefined then acc
-        else if valueType == VALUE_NULL then acc.copy(resultNonNull = Some(false))
-        else acc.copy(resultNonNull = Some(true))
-      case "error" =>
-        if valueType != VALUE_NULL then acc.copy(errorNonNull = true)
-        else acc
-      case _ => acc
 
   def isHeaderPassed(acc: Acc): Boolean = acc.resultNonNull.contains(true)
 
-  val session      = NonBlockingJsonScanner.ScanSession(handleJsonMember)
+  // The parser emits a string value only at its closing quote. A `result` whose value starts with
+  // a quote is a non-null string already, so its Header can go before the end of the string:
+  // a large string result (contract code, base64 account data) is streamed, not held.
+  def isStringResultStarted(cont: CutResult.Continue, obj: Chunk[Byte]): Boolean =
+    @tailrec def valueStart(i: Int, afterColon: Boolean): Option[Byte] =
+      if i >= obj.size then None
+      else
+        val b = obj(i)
+        if !afterColon then valueStart(i + 1, b == ':')
+        else if b == ' ' || b == '\n' || b == '\r' || b == '\t' then valueStart(i + 1, afterColon = true)
+        else Some(b)
+    val keyAt = (cont.previousKeyStartOffset - cont.objectStartParserOffset).toInt
+    cont.acc.resultNonNull.isEmpty && cont.previousKey.isDefined && cont.previousKey.get == "result" &&
+    keyAt >= 0 && valueStart(keyAt, afterColon = false).contains('"'.toByte)
+
+  val session      = NonBlockingJsonScanner.ScanSession(responseMember)
   val initialState = session.initialState
 
   // Continuation into the next chunk: only the chunk-relative objectStartAt is reset.
@@ -119,7 +138,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             // Chunk exhausted mid-object, header just passed — transition to Body and flush
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
-              if isHeaderPassed(cont.acc) then
+              if isHeaderPassed(cont.acc) || isStringResultStarted(cont, pending ++ remaining) then
                 Pull.output1(ResponseFrame.Header(pending ++ remaining)) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
               else go(tail, StreamState.Header(pending ++ remaining), resetChunkOffset(cont))
