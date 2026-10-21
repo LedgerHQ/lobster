@@ -10,6 +10,7 @@ import cats.effect.std.Supervisor
 import cats.syntax.all.*
 import fs2.Stream
 import org.http4s.websocket.WebSocketFrame
+import scala.concurrent.duration.*
 
 // RFC 6455 §7.4.1 close codes sent by Lobster.
 object WsCloseCode:
@@ -25,7 +26,8 @@ object WsCloseCode:
  * client connection ends.
  */
 final class WsSession private (
-    limits: WsLimits,
+    slowClientTimeout: FiniteDuration,
+    pingInterval: FiniteDuration,
     supervisor: Supervisor[IO],
     outbound: Queue[IO, WebSocketFrame],
     closeFrame: Deferred[IO, WebSocketFrame.Close],
@@ -64,7 +66,7 @@ final class WsSession private (
   def send(frame: WebSocketFrame): IO[Unit] =
     outbound
       .offer(frame)
-      .timeoutTo(limits.slowClientTimeout, close(WsCloseCode.PolicyViolation, "client too slow"))
+      .timeoutTo(slowClientTimeout, close(WsCloseCode.PolicyViolation, "client too slow"))
 
   /**
    * Sends a close frame to the client and stops the session. Only the first call has an effect.
@@ -78,7 +80,7 @@ final class WsSession private (
   def frames: Stream[IO, WebSocketFrame] =
     Stream
       .fromQueueUnterminated(outbound)
-      .merge(Stream.awakeEvery[IO](limits.pingInterval).as(WebSocketFrame.Ping()))
+      .merge(Stream.awakeEvery[IO](pingInterval).as(WebSocketFrame.Ping()))
       .interruptWhen(closeFrame.get.as(Either.unit[Throwable])) ++ Stream.eval(closeFrame.get)
 
 object WsSession:
@@ -89,10 +91,15 @@ object WsSession:
   final class Key[A]:
     private[WsSession] val token = new Unique.Token
 
-  def make(limits: WsLimits): Resource[IO, WsSession] =
+  // The ping keeps a client that only receives notifications inside the Ember idle timeout (60 s).
+  def make(
+      outboundQueueSize: Int = 1024,
+      slowClientTimeout: FiniteDuration = 10.seconds,
+      pingInterval: FiniteDuration = 30.seconds
+  ): Resource[IO, WsSession] =
     for
       supervisor <- Supervisor[IO](await = false)
-      outbound   <- Queue.bounded[IO, WebSocketFrame](limits.outboundQueueSize).toResource
+      outbound   <- Queue.bounded[IO, WebSocketFrame](outboundQueueSize).toResource
       closeFrame <- Deferred[IO, WebSocketFrame.Close].toResource
       resources  <- IO.ref(Map.empty[Unique.Token, Deferred[IO, Either[Throwable, Any]]]).toResource
-    yield WsSession(limits, supervisor, outbound, closeFrame, resources)
+    yield WsSession(slowClientTimeout, pingInterval, supervisor, outbound, closeFrame, resources)

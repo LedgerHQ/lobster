@@ -296,23 +296,23 @@ object LobsterServer {
       path: String,
       metadata: Map[String, String],
       userAgent: UserAgent,
-      limits: WsLimits,
       clients: Semaphore[IO],
+      maxInFlightPerClient: Int,
       maxBatchSize: Int,
       oversizedBatchInstruments: OversizedBatchInstruments
   )(using ParserMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
       Stream.resource(Resource.make(clients.tryAcquire)(clients.release.whenA)).flatMap {
         case false =>
-          Stream.exec(warn(withUserAgent(userAgent)(s"[WS] $path rejected: ${limits.maxClients} clients connected"))) ++
+          Stream.exec(warn(withUserAgent(userAgent)(s"[WS] $path rejected: too many clients"))) ++
             Stream.fromEither[IO](WebSocketFrame.Close(WsCloseCode.TryAgainLater, "too many clients"))
         case true =>
-          Stream.resource(WsSession.make(limits)).flatMap { session =>
+          Stream.resource(WsSession.make()).flatMap { session =>
             val handle =
               onWsRequest(frontend, path, metadata, userAgent, session, maxBatchSize, oversizedBatchInstruments)
             val requests = inbound
               .collect { case text: WebSocketFrame.Text => text }
-              .parEvalMapUnordered(limits.maxInFlightPerClient)(handle)
+              .parEvalMapUnordered(maxInFlightPerClient)(handle)
             session.frames.mergeHaltBoth(requests.drain)
           }
       }
@@ -320,8 +320,8 @@ object LobsterServer {
   def wsRoutes(
       frontends: Map[Uri.Path, Frontend],
       parserMode: ParserMode,
-      limits: WsLimits,
       clients: Semaphore[IO],
+      maxInFlightPerClient: Int,
       maxBatchSize: Int,
       oversizedBatchInstruments: OversizedBatchInstruments,
       wsb: WebSocketBuilder2[IO]
@@ -333,7 +333,16 @@ object LobsterServer {
           val path      = req.uri.path.renderString
           val userAgent = UserAgent.fromHeaders(req.headers)
           val pipe      =
-            wsPipe(frontend, path, req.params, userAgent, limits, clients, maxBatchSize, oversizedBatchInstruments)
+            wsPipe(
+              frontend,
+              path,
+              req.params,
+              userAgent,
+              clients,
+              maxInFlightPerClient,
+              maxBatchSize,
+              oversizedBatchInstruments
+            )
           OptionT.liftF(
             logUnlistedUserAgent(req.headers, userAgent) *>
               debug(withUserAgent(userAgent)(s"[WS] upgrade $path")) *>
@@ -348,23 +357,32 @@ object LobsterServer {
       parserMode: ParserMode,
       meter: Meter[IO],
       maxBatchSize: Int = 100,
-      ws: WsLimits = WsLimits()
+      maxWsClients: Int = 10_000,
+      maxWsInFlightPerClient: Int = 64
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
-      clients                   <- Resource.eval(Semaphore[IO](ws.maxClients.toLong))
+      clients                   <- Resource.eval(Semaphore[IO](maxWsClients.toLong))
       _                         <- meter
         .observableGauge[Long]("lobster_ws_clients")
         .withDescription("Number of connected WebSocket clients")
         .withUnit("{client}")
-        .createWithCallback(m => clients.available.flatMap(free => m.record(ws.maxClients - free)))
+        .createWithCallback(m => clients.available.flatMap(free => m.record(maxWsClients - free)))
       server <- EmberServerBuilder
         .default[IO]
         .withHost(host)
         .withPort(port)
         .withHttpWebSocketApp { wsb =>
           (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments) <+>
-            wsRoutes(frontends.ws, parserMode, ws, clients, maxBatchSize, oversizedBatchInstruments, wsb)).orNotFound
+            wsRoutes(
+              frontends.ws,
+              parserMode,
+              clients,
+              maxWsInFlightPerClient,
+              maxBatchSize,
+              oversizedBatchInstruments,
+              wsb
+            )).orNotFound
         }
         .build
     yield server

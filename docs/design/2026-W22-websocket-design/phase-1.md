@@ -12,7 +12,7 @@
 | `WsRemote` | Leaf `Remote` for a WebSocket node. For a WebSocket client, it opens one upstream connection on the first request and keeps it in the session. Requests wait for the response with their `id`. Notifications go directly to the client. |
 | WS frontend (ingress) | Ember `WebSocketBuilder2[IO]`. One text frame holds one JSON-RPC request or one batch. The answer goes back as one frame. The query parameters of the upgrade request go to `RPCRequest.metadata`. |
 | Upstream drop | Lobster closes the client with code `1012` (service restart). Standard clients (ethers, viem, web3.js) connect again and subscribe again. |
-| Limits (`WsLimits`, fixed defaults, not in the config) | 10 000 clients (over the limit: close with `1013`), 64 requests in flight per client, a queue of 1024 frames per client, 10 s for queue space (then close with `1008`), a ping every 30 s. |
+| Limits (default parameters, as for `LobsterClient`; not in the config) | 10 000 clients (over the limit: close with `1013`), 64 requests in flight per client, a queue of 1024 frames per client, 10 s for queue space (then close with `1008`), a ping every 30 s. |
 | Server pings | Lobster pings each client every 30 s. The pong resets the Ember idle timeout (60 s), so a client that only receives notifications stays connected. |
 | HTTP client to a `WsRemote` | A short-lived upstream connection for each request. Methods that end with `subscribe` (this includes `unsubscribe`) are rejected with `-32600`. |
 | WS health check (`CheckJrpcWs`) | Opens a WS connection; success means the node is reachable. No message is sent. |

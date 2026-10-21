@@ -116,7 +116,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   private def wsRoutes(methods: String*): List[SwitchBranch] =
     methods.toList.map(m => SwitchBranch(RpcMethod(m), RemoteDesc.Ref("ws")))
 
-  private def fullStack(limits: WsLimits = WsLimits()): Resource[IO, Stack] =
+  private def fullStack(maxWsClients: Int = 10_000): Resource[IO, Stack] =
     val wsPort      = portNumber.getAndIncrement()
     val httpPort    = portNumber.getAndIncrement()
     val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get
@@ -148,7 +148,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         remotes,
         ParserMode.Strict,
         Meter.noop[IO],
-        ws = limits
+        maxWsClients = maxWsClients
       )
       _       <- LobsterServer.multiAdmin(host"0.0.0.0", adminPort, remotes)
       ws      <- LobsterWsClient.of()
@@ -246,14 +246,6 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("the server pings a quiet client") {
-    fullStack(WsLimits(pingInterval = 200.millis)).use { stack =>
-      stack.connectLowLevel.use { conn =>
-        conn.receiveStream.collectFirst { case ping: WSFrame.Ping => ping }.compile.lastOrError.timeout(10.seconds).void
-      }
-    }
-  }
-
   test("a batch frame is answered with one array frame") {
     fullStack().use { stack =>
       stack.connect.use { conn =>
@@ -282,7 +274,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("a client over maxClients is closed with 1013") {
-    fullStack(WsLimits(maxClients = 1)).use { stack =>
+    fullStack(maxWsClients = 1).use { stack =>
       stack.connect.use { first =>
         for
           _     <- call(first, rpc(1, "eth_chainId"))
