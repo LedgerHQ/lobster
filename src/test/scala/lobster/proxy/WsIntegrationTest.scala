@@ -45,8 +45,18 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
    */
   final case class UpstreamStats(opened: Ref[IO, Int], open: Ref[IO, Int])
 
-  private def reply(id: Json, result: Json): WebSocketFrame =
+  private def reply(id: Json, result: Json): WebSocketFrame.Text =
     WebSocketFrame.Text(Json.obj("jsonrpc" -> "2.0".asJson, "id" -> id, "result" -> result).noSpaces)
+
+  private val bigPayload: String = "0x" + "ab" * 50_000
+
+  private def fragmented(message: String): Stream[IO, WebSocketFrame] =
+    val third               = message.length / 3
+    val parts               = List(message.take(third), message.slice(third, 2 * third), message.drop(2 * third))
+    def bytes(part: String) = scodec.bits.ByteVector.view(part.getBytes("UTF-8"))
+    Stream(WebSocketFrame.Text(bytes(parts(0)), last = false)) ++
+      Stream.sleep_[IO](200.millis) ++ Stream(WebSocketFrame.Continuation(bytes(parts(1)), last = false)) ++
+      Stream.sleep_[IO](200.millis) ++ Stream(WebSocketFrame.Continuation(bytes(parts(2)), last = true))
 
   // A node that keeps subscriptions per connection, as real nodes do.
   private def wsUpstream(stats: UpstreamStats)(ws: WebSocketBuilder2[IO]): HttpRoutes[IO] =
@@ -68,15 +78,24 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
                       "method"  -> "eth_subscription".asJson,
                       "params" -> Json.obj("subscription" -> sub.asJson, "result" -> Json.obj("number" -> "0x1".asJson))
                     )
-                    List(reply(id, sub.asJson), WebSocketFrame.Text(notification.noSpaces))
+                    Stream(reply(id, sub.asJson), WebSocketFrame.Text(notification.noSpaces))
                   }
                 case "eth_unsubscribe" =>
                   val sub = json.hcursor.downField("params").downArray.as[String].getOrElse("")
-                  subs.modify(set => (set - sub, set.contains(sub))).map(found => List(reply(id, found.asJson)))
-                case "debug_drop" => IO.pure(List(WebSocketFrame.Close(1001, "going away").toOption.get))
-                case _            => IO.pure(List(reply(id, "0xws".asJson)))
+                  subs.modify(set => (set - sub, set.contains(sub))).map(found => Stream(reply(id, found.asJson)))
+                // A large notification in 3 fragments, with pauses: other messages must not get in between.
+                case "big_notify" =>
+                  val notification = Json.obj(
+                    "jsonrpc" -> "2.0".asJson,
+                    "method"  -> "eth_subscription".asJson,
+                    "params"  -> Json.obj("subscription" -> "0xbig".asJson, "result" -> bigPayload.asJson)
+                  )
+                  IO.pure(Stream(reply(id, "0xbig".asJson)) ++ fragmented(notification.noSpaces))
+                case "big_call"   => IO.pure(fragmented(reply(id, bigPayload.asJson).str))
+                case "debug_drop" => IO.pure(Stream(WebSocketFrame.Close(1001, "going away").toOption.get))
+                case _            => IO.pure(Stream(reply(id, "0xws".asJson)))
             }
-            .flatMap(Stream.emits)
+            .flatMap(identity)
         }
       }
     }
@@ -131,7 +150,8 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
           httpPath = Some(Uri.Path.unsafeFromString("/")),
           wsPath = Some(Uri.Path.unsafeFromString("/ws")),
           remote = RemoteDesc.Switch(
-            remotes = wsRoutes("eth_subscribe", "eth_unsubscribe", "eth_chainId", "debug_drop"),
+            remotes =
+              wsRoutes("eth_subscribe", "eth_unsubscribe", "eth_chainId", "debug_drop", "big_notify", "big_call"),
             default = RemoteDesc.Ref("http")
           )
         )
@@ -191,10 +211,11 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         yield
           assert(frames.exists(j => hasId(1)(j) && resultOf(j).contains("0xsub1".asJson)), frames)
           assert(frames.exists(j => hasId(2)(j) && resultOf(j).contains("0xhttp".asJson)), frames)
-          assert(
-            frames.exists(_.hcursor.downField("params").get[String]("subscription").contains("0xsub1")),
-            frames
-          )
+          val ack          = frames.indexWhere(hasId(1))
+          val notification =
+            frames.indexWhere(_.hcursor.downField("params").get[String]("subscription").contains("0xsub1"))
+          assert(notification >= 0, frames)
+          assert(ack < notification, s"the ack must come before the first notification: $frames")
       }
     }
   }
@@ -242,6 +263,35 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
           _    <- conn.send(WSFrame.Text(rpc(2, "debug_drop")))
           code <- closeCode(conn)
         yield assertEquals(code, WsCloseCode.ServiceRestart)
+      }
+    }
+  }
+
+  test("a fragmented notification reaches the client whole while another answer is ready") {
+    fullStack().use { stack =>
+      stack.connect.use { conn =>
+        for
+          _      <- conn.send(WSFrame.Text(rpc(1, "big_notify")))
+          _      <- IO.sleep(100.millis) *> conn.send(WSFrame.Text(rpc(2, "eth_blockNumber")))
+          frames <- receive(conn, 3)
+        yield
+          assert(frames.exists(j => hasId(2)(j) && resultOf(j).contains("0xhttp".asJson)), frames)
+          val notification = frames.find(_.hcursor.downField("method").succeeded)
+          assertEquals(
+            notification.flatMap(_.hcursor.downField("params").get[String]("result").toOption),
+            Some(bigPayload)
+          )
+      }
+    }
+  }
+
+  test("a fragmented response keeps its id and its whole result") {
+    fullStack().use { stack =>
+      stack.connect.use { conn =>
+        call(conn, rpc(9, "big_call")).map { answer =>
+          assert(hasId(9)(answer), answer)
+          assertEquals(resultOf(answer), Some(bigPayload.asJson))
+        }
       }
     }
   }

@@ -9,6 +9,7 @@ import cats.effect.*
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Stream
+import fs2.concurrent.Channel
 import io.circe.Printer
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
@@ -17,9 +18,9 @@ import lobster.scanner.JsonTokenReader
 import lobster.scanner.NonBlockingJsonScanner
 import lobster.scanner.NonBlockingJsonScanner.Acc
 import lobster.scanner.NonBlockingJsonScanner.CutResult
+import lobster.streams.decode
 import org.http4s.client.websocket.WSClient
 import org.http4s.client.websocket.WSConnection
-import org.http4s.client.websocket.WSDataFrame
 import org.http4s.client.websocket.WSFrame
 import org.http4s.client.websocket.WSRequest
 import org.http4s.websocket.WebSocketFrame
@@ -29,14 +30,10 @@ import scribe.cats.io.*
 import tools.jackson.core.JsonToken
 
 /**
- * A message received from a WebSocket upstream.
+ * The kind of a message received from a WebSocket upstream.
  */
 private[lobster] enum WsInbound:
-  /**
-   * Answer to a request. `[start, end)` bounds the object in the message; `id` holds the
-   * `"id":value` range relative to `start`. `success` is `None` without `result` and `error`.
-   */
-  case Response(id: IDContext, success: Option[Boolean], start: Int, end: Int)
+  case Response(id: RequestID)
 
   /**
    * Message pushed by the node, for example a subscription notification.
@@ -45,6 +42,10 @@ private[lobster] enum WsInbound:
 
   case Invalid(reason: String)
 
+/**
+ * Finds the kind of a message from its first fragments, with the scanner of the HTTP
+ * responses plus the `method` member. The scan stops as soon as the kind is known.
+ */
 private[lobster] object WsInbound:
 
   private def wsMember(
@@ -58,134 +59,219 @@ private[lobster] object WsInbound:
     if key == "method" then acc.copy(method = true)
     else streams.responseMember(acc, key, valueType, valueReader, from, to)
 
-  /**
-   * Classifies a message with the scanner of the HTTP responses, plus the `method` member.
-   * A message holds one JSON object, so a new scan session per message keeps no state between them.
-   */
-  def classify(bytes: Array[Byte]): WsInbound =
-    val session = NonBlockingJsonScanner.ScanSession(wsMember)
-    session.feeder.feedInput(bytes, 0, bytes.length)
-    session.computeCut(session.initialState) match
-      case CutResult.Done(start, end, acc) =>
-        (acc.method, acc.id) match
-          case (true, _)         => Notification
-          case (false, None)     => Invalid("message has no id")
-          case (false, Some(id)) =>
-            val success =
-              if acc.resultNonNull.contains(true) then Some(true)
-              else if acc.resultNonNull.contains(false) || acc.errorNonNull then Some(false)
-              else None
-            Response(id, success, start.toInt, end.toInt)
-      case CutResult.Error(e)         => Invalid(s"malformed JSON: ${e.getMessage}")
-      case _: CutResult.TopLevelArray => Invalid("message is a JSON array")
-      case _: CutResult.Continue      => Invalid("message is not a complete JSON object")
+  // A response needs its id and its outcome, because `method` can come after the id.
+  private def kind(acc: Acc): Option[WsInbound] =
+    if acc.method then Some(Notification)
+    else
+      acc.id.collect {
+        case ctx if acc.resultNonNull.isDefined || acc.errorNonNull => Response(ctx.value)
+      }
+
+  def session(): NonBlockingJsonScanner.ScanSession = NonBlockingJsonScanner.ScanSession(wsMember)
 
   /**
-   * The response frames of a classified response, in the shape [[streams.decode]] produces.
+   * Feeds the next fragment. `Left` holds the scan state when more fragments are necessary.
    */
-  def frames(bytes: Array[Byte], r: Response, origin: Option[Chunk[Byte]]): List[ResponseFrame] =
-    val obj = Chunk.array(bytes, r.start, r.end - r.start)
-    r.success match
-      case Some(true) =>
-        List(ResponseFrame.Header(obj.dropRight(1)), ResponseFrame.BodyEnd(obj.takeRight(1), Some(r.id), origin))
-      case Some(false) => List(ResponseFrame.Error(r.id.value, obj))
-      case None        =>
-        List(
-          ResponseFrame
-            .lobsterErrorResponse(
-              r.id.value,
-              JrpcErrors.internalError("invalid wire response: no result and/or no error")
-            )
-        )
+  def feed(
+      session: NonBlockingJsonScanner.ScanSession,
+      state: CutResult.Continue,
+      fragment: Array[Byte]
+  ): Either[CutResult.Continue, WsInbound] =
+    session.feeder.feedInput(fragment, 0, fragment.length)
+    session.computeCut(state) match
+      case next: CutResult.Continue  => kind(next.acc).toRight(next)
+      case CutResult.Done(_, _, acc) =>
+        Right(kind(acc).orElse(acc.id.map(ctx => Response(ctx.value))).getOrElse(Invalid("message has no id")))
+      case CutResult.Error(e)         => Right(Invalid(s"malformed JSON: ${e.getMessage}"))
+      case _: CutResult.TopLevelArray => Right(Invalid("message is a JSON array"))
+
+  /**
+   * Kind of a whole message given in fragments, and the number of fragments read to find it.
+   */
+  def classify(fragments: List[Array[Byte]]): (WsInbound, Int) =
+    val scan                                                                                = session()
+    def go(state: CutResult.Continue, rest: List[Array[Byte]], read: Int): (WsInbound, Int) =
+      rest match
+        case Nil          => (Invalid("message is not a complete JSON object"), read)
+        case head :: tail =>
+          feed(scan, state, head) match
+            case Right(found) => (found, read + 1)
+            case Left(next)   => go(next, tail, read + 1)
+    go(scan.initialState, fragments, 0)
 
 /**
- * Fragments of one message. A JDK text message can come in several parts.
+ * A fragment of an upstream message.
  */
-final private case class Message(text: List[String], binary: ByteVector):
-  def add(frame: WSDataFrame): (Message, Option[Array[Byte]]) =
-    val (next, last) = frame match
-      case WSFrame.Text(part, last)   => (copy(text = part :: text), last)
-      case WSFrame.Binary(part, last) => (copy(binary = binary ++ part), last)
-    if !last then (next, None)
-    else if next.text.nonEmpty then (Message.empty, Some(next.text.reverse.mkString.getBytes(UTF_8)))
-    else (Message.empty, Some(next.binary.toArray))
+final private case class Fragment(bytes: Array[Byte], last: Boolean, text: Boolean):
+  def chunk: Chunk[Byte] = Chunk.array(bytes)
 
-private object Message:
-  val empty: Message = Message(Nil, ByteVector.empty)
+  def frame(first: Boolean): WebSocketFrame =
+    val data = ByteVector.view(bytes)
+    if !first then WebSocketFrame.Continuation(data, last)
+    else if text then WebSocketFrame.Text(data, last)
+    else WebSocketFrame.Binary(data, last)
 
 /**
- * One WebSocket connection to the node. Requests wait for the response with their `id`.
+ * Where the reader puts the response of a request. The request creates it, so it can always close it.
+ */
+final private case class Inbox(started: Deferred[IO, Either[JrpcError, Unit]], channel: Channel[IO, Chunk[Byte]])
+
+final private case class UpstreamClosed() extends Exception("upstream connection closed in the middle of a message")
+
+/**
+ * One WebSocket connection to the node.
+ *
+ * Only the reader reads the socket. It finds the kind of each message from its first fragments,
+ * then streams the message: a notification to the client, a response to the request with its id.
+ * It reads the next message only when the current one is consumed, so a slow consumer slows
+ * the socket and nothing is buffered.
  */
 final private class WsUpstream(
     conn: WSConnection[IO],
-    pending: Ref[IO, Option[Map[RequestID, Deferred[IO, List[ResponseFrame]]]]],
+    pending: Ref[IO, Option[Map[RequestID, Inbox]]],
     name: String,
     requestTimeout: FiniteDuration,
     origin: Option[Chunk[Byte]]
 ):
   private val printer = Printer.noSpaces
 
-  def call(wire: WireRequest): IO[List[ResponseFrame]] =
-    def failed(error: JrpcError) = List(ResponseFrame.lobsterErrorResponse(wire.id, error))
+  private def withOrigin(frame: ResponseFrame): ResponseFrame = frame match
+    case end: ResponseFrame.BodyEnd => end.copy(metadata = origin)
+    case other                      => other
 
-    Deferred[IO, List[ResponseFrame]].flatMap { answer =>
-      pending
-        .modify {
-          case None                                 => (None, Some(WsRemote.closedError))
-          case Some(byId) if byId.contains(wire.id) =>
-            (Some(byId), Some(JrpcErrors.invalidRequest(s"request id ${wire.id.show} is already in flight")))
-          case Some(byId) => (Some(byId + (wire.id -> answer)), None)
-        }
-        .flatMap {
-          case Some(error) => IO.pure(failed(error))
-          case None        =>
-            (conn.send(WSFrame.Text(printer.print(wire.asJson))) *> answer.get)
-              .timeoutTo(requestTimeout, IO.pure(failed(JrpcErrors.internalError("Lobster WS upstream timeout"))))
-              .handleErrorWith(e =>
-                warn(s"[$name] WS send failed: ${e.getMessage}").as(failed(WsRemote.unavailableError(e)))
-              )
-              .guarantee(pending.update(_.map(_ - wire.id)))
-        }
+  def call(wire: WireRequest): Stream[IO, ResponseFrame] =
+    def failed(error: JrpcError) = Stream.emit(ResponseFrame.lobsterErrorResponse(wire.id, error))
+
+    val inbox = (Deferred[IO, Either[JrpcError, Unit]], Channel.synchronous[IO, Chunk[Byte]]).mapN(Inbox.apply)
+    Stream.eval(inbox).flatMap { inbox =>
+      val register = pending.modify {
+        case None                                 => (None, Some(WsRemote.closedError))
+        case Some(byId) if byId.contains(wire.id) =>
+          (Some(byId), Some(JrpcErrors.invalidRequest(s"request id ${wire.id.show} is already in flight")))
+        case Some(byId) => (Some(byId + (wire.id -> inbox)), None)
+      }
+      val started =
+        (conn.send(WSFrame.Text(printer.print(wire.asJson))) *> inbox.started.get)
+          .timeoutTo(requestTimeout, IO.pure(Left(JrpcErrors.internalError("Lobster WS upstream timeout"))))
+          .handleErrorWith(e => warn(s"[$name] WS send failed: ${e.getMessage}").as(Left(WsRemote.unavailableError(e))))
+      // A closed channel makes the reader drop the rest of the message instead of waiting.
+      val release = pending.update(_.map(_ - wire.id)) *> inbox.channel.close.void
+
+      Stream.eval(register).flatMap {
+        case Some(error) => failed(error)
+        case None        =>
+          Stream
+            .eval(started)
+            .flatMap {
+              case Left(error) => failed(error)
+              case Right(())   => inbox.channel.stream.flatMap(Stream.chunk).through(decode).map(withOrigin)
+            }
+            .onFinalize(release)
+      }
     }
+
+  private def nextFragment: IO[Option[Fragment]] =
+    conn.receive.flatMap {
+      case Some(WSFrame.Text(part, last))   => IO.pure(Some(Fragment(part.getBytes(UTF_8), last, text = true)))
+      case Some(WSFrame.Binary(part, last)) => IO.pure(Some(Fragment(part.toArray, last, text = false)))
+      case Some(_: WSFrame.Close) | None    => IO.pure(None)
+      case Some(_)                          => nextFragment // ping and pong, answered by the JDK
+    }
+
+  private def rest(after: Fragment): Stream[IO, Fragment] =
+    if after.last then Stream.empty
+    else
+      Stream.eval(nextFragment).flatMap {
+        case Some(fragment) => Stream.emit(fragment) ++ rest(fragment)
+        case None           => Stream.raiseError[IO](UpstreamClosed())
+      }
+
+  // Reads fragments until the kind of the message is known.
+  private def classify(first: Fragment): IO[(WsInbound, List[Fragment])] =
+    val scan                                                                                 = WsInbound.session()
+    def go(state: CutResult.Continue, seen: List[Fragment]): IO[(WsInbound, List[Fragment])] =
+      WsInbound.feed(scan, state, seen.head.bytes) match
+        case Right(found)              => IO.pure((found, seen.reverse))
+        case Left(_) if seen.head.last =>
+          IO.pure((WsInbound.Invalid("message is not a complete JSON object"), seen.reverse))
+        case Left(next) =>
+          nextFragment.flatMap {
+            case Some(fragment) => go(next, fragment :: seen)
+            case None           => IO.raiseError(UpstreamClosed())
+          }
+    go(scan.initialState, List(first))
 
   /**
    * Reads the connection until the node closes it. Notifications go to `onNotification`.
    * The close frame is not sent back here: the JDK client only sends codes 1000 and 3000-4999,
    * and the connection release sends 1000.
    */
-  def read(onNotification: Array[Byte] => IO[Unit]): IO[Unit] =
-    conn.receiveStream
-      .takeWhile(!_.isInstanceOf[WSFrame.Close])
-      .collect { case data: WSDataFrame => data }
-      .mapAccumulate(Message.empty)((acc, frame) => acc.add(frame))
-      .collect { case (_, Some(bytes)) => bytes }
-      .evalMap(dispatch(_, onNotification))
-      .compile
-      .drain
+  def read(client: WsUpstream.Client): IO[Unit] =
+    nextFragment.flatMap {
+      case None        => IO.unit
+      case Some(first) => message(first, client) *> read(client)
+    }
 
-  private def dispatch(bytes: Array[Byte], onNotification: Array[Byte] => IO[Unit]): IO[Unit] =
-    WsInbound.classify(bytes) match
-      case WsInbound.Notification => onNotification(bytes)
-      case r: WsInbound.Response  =>
-        pending.get.flatMap {
-          case Some(byId) if byId.contains(r.id.value) =>
-            byId(r.id.value).complete(WsInbound.frames(bytes, r, origin)).void
-          case _ => debug(s"[$name] WS response for unknown id ${r.id.value.show} dropped")
-        }
-      case WsInbound.Invalid(reason) =>
-        warn(s"[$name] WS frame dropped ($reason): ${new String(bytes.take(256), UTF_8)}")
+  private def message(first: Fragment, client: WsUpstream.Client): IO[Unit] =
+    classify(first).flatMap { (kind, seen) =>
+      val fragments = Stream.emits(seen) ++ rest(seen.last)
+      kind match
+        case WsInbound.Notification =>
+          // A cut message cannot be completed: close the client before another message starts.
+          client.notification(
+            fragments.zipWithIndex
+              .map((fragment, i) => fragment.frame(first = i == 0))
+              .handleErrorWith {
+                case _: UpstreamClosed => Stream.exec(client.closed)
+                case e                 => Stream.raiseError[IO](e)
+              }
+          )
+        case WsInbound.Response(id)    => deliver(id, fragments, client)
+        case WsInbound.Invalid(reason) =>
+          warn(s"[$name] WS message dropped ($reason): ${new String(first.bytes.take(256), UTF_8)}") *>
+            fragments.compile.drain
+    }
+
+  private def deliver(id: RequestID, fragments: Stream[IO, Fragment], client: WsUpstream.Client): IO[Unit] =
+    pending.get.map(_.flatMap(_.get(id))).flatMap {
+      case None =>
+        debug(s"[$name] WS response for unknown id ${id.show} dropped") *> fragments.compile.drain
+      case Some(inbox) =>
+        // Once the request stops, `send` fails fast and the rest of the message is dropped.
+        client.ordered(id)(
+          inbox.started.complete(Right(())) *>
+            fragments
+              .evalMap(fragment => inbox.channel.send(fragment.chunk).void)
+              .compile
+              .drain
+              .onError { case _: UpstreamClosed => client.closed }
+              .guarantee(inbox.channel.close.void)
+        )
+    }
 
   /**
-   * Answers the requests in flight with an error, and rejects the next ones.
+   * Answers the requests that wait for a response with an error, and rejects the next ones.
    */
   def fail: IO[Unit] =
     pending.getAndSet(None).flatMap {
-      case Some(byId) =>
-        byId.toList.traverse_((id, answer) =>
-          answer.complete(List(ResponseFrame.lobsterErrorResponse(id, WsRemote.closedError)))
-        )
-      case None => IO.unit
+      case Some(byId) => byId.values.toList.traverse_(_.started.complete(Left(WsRemote.closedError)))
+      case None       => IO.unit
     }
+
+private object WsUpstream:
+
+  /**
+   * What the reader needs from the client: where notifications go, how to keep a response
+   * before the next messages, and what to do when the node closes the socket.
+   */
+  final case class Client(
+      notification: Stream[IO, WebSocketFrame] => IO[Unit],
+      ordered: RequestID => IO[Unit] => IO[Unit],
+      closed: IO[Unit]
+  )
+
+  // An HTTP request has no client connection: notifications are dropped, nothing to order.
+  val none: Client = Client(_.compile.drain, _ => identity, IO.unit)
 
 /**
  * Leaf remote for a WebSocket node.
@@ -218,10 +304,12 @@ final class WsRemote(
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     req.transport match
       case Transport.Ws(session) =>
-        val open = connect(
-          bytes => session.send(WebSocketFrame.Text(ByteVector.view(bytes))),
+        val downstream = WsUpstream.Client(
+          session.send,
+          id => session.ordered(id, requestTimeout),
           session.close(WsCloseCode.ServiceRestart, "upstream connection closed")
         )
+        val open = connect(downstream)
         Stream.eval(session.resource(key, open).attempt).flatMap(calls(req.body.toList))
 
       case Transport.Http =>
@@ -234,31 +322,33 @@ final class WsRemote(
         }
         val answered =
           if plain.isEmpty then Stream.empty
-          else Stream.resource(connect(_ => IO.unit, IO.unit).attempt).flatMap(calls(plain))
+          else Stream.resource(connect(WsUpstream.none).attempt).flatMap(calls(plain))
         rejected ++ answered
 
   private def calls(wires: List[WireRequest])(upstream: Either[Throwable, WsUpstream]): Stream[IO, ResponseFrame] =
     upstream match
-      case Right(up) => Stream.emits(wires).parEvalMapUnordered(wires.size)(up.call).flatMap(Stream.emits)
+      case Right(up) => Stream.emits(wires).map(up.call).parJoin(wires.size)
       case Left(e)   =>
         Stream.exec(warn(s"[$name] WS upstream connection failed: ${e.getMessage}")) ++
           Stream.emits(wires).map(wire => ResponseFrame.lobsterErrorResponse(wire.id, WsRemote.unavailableError(e)))
 
-  private def connect(onNotification: Array[Byte] => IO[Unit], onClosed: IO[Unit]): Resource[IO, WsUpstream] =
+  private def connect(downstream: WsUpstream.Client): Resource[IO, WsUpstream] =
     for
       conn <- Resource
         .makeFull[IO, (WSConnection[IO], IO[Unit])](poll =>
           poll(client.connect(request).allocated.timeout(requestTimeout))
         )(_._2)
         .map(_._1)
-      pending <- IO.ref(Option(Map.empty[RequestID, Deferred[IO, List[ResponseFrame]]])).toResource
+      pending <- IO.ref(Option(Map.empty[RequestID, Inbox])).toResource
       upstream = WsUpstream(conn, pending, name, requestTimeout, origin)
       _ <- upstream
-        .read(onNotification)
+        .read(downstream)
         .guaranteeCase {
-          case Outcome.Canceled()   => upstream.fail
-          case Outcome.Errored(e)   => warn(s"[$name] WS upstream failed: ${e.getMessage}") *> upstream.fail *> onClosed
-          case Outcome.Succeeded(_) => info(s"[$name] WS upstream closed the connection") *> upstream.fail *> onClosed
+          case Outcome.Canceled() => upstream.fail
+          case Outcome.Errored(e) =>
+            warn(s"[$name] WS upstream failed: ${e.getMessage}") *> upstream.fail *> downstream.closed
+          case Outcome.Succeeded(_) =>
+            info(s"[$name] WS upstream closed the connection") *> upstream.fail *> downstream.closed
         }
         .background
     yield upstream

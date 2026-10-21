@@ -14,6 +14,7 @@ import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
 import fs2.Chunk
 import fs2.Pipe
+import fs2.Pull
 import fs2.Stream
 import io.circe.DecodingFailure
 import io.circe.Json
@@ -247,8 +248,8 @@ object LobsterServer {
           }
     }
 
-  private def wsError(error: JrpcError): WebSocketFrame =
-    WebSocketFrame.Text(ResponseFrame.lobsterErrorResponse(RequestID.Num(0), error).bytes.toByteVector)
+  private def wsError(error: JrpcError): Stream[IO, WebSocketFrame] =
+    Stream.emit(WebSocketFrame.Text(ResponseFrame.lobsterErrorResponse(RequestID.Num(0), error).bytes.toByteVector))
 
   private def decodeWsFrame(frame: WebSocketFrame.Text)(using ParserMode): Either[JrpcError, RequestBody] =
     io.circe.jawn.decodeByteBuffer[RequestBody](frame.data.toByteBuffer).leftMap {
@@ -256,7 +257,33 @@ object LobsterServer {
       case e: DecodingFailure => JrpcErrors.invalidRequest(s"Invalid Request: ${e.getMessage}")
     }
 
-  // One text frame holds one JSON-RPC request or batch; the answer goes back as one frame.
+  private val wsFragmentSize = 32 * 1024
+
+  // Cuts the encoded response into fragments of one message: Text, then Continuation frames.
+  private val wsMessage: Pipe[IO, Chunk[Byte], WebSocketFrame] =
+    def fragment(bytes: Chunk[Byte], first: Boolean, last: Boolean): WebSocketFrame =
+      if first then WebSocketFrame.Text(bytes.toByteVector, last)
+      else WebSocketFrame.Continuation(bytes.toByteVector, last)
+
+    def go(s: Stream[IO, Chunk[Byte]], held: Chunk[Byte], first: Boolean): Pull[IO, WebSocketFrame, Unit] =
+      s.pull.uncons1.flatMap {
+        case Some((next, rest)) => Pull.output1(fragment(held, first, last = false)) >> go(rest, next, first = false)
+        case None               => Pull.output1(fragment(held, first, last = true))
+      }
+
+    chunks =>
+      chunks
+        .flatMap(Stream.chunk)
+        .chunkMin(wsFragmentSize)
+        .pull
+        .uncons1
+        .flatMap {
+          case Some((head, rest)) => go(rest, head, first = true)
+          case None               => Pull.done
+        }
+        .stream
+
+  // One text frame holds one JSON-RPC request or batch; the answer goes back as one message.
   private def onWsRequest(
       frontend: Frontend,
       path: String,
@@ -277,19 +304,26 @@ object LobsterServer {
           )
 
       case Right(body) =>
-        val rpcReq   = RPCRequest(body, metadata, userAgent, Transport.Ws(session))
-        val response = frontend
-          .remote(rpcReq)
-          .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, userAgent))
-          .through(streams.encode(body.shape))
-          .flatMap(Stream.chunk)
-          .compile
-          .to(ByteVector)
-          .handleErrorWith(e =>
-            onErrorEmitFailure(path, body, userAgent)(e).compile.lastOrError.map(_.bytes.toByteVector)
-          )
-        logRequestBodyDebug(path, body, userAgent) *>
-          response.flatMap(bytes => session.send(WebSocketFrame.Text(bytes)).unlessA(bytes.isEmpty))
+        val rpcReq    = RPCRequest(body, metadata, userAgent, Transport.Ws(session))
+        val responses =
+          frontend.remote(rpcReq).evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, userAgent))
+        val failure = (e: Throwable) =>
+          session.send(onErrorEmitFailure(path, body, userAgent)(e).map(f => WebSocketFrame.Text(f.bytes.toByteVector)))
+        val answer = body.shape match
+          case Shape.Single =>
+            session.send(responses.through(streams.encode(Shape.Single)).through(wsMessage)).handleErrorWith(failure)
+          // A batch can wait on several upstream sockets, so it is not streamed: a message that holds
+          // the client connection while it waits for a socket can block the notification that this
+          // socket must write first. The batch is bounded by `maxBatchSize`.
+          case Shape.Multiple =>
+            responses
+              .handleErrorWith(onErrorEmitFailure(path, body, userAgent))
+              .through(streams.encode(Shape.Multiple))
+              .flatMap(Stream.chunk)
+              .compile
+              .to(ByteVector)
+              .flatMap(bytes => session.send(Stream.emit(WebSocketFrame.Text(bytes))))
+        logRequestBodyDebug(path, body, userAgent) *> answer.guarantee(session.markWritten(body.toList.map(_.id)))
 
   def wsPipe(
       frontend: Frontend,

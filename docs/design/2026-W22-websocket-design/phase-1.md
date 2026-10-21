@@ -8,11 +8,11 @@
 
 | Item | Notes |
 |------|-------|
-| `WsSession` | State of one client connection: the queue of frames to the client, the close frame, and the resources that remotes attach to the connection. The session ends with the client connection and closes its resources. |
+| `WsSession` | State of one client connection: the frames to the client, the close frame, and the resources that remotes attach to the connection. The session ends with the client connection and closes its resources. |
 | `WsRemote` | Leaf `Remote` for a WebSocket node. For a WebSocket client, it opens one upstream connection on the first request and keeps it in the session. Requests wait for the response with their `id`. Notifications go directly to the client. |
-| WS frontend (ingress) | Ember `WebSocketBuilder2[IO]`. One text frame holds one JSON-RPC request or one batch. The answer goes back as one frame. The query parameters of the upgrade request go to `RPCRequest.metadata`. |
+| WS frontend (ingress) | Ember `WebSocketBuilder2[IO]`. One text message holds one JSON-RPC request or one batch. The answer goes back as one message. The query parameters of the upgrade request go to `RPCRequest.metadata`. |
 | Upstream drop | Lobster closes the client with code `1012` (service restart). Standard clients (ethers, viem, web3.js) connect again and subscribe again. |
-| Limits (default parameters, as for `LobsterClient`; not in the config) | 10 000 clients (over the limit: close with `1013`), 64 requests in flight per client, a queue of 1024 frames per client, 10 s for queue space (then close with `1008`), a ping every 30 s. |
+| Limits (default parameters, as for `LobsterClient`; not in the config) | 10 000 clients (over the limit: close with `1013`), 64 requests in flight per client, a ping every 30 s. A client that stops to read is closed by the Ember idle timeout on writes (60 s). |
 | Server pings | Lobster pings each client every 30 s. The pong resets the Ember idle timeout (60 s), so a client that only receives notifications stays connected. |
 | HTTP client to a `WsRemote` | A short-lived upstream connection for each request. Methods that end with `subscribe` (this includes `unsubscribe`) are rejected with `-32600`. |
 | WS health check (`CheckJrpcWs`) | Opens a WS connection; success means the node is reachable. No message is sent. |
@@ -29,9 +29,28 @@ The upstream subscription ids go to the client without change. The mapping is 1:
 
 `WsRemote` behind a `Failover` or a `LoadBalancer` is not supported. A subscribe and its unsubscribe can go to two different nodes.
 
+## Streaming and memory
+
+Lobster never holds a whole message from the node. It streams each message fragment by fragment, from the upstream socket to the client:
+
+- **Notifications.** The reader scans the first fragments until it knows the kind of the message, then forwards each fragment as it arrives. The fragments keep their original bytes.
+- **Responses.** The reader gives the fragments to the request with the same `id` through a synchronous channel. They go through the remote chain as `Header`, `Body` and `BodyEnd` frames, as on HTTP, then to the client in fragments of 32 KiB.
+- **Responses from HTTP remotes** go to the client in fragments too.
+
+A slow consumer slows the upstream socket: the reader reads the next fragment only when the current one is consumed. Thus the memory of a client does not grow with the size of a message.
+
+Rules that keep the fragments correct:
+
+- **One message at a time.** Fragments of two messages must not mix (RFC 6455 §5.4). A producer writes its whole message while it holds the write lock of the session. It takes the lock only when its first fragment is ready. Pings and the close frame do not take the lock, because control frames can go between fragments.
+- **Order of one socket.** After the reader gives a response to its request, it waits until this response is written (at most the request timeout). A subscription ack thus reaches the client before the first notification.
+- **Cut message.** If the node closes the socket in the middle of a message, the client is closed with `1012`. If an error cuts a response after its first fragment, the client is closed with `1011`.
+- **Batches are not streamed.** A batch can wait on several upstream sockets. If it held the client connection while it waits for one socket, it could block the notification that this socket must write first. A batch is thus built whole before it is sent, bounded by `maxIncomingBatchSize`.
+
+Limit: the reader must know the `id` of a response before it can route it. If the `id` comes after a large `result` (the field order of Solana), the fragments before the `id` are held until the `id`. Solana sends large results over HTTP, so this case is rare.
+
 ## Response frames
 
-`WsRemote` scans each upstream message with the scanner of the HTTP responses (`NonBlockingJsonScanner`, same `id` / `result` / `error` handler as `streams.decode`). The scan reads only the top-level members, and also records a `method` member:
+`WsRemote` scans the first fragments of each upstream message with the scanner of the HTTP responses (`NonBlockingJsonScanner`, same `id` / `result` / `error` handler as `streams.decode`). The scan reads only the top-level members, also records a `method` member, and stops when the kind is known. A response then goes through `streams.decode`:
 
 - A `method` member makes the message a notification.
 - An `id` with a non-null `result` gives `Header` + `BodyEnd` frames, with the `"id":value` byte range in `IDContext`. `Cached` uses this range to change the id of a cached response.
@@ -53,7 +72,9 @@ Lobster does not parse notifications. It sends the bytes of the node to the clie
 3. `eth_unsubscribe` reaches the upstream connection that holds the subscription.
 4. A client has one upstream connection for each `WsRemote`, and the connection closes with the client.
 5. An upstream drop closes the client with `1012`.
-6. A batch frame gets one array frame. An invalid frame gets a JSON-RPC error, and the connection stays open.
-7. A client over `maxClients` is closed with `1013`.
-8. An HTTP client can call a `WsRemote`, but cannot subscribe.
-9. `CheckJrpcWs` marks a live WS node healthy and an unreachable one unhealthy.
+6. A batch gets one array message. An invalid message gets a JSON-RPC error, and the connection stays open.
+7. A notification or a response in several fragments reaches the client whole, and another message does not get in between.
+8. A subscription ack reaches the client before its first notification.
+9. A client over `maxClients` is closed with `1013`.
+10. An HTTP client can call a `WsRemote`, but cannot subscribe.
+11. `CheckJrpcWs` marks a live WS node healthy and an unreachable one unhealthy.
