@@ -269,10 +269,11 @@ object LobsterServer {
                 ClientMessage.Request(_)
               )
 
-  private val wsFragmentSize = 32 * 1024
+  private[lobster] val wsFragmentSize = 32 * 1024
 
-  // Cuts the encoded response into fragments of one message: Text, then Continuation frames.
-  private val wsMessage: Pipe[IO, Chunk[Byte], WebSocketFrame] =
+  // Cuts the encoded response into fragments of one message, of at most `wsFragmentSize` bytes:
+  // Text, then Continuation frames. A large chunk (a cache hit) is cut too.
+  private[lobster] val wsMessage: Pipe[IO, Chunk[Byte], WebSocketFrame] =
     def fragment(bytes: Chunk[Byte], first: Boolean, last: Boolean): WebSocketFrame =
       if first then WebSocketFrame.Text(bytes.toByteVector, last)
       else WebSocketFrame.Continuation(bytes.toByteVector, last)
@@ -286,7 +287,7 @@ object LobsterServer {
     chunks =>
       chunks
         .flatMap(Stream.chunk)
-        .chunkMin(wsFragmentSize)
+        .chunkN(wsFragmentSize)
         .pull
         .uncons1
         .flatMap {

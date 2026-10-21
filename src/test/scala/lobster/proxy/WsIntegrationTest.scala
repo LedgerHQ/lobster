@@ -50,13 +50,14 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
 
   private val bigPayload: String = "0x" + "ab" * 50_000
 
-  private def fragmented(message: String): Stream[IO, WebSocketFrame] =
-    val third               = message.length / 3
-    val parts               = List(message.take(third), message.slice(third, 2 * third), message.drop(2 * third))
-    def bytes(part: String) = scodec.bits.ByteVector.view(part.getBytes("UTF-8"))
+  private def bytes(part: String) = scodec.bits.ByteVector.view(part.getBytes("UTF-8"))
+
+  private def fragmented(message: String, pause: FiniteDuration = 200.millis): Stream[IO, WebSocketFrame] =
+    val third = message.length / 3
+    val parts = List(message.take(third), message.slice(third, 2 * third), message.drop(2 * third))
     Stream(WebSocketFrame.Text(bytes(parts(0)), last = false)) ++
-      Stream.sleep_[IO](200.millis) ++ Stream(WebSocketFrame.Continuation(bytes(parts(1)), last = false)) ++
-      Stream.sleep_[IO](200.millis) ++ Stream(WebSocketFrame.Continuation(bytes(parts(2)), last = true))
+      Stream.sleep_[IO](pause) ++ Stream(WebSocketFrame.Continuation(bytes(parts(1)), last = false)) ++
+      Stream.sleep_[IO](pause) ++ Stream(WebSocketFrame.Continuation(bytes(parts(2)), last = true))
 
   // A node that keeps subscriptions per connection, as real nodes do.
   private def wsUpstream(stats: UpstreamStats)(ws: WebSocketBuilder2[IO]): HttpRoutes[IO] =
@@ -91,7 +92,15 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
                     "params"  -> Json.obj("subscription" -> "0xbig".asJson, "result" -> bigPayload.asJson)
                   )
                   IO.pure(Stream(reply(id, "0xbig".asJson)) ++ fragmented(notification.noSpaces))
-                case "big_call"   => IO.pure(fragmented(reply(id, bigPayload.asJson).str))
+                case "big_call" | "big_cached" => IO.pure(fragmented(reply(id, bigPayload.asJson).str))
+                case "big_call_slow" => IO.pure(fragmented(reply(id, bigPayload.asJson).str, pause = 600.millis))
+                case "slow_call"     => IO.pure(Stream.sleep_[IO](1500.millis) ++ Stream(reply(id, "0xslow".asJson)))
+                // Never answered, and does not block the node.
+                case "never_call" => IO.pure(Stream.empty)
+                // The first fragment of a response, then nothing.
+                case "stall_call" =>
+                  val start = s"""{"jsonrpc":"2.0","id":${id.noSpaces},"result":"0xab"""
+                  IO.pure(Stream(WebSocketFrame.Text(bytes(start), last = false)) ++ Stream.never[IO])
                 case "debug_drop" => IO.pure(Stream(WebSocketFrame.Close(1001, "going away").toOption.get))
                 case _            => IO.pure(Stream(reply(id, "0xws".asJson)))
             }
@@ -135,14 +144,17 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   private def wsRoutes(methods: String*): List[SwitchBranch] =
     methods.toList.map(m => SwitchBranch(RpcMethod(m), RemoteDesc.Ref("ws")))
 
-  private def fullStack(maxWsClients: Int = 10_000): Resource[IO, Stack] =
+  private def fullStack(
+      maxWsClients: Int = 10_000,
+      wsTimeout: Option[FiniteDuration] = None
+  ): Resource[IO, Stack] =
     val wsPort      = portNumber.getAndIncrement()
     val httpPort    = portNumber.getAndIncrement()
     val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
     val topology    = TopologyDesc(
       backends = Map(
-        "ws"   -> RemoteDesc.WsEndpoint("ws", s"ws://localhost:$wsPort/rpc"),
+        "ws"   -> RemoteDesc.WsEndpoint("ws", s"ws://localhost:$wsPort/rpc", timeout = wsTimeout),
         "http" -> RemoteDesc.HttpEndpoint("http", s"http://localhost:$httpPort/rpc")
       ),
       frontends = Map(
@@ -150,8 +162,18 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
           httpPath = Some(Uri.Path.unsafeFromString("/")),
           wsPath = Some(Uri.Path.unsafeFromString("/ws")),
           remote = RemoteDesc.Switch(
-            remotes =
-              wsRoutes("eth_subscribe", "eth_unsubscribe", "eth_chainId", "debug_drop", "big_notify", "big_call"),
+            remotes = wsRoutes(
+              "eth_subscribe",
+              "eth_unsubscribe",
+              "eth_chainId",
+              "debug_drop",
+              "big_notify",
+              "big_call",
+              "big_call_slow",
+              "slow_call",
+              "stall_call",
+              "never_call"
+            ) :+ SwitchBranch(RpcMethod("big_cached"), RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")),
             default = RemoteDesc.Ref("http")
           )
         )
@@ -161,7 +183,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       stats   <- (IO.ref(0), IO.ref(0)).mapN(UpstreamStats.apply).toResource
       _       <- serveWs(wsUpstream(stats), wsPort)
       _       <- Fixtures.serve(httpUpstream, httpPort)
-      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(topology)
+      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 16L * 1024 * 1024)).runA(topology)
       _       <- LobsterServer.multiEntrypoint(
         host"0.0.0.0",
         lobsterPort,
@@ -309,6 +331,62 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
           assert(silent.isLeft, s"expected no answer to a notification, got: $silent")
           assertEquals(resultOf(answer), Some("0xws".asJson))
       }
+    }
+  }
+
+  test("a late response after a timeout does not reach a later request with the same id") {
+    fullStack(wsTimeout = Some(1.second)).use { stack =>
+      stack.connect.use { conn =>
+        for
+          timedOut <- call(conn, rpc(1, "slow_call"))
+          reused   <- call(conn, rpc(1, "eth_chainId"))
+        yield
+          assert(timedOut.hcursor.downField("error").succeeded, timedOut)
+          assertEquals(resultOf(reused), Some("0xws".asJson))
+      }
+    }
+  }
+
+  test("a node that stops in the middle of a message closes the client with 1012") {
+    fullStack(wsTimeout = Some(1.second)).use { stack =>
+      stack.connectLowLevel.use { conn =>
+        conn.send(WSFrame.Text(rpc(1, "stall_call"))) *> closeCode(conn).map(
+          assertEquals(_, WsCloseCode.ServiceRestart)
+        )
+      }
+    }
+  }
+
+  test("a cache hit reaches the client whole, with the id of the client") {
+    fullStack().use { stack =>
+      stack.connect.use { conn =>
+        for
+          miss <- call(conn, rpc(9, "big_cached"))
+          hit  <- call(conn, rpc(10, "big_cached"))
+        yield
+          assert(hasId(9)(miss) && hasId(10)(hit), s"${miss.hcursor.get[Int]("id")} ${hit.hcursor.get[Int]("id")}")
+          assertEquals(resultOf(hit), Some(bigPayload.asJson))
+      }
+    }
+  }
+
+  test("an HTTP batch to a WebSocket remote keeps each response whole") {
+    fullStack(wsTimeout = Some(1.second)).use { stack =>
+      // The timeout of call 2 falls while call 1 streams its fragments (at 0, 0.6 and 1.2 s).
+      val batch = s"[${rpc(1, "big_call_slow")},${rpc(2, "never_call")}]"
+      stack.http
+        .run(
+          Request[IO](Method.POST, Uri.unsafeFromString(s"http://localhost:${stack.lobsterPort}/"))
+            .withEntity(io.circe.parser.parse(batch).toOption.get)
+        )
+        .use(_.bodyText.compile.string)
+        .map { body =>
+          val items = io.circe.parser.parse(body).flatMap(_.as[List[Json]])
+          assert(items.isRight, s"invalid JSON: ${body.take(300)}")
+          val byId = items.toOption.get.map(j => j.hcursor.get[Int]("id").toOption -> j).toMap
+          assertEquals(byId.get(Some(1)).flatMap(resultOf), Some(bigPayload.asJson))
+          assert(byId.get(Some(2)).exists(_.hcursor.downField("error").succeeded), body.take(300))
+        }
     }
   }
 

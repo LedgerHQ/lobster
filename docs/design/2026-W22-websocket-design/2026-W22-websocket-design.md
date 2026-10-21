@@ -103,7 +103,10 @@ We do not use `http4s-netty-client` 0.7.1, for these reasons:
 - The receive queue is unbounded and the event loop blocks on `unsafeRunSync`. Thus a slow consumer does not apply backpressure to the socket.
 - The default frame limit is 64 KiB, and `close` does nothing.
 
-The JDK client has no shared state per connect, reads one frame per `request(1)`, and has no frame limit. It sends only the close codes 1000 and 3000-4999. Thus Lobster uses the low-level connection and does not send back the close frame of the node.
+The JDK client has no shared state per connect, reads one frame per `request(1)`, and has no frame limit. Lobster uses its low-level connection, for two reasons:
+
+- The high-level connection joins the fragments of a message before it gives the message, so it holds the whole message. The low-level connection gives the fragments one by one.
+- The high-level connection sends back each close frame with the same code. The JDK client refuses to send some codes (`StatusCodes.isLegalToSendFromClient`: 1002, 1003, 1007, 1009, 1010, 1012, 1013, 1014), and a node can close with 1009, 1012 or 1013. With the low-level connection, the release of the connection answers a close frame with 1000.
 
 The Ember HTTP client (`LobsterClient`) is kept for HTTP traffic. The two clients are independent.
 

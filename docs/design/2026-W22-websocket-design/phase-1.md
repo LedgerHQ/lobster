@@ -29,6 +29,8 @@ WS client  →  WS frontend  →  Switch  →  WsRemote    →  WS upstream   (s
 
 The upstream subscription ids go to the client without change. The mapping is 1:1, so `eth_unsubscribe` uses the connection that holds the subscription.
 
+The request ids are not sent to the node. Each upstream socket sends its own ids (a counter), and Lobster puts the id of the client back in the response. A late response, after a timeout, has an id that no request waits for, so it is dropped: it cannot reach a later request that reuses the same client id. Two requests of a client can also have the same id.
+
 `WsRemote` behind a `Failover` or a `LoadBalancer` is not supported. A subscribe and its unsubscribe can go to two different nodes.
 
 ## Streaming and memory
@@ -36,7 +38,8 @@ The upstream subscription ids go to the client without change. The mapping is 1:
 Lobster never holds a whole message from the node. It streams each message fragment by fragment, from the upstream socket to the client:
 
 - **Notifications.** The reader scans the first fragments until it knows the kind of the message, then forwards each fragment as it arrives. The fragments keep their original bytes.
-- **Responses.** The reader gives the fragments to the request with the same `id` through a synchronous channel. They go through the remote chain as `Header`, `Body` and `BodyEnd` frames, as on HTTP, then to the client in fragments of 32 KiB.
+- **Responses.** The reader gives the fragments to the request with the same `id` through a synchronous channel, as soon as its `result` or `error` starts. They go through the remote chain as `Header`, `Body` and `BodyEnd` frames, as on HTTP, then to the client in fragments of at most 32 KiB.
+- **Large string results.** The parser gives a string value only at its closing quote. `streams.decode` therefore emits the `Header` of a response as soon as its `result` starts with a quote, and streams the rest of the string. This also applies to HTTP.
 - **Responses from HTTP remotes** go to the client in fragments too.
 
 A slow consumer slows the upstream socket: the reader reads the next fragment only when the current one is consumed. Thus the memory of a client does not grow with the size of a message.
@@ -45,7 +48,8 @@ Rules that keep the fragments correct:
 
 - **One message at a time.** Fragments of two messages must not mix (RFC 6455 §5.4). A producer writes its whole message while it holds the write lock of the session. It takes the lock only when its first fragment is ready. Pings and the close frame do not take the lock, because control frames can go between fragments.
 - **Order of one socket.** A WebSocket request carries a `written` signal (`Transport.Ws`), completed once its response is written. After the reader gives a response to its request, it waits for this signal (at most the request timeout). A subscription ack thus reaches the client before the first notification.
-- **Cut message.** If the node closes the socket in the middle of a message, the client is closed with `1012`. If an error cuts a response after its first fragment, the client is closed with `1011`.
+- **Cut message.** If the node closes the socket in the middle of a message, or sends nothing for the request timeout in the middle of a message, the client is closed with `1012`. If an error cuts a response after its first fragment, the client is closed with `1011`.
+- **HTTP batches to a `WsRemote`.** The calls of the batch run at the same time, but each response object stays whole, as in `Switch`. Otherwise an error of one call could go between two fragments of another response.
 - **No batches.** A batch can wait on several upstream sockets. If it held the client connection while it waits for one socket, it could block the notification that this socket must write first. Thus a batch over WebSocket is rejected with `-32600`, and every answer is streamed. Batches stay on HTTP.
 
 Limit: the reader must know the `id` of a response before it can route it. If the `id` comes after a large `result` (the field order of Solana), the fragments before the `id` are held until the `id`. Solana sends large results over HTTP, so this case is rare.

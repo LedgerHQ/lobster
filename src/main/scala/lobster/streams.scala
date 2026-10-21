@@ -17,6 +17,7 @@ import lobster.scanner.JsonTokenReader
 import lobster.scanner.NonBlockingJsonScanner
 import lobster.scanner.NonBlockingJsonScanner.Acc
 import lobster.scanner.NonBlockingJsonScanner.CutResult
+import scala.annotation.tailrec
 import tools.jackson.core.JsonToken
 
 /**
@@ -59,6 +60,21 @@ private[lobster] def responseMember(
 def decode: Pipe[IO, Byte, ResponseFrame] =
 
   def isHeaderPassed(acc: Acc): Boolean = acc.resultNonNull.contains(true)
+
+  // The parser emits a string value only at its closing quote. A `result` whose value starts with
+  // a quote is a non-null string already, so its Header can go before the end of the string:
+  // a large string result (contract code, base64 account data) is streamed, not held.
+  def isStringResultStarted(cont: CutResult.Continue, obj: Chunk[Byte]): Boolean =
+    @tailrec def valueStart(i: Int, afterColon: Boolean): Option[Byte] =
+      if i >= obj.size then None
+      else
+        val b = obj(i)
+        if !afterColon then valueStart(i + 1, b == ':')
+        else if b == ' ' || b == '\n' || b == '\r' || b == '\t' then valueStart(i + 1, afterColon = true)
+        else Some(b)
+    val keyAt = (cont.previousKeyStartOffset - cont.objectStartParserOffset).toInt
+    cont.acc.resultNonNull.isEmpty && cont.previousKey.isDefined && cont.previousKey.get == "result" &&
+    keyAt >= 0 && valueStart(keyAt, afterColon = false).contains('"'.toByte)
 
   val session      = NonBlockingJsonScanner.ScanSession(responseMember)
   val initialState = session.initialState
@@ -122,7 +138,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             // Chunk exhausted mid-object, header just passed — transition to Body and flush
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
-              if isHeaderPassed(cont.acc) then
+              if isHeaderPassed(cont.acc) || isStringResultStarted(cont, pending ++ remaining) then
                 Pull.output1(ResponseFrame.Header(pending ++ remaining)) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
               else go(tail, StreamState.Header(pending ++ remaining), resetChunkOffset(cont))

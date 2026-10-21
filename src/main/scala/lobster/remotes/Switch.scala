@@ -13,7 +13,7 @@ import fs2.Pull
 import fs2.Stream
 import scala.util.matching.Regex
 
-private def rpcObjectSyncPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, ResponseFrame] =
+private[remotes] def rpcObjectSyncPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, ResponseFrame] =
   stream =>
     def go(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons1.flatMap:
