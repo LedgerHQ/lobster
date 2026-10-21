@@ -428,7 +428,8 @@ attribute (`frontend` or `backend`).
 | `lobster_remote_batch_number` | counter | `status`, `error.class` | Network round trips |
 | `lobster_remote_batch_duration` | histogram | — | Round trip time in milliseconds |
 | `lobster_remote_request_number` | counter | `method`, `success` | JSON-RPC calls a remote answered |
-| `lobster_incoming_request_number` | counter | — | HTTP requests received before routing |
+| `lobster_incoming_request_number` | counter | `user_agent.name` | HTTP requests received before routing |
+| `lobster_incoming_batch_rejected_number` | counter | `method`, `user_agent.name` | JSON-RPC calls in batches over `maxIncomingBatchSize` |
 | `lobster_remote_response_bytes` | histogram | `method` | Response body size per JSON-RPC call |
 | `lobster_remote_cache_hit_number` | counter | `method`, `hit` | `Cache` lookups, split by hit and miss |
 | `lobster_cache_evictions` | gauge | — | Entries evicted from a `Cache` since start |
@@ -448,3 +449,15 @@ Each metric counts one thing only, so per-method traffic is a sum of disjoint pa
   saw them.
 
 Add the three to get the true inbound count per method.
+
+### Caller identification
+
+Lobster reads the `User-Agent` header on each frontend request (HTTP and WebSocket upgrade). It
+searches the header for a fixed, ordered list of client names (`ledgerwallet`, `ledgerlive`, `node`,
+`curl`, …), not case-sensitive. The first match gives the name. A browser gives `browser`, an unlisted
+client gives `other`, and a missing header gives `unknown`.
+
+The client name is the `user_agent.name` field on the request logs, and the `user_agent.name`
+attribute on `lobster_incoming_request_number` and `lobster_incoming_batch_rejected_number`. It is
+not on `lobster_remote_request_number`, because it would multiply the `method` series of each remote.
+Lobster does not keep the raw `User-Agent`.
