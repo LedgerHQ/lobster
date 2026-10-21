@@ -9,7 +9,6 @@ import cats.effect.Ref
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.literal.*
-import io.circe.syntax.*
 import java.util.UUID
 import lobster.Fixtures.*
 import lobster.ParserMode.Strict
@@ -121,10 +120,9 @@ class CallerTest extends CatsEffectSuite {
       assertEquals(forwarded, List(None))
   }
 
-  test("absent correlation id leaves the log field out") {
+  test("absent correlation id is logged as unknown") {
     val fields = Caller.fromHeaders(Headers.empty).logFields
-    assertEquals(fields("ledger.correlation_id"), Some(Json.Null))
-    assertEquals(JsonLogTransformer.json2String(fields.asJson).contains("correlation_id"), false)
+    assertEquals(fields("ledger.correlation_id"), Some(Json.fromString("unknown")))
   }
 
   test("a rejected request still returns the correlation id") {

@@ -455,8 +455,8 @@ Add the three to get the true inbound count per method.
 Lobster reads two headers on each frontend request (HTTP and WebSocket upgrade):
 
 - `X-Correlation-ID`: the Ledger cross-service tracing id. Lobster sends the id back in the response and
-  forwards it to the backends. If the header is absent or not valid, Lobster does not create an id, and
-  the log field is absent.
+  forwards it to the backends. If the header is absent or not valid, the log field is `unknown`, and
+  Lobster sends no header back and forwards none.
 - `User-Agent`: Lobster searches the header for a fixed, ordered list of client names (`ledgerwallet`,
   `ledgerlive`, `node`, `curl`, …), not case-sensitive. The first match gives the name. A browser gives
   `browser`, an unlisted client gives `other`, and a missing header gives `unknown`.

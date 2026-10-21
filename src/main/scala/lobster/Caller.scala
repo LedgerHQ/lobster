@@ -91,7 +91,7 @@ final case class Caller(correlationId: Option[CorrelationId], userAgent: Option[
    * Flat fields merged into JSON log records (Datadog facets).
    */
   val logFields: JsonObject = JsonObject(
-    "ledger.correlation_id" -> correlationId.map(_.value).asJson,
+    "ledger.correlation_id" -> correlationId.fold(UserAgent.Unknown)(_.value).asJson,
     "http.useragent"        -> userAgent.asJson,
     "user_agent.name"       -> client.asJson
   )
