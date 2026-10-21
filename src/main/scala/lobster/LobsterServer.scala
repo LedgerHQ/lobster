@@ -36,7 +36,6 @@ import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
 import scala.io.Source
 import scala.util.matching.Regex
-import scodec.bits.ByteVector
 import scribe.cats.io.*
 
 case class OversizedBatchInstruments(rejected: Counter[IO, Long]):
@@ -283,47 +282,33 @@ object LobsterServer {
         }
         .stream
 
-  // One text frame holds one JSON-RPC request or batch; the answer goes back as one message.
+  // One text message holds one JSON-RPC request; the answer goes back as one message, streamed in fragments.
+  // Batches are rejected: a batch can wait on several upstream sockets, and a message that holds the
+  // client connection while it waits for one socket can block the notification that this socket must write first.
   private def onWsRequest(
       frontend: Frontend,
       path: String,
       metadata: Map[String, String],
       userAgent: UserAgent,
-      session: WsSession,
-      maxBatchSize: Int,
-      oversizedBatchInstruments: OversizedBatchInstruments
+      session: WsSession
   )(frame: WebSocketFrame.Text)(using ParserMode): IO[Unit] =
     decodeWsFrame(frame) match
       case Left(error) => session.send(wsError(error))
 
-      case Right(body) if body.values.size > maxBatchSize =>
-        logOversizedBatchWarn(path, body, maxBatchSize, userAgent) *>
-          oversizedBatchInstruments.recordRejected(body, userAgent) *>
-          session.send(
-            wsError(JrpcErrors.invalidRequest(s"Invalid Request: batch size exceeds limit of $maxBatchSize"))
-          )
+      case Right(body) if body.shape == Shape.Multiple =>
+        session.send(wsError(JrpcErrors.invalidRequest("Invalid Request: batches are not supported on WebSocket")))
 
       case Right(body) =>
-        val rpcReq    = RPCRequest(body, metadata, userAgent, Transport.Ws(session))
-        val responses =
-          frontend.remote(rpcReq).evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, userAgent))
+        val rpcReq   = RPCRequest(body, metadata, userAgent, Transport.Ws(session))
+        val response = frontend
+          .remote(rpcReq)
+          .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, userAgent))
+          .through(streams.encode(Shape.Single))
+          .through(wsMessage)
         val failure = (e: Throwable) =>
           session.send(onErrorEmitFailure(path, body, userAgent)(e).map(f => WebSocketFrame.Text(f.bytes.toByteVector)))
-        val answer = body.shape match
-          case Shape.Single =>
-            session.send(responses.through(streams.encode(Shape.Single)).through(wsMessage)).handleErrorWith(failure)
-          // A batch can wait on several upstream sockets, so it is not streamed: a message that holds
-          // the client connection while it waits for a socket can block the notification that this
-          // socket must write first. The batch is bounded by `maxBatchSize`.
-          case Shape.Multiple =>
-            responses
-              .handleErrorWith(onErrorEmitFailure(path, body, userAgent))
-              .through(streams.encode(Shape.Multiple))
-              .flatMap(Stream.chunk)
-              .compile
-              .to(ByteVector)
-              .flatMap(bytes => session.send(Stream.emit(WebSocketFrame.Text(bytes))))
-        logRequestBodyDebug(path, body, userAgent) *> answer.guarantee(session.markWritten(body.toList.map(_.id)))
+        logRequestBodyDebug(path, body, userAgent) *>
+          session.send(response).handleErrorWith(failure).guarantee(session.markWritten(body.toList.map(_.id)))
 
   def wsPipe(
       frontend: Frontend,
@@ -331,9 +316,7 @@ object LobsterServer {
       metadata: Map[String, String],
       userAgent: UserAgent,
       clients: Semaphore[IO],
-      maxInFlightPerClient: Int,
-      maxBatchSize: Int,
-      oversizedBatchInstruments: OversizedBatchInstruments
+      maxInFlightPerClient: Int
   )(using ParserMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
       Stream.resource(Resource.make(clients.tryAcquire)(clients.release.whenA)).flatMap {
@@ -342,8 +325,7 @@ object LobsterServer {
             Stream.fromEither[IO](WebSocketFrame.Close(WsCloseCode.TryAgainLater, "too many clients"))
         case true =>
           Stream.resource(WsSession.make()).flatMap { session =>
-            val handle =
-              onWsRequest(frontend, path, metadata, userAgent, session, maxBatchSize, oversizedBatchInstruments)
+            val handle   = onWsRequest(frontend, path, metadata, userAgent, session)
             val requests = inbound
               .collect { case text: WebSocketFrame.Text => text }
               .parEvalMapUnordered(maxInFlightPerClient)(handle)
@@ -356,8 +338,6 @@ object LobsterServer {
       parserMode: ParserMode,
       clients: Semaphore[IO],
       maxInFlightPerClient: Int,
-      maxBatchSize: Int,
-      oversizedBatchInstruments: OversizedBatchInstruments,
       wsb: WebSocketBuilder2[IO]
   ): HttpRoutes[IO] =
     given ParserMode = parserMode
@@ -367,16 +347,7 @@ object LobsterServer {
           val path      = req.uri.path.renderString
           val userAgent = UserAgent.fromHeaders(req.headers)
           val pipe      =
-            wsPipe(
-              frontend,
-              path,
-              req.params,
-              userAgent,
-              clients,
-              maxInFlightPerClient,
-              maxBatchSize,
-              oversizedBatchInstruments
-            )
+            wsPipe(frontend, path, req.params, userAgent, clients, maxInFlightPerClient)
           OptionT.liftF(
             logUnlistedUserAgent(req.headers, userAgent) *>
               debug(withUserAgent(userAgent)(s"[WS] upgrade $path")) *>
@@ -408,15 +379,7 @@ object LobsterServer {
         .withPort(port)
         .withHttpWebSocketApp { wsb =>
           (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments) <+>
-            wsRoutes(
-              frontends.ws,
-              parserMode,
-              clients,
-              maxWsInFlightPerClient,
-              maxBatchSize,
-              oversizedBatchInstruments,
-              wsb
-            )).orNotFound
+            wsRoutes(frontends.ws, parserMode, clients, maxWsInFlightPerClient, wsb)).orNotFound
         }
         .build
     yield server

@@ -10,7 +10,7 @@
 |------|-------|
 | `WsSession` | State of one client connection: the frames to the client, the close frame, and the resources that remotes attach to the connection. The session ends with the client connection and closes its resources. |
 | `WsRemote` | Leaf `Remote` for a WebSocket node. For a WebSocket client, it opens one upstream connection on the first request and keeps it in the session. Requests wait for the response with their `id`. Notifications go directly to the client. |
-| WS frontend (ingress) | Ember `WebSocketBuilder2[IO]`. One text message holds one JSON-RPC request or one batch. The answer goes back as one message. The query parameters of the upgrade request go to `RPCRequest.metadata`. |
+| WS frontend (ingress) | Ember `WebSocketBuilder2[IO]`. One text message holds one JSON-RPC request; a batch is rejected with `-32600`. The answer goes back as one message. The query parameters of the upgrade request go to `RPCRequest.metadata`. |
 | Upstream drop | Lobster closes the client with code `1012` (service restart). Standard clients (ethers, viem, web3.js) connect again and subscribe again. |
 | Limits (default parameters, as for `LobsterClient`; not in the config) | 10 000 clients (over the limit: close with `1013`), 64 requests in flight per client, a ping every 30 s. A client that stops to read is closed by the Ember idle timeout on writes (60 s). |
 | Server pings | Lobster pings each client every 30 s. The pong resets the Ember idle timeout (60 s), so a client that only receives notifications stays connected. |
@@ -44,7 +44,7 @@ Rules that keep the fragments correct:
 - **One message at a time.** Fragments of two messages must not mix (RFC 6455 §5.4). A producer writes its whole message while it holds the write lock of the session. It takes the lock only when its first fragment is ready. Pings and the close frame do not take the lock, because control frames can go between fragments.
 - **Order of one socket.** After the reader gives a response to its request, it waits until this response is written (at most the request timeout). A subscription ack thus reaches the client before the first notification.
 - **Cut message.** If the node closes the socket in the middle of a message, the client is closed with `1012`. If an error cuts a response after its first fragment, the client is closed with `1011`.
-- **Batches are not streamed.** A batch can wait on several upstream sockets. If it held the client connection while it waits for one socket, it could block the notification that this socket must write first. A batch is thus built whole before it is sent, bounded by `maxIncomingBatchSize`.
+- **No batches.** A batch can wait on several upstream sockets. If it held the client connection while it waits for one socket, it could block the notification that this socket must write first. Thus a batch over WebSocket is rejected with `-32600`, and every answer is streamed. Batches stay on HTTP.
 
 Limit: the reader must know the `id` of a response before it can route it. If the `id` comes after a large `result` (the field order of Solana), the fragments before the `id` are held until the `id`. Solana sends large results over HTTP, so this case is rare.
 
@@ -72,7 +72,7 @@ Lobster does not parse notifications. It sends the bytes of the node to the clie
 3. `eth_unsubscribe` reaches the upstream connection that holds the subscription.
 4. A client has one upstream connection for each `WsRemote`, and the connection closes with the client.
 5. An upstream drop closes the client with `1012`.
-6. A batch gets one array message. An invalid message gets a JSON-RPC error, and the connection stays open.
+6. A batch or an invalid message gets a JSON-RPC error, and the connection stays open.
 7. A notification or a response in several fragments reaches the client whole, and another message does not get in between.
 8. A subscription ack reaches the client before its first notification.
 9. A client over `maxClients` is closed with `1013`.

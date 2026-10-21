@@ -119,9 +119,9 @@ The frontend accepts a WS upgrade on a configured path, and translates frames to
 
 ### Frame contract
 
-- **One WS message = one JSON-RPC request object or one batch.** The answer goes back as one message, streamed in fragments (phase-1.md, "Streaming and memory").
-- A batch larger than `maxIncomingBatchSize` is rejected with `-32600`.
-- Phase 1 sends each element of a batch that reaches a `WsRemote` as its own upstream frame. The mux phases can change this rule (Design principle 1).
+- **One WS message = one JSON-RPC request object.** The answer goes back as one message, streamed in fragments (phase-1.md, "Streaming and memory").
+- A JSON array in a message is **rejected** with a JSON-RPC error reply (`-32600 Invalid Request, batches are not supported on WebSocket`). Batches stay on HTTP (Design principle 1).
+- Each message becomes a `RequestBody(Shape.Single, ...)` — there is no `Shape.Multiple` on the WS ingress path.
 
 ### HTTP-ingress batch containing a subscribe method
 

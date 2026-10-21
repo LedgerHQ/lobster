@@ -296,16 +296,16 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("a batch frame is answered with one array frame") {
+  test("a batch is rejected with -32600 and the connection stays open") {
     fullStack().use { stack =>
       stack.connect.use { conn =>
         val batch = s"[${rpc(1, "eth_blockNumber")},${rpc(2, "eth_chainId")}]"
-        call(conn, batch).map { answer =>
-          val items = answer.asArray.getOrElse(Vector.empty)
-          assertEquals(items.size, 2, answer)
-          assert(items.exists(j => hasId(1)(j) && resultOf(j).contains("0xhttp".asJson)), answer)
-          assert(items.exists(j => hasId(2)(j) && resultOf(j).contains("0xws".asJson)), answer)
-        }
+        for
+          rejected <- call(conn, batch)
+          ok       <- call(conn, rpc(3, "eth_chainId"))
+        yield
+          assertEquals(rejected.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.InvalidRequest))
+          assertEquals(resultOf(ok), Some("0xws".asJson))
       }
     }
   }
