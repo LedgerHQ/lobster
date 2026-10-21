@@ -296,6 +296,22 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("a client notification (no id) gets no answer, as on a node") {
+    fullStack().use { stack =>
+      stack.connect.use { conn =>
+        // The heartbeat that @solana/web3.js sends every 5 s.
+        val ping = """{"jsonrpc":"2.0","method":"ping","params":null}"""
+        for
+          _      <- conn.send(WSFrame.Text(ping))
+          silent <- receive(conn, 1).timeout(1.second).attempt
+          answer <- call(conn, rpc(1, "eth_chainId"))
+        yield
+          assert(silent.isLeft, s"expected no answer to a notification, got: $silent")
+          assertEquals(resultOf(answer), Some("0xws".asJson))
+      }
+    }
+  }
+
   test("a batch is rejected with -32600 and the connection stays open") {
     fullStack().use { stack =>
       stack.connect.use { conn =>
@@ -314,10 +330,12 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     fullStack().use { stack =>
       stack.connect.use { conn =>
         for
-          parse <- call(conn, "not json")
-          ok    <- call(conn, rpc(1, "eth_chainId"))
+          parse    <- call(conn, "not json")
+          noMethod <- call(conn, """{"jsonrpc":"2.0","params":[]}""")
+          ok       <- call(conn, rpc(1, "eth_chainId"))
         yield
           assertEquals(parse.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.ParseError))
+          assertEquals(noMethod.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.InvalidRequest))
           assertEquals(resultOf(ok), Some("0xws".asJson))
       }
     }

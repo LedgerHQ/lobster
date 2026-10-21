@@ -16,10 +16,8 @@ import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
-import io.circe.DecodingFailure
 import io.circe.Json
 import io.circe.JsonObject
-import io.circe.ParsingFailure
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
@@ -250,11 +248,26 @@ object LobsterServer {
   private def wsError(error: JrpcError): Stream[IO, WebSocketFrame] =
     Stream.emit(WebSocketFrame.Text(ResponseFrame.lobsterErrorResponse(RequestID.Num(0), error).bytes.toByteVector))
 
-  private def decodeWsFrame(frame: WebSocketFrame.Text)(using ParserMode): Either[JrpcError, RequestBody] =
-    io.circe.jawn.decodeByteBuffer[RequestBody](frame.data.toByteBuffer).leftMap {
-      case _: ParsingFailure  => JrpcErrors.parseError("Parse error")
-      case e: DecodingFailure => JrpcErrors.invalidRequest(s"Invalid Request: ${e.getMessage}")
-    }
+  private enum ClientMessage:
+    case Request(body: RequestBody)
+    case Notification(method: String)
+    case Invalid(error: JrpcError)
+
+  // A message with a `method` and no `id` is a JSON-RPC notification: a node does not answer it
+  // (for example the `ping` that @solana/web3.js sends every 5 s), so neither does Lobster.
+  private def decodeWsFrame(frame: WebSocketFrame.Text)(using ParserMode): ClientMessage =
+    io.circe.jawn.parseByteBuffer(frame.data.toByteBuffer) match
+      case Left(_)     => ClientMessage.Invalid(JrpcErrors.parseError("Parse error"))
+      case Right(json) =>
+        json.asObject.filterNot(_.contains("id")).flatMap(_("method")).flatMap(_.asString) match
+          case Some(method) => ClientMessage.Notification(method)
+          case None         =>
+            json
+              .as[RequestBody]
+              .fold(
+                e => ClientMessage.Invalid(JrpcErrors.invalidRequest(s"Invalid Request: ${e.getMessage}")),
+                ClientMessage.Request(_)
+              )
 
   private val wsFragmentSize = 32 * 1024
 
@@ -294,12 +307,15 @@ object LobsterServer {
   )(frame: WebSocketFrame.Text)(using ParserMode): IO[Unit] =
     val output = session.output
     decodeWsFrame(frame) match
-      case Left(error) => output.send(wsError(error))
+      case ClientMessage.Invalid(error) => output.send(wsError(error))
 
-      case Right(body) if body.shape == Shape.Multiple =>
+      case ClientMessage.Notification(method) =>
+        debug(withUserAgent(userAgent)(s"[WS] $path notification $method dropped"))
+
+      case ClientMessage.Request(body) if body.shape == Shape.Multiple =>
         output.send(wsError(JrpcErrors.invalidRequest("Invalid Request: batches are not supported on WebSocket")))
 
-      case Right(body) =>
+      case ClientMessage.Request(body) =>
         Deferred[IO, Unit].flatMap { written =>
           val rpcReq   = RPCRequest(body, metadata, userAgent, Transport.Ws(session, written))
           val response = frontend

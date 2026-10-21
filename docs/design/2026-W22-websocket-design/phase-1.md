@@ -12,7 +12,7 @@
 | `WsSession` | One per client connection: its `WsOutput` and the resources that remotes attach to it (one upstream socket per `WsRemote`). The session ends with the client connection and closes its resources. |
 | `WsOutput` | The frames written to one client: one message at a time, through a synchronous queue, with the pings and the close frame. |
 | `WsRemote` | Leaf `Remote` for a WebSocket node. For a WebSocket client, it opens one upstream connection on the first request and keeps it in the session. Requests wait for the response with their `id`. Notifications go directly to the client. |
-| WS frontend (ingress) | Ember `WebSocketBuilder2[IO]`. One text message holds one JSON-RPC request; a batch is rejected with `-32600`. The answer goes back as one message. The query parameters of the upgrade request go to `RPCRequest.metadata`. |
+| WS frontend (ingress) | Ember `WebSocketBuilder2[IO]`. One text message holds one JSON-RPC request; a batch is rejected with `-32600`. The answer goes back as one message. A message with a `method` and no `id` is a JSON-RPC notification: Lobster drops it without an answer, as a node does (for example the `ping` that `@solana/web3.js` sends every 5 s). The query parameters of the upgrade request go to `RPCRequest.metadata`. |
 | Upstream drop | Lobster closes the client with code `1012` (service restart). Standard clients (ethers, viem, web3.js) connect again and subscribe again. |
 | Limits (default parameters, as for `LobsterClient`; not in the config) | 10 000 clients (over the limit: close with `1013`), 64 requests in flight per client, a ping every 30 s. A client that stops to read is closed by the Ember idle timeout on writes (60 s). |
 | Server pings | Lobster pings each client every 30 s. The pong resets the Ember idle timeout (60 s), so a client that only receives notifications stays connected. |
@@ -74,7 +74,7 @@ Lobster does not parse notifications. It sends the bytes of the node to the clie
 3. `eth_unsubscribe` reaches the upstream connection that holds the subscription.
 4. A client has one upstream connection for each `WsRemote`, and the connection closes with the client.
 5. An upstream drop closes the client with `1012`.
-6. A batch or an invalid message gets a JSON-RPC error, and the connection stays open.
+6. A batch or an invalid message gets a JSON-RPC error, and the connection stays open. A client notification (no `id`) gets no answer.
 7. A notification or a response in several fragments reaches the client whole, and another message does not get in between.
 8. A subscription ack reaches the client before its first notification.
 9. A client over `maxClients` is closed with `1013`.
