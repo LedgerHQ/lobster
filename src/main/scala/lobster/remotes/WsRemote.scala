@@ -114,7 +114,11 @@ final private case class Fragment(bytes: Array[Byte], last: Boolean, text: Boole
 /**
  * Where the reader puts the response of a request. The request creates it, so it can always close it.
  */
-final private case class Inbox(started: Deferred[IO, Either[JrpcError, Unit]], channel: Channel[IO, Chunk[Byte]])
+final private case class Inbox(
+    started: Deferred[IO, Either[JrpcError, Unit]],
+    channel: Channel[IO, Chunk[Byte]],
+    written: Option[Deferred[IO, Unit]]
+)
 
 final private case class UpstreamClosed() extends Exception("upstream connection closed in the middle of a message")
 
@@ -139,10 +143,11 @@ final private class WsUpstream(
     case end: ResponseFrame.BodyEnd => end.copy(metadata = origin)
     case other                      => other
 
-  def call(wire: WireRequest): Stream[IO, ResponseFrame] =
+  def call(written: Option[Deferred[IO, Unit]])(wire: WireRequest): Stream[IO, ResponseFrame] =
     def failed(error: JrpcError) = Stream.emit(ResponseFrame.lobsterErrorResponse(wire.id, error))
 
-    val inbox = (Deferred[IO, Either[JrpcError, Unit]], Channel.synchronous[IO, Chunk[Byte]]).mapN(Inbox.apply)
+    val inbox = (Deferred[IO, Either[JrpcError, Unit]], Channel.synchronous[IO, Chunk[Byte]])
+      .mapN(Inbox(_, _, written))
     Stream.eval(inbox).flatMap { inbox =>
       val register = pending.modify {
         case None                                 => (None, Some(WsRemote.closedError))
@@ -238,15 +243,15 @@ final private class WsUpstream(
         debug(s"[$name] WS response for unknown id ${id.show} dropped") *> fragments.compile.drain
       case Some(inbox) =>
         // Once the request stops, `send` fails fast and the rest of the message is dropped.
-        client.ordered(id)(
-          inbox.started.complete(Right(())) *>
-            fragments
-              .evalMap(fragment => inbox.channel.send(fragment.chunk).void)
-              .compile
-              .drain
-              .onError { case _: UpstreamClosed => client.closed }
-              .guarantee(inbox.channel.close.void)
-        )
+        // Then wait until the response is written: a subscription ack before its first notification.
+        inbox.started.complete(Right(())) *>
+          fragments
+            .evalMap(fragment => inbox.channel.send(fragment.chunk).void)
+            .compile
+            .drain
+            .onError { case _: UpstreamClosed => client.closed }
+            .guarantee(inbox.channel.close.void) *>
+          inbox.written.traverse_(_.get.timeoutTo(requestTimeout, IO.unit))
     }
 
   /**
@@ -261,17 +266,13 @@ final private class WsUpstream(
 private object WsUpstream:
 
   /**
-   * What the reader needs from the client: where notifications go, how to keep a response
-   * before the next messages, and what to do when the node closes the socket.
+   * What the reader needs from the client: where notifications go, and what to do when the
+   * node closes the socket.
    */
-  final case class Client(
-      notification: Stream[IO, WebSocketFrame] => IO[Unit],
-      ordered: RequestID => IO[Unit] => IO[Unit],
-      closed: IO[Unit]
-  )
+  final case class Client(notification: Stream[IO, WebSocketFrame] => IO[Unit], closed: IO[Unit])
 
-  // An HTTP request has no client connection: notifications are dropped, nothing to order.
-  val none: Client = Client(_.compile.drain, _ => identity, IO.unit)
+  // An HTTP request has no client connection: notifications are dropped.
+  val none: Client = Client(_.compile.drain, IO.unit)
 
 /**
  * Leaf remote for a WebSocket node.
@@ -303,14 +304,12 @@ final class WsRemote(
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     req.transport match
-      case Transport.Ws(session) =>
+      case Transport.Ws(session, written) =>
         val downstream = WsUpstream.Client(
-          session.send,
-          id => session.ordered(id, requestTimeout),
-          session.close(WsCloseCode.ServiceRestart, "upstream connection closed")
+          session.output.send,
+          session.output.close(WsCloseCode.ServiceRestart, "upstream connection closed")
         )
-        val open = connect(downstream)
-        Stream.eval(session.resource(key, open).attempt).flatMap(calls(req.body.toList))
+        Stream.eval(session.resource(key, connect(downstream)).attempt).flatMap(calls(req.body.toList, Some(written)))
 
       case Transport.Http =>
         val (subscriptions, plain) = req.body.toList.partition(_.method.value.toLowerCase.endsWith("subscribe"))
@@ -322,12 +321,14 @@ final class WsRemote(
         }
         val answered =
           if plain.isEmpty then Stream.empty
-          else Stream.resource(connect(WsUpstream.none).attempt).flatMap(calls(plain))
+          else Stream.resource(connect(WsUpstream.none).attempt).flatMap(calls(plain, None))
         rejected ++ answered
 
-  private def calls(wires: List[WireRequest])(upstream: Either[Throwable, WsUpstream]): Stream[IO, ResponseFrame] =
+  private def calls(wires: List[WireRequest], written: Option[Deferred[IO, Unit]])(
+      upstream: Either[Throwable, WsUpstream]
+  ): Stream[IO, ResponseFrame] =
     upstream match
-      case Right(up) => Stream.emits(wires).map(up.call).parJoin(wires.size)
+      case Right(up) => Stream.emits(wires).map(up.call(written)).parJoin(wires.size)
       case Left(e)   =>
         Stream.exec(warn(s"[$name] WS upstream connection failed: ${e.getMessage}")) ++
           Stream.emits(wires).map(wire => ResponseFrame.lobsterErrorResponse(wire.id, WsRemote.unavailableError(e)))

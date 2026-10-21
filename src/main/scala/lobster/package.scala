@@ -4,6 +4,7 @@
 
 package lobster
 import cats.data.NonEmptyList
+import cats.effect.Deferred
 import cats.effect.IO
 import fs2.Stream
 import io.circe.*
@@ -82,11 +83,12 @@ final case class HttpRequest(
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
-// How the client reached Lobster. A WebSocket client carries its session, so that
-// WebSocket remotes can keep one upstream connection for the whole client connection.
+// How the client reached Lobster. A WebSocket request carries the session of its client, so that
+// WebSocket remotes keep one upstream connection per client, and `written`, completed once its
+// response is written, so that an upstream socket writes nothing else before it.
 enum Transport:
   case Http
-  case Ws(session: WsSession)
+  case Ws(session: WsSession, written: Deferred[IO, Unit])
 
 final case class RPCRequest(
     body: RequestBody,

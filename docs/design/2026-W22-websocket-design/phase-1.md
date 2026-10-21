@@ -8,7 +8,9 @@
 
 | Item | Notes |
 |------|-------|
-| `WsSession` | State of one client connection: the frames to the client, the close frame, and the resources that remotes attach to the connection. The session ends with the client connection and closes its resources. |
+| `WsClients` | One per server: admission (`maxWsClients`), the `lobster_ws_clients` gauge, and the creation of sessions. |
+| `WsSession` | One per client connection: its `WsOutput` and the resources that remotes attach to it (one upstream socket per `WsRemote`). The session ends with the client connection and closes its resources. |
+| `WsOutput` | The frames written to one client: one message at a time, through a synchronous queue, with the pings and the close frame. |
 | `WsRemote` | Leaf `Remote` for a WebSocket node. For a WebSocket client, it opens one upstream connection on the first request and keeps it in the session. Requests wait for the response with their `id`. Notifications go directly to the client. |
 | WS frontend (ingress) | Ember `WebSocketBuilder2[IO]`. One text message holds one JSON-RPC request; a batch is rejected with `-32600`. The answer goes back as one message. The query parameters of the upgrade request go to `RPCRequest.metadata`. |
 | Upstream drop | Lobster closes the client with code `1012` (service restart). Standard clients (ethers, viem, web3.js) connect again and subscribe again. |
@@ -42,7 +44,7 @@ A slow consumer slows the upstream socket: the reader reads the next fragment on
 Rules that keep the fragments correct:
 
 - **One message at a time.** Fragments of two messages must not mix (RFC 6455 §5.4). A producer writes its whole message while it holds the write lock of the session. It takes the lock only when its first fragment is ready. Pings and the close frame do not take the lock, because control frames can go between fragments.
-- **Order of one socket.** After the reader gives a response to its request, it waits until this response is written (at most the request timeout). A subscription ack thus reaches the client before the first notification.
+- **Order of one socket.** A WebSocket request carries a `written` signal (`Transport.Ws`), completed once its response is written. After the reader gives a response to its request, it waits for this signal (at most the request timeout). A subscription ack thus reaches the client before the first notification.
 - **Cut message.** If the node closes the socket in the middle of a message, the client is closed with `1012`. If an error cuts a response after its first fragment, the client is closed with `1011`.
 - **No batches.** A batch can wait on several upstream sockets. If it held the client connection while it waits for one socket, it could block the notification that this socket must write first. Thus a batch over WebSocket is rejected with `-32600`, and every answer is streamed. Batches stay on HTTP.
 
