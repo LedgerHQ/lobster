@@ -427,7 +427,7 @@ attribute (`frontend` or `backend`).
 | `lobster_remote_health` | gauge | — | Health of the remote (0 or 1) |
 | `lobster_remote_batch_number` | counter | `status`, `error.class` | Network round trips |
 | `lobster_remote_batch_duration` | histogram | — | Round trip time in milliseconds |
-| `lobster_remote_request_number` | counter | `method`, `success`, `user_agent.name` | JSON-RPC calls a remote answered |
+| `lobster_remote_request_number` | counter | `method`, `success` | JSON-RPC calls a remote answered |
 | `lobster_incoming_request_number` | counter | `user_agent.name` | HTTP requests received before routing |
 | `lobster_incoming_batch_rejected_number` | counter | `method`, `user_agent.name` | JSON-RPC calls in batches over `maxIncomingBatchSize` |
 | `lobster_remote_response_bytes` | histogram | `method` | Response body size per JSON-RPC call |
@@ -469,5 +469,7 @@ The request logs carry these flat fields:
 | `http.useragent` | Raw `User-Agent` |
 | `user_agent.name` | Normalized client name |
 
-Only `user_agent.name` is a metric attribute. The correlation id and the raw `User-Agent` have no
-limit on their values, so they stay in the logs.
+Only `user_agent.name` is a metric attribute, and only on `lobster_incoming_request_number` and
+`lobster_incoming_batch_rejected_number`. On `lobster_remote_request_number` it would multiply the
+`method` series of each remote. The correlation id and the raw `User-Agent` have no limit on their
+values, so they stay in the logs.

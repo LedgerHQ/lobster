@@ -137,7 +137,7 @@ class CallerTest extends CatsEffectSuite {
 
   // ---- metric attribute -----------------------------------------------------
 
-  test("request counters carry the normalized client, not the raw User-Agent") {
+  test("only the incoming request counter carries the normalized client") {
     val caller = Caller(None, Some("LedgerWallet/4.22.0-nightly.20260923143315"))
     val req    = RPCRequest(RequestBody.single(mkJrpcRequest("eth_call")), caller = caller)
 
@@ -150,8 +150,20 @@ class CallerTest extends CatsEffectSuite {
       .map { metrics =>
         val requests = MetricsProbe.counterPoints(metrics, "lobster_remote_request_number")
         val incoming = MetricsProbe.counterPoints(metrics, "lobster_incoming_request_number")
-        assertEquals(requests.map(_.attributes("user_agent.name")), List("ledgerwallet"))
         assertEquals(incoming.map(_.attributes("user_agent.name")), List("ledgerwallet"))
+        assertEquals(requests.map(_.attributes.contains("user_agent.name")), List(false))
+      }
+  }
+
+  test("rejected oversized batches carry the normalized client") {
+    val caller = Caller(None, Some("node"))
+    val body   = RequestBody.single(mkJrpcRequest("eth_call"))
+
+    MetricsProbe
+      .collect(meter => OversizedBatchInstruments.init(meter).flatMap(_.recordRejected(body, caller)))
+      .map { metrics =>
+        val points = MetricsProbe.counterPoints(metrics, "lobster_incoming_batch_rejected_number")
+        assertEquals(points.map(_.attributes("user_agent.name")), List("node"))
       }
   }
 }
