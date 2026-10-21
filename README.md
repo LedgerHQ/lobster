@@ -456,9 +456,9 @@ Lobster reads two headers on each frontend request (HTTP and WebSocket upgrade):
 
 - `X-Correlation-ID`: the Ledger cross-service tracing id. If the header is absent or not valid, Lobster
   generates a UUID. Lobster sends the id back in the response and forwards it to the backends.
-- `User-Agent`: Lobster maps the leading product token to a fixed list of client names (`ledgerwallet`,
-  `ledgerlive`, `node`, `curl`, …). A browser gives `browser`, an unlisted client gives `other`, and a
-  missing header gives `unknown`.
+- `User-Agent`: Lobster searches the header for a fixed, ordered list of client names (`ledgerwallet`,
+  `ledgerlive`, `node`, `curl`, …), not case-sensitive. The first match gives the name. A browser gives
+  `browser`, an unlisted client gives `other`, and a missing header gives `unknown`.
 
 The request logs carry these flat fields:
 

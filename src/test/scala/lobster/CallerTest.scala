@@ -36,6 +36,16 @@ class CallerTest extends CatsEffectSuite {
     assertEquals(UserAgent.client(Some("okhttp/4.12.0")), "okhttp")
   }
 
+  test("a client is found even when it is not the leading token") {
+    assertEquals(UserAgent.client(Some("Python/3.11 aiohttp/3.9.1")), "aiohttp")
+    assertEquals(UserAgent.client(Some("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 LedgerLive/3.50.0")), "ledgerlive")
+  }
+
+  test("specific names win over generic ones") {
+    assertEquals(UserAgent.client(Some("Java-http-client/17.0.8")), "java-http-client")
+    assertEquals(UserAgent.client(Some("node-fetch/1.0 (+https://github.com/bitinn/node-fetch)")), "node-fetch")
+  }
+
   test("browsers collapse to one value") {
     assertEquals(UserAgent.client(Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")), UserAgent.Browser)
   }

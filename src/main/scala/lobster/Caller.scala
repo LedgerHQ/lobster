@@ -49,46 +49,41 @@ object UserAgent:
   val Other   = "other"
   val Browser = "browser"
 
-  private val known: Set[String] = Set(
-    "ledgerwallet",
-    "ledgerlive",
-    "reactnative",
-    "okhttp",
-    "cfnetwork",
-    "dart",
-    "node",
-    "undici",
-    "axios",
-    "node-fetch",
-    "got",
-    "curl",
-    "wget",
-    "python-requests",
-    "python-httpx",
-    "python-urllib",
-    "aiohttp",
-    "go-http-client",
-    "java",
-    "java-http-client",
-    "apache-httpclient",
-    "akka-http",
-    "pekko-http",
-    "http4s-ember",
-    "postmanruntime"
+  /**
+   * Matched as case-insensitive substrings, first match wins: specific names come before generic ones.
+   */
+  private val known: List[(String, String)] = List(
+    "ledgerwallet"      -> "ledgerwallet",
+    "ledgerlive"        -> "ledgerlive",
+    "reactnative"       -> "reactnative",
+    "okhttp"            -> "okhttp",
+    "cfnetwork"         -> "cfnetwork",
+    "axios"             -> "axios",
+    "node-fetch"        -> "node-fetch",
+    "undici"            -> "undici",
+    "curl"              -> "curl",
+    "wget"              -> "wget",
+    "python-requests"   -> "python-requests",
+    "python-httpx"      -> "python-httpx",
+    "aiohttp"           -> "aiohttp",
+    "python-urllib"     -> "python-urllib",
+    "go-http-client"    -> "go-http-client",
+    "java-http-client"  -> "java-http-client",
+    "apache-httpclient" -> "apache-httpclient",
+    "akka-http"         -> "akka-http",
+    "pekko-http"        -> "pekko-http",
+    "http4s-ember"      -> "http4s-ember",
+    "postmanruntime"    -> "postmanruntime",
+    "dart"              -> "dart",
+    "node"              -> "node",
+    "java"              -> "java",
+    "mozilla"           -> Browser
   )
 
-  /**
-   * The leading product token, lower-cased: `LedgerWallet/4.22.0 (...)` gives `ledgerwallet`.
-   */
-  def product(raw: String): String =
-    raw.trim.takeWhile(c => c != '/' && c != ' ' && c != ';' && c != '(').toLowerCase
-
   def client(raw: Option[String]): String =
-    raw.map(product).filter(_.nonEmpty) match
-      case None                      => Unknown
-      case Some("mozilla")           => Browser
-      case Some(name) if known(name) => name
-      case Some(_)                   => Other
+    raw.map(_.trim.toLowerCase).filter(_.nonEmpty) match
+      case None     => Unknown
+      case Some(ua) => known.collectFirst { case (needle, name) if ua.contains(needle) => name }.getOrElse(Other)
 
 /**
  * Identity of the caller of a frontend request, read from the incoming HTTP headers.
