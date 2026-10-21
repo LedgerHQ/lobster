@@ -390,6 +390,53 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
+  private def postBatch(stack: Stack, calls: String*): IO[String] =
+    stack.http
+      .run(
+        Request[IO](Method.POST, Uri.unsafeFromString(s"http://localhost:${stack.lobsterPort}/"))
+          .withEntity(io.circe.parser.parse(calls.mkString("[", ",", "]")).toOption.get)
+      )
+      .use(_.bodyText.compile.string)
+      .timeout(20.seconds)
+
+  private def batchItems(body: String): Map[Int, Json] =
+    val items = io.circe.parser.parse(body).flatMap(_.as[List[Json]])
+    assert(items.isRight, s"invalid JSON: ${body.take(300)}")
+    items.toOption.get.flatMap(j => j.hcursor.get[Int]("id").toOption.map(_ -> j)).toMap
+
+  test("an HTTP batch with two fragmented responses keeps both whole") {
+    fullStack(wsTimeout = Some(2.seconds)).use { stack =>
+      postBatch(stack, rpc(1, "big_call_slow"), rpc(2, "big_call")).map { body =>
+        val byId = batchItems(body)
+        assertEquals(byId.get(1).flatMap(resultOf), Some(bigPayload.asJson))
+        assertEquals(byId.get(2).flatMap(resultOf), Some(bigPayload.asJson))
+      }
+    }
+  }
+
+  test("a mixed HTTP batch of 23 calls to a WebSocket remote is valid JSON with every id") {
+    fullStack(wsTimeout = Some(2.seconds)).use { stack =>
+      val small = (1 to 20).map(i => rpc(i, "eth_chainId"))
+      val calls = small ++ Seq(rpc(21, "big_call_slow"), rpc(22, "big_call"), rpc(23, "never_call"))
+      postBatch(stack, calls*).map { body =>
+        val byId = batchItems(body)
+        assertEquals(byId.keySet, (1 to 23).toSet)
+        assert((1 to 20).forall(i => byId.get(i).flatMap(resultOf).contains("0xws".asJson)), body.take(300))
+        assertEquals(byId.get(21).flatMap(resultOf), Some(bigPayload.asJson))
+        assertEquals(byId.get(22).flatMap(resultOf), Some(bigPayload.asJson))
+        assert(byId.get(23).exists(_.hcursor.downField("error").succeeded))
+      }
+    }
+  }
+
+  test("an HTTP batch ends when the node stops in the middle of a response") {
+    fullStack(wsTimeout = Some(1.second)).use { stack =>
+      postBatch(stack, rpc(1, "stall_call"), rpc(2, "eth_chainId")).attempt.map { result =>
+        assert(!result.left.exists(_.isInstanceOf[java.util.concurrent.TimeoutException]), s"the request hung: $result")
+      }
+    }
+  }
+
   test("a batch is rejected with -32600 and the connection stays open") {
     fullStack().use { stack =>
       stack.connect.use { conn =>
