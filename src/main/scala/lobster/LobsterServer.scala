@@ -200,44 +200,42 @@ object LobsterServer {
     HttpRoutes.of[IO] {
       case req if !isWsUpgrade(req) =>
         given ParserMode = parserMode
-        Caller.fromHeaders(req.headers).flatMap { caller =>
-          req
-            .as[RequestBody]
-            .flatMap { request =>
-              val uri = req.uri.renderString
+        val caller       = Caller.fromHeaders(req.headers)
+        req
+          .as[RequestBody]
+          .flatMap { request =>
+            val uri = req.uri.renderString
 
-              if request.values.size > maxBatchSize then
-                (logOversizedBatchWarn(uri, request, maxBatchSize, caller) *>
-                  oversizedBatchInstruments.recordRejected(request, caller)).as(
-                  Response[IO](Status.PayloadTooLarge).withEmptyBody
-                )
-              else
-                val rpcReq = RPCRequest(request, req.params, caller)
-                val body   = frontend
-                  .remote(rpcReq)
-                  .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern, caller))
-                  .handleErrorWith(onErrorEmitFailure(uri, request, caller))
-                  .through(streams.encode(request.shape))
-                  .prefetch
-                  .onFinalizeCase(logBodyCompleted(uri, request, caller))
-                logRequestBodyDebug(uri, request, caller).as(
-                  Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
-                )
-            }
-            // Catch decoding errors for RequestBody and return a Bad Request empty response
-            .handleErrorWith { e =>
-              val hint =
-                if isWsUpgrade(req) then " [WS upgrade intercepted by HTTP route — check frontend path config]"
-                else ""
-              warn(
-                withCaller(caller)(
-                  s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}$hint"
-                )
-              ) *>
-                Response[IO](Status.BadRequest).withEmptyBody.pure
-            }
-            .map(_.putHeaders(caller.correlationHeaders))
-        }
+            if request.values.size > maxBatchSize then
+              (logOversizedBatchWarn(uri, request, maxBatchSize, caller) *>
+                oversizedBatchInstruments.recordRejected(request, caller)).as(
+                Response[IO](Status.PayloadTooLarge).withEmptyBody
+              )
+            else
+              val rpcReq = RPCRequest(request, req.params, caller)
+              val body   = frontend
+                .remote(rpcReq)
+                .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern, caller))
+                .handleErrorWith(onErrorEmitFailure(uri, request, caller))
+                .through(streams.encode(request.shape))
+                .prefetch
+                .onFinalizeCase(logBodyCompleted(uri, request, caller))
+              logRequestBodyDebug(uri, request, caller).as(
+                Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
+              )
+          }
+          // Catch decoding errors for RequestBody and return a Bad Request empty response
+          .handleErrorWith { e =>
+            val hint =
+              if isWsUpgrade(req) then " [WS upgrade intercepted by HTTP route — check frontend path config]" else ""
+            warn(
+              withCaller(caller)(
+                s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}$hint"
+              )
+            ) *>
+              Response[IO](Status.BadRequest).withEmptyBody.pure
+          }
+          .map(_.putHeaders(caller.correlationHeaders))
     }
 
   private def framesToWsText: Pipe[IO, ResponseFrame, WebSocketFrame] =
@@ -296,21 +294,20 @@ object LobsterServer {
     Kleisli: req =>
       frontends.get(req.uri.path) match
         case Some(frontend) =>
+          val caller = Caller.fromHeaders(req.headers)
           OptionT.liftF(
-            Caller.fromHeaders(req.headers).flatMap { caller =>
-              info(withCaller(caller)(s"[WS] upgrade ${req.uri.path.renderString}")) *>
-                wsb
-                  .withHeaders(caller.correlationHeaders)
-                  .build(wsPipe(frontend, req.uri.path.renderString, caller))
-                  .handleErrorWith(e =>
-                    warn(
-                      withCaller(caller)(
-                        s"[WS] upgrade failed for ${req.uri.path.renderString}: ${e.getClass.getSimpleName}: ${e.getMessage}"
-                      ),
-                      e
-                    ) *> IO.raiseError(e)
-                  )
-            }
+            info(withCaller(caller)(s"[WS] upgrade ${req.uri.path.renderString}")) *>
+              wsb
+                .withHeaders(caller.correlationHeaders)
+                .build(wsPipe(frontend, req.uri.path.renderString, caller))
+                .handleErrorWith(e =>
+                  warn(
+                    withCaller(caller)(
+                      s"[WS] upgrade failed for ${req.uri.path.renderString}: ${e.getClass.getSimpleName}: ${e.getMessage}"
+                    ),
+                    e
+                  ) *> IO.raiseError(e)
+                )
           )
         case None => OptionT.none
 

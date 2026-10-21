@@ -4,7 +4,6 @@
 
 package lobster
 
-import cats.effect.IO
 import io.circe.JsonObject
 import io.circe.syntax.*
 import org.http4s.Header
@@ -28,13 +27,8 @@ object CorrelationId:
     val value = raw.trim
     Option.when(value.nonEmpty && value.length <= maxLength && value.forall(c => c > ' ' && c < '\u007f'))(value)
 
-  def random: IO[CorrelationId] = IO.randomUUID.map(_.toString)
-
-  /**
-   * Reads the incoming header, or generates a new id when it is absent or invalid.
-   */
-  def fromHeaders(headers: Headers): IO[CorrelationId] =
-    headers.get(headerName).flatMap(values => parse(values.head.value)).fold(random)(IO.pure)
+  def fromHeaders(headers: Headers): Option[CorrelationId] =
+    headers.get(headerName).flatMap(values => parse(values.head.value))
 
   extension (id: CorrelationId)
     def value: String      = id
@@ -105,7 +99,5 @@ final case class Caller(correlationId: Option[CorrelationId], userAgent: Option[
 object Caller:
   val empty: Caller = Caller(None, None)
 
-  def fromHeaders(headers: Headers): IO[Caller] =
-    CorrelationId
-      .fromHeaders(headers)
-      .map(id => Caller(Some(id), headers.get(ci"User-Agent").map(_.head.value)))
+  def fromHeaders(headers: Headers): Caller =
+    Caller(CorrelationId.fromHeaders(headers), headers.get(ci"User-Agent").map(_.head.value))

@@ -9,6 +9,7 @@ import cats.effect.Ref
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.literal.*
+import io.circe.syntax.*
 import java.util.UUID
 import lobster.Fixtures.*
 import lobster.ParserMode.Strict
@@ -108,7 +109,7 @@ class CallerTest extends CatsEffectSuite {
       assertEquals(forwarded, List(Some("cid-42")))
   }
 
-  test("a correlation id is generated when the caller sends none") {
+  test("no correlation id is invented when the caller sends none") {
     for
       seen   <- Ref.of[IO, List[Option[String]]](Nil)
       echoed <- server(seen)
@@ -116,8 +117,14 @@ class CallerTest extends CatsEffectSuite {
         .use(r => r.as[Json].as(responseId(r)))
       forwarded <- seen.get
     yield
-      assert(echoed.exists(id => UUID.fromString(id).toString == id), s"expected a UUID, got $echoed")
-      assertEquals(forwarded, List(echoed))
+      assertEquals(echoed, None)
+      assertEquals(forwarded, List(None))
+  }
+
+  test("absent correlation id leaves the log field out") {
+    val fields = Caller.fromHeaders(Headers.empty).logFields
+    assertEquals(fields("ledger.correlation_id"), Some(Json.Null))
+    assertEquals(JsonLogTransformer.json2String(fields.asJson).contains("correlation_id"), false)
   }
 
   test("a rejected request still returns the correlation id") {
