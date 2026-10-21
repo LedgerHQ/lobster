@@ -14,7 +14,7 @@ import org.http4s.Header
 import org.http4s.Headers
 import org.typelevel.ci.*
 
-class CallerTest extends CatsEffectSuite {
+class UserAgentTest extends CatsEffectSuite {
 
   // ---- User-Agent normalization (BACK-12542) --------------------------------
 
@@ -52,23 +52,20 @@ class CallerTest extends CatsEffectSuite {
 
   // ---- log fields -----------------------------------------------------------
 
-  test("log fields carry the raw User-Agent and the client") {
-    val caller = Caller.fromHeaders(Headers(Header.Raw(ci"User-Agent", "LedgerWallet/4.22.0")))
-    val fields = caller.logFields.toMap
-    assertEquals(fields("http.useragent"), Json.fromString("LedgerWallet/4.22.0"))
-    assertEquals(fields("user_agent.name"), Json.fromString("ledgerwallet"))
+  test("the header is normalized once, and logged under the metric attribute name") {
+    val userAgent = UserAgent.fromHeaders(Headers(Header.Raw(ci"User-Agent", "LedgerWallet/4.22.0")))
+    assertEquals(userAgent, "ledgerwallet")
+    assertEquals(UserAgent.logFields(userAgent).toMap, Map("user_agent.name" -> Json.fromString("ledgerwallet")))
   }
 
-  test("absent User-Agent is logged as unknown") {
-    val fields = Caller.fromHeaders(Headers.empty).logFields.toMap
-    assertEquals(fields("user_agent.name"), Json.fromString("unknown"))
+  test("absent User-Agent header is unknown") {
+    assertEquals(UserAgent.fromHeaders(Headers.empty), UserAgent.Unknown)
   }
 
   // ---- metric attribute -----------------------------------------------------
 
   test("only the incoming request counter carries the normalized client") {
-    val caller = Caller(Some("LedgerWallet/4.22.0-nightly.20260923143315"))
-    val req    = RPCRequest(RequestBody.single(mkJrpcRequest("eth_call")), caller = caller)
+    val req = RPCRequest(RequestBody.single(mkJrpcRequest("eth_call")), userAgent = "ledgerwallet")
 
     MetricsProbe
       .collect { meter =>
@@ -85,11 +82,10 @@ class CallerTest extends CatsEffectSuite {
   }
 
   test("rejected oversized batches carry the normalized client") {
-    val caller = Caller(Some("node"))
-    val body   = RequestBody.single(mkJrpcRequest("eth_call"))
+    val body = RequestBody.single(mkJrpcRequest("eth_call"))
 
     MetricsProbe
-      .collect(meter => OversizedBatchInstruments.init(meter).flatMap(_.recordRejected(body, caller)))
+      .collect(meter => OversizedBatchInstruments.init(meter).flatMap(_.recordRejected(body, "node")))
       .map { metrics =>
         val points = MetricsProbe.counterPoints(metrics, "lobster_incoming_batch_rejected_number")
         assertEquals(points.map(_.attributes("user_agent.name")), List("node"))

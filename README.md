@@ -457,13 +457,7 @@ searches the header for a fixed, ordered list of client names (`ledgerwallet`, `
 `curl`, …), not case-sensitive. The first match gives the name. A browser gives `browser`, an unlisted
 client gives `other`, and a missing header gives `unknown`.
 
-The request logs carry these flat fields:
-
-| Field | Value |
-| ----- | ----- |
-| `http.useragent` | Raw `User-Agent` |
-| `user_agent.name` | Normalized client name |
-
-Only `user_agent.name` is a metric attribute, and only on `lobster_incoming_request_number` and
-`lobster_incoming_batch_rejected_number`. On `lobster_remote_request_number` it would multiply the
-`method` series of each remote. The raw `User-Agent` has no limit on its values, so it stays in the logs.
+The client name is the `user_agent.name` field on the request logs, and the `user_agent.name`
+attribute on `lobster_incoming_request_number` and `lobster_incoming_batch_rejected_number`. It is
+not on `lobster_remote_request_number`, because it would multiply the `method` series of each remote.
+Lobster does not keep the raw `User-Agent`.

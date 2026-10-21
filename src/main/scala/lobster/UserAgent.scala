@@ -53,22 +53,10 @@ object UserAgent:
       case None     => Unknown
       case Some(ua) => known.collectFirst { case (needle, name) if ua.contains(needle) => name }.getOrElse(Other)
 
-/**
- * Identity of the caller of a frontend request, read from the incoming HTTP headers.
- */
-final case class Caller(userAgent: Option[String]):
-  val client: String = UserAgent.client(userAgent)
+  def fromHeaders(headers: Headers): String =
+    client(headers.get(ci"User-Agent").map(_.head.value))
 
   /**
-   * Flat fields merged into JSON log records (Datadog facets).
+   * Flat field merged into JSON log records (Datadog facet), same name as the metric attribute.
    */
-  val logFields: JsonObject = JsonObject(
-    "http.useragent"  -> userAgent.asJson,
-    "user_agent.name" -> client.asJson
-  )
-
-object Caller:
-  val empty: Caller = Caller(None)
-
-  def fromHeaders(headers: Headers): Caller =
-    Caller(headers.get(ci"User-Agent").map(_.head.value))
+  def logFields(name: String): JsonObject = JsonObject("user_agent.name" -> name.asJson)
