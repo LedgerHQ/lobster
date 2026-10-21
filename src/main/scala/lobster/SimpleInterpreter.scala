@@ -210,6 +210,10 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
 
       case RemoteDesc.Deny => Eff.fromIO(IO.pure(Deny))
 
+      case remote: RemoteDesc.MethodFilter =>
+        for child <- next(remote.remote)
+        yield MethodFilter(child, remote.mode, remote.methods)
+
       case remote: RemoteDesc.Rewrite =>
         for parent <- next(remote.remote)
         yield Rewrite(parent, remote.mapping)

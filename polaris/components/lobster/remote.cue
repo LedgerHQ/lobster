@@ -136,6 +136,16 @@ package lobster
 	type: "Deny"
 }
 
+// `Allow`: only the methods that match one of `methods` go to `remote`; `Deny`:
+// those methods do not. A pattern is a regex that matches the whole method name.
+// A method that does not go through gets -32601 Method not found.
+#MethodFilter: {
+	type: "MethodFilter"
+	mode: "Allow" | "Deny"
+	methods: [...string]
+	remote: #Remote
+}
+
 #Remote:
 	#Ref |
 	#HttpEndpoint |
@@ -149,4 +159,5 @@ package lobster
 	#Instrumented |
 	#Cache |
 	#Backpressure |
-	#Deny
+	#Deny |
+	#MethodFilter

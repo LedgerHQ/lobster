@@ -16,8 +16,10 @@ import fs2.Stream
  */
 object Deny extends Remote:
 
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    Stream.emits(req.body.toList).map { wire =>
+  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = refuse(req.body.toList)
+
+  def refuse(wires: List[WireRequest]): Stream[IO, ResponseFrame] =
+    Stream.emits(wires).map { wire =>
       val error = JrpcErrors.methodNotFound(s"Method not found: ${wire.method.value}")
       ResponseFrame.lobsterErrorResponse(wire.id, error).copy(lobsterErrorMessage = None)
     }

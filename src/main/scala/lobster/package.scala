@@ -35,6 +35,10 @@ enum RoutingMode:
   case Exact
   case Regexp
 
+enum MethodFilterMode:
+  case Allow
+  case Deny
+
 enum RequestID:
   case Num(value: Int)
   case Txt(value: String)

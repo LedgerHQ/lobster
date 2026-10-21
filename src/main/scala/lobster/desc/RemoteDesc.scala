@@ -5,6 +5,7 @@
 package lobster.desc
 
 import lobster.FailoverHealthMode
+import lobster.MethodFilterMode
 import lobster.RoutingMode
 import lobster.RpcMethod
 import lobster.SwitchHealthMode
@@ -72,3 +73,6 @@ object RemoteDesc:
 
   // Rejects every method; the default of a `Switch` that allows only its branches.
   case object Deny extends Value
+
+  // `Allow`: only the methods that match a pattern go to `remote`; `Deny`: those methods do not.
+  case class MethodFilter(remote: RemoteDesc, mode: MethodFilterMode, methods: List[String]) extends Value
