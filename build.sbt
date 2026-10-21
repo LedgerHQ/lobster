@@ -38,7 +38,7 @@ ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) 
 
 val http4sVersion          = "0.23.38"
 val http4sNettyVersion     = "0.7.1"
-val circeVersion           = "0.14.16"
+val circeVersion           = "0.14.17"
 val munitVersion           = "1.3.6"
 val fs2Version             = "3.14.0"
 val otel4sVersion          = "0.19.4"
