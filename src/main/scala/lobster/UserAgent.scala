@@ -8,19 +8,23 @@ import io.circe.JsonObject
 import io.circe.syntax.*
 import org.http4s.Headers
 import org.typelevel.ci.*
+import org.typelevel.otel4s.Attribute
 
 /**
- * Maps a raw `User-Agent` to a bounded set of client names, safe to use as a metric attribute.
+ * Normalized client name of a `User-Agent`. Only built by `UserAgent.client`, so its values stay
+ * bounded and are safe to use as a metric attribute.
  */
+opaque type UserAgent = String
+
 object UserAgent:
-  val Unknown = "unknown"
-  val Other   = "other"
-  val Browser = "browser"
+  val Unknown: UserAgent = "unknown"
+  val Other: UserAgent   = "other"
+  val Browser: UserAgent = "browser"
 
   /**
    * Matched as case-insensitive substrings, first match wins: specific names come before generic ones.
    */
-  private val known: List[(String, String)] = List(
+  private val known: List[(String, UserAgent)] = List(
     "ledgerwallet"      -> "ledgerwallet",
     "ledgerlive"        -> "ledgerlive",
     "reactnative"       -> "reactnative",
@@ -48,16 +52,21 @@ object UserAgent:
     "mozilla"           -> Browser
   )
 
-  def client(raw: Option[String]): String =
+  def client(raw: Option[String]): UserAgent =
     raw.map(_.trim.toLowerCase).filter(_.nonEmpty) match
       case None     => Unknown
       case Some(ua) => known.collectFirst { case (needle, name) if ua.contains(needle) => name }.getOrElse(Other)
 
   def raw(headers: Headers): Option[String] = headers.get(ci"User-Agent").map(_.head.value)
 
-  def fromHeaders(headers: Headers): String = client(raw(headers))
+  def fromHeaders(headers: Headers): UserAgent = client(raw(headers))
 
-  /**
-   * Flat field merged into JSON log records (Datadog facet), same name as the metric attribute.
-   */
-  def logFields(name: String): JsonObject = JsonObject("user_agent.name" -> name.asJson)
+  extension (userAgent: UserAgent)
+    def value: String = userAgent
+
+    def attribute: Attribute[String] = Attribute("user_agent.name", userAgent)
+
+    /**
+     * Flat field merged into JSON log records (Datadog facet), same name as the metric attribute.
+     */
+    def logFields: JsonObject = JsonObject("user_agent.name" -> userAgent.asJson)

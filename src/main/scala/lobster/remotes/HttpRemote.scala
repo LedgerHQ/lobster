@@ -97,7 +97,7 @@ class HttpRemote(
             warn(
               StructuredLog(
                 s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)",
-                UserAgent.logFields(req.userAgent)
+                req.userAgent.logFields
               )
             ).andWait(50.millis)
           ) *> acquire(req, retries - 1)
@@ -110,7 +110,7 @@ class HttpRemote(
       warn(
         StructuredLog(
           s"[${req.body.fingerprint}] [!] $name returned ${status.code} (batchSize=${req.body.values.size}, methods=$methods)",
-          UserAgent.logFields(req.userAgent)
+          req.userAgent.logFields
         )
       )
     }
@@ -144,7 +144,7 @@ class HttpRemote(
             error(
               StructuredLog(
                 s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries exhausted)",
-                UserAgent.logFields(req.userAgent)
+                req.userAgent.logFields
               )
             )
           ) ++

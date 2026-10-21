@@ -53,7 +53,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
         instruments.incomingRequestCount.inc(
           nameAttribute,
           layerAttribute,
-          Attribute("user_agent.name", req.userAgent)
+          req.userAgent.attribute
         ) *> IO.ref(0L)
       )
       .flatMap { responseBytes =>

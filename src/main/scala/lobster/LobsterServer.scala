@@ -37,8 +37,8 @@ import scala.util.matching.Regex
 import scribe.cats.io.*
 
 case class OversizedBatchInstruments(rejected: Counter[IO, Long]):
-  def recordRejected(body: RequestBody, userAgent: String = UserAgent.Unknown): IO[Unit] =
-    Instruments.addByMethod(rejected, body.toList, Seq(Attribute("user_agent.name", userAgent)))
+  def recordRejected(body: RequestBody, userAgent: UserAgent = UserAgent.Unknown): IO[Unit] =
+    Instruments.addByMethod(rejected, body.toList, Seq(userAgent.attribute))
 
 object OversizedBatchInstruments:
   def init(meter: Meter[IO]): IO[OversizedBatchInstruments] =
@@ -53,30 +53,30 @@ object OversizedBatchInstruments:
 
 object LobsterServer {
 
-  private def withUserAgent(userAgent: String)(message: String): StructuredLog =
-    StructuredLog(message, UserAgent.logFields(userAgent))
+  private def withUserAgent(userAgent: UserAgent)(message: String): StructuredLog =
+    StructuredLog(message, userAgent.logFields)
 
   // Temporary: shows the raw value of unlisted clients, to complete the list in `UserAgent`.
-  private def logUnlistedUserAgent(headers: Headers, userAgent: String): IO[Unit] =
+  private def logUnlistedUserAgent(headers: Headers, userAgent: UserAgent): IO[Unit] =
     IO.whenA(userAgent == UserAgent.Other)(
       debug(withUserAgent(userAgent)(s"Unlisted User-Agent: ${UserAgent.raw(headers).getOrElse("")}"))
     )
 
   private inline def logRequestBody(
       inline log: StructuredLog => IO[Unit]
-  )(uri: String, body: RequestBody, userAgent: String): IO[Unit] =
+  )(uri: String, body: RequestBody, userAgent: UserAgent): IO[Unit] =
     body.values.traverse_ : request =>
       import request.*
       val line = s"[${body.fingerprint}] --> $uri $method id=$id params=${params.fold("")(_.noSpaces)})"
       log(withUserAgent(userAgent)(line))
 
-  private def logRequestBodyDebug(uri: String, body: RequestBody, userAgent: String): IO[Unit] =
+  private def logRequestBodyDebug(uri: String, body: RequestBody, userAgent: UserAgent): IO[Unit] =
     logRequestBody(debug(_))(uri, body, userAgent)
 
-  private def logRequestBodyWarn(uri: String, body: RequestBody, userAgent: String): IO[Unit] =
+  private def logRequestBodyWarn(uri: String, body: RequestBody, userAgent: UserAgent): IO[Unit] =
     logRequestBody(warn(_))(uri, body, userAgent)
 
-  private def logOversizedBatchWarn(uri: String, body: RequestBody, maxBatchSize: Int, userAgent: String): IO[Unit] =
+  private def logOversizedBatchWarn(uri: String, body: RequestBody, maxBatchSize: Int, userAgent: UserAgent): IO[Unit] =
     val methods = body.values.toList.map(_.method.value).distinct.mkString(",")
     warn(
       withUserAgent(userAgent)(
@@ -89,7 +89,7 @@ object LobsterServer {
       body: RequestBody,
       req: WireRequest,
       raw: Chunk[Byte],
-      userAgent: String
+      userAgent: UserAgent
   ): IO[Unit] =
     val rpcError = lobster.circe.decodeRpcError(raw)
     warn(
@@ -118,7 +118,7 @@ object LobsterServer {
       body: RequestBody,
       byID: Map[RequestID, WireRequest],
       logMethodPattern: Option[Regex],
-      userAgent: String
+      userAgent: UserAgent
   ): ResponseFrame => IO[Unit] =
     val log = withUserAgent(userAgent)
     {
@@ -135,7 +135,7 @@ object LobsterServer {
       case _ => IO.unit
     }
 
-  private def logBodyCompleted(uri: String, body: RequestBody, userAgent: String): Resource.ExitCase => IO[Unit] =
+  private def logBodyCompleted(uri: String, body: RequestBody, userAgent: UserAgent): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
       debug(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri Done: Succeeded"))
 
@@ -150,7 +150,7 @@ object LobsterServer {
           error
         )
 
-  private def onErrorEmitFailure(uri: String, body: RequestBody, userAgent: String)(
+  private def onErrorEmitFailure(uri: String, body: RequestBody, userAgent: UserAgent)(
       error: Throwable
   ): Stream[IO, ResponseFrame] =
     Stream.eval {
@@ -274,7 +274,7 @@ object LobsterServer {
           case Right(body) => Right(body)
           case Left(err)   => Left(rejectFrame(JrpcErrors.invalidRequest(s"Invalid Request: ${err.getMessage}")))
 
-  def wsPipe(frontend: Frontend, path: String, userAgent: String = UserAgent.Unknown)(using
+  def wsPipe(frontend: Frontend, path: String, userAgent: UserAgent = UserAgent.Unknown)(using
       ParserMode
   ): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
