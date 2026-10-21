@@ -53,8 +53,9 @@ object UserAgent:
       case None     => Unknown
       case Some(ua) => known.collectFirst { case (needle, name) if ua.contains(needle) => name }.getOrElse(Other)
 
-  def fromHeaders(headers: Headers): String =
-    client(headers.get(ci"User-Agent").map(_.head.value))
+  def raw(headers: Headers): Option[String] = headers.get(ci"User-Agent").map(_.head.value)
+
+  def fromHeaders(headers: Headers): String = client(raw(headers))
 
   /**
    * Flat field merged into JSON log records (Datadog facet), same name as the metric attribute.

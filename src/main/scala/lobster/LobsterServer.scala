@@ -56,6 +56,12 @@ object LobsterServer {
   private def withUserAgent(userAgent: String)(message: String): StructuredLog =
     StructuredLog(message, UserAgent.logFields(userAgent))
 
+  // Temporary: shows the raw value of unlisted clients, to complete the list in `UserAgent`.
+  private def logUnlistedUserAgent(headers: Headers, userAgent: String): IO[Unit] =
+    IO.whenA(userAgent == UserAgent.Other)(
+      debug(withUserAgent(userAgent)(s"Unlisted User-Agent: ${UserAgent.raw(headers).getOrElse("")}"))
+    )
+
   private inline def logRequestBody(
       inline log: StructuredLog => IO[Unit]
   )(uri: String, body: RequestBody, userAgent: String): IO[Unit] =
@@ -205,7 +211,7 @@ object LobsterServer {
       case req if !isWsUpgrade(req) =>
         given ParserMode = parserMode
         val userAgent    = UserAgent.fromHeaders(req.headers)
-        req
+        logUnlistedUserAgent(req.headers, userAgent) *> req
           .as[RequestBody]
           .flatMap { request =>
             val uri = req.uri.renderString
@@ -299,7 +305,8 @@ object LobsterServer {
         case Some(frontend) =>
           val userAgent = UserAgent.fromHeaders(req.headers)
           OptionT.liftF(
-            info(withUserAgent(userAgent)(s"[WS] upgrade ${req.uri.path.renderString}")) *>
+            logUnlistedUserAgent(req.headers, userAgent) *>
+              info(withUserAgent(userAgent)(s"[WS] upgrade ${req.uri.path.renderString}")) *>
               wsb
                 .build(wsPipe(frontend, req.uri.path.renderString, userAgent))
                 .handleErrorWith(e =>

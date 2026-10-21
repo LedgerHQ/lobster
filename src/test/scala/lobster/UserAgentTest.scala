@@ -60,6 +60,13 @@ class UserAgentTest extends CatsEffectSuite {
 
   test("absent User-Agent header is unknown") {
     assertEquals(UserAgent.fromHeaders(Headers.empty), UserAgent.Unknown)
+    assertEquals(UserAgent.raw(Headers.empty), None)
+  }
+
+  test("the raw value of an unlisted client stays readable for the debug log") {
+    val headers = Headers(Header.Raw(ci"User-Agent", "my-random-bot/1.0"))
+    assertEquals(UserAgent.fromHeaders(headers), UserAgent.Other)
+    assertEquals(UserAgent.raw(headers), Some("my-random-bot/1.0"))
   }
 
   // ---- metric attribute -----------------------------------------------------
