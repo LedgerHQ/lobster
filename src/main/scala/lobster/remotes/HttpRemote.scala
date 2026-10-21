@@ -138,21 +138,29 @@ class HttpRemote(
             }
             .stream
       }
-      .handleErrorWith {
-        case NonFatal(e) =>
-          Stream.exec(
-            error(
-              StructuredLog(
-                s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries exhausted)",
-                req.userAgent.logFields
-              )
+      // Only the ids not answered yet get an error. An error inside a response object goes on.
+      .through(streams.recoverBetweenObjects { (e, answered) =>
+        val (log, failed) = e match
+          case NonFatal(e) =>
+            (
+              error(
+                StructuredLog(
+                  s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries exhausted)",
+                  req.userAgent.logFields
+                )
+              ),
+              makeError(Status.InternalServerError, req, "Lobster upstream call failed", e.toString.asJson)
             )
-          ) ++
-            makeError(Status.InternalServerError, req, "Lobster upstream call failed", e.toString.asJson).body
-        case fatal =>
-          Stream.exec(error(s"[remote $uri] Unrecoverable error", fatal)) ++
-            makeError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson).body
-      }
+          case fatal =>
+            (
+              error(s"[remote $uri] Unrecoverable error", fatal),
+              makeError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson)
+            )
+        Stream.exec(log) ++ failed.body.filter {
+          case ResponseFrame.Error(id, _, _) => !answered.contains(id)
+          case _                             => true
+        }
+      })
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     val httpReq = HttpRequest(uri.renderString, req.body, req.metadata, req.userAgent)

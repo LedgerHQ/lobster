@@ -229,7 +229,18 @@ object LobsterServer {
               val body   = frontend
                 .remote(rpcReq)
                 .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern, userAgent))
-                .handleErrorWith(onErrorEmitFailure(uri, request, userAgent))
+                .through(streams.recoverBetweenObjects { (e, answered) =>
+                  // A single response already sent is complete: nothing can follow it.
+                  if request.shape == Shape.Single && answered.nonEmpty then
+                    Stream.exec(
+                      warn(
+                        withUserAgent(userAgent)(
+                          s"[${request.fingerprint}] <-x $uri error after the response: ${e.getMessage}"
+                        )
+                      )
+                    )
+                  else onErrorEmitFailure(uri, request, userAgent)(e)
+                })
                 .through(streams.encode(request.shape))
                 .prefetch
                 .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
