@@ -31,6 +31,7 @@ import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.Authorization
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
+import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
 class WsIntegrationTest extends munit.CatsEffectSuite {
@@ -115,7 +116,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   private def wsRoutes(methods: String*): List[SwitchBranch] =
     methods.toList.map(m => SwitchBranch(RpcMethod(m), RemoteDesc.Ref("ws")))
 
-  private def fullStack(limits: WsServerDesc = WsServerDesc()): Resource[IO, Stack] =
+  private def fullStack(limits: WsLimits = WsLimits()): Resource[IO, Stack] =
     val wsPort      = portNumber.getAndIncrement()
     val httpPort    = portNumber.getAndIncrement()
     val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get
@@ -136,19 +137,20 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         )
       )
     )
-    val desc =
-      LobsterDesc(
-        remote = topology,
-        port = lobsterPort,
-        adminPort = adminPort,
-        telemetry = Telemetry.Enabled.No,
-        ws = limits
-      )
     for
       stats   <- (IO.ref(0), IO.ref(0)).mapN(UpstreamStats.apply).toResource
       _       <- serveWs(wsUpstream(stats), wsPort)
       _       <- Fixtures.serve(httpUpstream, httpPort)
-      _       <- Lobster.of(desc).background
+      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(topology)
+      _       <- LobsterServer.multiEntrypoint(
+        host"0.0.0.0",
+        lobsterPort,
+        remotes,
+        ParserMode.Strict,
+        Meter.noop[IO],
+        ws = limits
+      )
+      _       <- LobsterServer.multiAdmin(host"0.0.0.0", adminPort, remotes)
       ws      <- LobsterWsClient.of()
       httpCli <- EmberClientBuilder.default[IO].build
       _       <- retry(
@@ -245,7 +247,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("the server pings a quiet client") {
-    fullStack(WsServerDesc(pingInterval = 200.millis)).use { stack =>
+    fullStack(WsLimits(pingInterval = 200.millis)).use { stack =>
       stack.connectLowLevel.use { conn =>
         conn.receiveStream.collectFirst { case ping: WSFrame.Ping => ping }.compile.lastOrError.timeout(10.seconds).void
       }
@@ -280,7 +282,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("a client over maxClients is closed with 1013") {
-    fullStack(WsServerDesc(maxClients = 1)).use { stack =>
+    fullStack(WsLimits(maxClients = 1)).use { stack =>
       stack.connect.use { first =>
         for
           _     <- call(first, rpc(1, "eth_chainId"))

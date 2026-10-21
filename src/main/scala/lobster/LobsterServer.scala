@@ -22,7 +22,6 @@ import io.circe.ParsingFailure
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
-import lobster.desc.WsServerDesc
 import lobster.mermaid.Flowchart
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
@@ -297,7 +296,7 @@ object LobsterServer {
       path: String,
       metadata: Map[String, String],
       userAgent: UserAgent,
-      limits: WsServerDesc,
+      limits: WsLimits,
       clients: Semaphore[IO],
       maxBatchSize: Int,
       oversizedBatchInstruments: OversizedBatchInstruments
@@ -321,7 +320,7 @@ object LobsterServer {
   def wsRoutes(
       frontends: Map[Uri.Path, Frontend],
       parserMode: ParserMode,
-      limits: WsServerDesc,
+      limits: WsLimits,
       clients: Semaphore[IO],
       maxBatchSize: Int,
       oversizedBatchInstruments: OversizedBatchInstruments,
@@ -349,7 +348,7 @@ object LobsterServer {
       parserMode: ParserMode,
       meter: Meter[IO],
       maxBatchSize: Int = 100,
-      ws: WsServerDesc = WsServerDesc()
+      ws: WsLimits = WsLimits()
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))

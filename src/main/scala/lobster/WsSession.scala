@@ -9,7 +9,6 @@ import cats.effect.std.Queue
 import cats.effect.std.Supervisor
 import cats.syntax.all.*
 import fs2.Stream
-import lobster.desc.WsServerDesc
 import org.http4s.websocket.WebSocketFrame
 
 // RFC 6455 §7.4.1 close codes sent by Lobster.
@@ -26,7 +25,7 @@ object WsCloseCode:
  * client connection ends.
  */
 final class WsSession private (
-    limits: WsServerDesc,
+    limits: WsLimits,
     supervisor: Supervisor[IO],
     outbound: Queue[IO, WebSocketFrame],
     closeFrame: Deferred[IO, WebSocketFrame.Close],
@@ -90,7 +89,7 @@ object WsSession:
   final class Key[A]:
     private[WsSession] val token = new Unique.Token
 
-  def make(limits: WsServerDesc): Resource[IO, WsSession] =
+  def make(limits: WsLimits): Resource[IO, WsSession] =
     for
       supervisor <- Supervisor[IO](await = false)
       outbound   <- Queue.bounded[IO, WebSocketFrame](limits.outboundQueueSize).toResource

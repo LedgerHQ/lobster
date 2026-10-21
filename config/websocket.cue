@@ -22,5 +22,4 @@ examples: "websocket": lobster.#LobsterConfig & {
 		}
 		frontends: "/": {httpPath: "/", wsPath: "/ws", remote: "router"}
 	}
-	ws: {maxClients: 5000, pingInterval: "20s"}
 }

@@ -225,23 +225,6 @@ given Codec[ParserMode] =
     case str       => Left(s"Expected 'Strict' or 'Lenient' for ParsingRequest, got: $str")
   }
 
-given Codec[WsServerDesc] =
-  Codec
-    .derived[WsServerDesc]
-    .emap: desc =>
-      val counts = List(
-        "maxClients"           -> desc.maxClients,
-        "maxInFlightPerClient" -> desc.maxInFlightPerClient,
-        "outboundQueueSize"    -> desc.outboundQueueSize
-      )
-      val durations = List("slowClientTimeout" -> desc.slowClientTimeout, "pingInterval" -> desc.pingInterval)
-      counts
-        .collectFirst { case (key, v) if v <= 0 => s"ws.$key must be strictly positive, got $v" }
-        .orElse(durations.collectFirst {
-          case (key, d) if d.length <= 0 => s"ws.$key must be strictly positive, got $d"
-        })
-        .toLeft(desc)
-
 given Codec[LobsterDesc] =
   val derived = Codec.derived[LobsterDesc]
   derived.emap: desc =>

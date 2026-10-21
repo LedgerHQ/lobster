@@ -40,17 +40,6 @@ import "list"
 	maxBytes: int & >0
 }
 
-// Limits of the WebSocket ingress, shared by every frontend with a `wsPath`.
-// A client over `maxClients` is closed with 1013; a client that does not read
-// its frames within `slowClientTimeout` is closed with 1008.
-#WsServer: {
-	maxClients?:           int & >0
-	maxInFlightPerClient?: int & >0
-	outboundQueueSize?:    int & >0
-	slowClientTimeout?:    #Duration
-	pingInterval?:         #Duration
-}
-
 // Root config; only `remote` is required, the rest fall back to Scala defaults.
 #LobsterConfig: {
 	remote:                #Topology
@@ -64,7 +53,6 @@ import "list"
 	parsing?:              #ParserMode
 	cache?:                #CacheBudget
 	maxIncomingBatchSize?: int & >0
-	ws?:                   #WsServer
 }
 
 // Referential integrity tests

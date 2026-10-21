@@ -6,11 +6,10 @@ package lobster.config
 
 class LobsterDescParsingTest extends munit.FunSuite {
 
-  private def config(maxIncomingBatchSize: Option[Int], ws: String = ""): String =
+  private def config(maxIncomingBatchSize: Option[Int]): String =
     s"""host = "0.0.0.0"
        |port = 8082
        |${maxIncomingBatchSize.fold("")(v => s"maxIncomingBatchSize = $v")}
-       |$ws
        |
        |[remote.backends]
        |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
@@ -33,25 +32,5 @@ class LobsterDescParsingTest extends munit.FunSuite {
 
   test("maxIncomingBatchSize rejects a non-positive value") {
     assert(parse(config(Some(0))).isLeft, "maxIncomingBatchSize <= 0 must be rejected")
-  }
-
-  test("ws limits default when omitted") {
-    parse(config(None)) match
-      case Right(desc) => assertEquals(desc.ws, lobster.desc.WsServerDesc())
-      case Left(err)   => fail(s"expected a valid config, got $err")
-  }
-
-  test("ws limits are read from config when set") {
-    parse(config(None, """ws = { maxClients = 5, pingInterval = "5 seconds" }""")) match
-      case Right(desc) =>
-        assertEquals(desc.ws.maxClients, 5)
-        assertEquals(desc.ws.pingInterval, scala.concurrent.duration.DurationInt(5).seconds)
-        assertEquals(desc.ws.maxInFlightPerClient, lobster.desc.WsServerDesc().maxInFlightPerClient)
-      case Left(err) => fail(s"expected a valid config, got $err")
-  }
-
-  test("ws limits reject a non-positive value") {
-    assert(parse(config(None, "ws = { maxInFlightPerClient = 0 }")).isLeft)
-    assert(parse(config(None, """ws = { slowClientTimeout = "0 seconds" }""")).isLeft)
   }
 }
