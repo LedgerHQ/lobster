@@ -45,7 +45,7 @@ class WsRemote(
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     req.body.shape match
-      case Shape.Single   => streamWithReconnect(req.body.values.head, req.caller, policy.maxRetries)
+      case Shape.Single   => streamWithReconnect(req.body.values.head, policy.maxRetries)
       case Shape.Multiple =>
         Stream.emits(
           req.body.values.toList.map(wire =>
@@ -67,22 +67,21 @@ class WsRemote(
 
   // Opens one upstream WS connection, sends the request, and streams all incoming frames.
   // Raises UpstreamClosed when the server closes — the caller decides whether to reconnect.
-  private def openUpstream(wire: WireRequest, caller: Caller): Stream[IO, ResponseFrame] =
-    val request = WSRequest(uri, headers ++ caller.correlationHeaders, Method.GET)
-    Stream.resource(wsClient.connectHighLevel(request)).flatMap { conn =>
+  private def openUpstream(wire: WireRequest): Stream[IO, ResponseFrame] =
+    Stream.resource(wsClient.connectHighLevel(WSRequest(uri, headers, Method.GET))).flatMap { conn =>
       val sent   = Stream.exec(conn.send(WSFrame.Text(wire.asJson.noSpaces)))
       val frames = conn.receiveStream.collect { case WSFrame.Text(data, _) => data }.map(parseFrame)
       sent ++ frames ++ Stream.raiseError[IO](RuntimeException("upstream WS connection closed"))
     }
 
-  private def streamWithReconnect(wire: WireRequest, caller: Caller, retriesLeft: Int): Stream[IO, ResponseFrame] =
-    openUpstream(wire, caller).handleErrorWith { err =>
+  private def streamWithReconnect(wire: WireRequest, retriesLeft: Int): Stream[IO, ResponseFrame] =
+    openUpstream(wire).handleErrorWith { err =>
       if retriesLeft > 0 then
         val attempt = policy.maxRetries - retriesLeft + 1
         val backoff = (policy.baseBackoff * attempt.toLong).min(policy.maxBackoff)
         Stream.exec(
           warn(s"[$name] WS upstream dropped (${err.getMessage}); reconnecting in $backoff (retriesLeft=$retriesLeft)")
-        ) ++ Stream.sleep_[IO](backoff) ++ streamWithReconnect(wire, caller, retriesLeft - 1)
+        ) ++ Stream.sleep_[IO](backoff) ++ streamWithReconnect(wire, retriesLeft - 1)
       else
         Stream.exec(error(s"[$name] WS reconnect budget exhausted", err)) ++
           Stream.emit(

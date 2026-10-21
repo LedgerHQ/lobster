@@ -235,7 +235,6 @@ object LobsterServer {
             ) *>
               Response[IO](Status.BadRequest).withEmptyBody.pure
           }
-          .map(_.putHeaders(caller.correlationHeaders))
     }
 
   private def framesToWsText: Pipe[IO, ResponseFrame, WebSocketFrame] =
@@ -298,7 +297,6 @@ object LobsterServer {
           OptionT.liftF(
             info(withCaller(caller)(s"[WS] upgrade ${req.uri.path.renderString}")) *>
               wsb
-                .withHeaders(caller.correlationHeaders)
                 .build(wsPipe(frontend, req.uri.path.renderString, caller))
                 .handleErrorWith(e =>
                   warn(

@@ -452,24 +452,18 @@ Add the three to get the true inbound count per method.
 
 ### Caller identification
 
-Lobster reads two headers on each frontend request (HTTP and WebSocket upgrade):
-
-- `X-Correlation-ID`: the Ledger cross-service tracing id. Lobster sends the id back in the response and
-  forwards it to the backends. If the header is absent or not valid, the log field is `unknown`, and
-  Lobster sends no header back and forwards none.
-- `User-Agent`: Lobster searches the header for a fixed, ordered list of client names (`ledgerwallet`,
-  `ledgerlive`, `node`, `curl`, …), not case-sensitive. The first match gives the name. A browser gives
-  `browser`, an unlisted client gives `other`, and a missing header gives `unknown`.
+Lobster reads the `User-Agent` header on each frontend request (HTTP and WebSocket upgrade). It
+searches the header for a fixed, ordered list of client names (`ledgerwallet`, `ledgerlive`, `node`,
+`curl`, …), not case-sensitive. The first match gives the name. A browser gives `browser`, an unlisted
+client gives `other`, and a missing header gives `unknown`.
 
 The request logs carry these flat fields:
 
 | Field | Value |
 | ----- | ----- |
-| `ledger.correlation_id` | Value of `X-Correlation-ID` |
 | `http.useragent` | Raw `User-Agent` |
 | `user_agent.name` | Normalized client name |
 
 Only `user_agent.name` is a metric attribute, and only on `lobster_incoming_request_number` and
 `lobster_incoming_batch_rejected_number`. On `lobster_remote_request_number` it would multiply the
-`method` series of each remote. The correlation id and the raw `User-Agent` have no limit on their
-values, so they stay in the logs.
+`method` series of each remote. The raw `User-Agent` has no limit on its values, so it stays in the logs.

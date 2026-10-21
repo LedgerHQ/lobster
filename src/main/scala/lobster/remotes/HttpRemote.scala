@@ -76,7 +76,7 @@ class HttpRemote(
   // mid-stream client disconnect, leaking the pool permit until the keypool exhausted (:8082 wedge).
   // Bounded retry on connection failures (`handleErrorWith`); a failed acquire holds no connection.
   private def acquire(req: HttpRequest, retries: Int): Resource[IO, Response[IO]] =
-    val request    = base.withEntity(req.body.asJson).putHeaders(req.caller.correlationHeaders)
+    val request    = base.withEntity(req.body.asJson)
     val nameAttr   = Attribute("remote.name", name)
     val methodAttr = Attribute(
       "method",
