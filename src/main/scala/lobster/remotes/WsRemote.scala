@@ -13,28 +13,30 @@ import io.circe.Printer
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import lobster.circe.given
+import lobster.scanner.JsonTokenReader
 import lobster.scanner.NonBlockingJsonScanner
+import lobster.scanner.NonBlockingJsonScanner.Acc
+import lobster.scanner.NonBlockingJsonScanner.CutResult
 import org.http4s.client.websocket.WSClient
 import org.http4s.client.websocket.WSConnection
 import org.http4s.client.websocket.WSDataFrame
 import org.http4s.client.websocket.WSFrame
 import org.http4s.client.websocket.WSRequest
 import org.http4s.websocket.WebSocketFrame
-import scala.annotation.tailrec
 import scala.concurrent.duration.*
 import scodec.bits.ByteVector
 import scribe.cats.io.*
 import tools.jackson.core.JsonToken
-import tools.jackson.core.ObjectReadContext
 
 /**
- * A frame received from a WebSocket upstream.
+ * A message received from a WebSocket upstream.
  */
 private[lobster] enum WsInbound:
   /**
-   * Answer to the request `id`. Offsets index the frame bytes; `idFrom`/`idTo` bound `"id":value`.
+   * Answer to a request. `[start, end)` bounds the object in the message; `id` holds the
+   * `"id":value` range relative to `start`. `success` is `None` without `result` and `error`.
    */
-  case Response(id: RequestID, success: Boolean, start: Int, end: Int, idFrom: Int, idTo: Int)
+  case Response(id: IDContext, success: Option[Boolean], start: Int, end: Int)
 
   /**
    * Message pushed by the node, for example a subscription notification.
@@ -45,65 +47,56 @@ private[lobster] enum WsInbound:
 
 private[lobster] object WsInbound:
 
-  private def isBlank(b: Byte): Boolean = b == ' ' || b == '\n' || b == '\r' || b == '\t'
+  private def wsMember(
+      acc: Acc,
+      key: String,
+      valueType: JsonToken,
+      valueReader: JsonTokenReader,
+      from: Int,
+      to: Int
+  ): Acc =
+    if key == "method" then acc.copy(method = true)
+    else streams.responseMember(acc, key, valueType, valueReader, from, to)
 
   /**
-   * Classifies a frame from the top-level members only. It stops at the first `method` member
-   * (a notification) or as soon as it knows the `id` and the outcome of a response.
+   * Classifies a message with the scanner of the HTTP responses, plus the `method` member.
+   * A message holds one JSON object, so a new scan session per message keeps no state between them.
    */
   def classify(bytes: Array[Byte]): WsInbound =
-    @tailrec def trimmed(i: Int): Int = if i > 0 && isBlank(bytes(i - 1)) then trimmed(i - 1) else i
-    val end                           = trimmed(bytes.length)
-    val parser = NonBlockingJsonScanner.jsonFactory.createParser(ObjectReadContext.empty(), bytes, 0, end)
-    try
-      if end == 0 || bytes(end - 1) != '}' || parser.nextToken() != JsonToken.START_OBJECT then
-        Invalid("frame is not a JSON object")
-      else
-        val start = parser.currentTokenLocation().getByteOffset.toInt
-
-        @tailrec
-        def members(id: Option[(RequestID, Int, Int)], success: Option[Boolean]): WsInbound =
-          (id, success) match
-            case (Some((rid, from, to)), Some(ok)) => Response(rid, ok, start, end, from, to)
-            case _                                 =>
-              if parser.nextToken() != JsonToken.PROPERTY_NAME then
-                Invalid(if id.isDefined then "response has no result and no error" else "frame has no id")
-              else
-                val name  = parser.currentName()
-                val from  = parser.currentTokenLocation().getByteOffset.toInt
-                val value = parser.nextToken()
-                name match
-                  case "method" => Notification
-                  case "id"     =>
-                    val rid = value match
-                      case JsonToken.VALUE_NUMBER_INT => Some(RequestID.Num(parser.getIntValue))
-                      case JsonToken.VALUE_STRING     => Some(RequestID.Txt(parser.getString))
-                      case _                          => None
-                    val to = parser.currentLocation().getByteOffset.toInt
-                    members(rid.map((_, from, to)), success)
-                  case "result" =>
-                    parser.skipChildren()
-                    members(id, success.orElse(Some(value != JsonToken.VALUE_NULL)))
-                  case "error" =>
-                    parser.skipChildren()
-                    members(id, if value == JsonToken.VALUE_NULL then success else Some(false))
-                  case _ =>
-                    parser.skipChildren()
-                    members(id, success)
-
-        members(None, None)
-    catch case e: Exception => Invalid(s"malformed JSON: ${e.getMessage}")
-    finally parser.close()
+    val session = NonBlockingJsonScanner.ScanSession(wsMember)
+    session.feeder.feedInput(bytes, 0, bytes.length)
+    session.computeCut(session.initialState) match
+      case CutResult.Done(start, end, acc) =>
+        (acc.method, acc.id) match
+          case (true, _)         => Notification
+          case (false, None)     => Invalid("message has no id")
+          case (false, Some(id)) =>
+            val success =
+              if acc.resultNonNull.contains(true) then Some(true)
+              else if acc.resultNonNull.contains(false) || acc.errorNonNull then Some(false)
+              else None
+            Response(id, success, start.toInt, end.toInt)
+      case CutResult.Error(e)         => Invalid(s"malformed JSON: ${e.getMessage}")
+      case _: CutResult.TopLevelArray => Invalid("message is a JSON array")
+      case _: CutResult.Continue      => Invalid("message is not a complete JSON object")
 
   /**
    * The response frames of a classified response, in the shape [[streams.decode]] produces.
    */
   def frames(bytes: Array[Byte], r: Response, origin: Option[Chunk[Byte]]): List[ResponseFrame] =
     val obj = Chunk.array(bytes, r.start, r.end - r.start)
-    if r.success then
-      val ctx = IDContext(r.id, r.idFrom - r.start, r.idTo - r.start)
-      List(ResponseFrame.Header(obj.dropRight(1)), ResponseFrame.BodyEnd(obj.takeRight(1), Some(ctx), origin))
-    else List(ResponseFrame.Error(r.id, obj))
+    r.success match
+      case Some(true) =>
+        List(ResponseFrame.Header(obj.dropRight(1)), ResponseFrame.BodyEnd(obj.takeRight(1), Some(r.id), origin))
+      case Some(false) => List(ResponseFrame.Error(r.id.value, obj))
+      case None        =>
+        List(
+          ResponseFrame
+            .lobsterErrorResponse(
+              r.id.value,
+              JrpcErrors.internalError("invalid wire response: no result and/or no error")
+            )
+        )
 
 /**
  * Fragments of one message. A JDK text message can come in several parts.
@@ -175,8 +168,9 @@ final private class WsUpstream(
       case WsInbound.Notification => onNotification(bytes)
       case r: WsInbound.Response  =>
         pending.get.flatMap {
-          case Some(byId) if byId.contains(r.id) => byId(r.id).complete(WsInbound.frames(bytes, r, origin)).void
-          case _                                 => debug(s"[$name] WS response for unknown id ${r.id.show} dropped")
+          case Some(byId) if byId.contains(r.id.value) =>
+            byId(r.id.value).complete(WsInbound.frames(bytes, r, origin)).void
+          case _ => debug(s"[$name] WS response for unknown id ${r.id.value.show} dropped")
         }
       case WsInbound.Invalid(reason) =>
         warn(s"[$name] WS frame dropped ($reason): ${new String(bytes.take(256), UTF_8)}")

@@ -19,9 +19,9 @@ class WsInboundTest extends munit.FunSuite {
     val (bytes, out) = classify("""{"jsonrpc":"2.0","id":7,"result":{"a":[1,{"id":9}]}}""")
     out match
       case r: WsInbound.Response =>
-        assertEquals(r.id, RequestID.Num(7))
-        assert(r.success)
-        assertEquals(slice(bytes, r.idFrom, r.idTo), """"id":7""")
+        assertEquals(r.id.value, RequestID.Num(7))
+        assertEquals(r.success, Some(true))
+        assertEquals(slice(bytes, r.start + r.id.from, r.start + r.id.to), """"id":7""")
         assertEquals((r.start, r.end), (0, bytes.length))
       case other => fail(s"expected a response, got $other")
   }
@@ -30,18 +30,18 @@ class WsInboundTest extends munit.FunSuite {
     val (bytes, out) = classify(""" {"result":"é-0x1","id":"abc"} """ + "\n")
     out match
       case r: WsInbound.Response =>
-        assertEquals(r.id, RequestID.Txt("abc"))
-        assertEquals(slice(bytes, r.idFrom, r.idTo), """"id":"abc"""")
+        assertEquals(r.id.value, RequestID.Txt("abc"))
+        assertEquals(slice(bytes, r.start + r.id.from, r.start + r.id.to), """"id":"abc"""")
         assertEquals(slice(bytes, r.start, r.end), """{"result":"é-0x1","id":"abc"}""")
       case other => fail(s"expected a response, got $other")
   }
 
   test("error and null result are not successes") {
     assert(classify("""{"id":1,"error":{"code":-1,"message":"x"}}""")._2 match
-      case r: WsInbound.Response => !r.success
+      case r: WsInbound.Response => r.success.contains(false)
       case _                     => false)
     assert(classify("""{"id":1,"result":null}""")._2 match
-      case r: WsInbound.Response => !r.success
+      case r: WsInbound.Response => r.success.contains(false)
       case _                     => false)
   }
 
@@ -53,7 +53,6 @@ class WsInboundTest extends munit.FunSuite {
   test("malformed frames are invalid") {
     assert(classify("""[{"id":1}]""")._2.isInstanceOf[WsInbound.Invalid])
     assert(classify("""{"id":1,"result":""")._2.isInstanceOf[WsInbound.Invalid])
-    assert(classify("""{"id":1}""")._2.isInstanceOf[WsInbound.Invalid])
     assert(classify("")._2.isInstanceOf[WsInbound.Invalid])
   }
 
@@ -65,6 +64,15 @@ class WsInboundTest extends munit.FunSuite {
         val obj = (h ++ e).toArray
         assertEquals(new String(obj, UTF_8), """{"id":3,"result":"0x1"}""")
         assertEquals(slice(obj, ctx.from, ctx.to), """"id":3""")
+      case other => fail(s"unexpected frames $other")
+  }
+
+  test("a response without result and error is answered with a Lobster error") {
+    val (bytes, out) = classify("""{"jsonrpc":"2.0","id":4}""")
+    WsInbound.frames(bytes, out.asInstanceOf[WsInbound.Response], None) match
+      case List(e: ResponseFrame.Error) =>
+        assertEquals(e.id, RequestID.Num(4))
+        assert(e.lobsterErrorMessage.isDefined)
       case other => fail(s"unexpected frames $other")
   }
 }

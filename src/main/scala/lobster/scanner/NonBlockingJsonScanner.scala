@@ -26,7 +26,8 @@ object NonBlockingJsonScanner:
   private[lobster] case class Acc(
       id: Option[IDContext] = None,
       resultNonNull: Option[Boolean] = None,
-      errorNonNull: Boolean = false
+      errorNonNull: Boolean = false,
+      method: Boolean = false // a top-level `method`: a request or notification, not a response
   )
 
   /**

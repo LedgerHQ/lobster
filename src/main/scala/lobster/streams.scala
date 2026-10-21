@@ -27,37 +27,40 @@ private enum StreamState:
   case Body
 
 /**
+ * Reads the top-level members of a JSON-RPC response: `id` (with its byte range), `result` and `error`.
+ */
+private[lobster] def responseMember(
+    acc: Acc,
+    key: String,
+    valueType: JsonToken,
+    valueReader: JsonTokenReader,
+    from: Int,
+    to: Int
+): Acc =
+  import JsonToken.*
+  key match
+    case "id" =>
+      valueType match
+        case VALUE_NUMBER_INT => acc.copy(id = Some(IDContext(RequestID.Num(valueReader.readInt), from, to)))
+        case VALUE_STRING     => acc.copy(id = Some(IDContext(RequestID.Txt(valueReader.readString), from, to)))
+        case _                => acc
+    case "result" =>
+      if acc.resultNonNull.isDefined then acc
+      else if valueType == VALUE_NULL then acc.copy(resultNonNull = Some(false))
+      else acc.copy(resultNonNull = Some(true))
+    case "error" =>
+      if valueType != VALUE_NULL then acc.copy(errorNonNull = true)
+      else acc
+    case _ => acc
+
+/**
  * fs2 [[Pipe]] that incrementally scans a raw byte stream and emits [[ResponseFrame]]s.
  */
 def decode: Pipe[IO, Byte, ResponseFrame] =
-  import JsonToken.*
-
-  def handleJsonMember(
-      acc: Acc,
-      key: String,
-      valueType: JsonToken,
-      valueReader: JsonTokenReader,
-      from: Int,
-      to: Int
-  ): Acc =
-    key match
-      case "id" =>
-        valueType match
-          case VALUE_NUMBER_INT => acc.copy(id = Some(IDContext(RequestID.Num(valueReader.readInt), from, to)))
-          case VALUE_STRING     => acc.copy(id = Some(IDContext(RequestID.Txt(valueReader.readString), from, to)))
-          case _                => acc
-      case "result" =>
-        if acc.resultNonNull.isDefined then acc
-        else if valueType == VALUE_NULL then acc.copy(resultNonNull = Some(false))
-        else acc.copy(resultNonNull = Some(true))
-      case "error" =>
-        if valueType != VALUE_NULL then acc.copy(errorNonNull = true)
-        else acc
-      case _ => acc
 
   def isHeaderPassed(acc: Acc): Boolean = acc.resultNonNull.contains(true)
 
-  val session      = NonBlockingJsonScanner.ScanSession(handleJsonMember)
+  val session      = NonBlockingJsonScanner.ScanSession(responseMember)
   val initialState = session.initialState
 
   // Continuation into the next chunk: only the chunk-relative objectStartAt is reset.

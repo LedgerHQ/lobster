@@ -31,11 +31,12 @@ The upstream subscription ids go to the client without change. The mapping is 1:
 
 ## Response frames
 
-`WsRemote` reads only the top-level members of an upstream frame:
+`WsRemote` scans each upstream message with the scanner of the HTTP responses (`NonBlockingJsonScanner`, same `id` / `result` / `error` handler as `streams.decode`). The scan reads only the top-level members, and also records a `method` member:
 
-- A `method` member makes the frame a notification. The read stops there.
+- A `method` member makes the message a notification.
 - An `id` with a non-null `result` gives `Header` + `BodyEnd` frames, with the `"id":value` byte range in `IDContext`. `Cached` uses this range to change the id of a cached response.
 - An `id` with an `error` or a null `result` gives an `Error` frame.
+- An `id` without `result` and `error` gives a Lobster error, as on HTTP.
 
 Lobster does not parse notifications. It sends the bytes of the node to the client.
 
