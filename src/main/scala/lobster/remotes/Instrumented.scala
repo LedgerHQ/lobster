@@ -50,7 +50,11 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(
-        instruments.incomingRequestCount.inc(nameAttribute, layerAttribute) *> IO.ref(0L)
+        instruments.incomingRequestCount.inc(
+          nameAttribute,
+          layerAttribute,
+          req.userAgent.attribute
+        ) *> IO.ref(0L)
       )
       .flatMap { responseBytes =>
         Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute)) >>
