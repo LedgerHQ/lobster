@@ -174,7 +174,10 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
               "slow_call",
               "stall_call",
               "never_call"
-            ) :+ SwitchBranch(RpcMethod("big_cached"), RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")),
+            ) :+ SwitchBranch(
+              RpcMethod("big_cached"),
+              RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")
+            ) :+ SwitchBranch(RpcMethod("eth_gasPrice"), RemoteDesc.Ref("http")),
             default = default
           )
         )
@@ -348,16 +351,46 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("a Switch with a Deny default allows only its branches") {
+  test("a Switch with a Deny default allows only its branches, over WebSocket") {
     fullStack(default = RemoteDesc.Deny).use { stack =>
       stack.connect.use { conn =>
         for
-          denied  <- call(conn, rpc(1, "eth_blockNumber"))
-          allowed <- call(conn, rpc(2, "eth_chainId"))
+          denied <- call(conn, rpc(1, "eth_blockNumber"))
+          ws     <- call(conn, rpc(2, "eth_chainId"))
+          http   <- call(conn, rpc(3, "eth_gasPrice"))
         yield
           assertEquals(denied.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.MethodNotFound))
-          assertEquals(resultOf(allowed), Some("0xws".asJson))
+          assert(hasId(1)(denied), denied)
+          assertEquals(resultOf(ws), Some("0xws".asJson))
+          assertEquals(resultOf(http), Some("0xhttp".asJson))
       }
+    }
+  }
+
+  test("a Switch with a Deny default allows only its branches, over HTTP") {
+    fullStack(default = RemoteDesc.Deny).use { stack =>
+      def post(frame: String): IO[Json] =
+        stack.http.expect[Json](
+          Request[IO](Method.POST, Uri.unsafeFromString(s"http://localhost:${stack.lobsterPort}/"))
+            .withEntity(io.circe.parser.parse(frame).toOption.get)
+        )
+      for
+        denied <- post(rpc(1, "eth_blockNumber"))
+        ws     <- post(rpc(2, "eth_chainId"))
+        http   <- post(rpc(3, "eth_gasPrice"))
+        batch  <- postBatch(stack, rpc(4, "eth_blockNumber"), rpc(5, "eth_chainId"), rpc(6, "eth_gasPrice"))
+      yield
+        assertEquals(denied.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.MethodNotFound))
+        assert(hasId(1)(denied), denied)
+        assertEquals(resultOf(ws), Some("0xws".asJson))
+        assertEquals(resultOf(http), Some("0xhttp".asJson))
+        val byId = batchItems(batch)
+        assertEquals(
+          byId.get(4).flatMap(_.hcursor.downField("error").get[Int]("code").toOption),
+          Some(JrpcErrors.MethodNotFound)
+        )
+        assertEquals(byId.get(5).flatMap(resultOf), Some("0xws".asJson))
+        assertEquals(byId.get(6).flatMap(resultOf), Some("0xhttp".asJson))
     }
   }
 
