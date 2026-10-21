@@ -427,8 +427,9 @@ attribute (`frontend` or `backend`).
 | `lobster_remote_health` | gauge | — | Health of the remote (0 or 1) |
 | `lobster_remote_batch_number` | counter | `status`, `error.class` | Network round trips |
 | `lobster_remote_batch_duration` | histogram | — | Round trip time in milliseconds |
-| `lobster_remote_request_number` | counter | `method`, `success` | JSON-RPC calls a remote answered |
-| `lobster_incoming_request_number` | counter | — | HTTP requests received before routing |
+| `lobster_remote_request_number` | counter | `method`, `success`, `user_agent.name` | JSON-RPC calls a remote answered |
+| `lobster_incoming_request_number` | counter | `user_agent.name` | HTTP requests received before routing |
+| `lobster_incoming_batch_rejected_number` | counter | `method`, `user_agent.name` | JSON-RPC calls in batches over `maxIncomingBatchSize` |
 | `lobster_remote_response_bytes` | histogram | `method` | Response body size per JSON-RPC call |
 | `lobster_remote_cache_hit_number` | counter | `method`, `hit` | `Cache` lookups, split by hit and miss |
 | `lobster_cache_evictions` | gauge | — | Entries evicted from a `Cache` since start |
@@ -448,3 +449,24 @@ Each metric counts one thing only, so per-method traffic is a sum of disjoint pa
   saw them.
 
 Add the three to get the true inbound count per method.
+
+### Caller identification
+
+Lobster reads two headers on each frontend request (HTTP and WebSocket upgrade):
+
+- `X-Correlation-ID`: the Ledger cross-service tracing id. If the header is absent or not valid, Lobster
+  generates a UUID. Lobster sends the id back in the response and forwards it to the backends.
+- `User-Agent`: Lobster maps the leading product token to a fixed list of client names (`ledgerwallet`,
+  `ledgerlive`, `node`, `curl`, …). A browser gives `browser`, an unlisted client gives `other`, and a
+  missing header gives `unknown`.
+
+The request logs carry these flat fields:
+
+| Field | Value |
+| ----- | ----- |
+| `ledger.correlation_id` | Value of `X-Correlation-ID` |
+| `http.useragent` | Raw `User-Agent` |
+| `user_agent.name` | Normalized client name |
+
+Only `user_agent.name` is a metric attribute. The correlation id and the raw `User-Agent` have no
+limit on their values, so they stay in the logs.

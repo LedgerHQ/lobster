@@ -25,12 +25,16 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
   private def methodAttribute(req: RPCRequest, id: RequestID): Attribute[String] =
     Attribute("method", req.byID.get(id).fold("unknown")(_.method.value))
 
+  private def clientAttribute(req: RPCRequest): Attribute[String] =
+    Attribute("user_agent.name", req.caller.client)
+
   private def updateMetrics(req: RPCRequest, id: RequestID, errored: Boolean): IO[Unit] =
     val attributes = Vector(
       nameAttribute,
       layerAttribute,
       methodAttribute(req, id),
-      Attribute("success", !errored)
+      Attribute("success", !errored),
+      clientAttribute(req)
     )
     instruments.requestCount.inc(attributes*)
 
@@ -50,7 +54,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(
-        instruments.incomingRequestCount.inc(nameAttribute, layerAttribute) *> IO.ref(0L)
+        instruments.incomingRequestCount.inc(nameAttribute, layerAttribute, clientAttribute(req)) *> IO.ref(0L)
       )
       .flatMap { responseBytes =>
         Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute)) >>

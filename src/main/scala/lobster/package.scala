@@ -77,11 +77,16 @@ object RequestBody:
 final case class HttpRequest(
     uri: String,
     body: RequestBody,
-    queryParams: Map[String, String]
+    queryParams: Map[String, String],
+    caller: Caller = Caller.empty
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
-final case class RPCRequest(body: RequestBody, metadata: Map[String, String] = Map.empty):
+final case class RPCRequest(
+    body: RequestBody,
+    metadata: Map[String, String] = Map.empty,
+    caller: Caller = Caller.empty
+):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
 final case class HttpResponse(

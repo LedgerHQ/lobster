@@ -76,7 +76,7 @@ class HttpRemote(
   // mid-stream client disconnect, leaking the pool permit until the keypool exhausted (:8082 wedge).
   // Bounded retry on connection failures (`handleErrorWith`); a failed acquire holds no connection.
   private def acquire(req: HttpRequest, retries: Int): Resource[IO, Response[IO]] =
-    val request    = base.withEntity(req.body.asJson)
+    val request    = base.withEntity(req.body.asJson).putHeaders(req.caller.correlationHeaders)
     val nameAttr   = Attribute("remote.name", name)
     val methodAttr = Attribute(
       "method",
@@ -94,7 +94,12 @@ class HttpRemote(
       .handleErrorWith { e =>
         if retries > 0 then
           Resource.eval(
-            warn(s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)").andWait(50.millis)
+            warn(
+              StructuredLog(
+                s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries left: $retries)",
+                req.caller.logFields
+              )
+            ).andWait(50.millis)
           ) *> acquire(req, retries - 1)
         else Resource.raiseError[IO, Response[IO], Throwable](e)
       }
@@ -103,7 +108,10 @@ class HttpRemote(
     IO.whenA(status.code >= 400) {
       val methods = req.body.values.map(_.method.value).toList.mkString(",")
       warn(
-        s"[${req.body.fingerprint}] [!] $name returned ${status.code} (batchSize=${req.body.values.size}, methods=$methods)"
+        StructuredLog(
+          s"[${req.body.fingerprint}] [!] $name returned ${status.code} (batchSize=${req.body.values.size}, methods=$methods)",
+          req.caller.logFields
+        )
       )
     }
 
@@ -132,7 +140,11 @@ class HttpRemote(
       }
       .handleErrorWith {
         case NonFatal(e) =>
-          Stream.exec(error(s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries exhausted)")) ++
+          Stream.exec(
+            error(
+              StructuredLog(s"[remote $uri] ${e.getClass}: ${e.getMessage} (retries exhausted)", req.caller.logFields)
+            )
+          ) ++
             makeError(Status.InternalServerError, req, "Lobster upstream call failed", e.toString.asJson).body
         case fatal =>
           Stream.exec(error(s"[remote $uri] Unrecoverable error", fatal)) ++
@@ -140,7 +152,7 @@ class HttpRemote(
       }
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    val httpReq = HttpRequest(uri.renderString, req.body, req.metadata)
+    val httpReq = HttpRequest(uri.renderString, req.body, req.metadata, req.caller)
     call(httpReq, retries = 5)
 
   override def healthCheck: Check = check

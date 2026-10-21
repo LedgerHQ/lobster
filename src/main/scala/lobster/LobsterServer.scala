@@ -29,6 +29,7 @@ import org.http4s.headers.`Content-Type`
 import org.http4s.server.Server
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
+import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
 import scala.io.Source
@@ -36,8 +37,8 @@ import scala.util.matching.Regex
 import scribe.cats.io.*
 
 case class OversizedBatchInstruments(rejected: Counter[IO, Long]):
-  def recordRejected(body: RequestBody): IO[Unit] =
-    Instruments.addByMethod(rejected, body.toList, Seq.empty)
+  def recordRejected(body: RequestBody, caller: Caller = Caller.empty): IO[Unit] =
+    Instruments.addByMethod(rejected, body.toList, Seq(Attribute("user_agent.name", caller.client)))
 
 object OversizedBatchInstruments:
   def init(meter: Meter[IO]): IO[OversizedBatchInstruments] =
@@ -52,42 +53,54 @@ object OversizedBatchInstruments:
 
 object LobsterServer {
 
-  private inline def logRequestBody(inline log: String => IO[Unit])(uri: String, body: RequestBody): IO[Unit] =
+  private def withCaller(caller: Caller)(message: String): StructuredLog =
+    StructuredLog(message, caller.logFields)
+
+  private inline def logRequestBody(
+      inline log: StructuredLog => IO[Unit]
+  )(uri: String, body: RequestBody, caller: Caller): IO[Unit] =
     body.values.traverse_ : request =>
       import request.*
       val line = s"[${body.fingerprint}] --> $uri $method id=$id params=${params.fold("")(_.noSpaces)})"
-      log(line)
+      log(withCaller(caller)(line))
 
-  private def logRequestBodyDebug(uri: String, body: RequestBody): IO[Unit] =
-    logRequestBody(debug)(uri, body)
+  private def logRequestBodyDebug(uri: String, body: RequestBody, caller: Caller): IO[Unit] =
+    logRequestBody(debug(_))(uri, body, caller)
 
-  private def logRequestBodyWarn(uri: String, body: RequestBody): IO[Unit] =
-    logRequestBody(warn)(uri, body)
+  private def logRequestBodyWarn(uri: String, body: RequestBody, caller: Caller): IO[Unit] =
+    logRequestBody(warn(_))(uri, body, caller)
 
-  private def logOversizedBatchWarn(uri: String, body: RequestBody, maxBatchSize: Int): IO[Unit] =
+  private def logOversizedBatchWarn(uri: String, body: RequestBody, maxBatchSize: Int, caller: Caller): IO[Unit] =
     val methods = body.values.toList.map(_.method.value).distinct.mkString(",")
     warn(
-      s"[${body.fingerprint}] --> $uri Rejected: batch size ${body.values.size} exceeds limit of $maxBatchSize (methods=$methods)"
+      withCaller(caller)(
+        s"[${body.fingerprint}] --> $uri Rejected: batch size ${body.values.size} exceeds limit of $maxBatchSize (methods=$methods)"
+      )
     )
 
   private def logNodeRpcError(
       uri: String,
       body: RequestBody,
       req: WireRequest,
-      raw: Chunk[Byte]
+      raw: Chunk[Byte],
+      caller: Caller
   ): IO[Unit] =
     val rpcError = lobster.circe.decodeRpcError(raw)
     warn(
-      s"[${body.fingerprint}] --> $uri ${req.method.value} id=${req.id.show} params=${req.params.fold("")(_.noSpaces)})"
+      withCaller(caller)(
+        s"[${body.fingerprint}] --> $uri ${req.method.value} id=${req.id.show} params=${req.params.fold("")(_.noSpaces)})"
+      )
     ) *>
       warn(
         StructuredLog(
           message =
             s"[${body.fingerprint}] <-x $uri ${req.method.value} id=${req.id.show} RPC error from node: ${rpcError.map(_.message).getOrElse("unknown")}",
-          extra = JsonObject(
-            "rpc.method"       -> req.method.value.asJson,
-            "rpc.errorCode"    -> rpcError.map(_.code).asJson,
-            "rpc.errorMessage" -> rpcError.map(_.message).asJson
+          extra = caller.logFields.deepMerge(
+            JsonObject(
+              "rpc.method"       -> req.method.value.asJson,
+              "rpc.errorCode"    -> rpcError.map(_.code).asJson,
+              "rpc.errorMessage" -> rpcError.map(_.message).asJson
+            )
           )
         )
       )
@@ -96,36 +109,42 @@ object LobsterServer {
       uri: String,
       body: RequestBody,
       byID: Map[RequestID, WireRequest],
-      logMethodPattern: Option[Regex]
+      logMethodPattern: Option[Regex],
+      caller: Caller
   ): ResponseFrame => IO[Unit] =
-    case ResponseFrame.BodyEnd(_, Some(ctx), _) => debug(s"[${body.fingerprint}] <-- $uri ${ctx.value}")
-    case ResponseFrame.BodyEnd(_, None, _)      => debug(s"[${body.fingerprint}] <-- $uri (id unknown)")
-    case ResponseFrame.Error(id, raw, None)     =>
-      byID.get(id) match
-        case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
-          logNodeRpcError(uri, body, req, raw)
-        case _ =>
-          debug(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend")
-    case ResponseFrame.Error(id, _, Some(msg)) =>
-      warn(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg")
-    case _ => IO.unit
+    val log = withCaller(caller)
+    {
+      case ResponseFrame.BodyEnd(_, Some(ctx), _) => debug(log(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
+      case ResponseFrame.BodyEnd(_, None, _)      => debug(log(s"[${body.fingerprint}] <-- $uri (id unknown)"))
+      case ResponseFrame.Error(id, raw, None)     =>
+        byID.get(id) match
+          case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
+            logNodeRpcError(uri, body, req, raw, caller)
+          case _ =>
+            debug(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
+      case ResponseFrame.Error(id, _, Some(msg)) =>
+        warn(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg"))
+      case _ => IO.unit
+    }
 
-  private def logBodyCompleted(uri: String, body: RequestBody): Resource.ExitCase => IO[Unit] =
+  private def logBodyCompleted(uri: String, body: RequestBody, caller: Caller): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
-      debug(s"[${body.fingerprint}] <-- $uri Done: Succeeded")
+      debug(withCaller(caller)(s"[${body.fingerprint}] <-- $uri Done: Succeeded"))
 
     case Resource.ExitCase.Canceled =>
-      logRequestBodyWarn(uri, body) *>
-        warn(s"[${body.fingerprint}] <-- $uri Done: Canceled")
+      logRequestBodyWarn(uri, body, caller) *>
+        warn(withCaller(caller)(s"[${body.fingerprint}] <-- $uri Done: Canceled"))
 
     case Resource.ExitCase.Errored(error) =>
-      logRequestBodyWarn(uri, body) *>
+      logRequestBodyWarn(uri, body, caller) *>
         warn(
-          s"[${body.fingerprint}] <-- $uri Done: Errored (${error.getMessage})",
+          withCaller(caller)(s"[${body.fingerprint}] <-- $uri Done: Errored (${error.getMessage})"),
           error
         )
 
-  private def onErrorEmitFailure(uri: String, body: RequestBody)(error: Throwable): Stream[IO, ResponseFrame] =
+  private def onErrorEmitFailure(uri: String, body: RequestBody, caller: Caller)(
+      error: Throwable
+  ): Stream[IO, ResponseFrame] =
     Stream.eval {
       IO.delay {
         val errorName         = error.getClass.getName
@@ -144,7 +163,7 @@ object LobsterServer {
         )
       }.flatTap(_ =>
         warn(
-          s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri",
+          withCaller(caller)(s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri"),
           error
         )
       )
@@ -181,42 +200,44 @@ object LobsterServer {
     HttpRoutes.of[IO] {
       case req if !isWsUpgrade(req) =>
         given ParserMode = parserMode
-        req
-          .as[RequestBody]
-          .flatMap { request =>
-            val uri = req.uri.renderString
+        Caller.fromHeaders(req.headers).flatMap { caller =>
+          req
+            .as[RequestBody]
+            .flatMap { request =>
+              val uri = req.uri.renderString
 
-            if request.values.size > maxBatchSize then
-              (logOversizedBatchWarn(uri, request, maxBatchSize) *> oversizedBatchInstruments.recordRejected(
-                request
-              )).as(
-                Response[IO](Status.PayloadTooLarge).withEmptyBody
-              )
-            else
-              val rpcReq = RPCRequest(request, req.params)
-              val body   = frontend
-                .remote(rpcReq)
-                .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern))
-                .handleErrorWith(onErrorEmitFailure(uri, request))
-                .through(streams.encode(request.shape))
-                .prefetch
-                .onFinalizeCase(logBodyCompleted(uri, request))
-              logRequestBodyDebug(uri, request).as(
-                Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
-              )
-          }
-          // Catch decoding errors for RequestBody and return a Bad Request empty response
-          .handleErrorWith { e =>
-            val isWsUpgrade = req.headers
-              .get[org.http4s.headers.Upgrade]
-              .exists(_.values.exists(_.name.toString.equalsIgnoreCase("websocket")))
-            val hint =
-              if isWsUpgrade then " [WS upgrade intercepted by HTTP route — check frontend path config]" else ""
-            warn(
-              s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}$hint"
-            ) *>
-              Response[IO](Status.BadRequest).withEmptyBody.pure
-          }
+              if request.values.size > maxBatchSize then
+                (logOversizedBatchWarn(uri, request, maxBatchSize, caller) *>
+                  oversizedBatchInstruments.recordRejected(request, caller)).as(
+                  Response[IO](Status.PayloadTooLarge).withEmptyBody
+                )
+              else
+                val rpcReq = RPCRequest(request, req.params, caller)
+                val body   = frontend
+                  .remote(rpcReq)
+                  .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern, caller))
+                  .handleErrorWith(onErrorEmitFailure(uri, request, caller))
+                  .through(streams.encode(request.shape))
+                  .prefetch
+                  .onFinalizeCase(logBodyCompleted(uri, request, caller))
+                logRequestBodyDebug(uri, request, caller).as(
+                  Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
+                )
+            }
+            // Catch decoding errors for RequestBody and return a Bad Request empty response
+            .handleErrorWith { e =>
+              val hint =
+                if isWsUpgrade(req) then " [WS upgrade intercepted by HTTP route — check frontend path config]"
+                else ""
+              warn(
+                withCaller(caller)(
+                  s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}$hint"
+                )
+              ) *>
+                Response[IO](Status.BadRequest).withEmptyBody.pure
+            }
+            .map(_.putHeaders(caller.correlationHeaders))
+        }
     }
 
   private def framesToWsText: Pipe[IO, ResponseFrame, WebSocketFrame] =
@@ -246,7 +267,9 @@ object LobsterServer {
           case Right(body) => Right(body)
           case Left(err)   => Left(rejectFrame(JrpcErrors.invalidRequest(s"Invalid Request: ${err.getMessage}")))
 
-  def wsPipe(frontend: Frontend, path: String)(using ParserMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
+  def wsPipe(frontend: Frontend, path: String, caller: Caller = Caller.empty)(using
+      ParserMode
+  ): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
       inbound
         .collect { case t: WebSocketFrame.Text => t.str }
@@ -254,12 +277,12 @@ object LobsterServer {
           parseWsFrame(str) match
             case Left(err)   => Stream.emit(err).through(framesToWsText)
             case Right(body) =>
-              val rpcReq = RPCRequest(body, Map.empty)
-              (Stream.exec(logRequestBodyDebug(path, body)) ++
+              val rpcReq = RPCRequest(body, Map.empty, caller)
+              (Stream.exec(logRequestBodyDebug(path, body, caller)) ++
                 frontend
                   .remote(rpcReq)
-                  .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern))
-                  .handleErrorWith(onErrorEmitFailure(path, body)))
+                  .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, caller))
+                  .handleErrorWith(onErrorEmitFailure(path, body, caller)))
                 .through(framesToWsText)
         }
         .parJoinUnbounded
@@ -274,15 +297,20 @@ object LobsterServer {
       frontends.get(req.uri.path) match
         case Some(frontend) =>
           OptionT.liftF(
-            info(s"[WS] upgrade ${req.uri.path.renderString}") *>
-              wsb
-                .build(wsPipe(frontend, req.uri.path.renderString))
-                .handleErrorWith(e =>
-                  warn(
-                    s"[WS] upgrade failed for ${req.uri.path.renderString}: ${e.getClass.getSimpleName}: ${e.getMessage}",
-                    e
-                  ) *> IO.raiseError(e)
-                )
+            Caller.fromHeaders(req.headers).flatMap { caller =>
+              info(withCaller(caller)(s"[WS] upgrade ${req.uri.path.renderString}")) *>
+                wsb
+                  .withHeaders(caller.correlationHeaders)
+                  .build(wsPipe(frontend, req.uri.path.renderString, caller))
+                  .handleErrorWith(e =>
+                    warn(
+                      withCaller(caller)(
+                        s"[WS] upgrade failed for ${req.uri.path.renderString}: ${e.getClass.getSimpleName}: ${e.getMessage}"
+                      ),
+                      e
+                    ) *> IO.raiseError(e)
+                  )
+            }
           )
         case None => OptionT.none
 
