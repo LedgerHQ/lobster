@@ -5,14 +5,13 @@
 experimental = true
 
 [tools]
-"github:cue-lang/cue" = { version = "0.16.1", exe = "cue" }
+"github:cue-lang/cue" = "0.16.1"
 
 [tool_alias]
 polaris = "github:LedgerHQ/polaris"
 
 [tools."github:LedgerHQ/polaris"]
 version = "0.7.0"
-exe = "cue-extended"
 
 [tools."github:LedgerHQ/polaris".platforms]
 linux-x64   = { asset_pattern = "cue-extended_*_linux_amd64.tar.gz" }
@@ -22,7 +21,6 @@ macos-arm64 = { asset_pattern = "cue-extended_*_darwin_arm64.tar.gz" }
 
 [tools.polaris]
 version = "0.7.0"
-exe = "polaris"
 
 [tools.polaris.platforms]
 linux-x64   = { asset_pattern = "polaris_*_linux_amd64.tar.gz" }
