@@ -11,8 +11,8 @@ import fs2.Stream
 /**
  * Answers every request with `-32601 Method not found`, without a call to a node.
  *
- * As the `default` of a `Switch`, it allows only the methods of the switch branches. The error
- * is not a Lobster failure, so it is logged at debug level only.
+ * As the `default` of a `Switch`, it allows only the methods of the switch branches. The error is
+ * a [[ErrorSource.Policy]], neither a node error nor a Lobster failure: it is logged at debug level only.
  */
 object Deny extends Remote:
 
@@ -21,7 +21,7 @@ object Deny extends Remote:
   def refuse(wires: List[WireRequest]): Stream[IO, ResponseFrame] =
     Stream.emits(wires).map { wire =>
       val error = JrpcErrors.methodNotFound(s"Method not found: ${wire.method.value}")
-      ResponseFrame.lobsterErrorResponse(wire.id, error).copy(lobsterErrorMessage = None)
+      ResponseFrame.policyErrorResponse(wire.id, error)
     }
 
   override def healthCheck: Check = Check.always

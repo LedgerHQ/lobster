@@ -15,10 +15,11 @@ import scala.util.matching.Regex
  * `remote`; in `Deny` mode, the methods that match a pattern do not. A pattern is a regex that
  * matches the whole method name. A method that does not go through gets `-32601`, as from [[Deny]].
  */
-final class MethodFilter private (remote: Remote, mode: MethodFilterMode, patterns: Regex) extends Remote:
+final class MethodFilter private (remote: Remote, mode: MethodFilterMode, patterns: List[Regex]) extends Remote:
 
+  // Each pattern is matched alone: joined into one regex, their group numbers and names would mix.
   private def passes(method: RpcMethod): Boolean =
-    val matched = patterns.matches(method.value)
+    val matched = patterns.exists(_.matches(method.value))
     mode match
       case MethodFilterMode.Allow => matched
       case MethodFilterMode.Deny  => !matched
@@ -38,4 +39,4 @@ final class MethodFilter private (remote: Remote, mode: MethodFilterMode, patter
 
 object MethodFilter:
   def apply(remote: Remote, mode: MethodFilterMode, patterns: List[String]): MethodFilter =
-    new MethodFilter(remote, mode, patterns.map(p => s"(?:$p)").mkString("|").r)
+    new MethodFilter(remote, mode, patterns.map(_.r))

@@ -10,13 +10,13 @@ import io.circe.Json
 
 class DenyTest extends munit.CatsEffectSuite {
 
-  private def errorOf(frame: ResponseFrame): Option[(RequestID, Int, Option[String])] =
+  private def errorOf(frame: ResponseFrame): Option[(RequestID, Int, ErrorSource)] =
     frame match
-      case ResponseFrame.Error(id, raw, lobsterMessage) =>
-        circe.decodeRpcError(raw).map(error => (id, error.code, lobsterMessage))
+      case ResponseFrame.Error(id, raw, source) =>
+        circe.decodeRpcError(raw).map(error => (id, error.code, source))
       case _ => None
 
-  test("every method gets -32601, without a Lobster failure") {
+  test("every method gets -32601, as a policy refusal") {
     val body = RequestBody.multiple(
       NonEmptyList.of(Fixtures.mkJrpcRequest("eth_call", id = 1), Fixtures.mkJrpcRequest("eth_chainId", id = 2))
     )
@@ -24,8 +24,8 @@ class DenyTest extends munit.CatsEffectSuite {
       assertEquals(
         frames.map(errorOf),
         List(
-          Some((RequestID.Num(1), JrpcErrors.MethodNotFound, None)),
-          Some((RequestID.Num(2), JrpcErrors.MethodNotFound, None))
+          Some((RequestID.Num(1), JrpcErrors.MethodNotFound, ErrorSource.Policy)),
+          Some((RequestID.Num(2), JrpcErrors.MethodNotFound, ErrorSource.Policy))
         )
       )
     }

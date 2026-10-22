@@ -26,7 +26,7 @@ class MethodFilterTest extends munit.CatsEffectSuite {
 
   private def refused(frames: List[ResponseFrame]): List[RequestID] =
     frames.collect {
-      case ResponseFrame.Error(id, raw, None)
+      case ResponseFrame.Error(id, raw, ErrorSource.Policy)
           if circe.decodeRpcError(raw).exists(_.code == JrpcErrors.MethodNotFound) =>
         id
     }
@@ -88,5 +88,20 @@ class MethodFilterTest extends munit.CatsEffectSuite {
       assertEquals(sentAllow, Nil)
       assertEquals(answered(denyNone), List(RequestID.Num(1)))
       assertEquals(sentDeny, List("eth_call"))
+  }
+
+  test("each pattern is matched alone: a backreference keeps its own group numbers") {
+    run(MethodFilterMode.Deny, List("(eth)_.*", "(debug)_\\1"), "debug_debug", "eth_call").map { (frames, sent) =>
+      assertEquals(refused(frames), List(RequestID.Num(1), RequestID.Num(2)))
+      assertEquals(sent, Nil)
+    }
+  }
+
+  test("two patterns can use the same named group") {
+    run(MethodFilterMode.Deny, List("(?<ns>debug)_.*", "(?<ns>admin)_.*"), "debug_traceCall", "admin_peers", "eth_call")
+      .map { (frames, sent) =>
+        assertEquals(refused(frames), List(RequestID.Num(1), RequestID.Num(2)))
+        assertEquals(sent, List("eth_call"))
+      }
   }
 }
