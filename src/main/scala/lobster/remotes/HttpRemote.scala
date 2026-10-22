@@ -128,8 +128,9 @@ class HttpRemote(
             s"Upstream returned ${response.status.code}",
             Json.fromString(response.status.reason)
           ).body
+          // Same rule as below: only the ids not answered yet, and an error inside an object goes on.
           decoded
-            .handleErrorWith(_ => fallback)
+            .through(streams.recoverBetweenObjects((_, answered) => fallback.filter(isPending(answered))))
             .pull
             .uncons
             .flatMap {
@@ -156,11 +157,12 @@ class HttpRemote(
               error(s"[remote $uri] Unrecoverable error", fatal),
               makeError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson)
             )
-        Stream.exec(log) ++ failed.body.filter {
-          case ResponseFrame.Error(id, _, _) => !answered.contains(id)
-          case _                             => true
-        }
+        Stream.exec(log) ++ failed.body.filter(isPending(answered))
       })
+
+  private def isPending(answered: Set[RequestID])(frame: ResponseFrame): Boolean = frame match
+    case ResponseFrame.Error(id, _, _) => !answered.contains(id)
+    case _                             => true
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     val httpReq = HttpRequest(uri.renderString, req.body, req.metadata, req.userAgent)
