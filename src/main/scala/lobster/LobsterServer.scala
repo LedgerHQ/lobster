@@ -153,34 +153,31 @@ object LobsterServer {
           error
         )
 
-  private def onErrorEmitFailure(uri: String, body: RequestBody, userAgent: UserAgent)(
+  // Answers each request id not answered yet with an error. When every id is answered, the
+  // response is complete: the error is only logged.
+  private def onErrorEmitFailure(uri: String, body: RequestBody, userAgent: UserAgent, answered: Set[RequestID])(
       error: Throwable
   ): Stream[IO, ResponseFrame] =
-    Stream.eval {
-      IO.delay {
-        val errorName         = error.getClass.getName
-        val errorMessage      = error.getMessage
-        val errorStackTrimmed = error.getStackTrace.take(10).map(_.toString)
-
-        val details = Json.obj(
-          "fingerprint" -> Json.fromString(body.fingerprint),
-          "message"     -> Json.fromString(errorMessage),
-          "stack"       -> Json.fromValues(errorStackTrimmed.map(Json.fromString))
-        )
-
-        ResponseFrame.lobsterErrorResponse(
-          id = RequestID.Txt("__lobster_internal_error__"),
-          error = JrpcErrors.internalError(errorName, Some(details))
-        )
-      }.flatTap(_ =>
-        warn(
-          withUserAgent(userAgent)(
-            s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri"
-          ),
-          error
-        )
+    val pending = body.toList.map(_.id).filterNot(answered)
+    Stream.exec(
+      warn(
+        withUserAgent(userAgent)(
+          s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri (${pending.size} ids not answered)"
+        ),
+        error
       )
-    }
+    ) ++ Stream
+      .eval(IO.delay {
+        Json.obj(
+          "fingerprint" -> Json.fromString(body.fingerprint),
+          "message"     -> Json.fromString(error.getMessage),
+          "stack"       -> Json.fromValues(error.getStackTrace.take(10).map(t => Json.fromString(t.toString)))
+        )
+      })
+      .flatMap { details =>
+        val failure = JrpcErrors.internalError(error.getClass.getName, Some(details))
+        Stream.emits(pending).map(ResponseFrame.lobsterErrorResponse(_, failure))
+      }
 
   private val jsonBytesEncoder = EntityEncoder
     .streamEncoder[IO, Chunk[Byte]]
@@ -229,7 +226,11 @@ object LobsterServer {
               val body   = frontend
                 .remote(rpcReq)
                 .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern, userAgent))
-                .handleErrorWith(onErrorEmitFailure(uri, request, userAgent))
+                .through(
+                  streams.recoverBetweenObjects((e, answered) =>
+                    onErrorEmitFailure(uri, request, userAgent, answered)(e)
+                  )
+                )
                 .through(streams.encode(request.shape))
                 .prefetch
                 .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
@@ -329,7 +330,9 @@ object LobsterServer {
             .through(wsMessage)
           val failure = (e: Throwable) =>
             output.send(
-              onErrorEmitFailure(path, body, userAgent)(e).map(f => WebSocketFrame.Text(f.bytes.toByteVector))
+              onErrorEmitFailure(path, body, userAgent, Set.empty)(e).map(f =>
+                WebSocketFrame.Text(f.bytes.toByteVector)
+              )
             )
           logRequestBodyDebug(path, body, userAgent) *>
             output.send(response).handleErrorWith(failure).guarantee(written.complete(()).void)

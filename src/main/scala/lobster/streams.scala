@@ -183,6 +183,37 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
 
   stream => go(stream, StreamState.Header(Chunk.empty), initialState).stream
 
+/**
+ * Recovers from an error of a response stream only between two response objects.
+ *
+ * Inside an object, the bytes already sent cannot be completed into valid JSON, so the error goes
+ * on: the HTTP connection is cut, and the client sees a network error that it can retry, instead
+ * of invalid JSON (a node that reboots in the middle of a response). Between objects, `recover`
+ * gets the error and the ids already answered, and can answer the other ids.
+ */
+def recoverBetweenObjects(
+    recover: (Throwable, Set[RequestID]) => Stream[IO, ResponseFrame]
+): Pipe[IO, ResponseFrame, ResponseFrame] =
+  def step(inObject: Boolean, answered: Set[RequestID], frame: ResponseFrame): (Boolean, Set[RequestID]) =
+    frame match
+      case _: ResponseFrame.Header    => (true, answered)
+      case _: ResponseFrame.Body      => (inObject, answered)
+      case end: ResponseFrame.BodyEnd => (false, answered ++ end.id.map(_.value))
+      case error: ResponseFrame.Error => (false, answered + error.id)
+
+  def go(s: Stream[IO, ResponseFrame], inObject: Boolean, answered: Set[RequestID]): Pull[IO, ResponseFrame, Unit] =
+    s.pull.uncons.attempt.flatMap {
+      case Right(Some((frames, rest))) =>
+        val (nextInObject, nextAnswered) =
+          frames.foldLeft((inObject, answered))((state, frame) => step(state._1, state._2, frame))
+        Pull.output(frames) >> go(rest, nextInObject, nextAnswered)
+      case Right(None)         => Pull.done
+      case Left(e) if inObject => Pull.raiseError[IO](e)
+      case Left(e)             => recover(e, answered).pull.echo
+    }
+
+  frames => go(frames, inObject = false, Set.empty).stream
+
 private val open         = Chunk.array("[".getBytes("UTF-8"))
 private val comma        = Chunk.array(",".getBytes("UTF-8"))
 private val close        = Chunk.array("]".getBytes("UTF-8"))
