@@ -337,7 +337,7 @@ final class WsRemote(
     req.transport match
       case Transport.Ws(session, written) =>
         val downstream = WsUpstream.Client(
-          session.output.send,
+          session.sendNotification,
           session.output.close(WsCloseCode.ServiceRestart, "upstream connection closed")
         )
         Stream.eval(session.resource(key, connect(downstream)).attempt).flatMap(calls(req.body.toList, Some(written)))

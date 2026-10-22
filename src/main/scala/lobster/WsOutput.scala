@@ -29,7 +29,7 @@ object WsCloseCode:
  * All frames go through one synchronous queue, so nothing is buffered here. Pings and the
  * close frame do not take `writing`: control frames can go between two fragments.
  */
-final class WsOutput private (writing: Mutex[IO], outbound: Queue[IO, WebSocketFrame], closed: Deferred[IO, Unit]):
+final class WsOutput private (writing: Mutex[IO], outbound: Queue[IO, WebSocketFrame], closed: Deferred[IO, Int]):
 
   /**
    * Writes one message (its fragments) to the client, and returns when the last one is written.
@@ -61,8 +61,13 @@ final class WsOutput private (writing: Mutex[IO], outbound: Queue[IO, WebSocketF
    */
   def close(code: Int, reason: String): IO[Unit] =
     closed
-      .complete(())
+      .complete(code)
       .flatMap(first => IO.whenA(first)(IO.fromEither(WebSocketFrame.Close(code, reason)).flatMap(outbound.offer)))
+
+  /**
+   * The close code that Lobster sent, if it closed the client.
+   */
+  def closeCode: IO[Option[Int]] = closed.tryGet
 
   /**
    * Frames to write to the client. The stream ends after the close frame.
@@ -78,7 +83,7 @@ object WsOutput:
     for
       writing  <- Mutex[IO].toResource
       outbound <- Queue.synchronous[IO, WebSocketFrame].toResource
-      closed   <- Deferred[IO, Unit].toResource
+      closed   <- Deferred[IO, Int].toResource
       _        <- Stream
         .awakeEvery[IO](pingInterval)
         .evalMap(_ => outbound.offer(WebSocketFrame.Ping()))

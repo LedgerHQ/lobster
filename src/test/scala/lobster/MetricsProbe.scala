@@ -55,6 +55,17 @@ object MetricsProbe:
   /**
    * Points of the histogram `name`. The value of a point is the number of observations.
    */
+  def gaugePoints(metrics: List[MetricData], name: String): List[Point] =
+    metrics.filter(_.name == name).flatMap { metric =>
+      metric.data match
+        case gauge: MetricPoints.Gauge =>
+          gauge.points.toVector.toList.map {
+            case point: PointData.LongNumber => Point(attributesOf(point), point.value)
+            case point                       => sys.error(s"$name is not a long gauge: $point")
+          }
+        case other => sys.error(s"$name is not a gauge: $other")
+    }
+
   def histogramPoints(metrics: List[MetricData], name: String): List[Point] =
     metrics.filter(_.name == name).flatMap { metric =>
       metric.data match
