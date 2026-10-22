@@ -26,6 +26,7 @@ class UserAgentTest extends CatsEffectSuite {
     assertEquals(name("node"), "node")
     assertEquals(name("curl/8.4.0"), "curl")
     assertEquals(name("okhttp/4.12.0"), "okhttp")
+    assertEquals(name("a4/2.15.3"), "a4")
   }
 
   test("a client is found even when it is not the leading token") {

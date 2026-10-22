@@ -27,6 +27,7 @@ object UserAgent:
   private val known: List[(String, UserAgent)] = List(
     "ledgerwallet"      -> "ledgerwallet",
     "ledgerlive"        -> "ledgerlive",
+    "a4/"               -> "a4",
     "reactnative"       -> "reactnative",
     "okhttp"            -> "okhttp",
     "cfnetwork"         -> "cfnetwork",
