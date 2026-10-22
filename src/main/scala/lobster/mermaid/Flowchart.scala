@@ -109,6 +109,8 @@ object Flowchart {
       case _: remotes.MethodSwitch     => "🔀 Method Switch"
       case _: remotes.QueryParamSwitch => "🔀 QueryParam Switch"
       case _: remotes.Rewrite          => "📝 Rewrite"
+      case remotes.Deny                => "⛔ Deny"
+      case _: remotes.MethodFilter     => "🚧 Method Filter"
       case _                           => ""
 
   def apply(desc: RemoteDesc): String =
@@ -208,6 +210,14 @@ object Flowchart {
           }
           .andThen(run(defaultDesc))
           .andThen(Context.addRelation(desc, defaultDesc, "Default"))
+
+      case RemoteDesc.Deny =>
+        Context.define(desc, node("Deny ⛔"))
+
+      case RemoteDesc.MethodFilter(childDesc, mode, methods) =>
+        run(childDesc)
+          .andThen(Context.define(desc, node(s"Method Filter 🚧 ($mode)")))
+          .andThen(Context.addRelation(desc, childDesc, methods.mkString(" | ")))
 
       // TODO: more context on the rewrite (esp. the mapping)
       case RemoteDesc.Rewrite(childDesc, mapping) =>

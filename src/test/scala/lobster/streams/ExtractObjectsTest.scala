@@ -220,7 +220,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
     val errBytes = """{"id":1,"error":{"code":-1,"message":"x"},"jsonrpc":"2.0"}""".getBytes("UTF-8")
     val okBytes  = """{"id":2,"result":"a","jsonrpc":"2.0"}""".getBytes("UTF-8")
     val frames   = List[ResponseFrame](
-      ResponseFrame.Error(RequestID.Num(1), fs2.Chunk.array(errBytes), None),
+      ResponseFrame.Error(RequestID.Num(1), fs2.Chunk.array(errBytes), ErrorSource.Node),
       ResponseFrame.Header(fs2.Chunk.empty),
       ResponseFrame.BodyEnd(fs2.Chunk.array(okBytes), None)
     )

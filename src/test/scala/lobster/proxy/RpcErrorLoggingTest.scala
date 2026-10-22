@@ -67,7 +67,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
     }
   }
 
-  private def setup(logPattern: Option[String]) = {
+  private def setup(logPattern: Option[String], remote: RemoteDesc = RemoteDesc.Ref("node")) = {
     val fakeNodePort = portNumber.getAndIncrement()
     val adminPort    = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort  = Port.fromInt(portNumber.getAndIncrement()).get
@@ -85,7 +85,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
         frontends = Map(
           "/" -> FrontendDesc(
             Some(Uri.Path.Root),
-            RemoteDesc.Ref("node"),
+            remote,
             logRpcError = logPattern.map(FrontendRpcErrorLogDesc.apply)
           )
         )
@@ -174,6 +174,26 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
           j.hcursor.get[String]("message").exists(m => m.contains("-->") && m.contains("eth_sendRawTransaction"))
         )
         _ <- IO(assertEquals(incomingWarns.length, 1, s"expected exactly 1 incoming request WARN, got: $incomingWarns"))
+      } yield ()
+    }
+  }
+
+  test("a method refused by a filter does NOT emit a WARN, even when logRpcError matches it") {
+    val filter = RemoteDesc.MethodFilter(RemoteDesc.Ref("node"), MethodFilterMode.Deny, List("eth_sendRawTransaction"))
+    setup(logPattern = Some(".*"), remote = filter).use { case (client, lobsterPort, warnJsons) =>
+      for {
+        _ <- warnJsons.set(Vector.empty).pure[IO]
+        request = Json.obj(
+          "jsonrpc" -> "2.0".asJson,
+          "id"      -> 1.asJson,
+          "method"  -> "eth_sendRawTransaction".asJson,
+          "params"  -> Json.arr()
+        )
+        answer <- post(client, lobsterPort, request)
+        _      <- IO.sleep(100.millis)
+        warns = warnJsons.get().filter(_.hcursor.get[String]("message").exists(_.contains("eth_sendRawTransaction")))
+        _ <- IO(assertEquals(answer.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.MethodNotFound)))
+        _ <- IO(assert(warns.isEmpty, s"expected no WARN for a refused method, got: $warns"))
       } yield ()
     }
   }

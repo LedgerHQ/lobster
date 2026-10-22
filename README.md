@@ -37,6 +37,8 @@ Lobster uses a composable architecture where you build proxy configurations by c
 | **Rewrite**      | Transform method names                         | API compatibility              |
 | **Cache**        | TTL-bounded response cache (Caffeine-backed)   | Cut upstream cost / latency    |
 | **Backpressure** | Rate-limit a guarded remote with a pluggable strategy (Token Bucket) | Respect a provider's quota |
+| **Deny**         | Answer every method with `-32601 Method not found` | Allow only the branches of a Switch |
+| **MethodFilter** | Allow only, or deny, the methods that match regex patterns (`-32601` otherwise) | Block `debug_.*`, or expose only `eth_.*` |
 
 ## 🚀 Quick Start
 
@@ -294,6 +296,8 @@ Each entry in `[remote.frontends]` has the following fields:
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Cache**: `{ type = "Cache", remote = "...", ttl = "60s" }`
 - **Backpressure**: `{ type = "Backpressure", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
+- **Deny**: `{ type = "Deny" }` — as the `default` of a Switch, only the switch branches are allowed
+- **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — a pattern is a regex that matches the whole method name
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or just `"reference_name"`
 
 #### RPC Error Logging

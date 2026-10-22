@@ -13,6 +13,7 @@ object JrpcErrors:
   // Standard JSON-RPC 2.0 codes
   val ParseError     = -32700
   val InvalidRequest = -32600
+  val MethodNotFound = -32601
   val InternalError  = -32603
 
   // Lobster-specific codes
@@ -23,6 +24,9 @@ object JrpcErrors:
 
   def invalidRequest(message: String): JrpcError =
     JrpcError(InvalidRequest, message, None)
+
+  def methodNotFound(message: String): JrpcError =
+    JrpcError(MethodNotFound, message, None)
 
   def internalError(message: String, data: Option[Json] = None): JrpcError =
     JrpcError(InternalError, message, data)

@@ -130,6 +130,22 @@ package lobster
 	name:     string
 }
 
+// Answers every method with -32601 Method not found. As the `default` of a
+// #Switch, it allows only the methods of the switch branches.
+#Deny: {
+	type: "Deny"
+}
+
+// `Allow`: only the methods that match one of `methods` go to `remote`; `Deny`:
+// those methods do not. A pattern is a regex that matches the whole method name.
+// A method that does not go through gets -32601 Method not found.
+#MethodFilter: {
+	type: "MethodFilter"
+	mode: "Allow" | "Deny"
+	methods: [...string]
+	remote: #Remote
+}
+
 #Remote:
 	#Ref |
 	#HttpEndpoint |
@@ -142,4 +158,6 @@ package lobster
 	#Rewrite |
 	#Instrumented |
 	#Cache |
-	#Backpressure
+	#Backpressure |
+	#Deny |
+	#MethodFilter

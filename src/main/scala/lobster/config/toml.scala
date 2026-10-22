@@ -145,8 +145,22 @@ given Codec[FailoverHealthMode]      =
     case "Any" => Right(FailoverHealthMode.Any)
     case str   => Left(s"Expected 'All' or 'Any' for FailoverHealthMode, got: $str")
 
-given Codec[RemoteDesc.Failover]         = Codec.derived
-given Codec[RemoteDesc.Switch]           = Codec.derived
+given Codec[RemoteDesc.Failover] = Codec.derived
+given Codec[RemoteDesc.Switch]   = Codec.derived
+
+given Codec[MethodFilterMode] =
+  Codec.stringCodec.emap:
+    case "Allow" => Right(MethodFilterMode.Allow)
+    case "Deny"  => Right(MethodFilterMode.Deny)
+    case str     => Left(s"Expected 'Allow' or 'Deny' for MethodFilter mode, got: $str")
+
+given Codec[RemoteDesc.MethodFilter] =
+  Codec
+    .derived[RemoteDesc.MethodFilter]
+    .emap: filter =>
+      filter.methods
+        .collectFirst { case pattern if Try(pattern.r).isFailure => s"Invalid MethodFilter pattern: $pattern" }
+        .toLeft(filter)
 given Codec[RemoteDesc.QueryParamSwitch] = Codec.derived
 given Codec[RemoteDesc.Rewrite]          = Codec.derived
 given Codec[RemoteDesc.Instrumented]     = Codec.derived
@@ -179,6 +193,8 @@ given Codec[RemoteDesc] =
     case "Instrumented"     => Codec.summon[RemoteDesc.Instrumented].widen
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
     case "Backpressure"     => Codec.summon[RemoteDesc.Backpressure].widen
+    case "Deny"             => Codec.constant(RemoteDesc.Deny)
+    case "MethodFilter"     => Codec.summon[RemoteDesc.MethodFilter].widen
 
   val shortRef = Codec.stringCodec.map: str =>
     RemoteDesc.Ref(str)

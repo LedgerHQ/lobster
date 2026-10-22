@@ -58,10 +58,10 @@ class HttpRemote(
     version match
       case Version.V1 =>
         _.map:
-          case ResponseFrame.Header(chunk)        => ResponseFrame.Header(patchJsonRpcV1Prefix(chunk))
-          case ResponseFrame.Error(id, raw, None) => ResponseFrame.Error(id, patchJsonRpcV1Prefix(raw))
-          case frame: ResponseFrame.Error         => frame
-          case frame                              => frame
+          case ResponseFrame.Header(chunk)                    => ResponseFrame.Header(patchJsonRpcV1Prefix(chunk))
+          case ResponseFrame.Error(id, raw, ErrorSource.Node) => ResponseFrame.Error(id, patchJsonRpcV1Prefix(raw))
+          case frame: ResponseFrame.Error                     => frame
+          case frame                                          => frame
       case Version.V2 => identity
 
   private def makeError(status: Status, req: HttpRequest, message: String, data: Json) =

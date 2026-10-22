@@ -146,7 +146,9 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
 
   private def fullStack(
       maxWsClients: Int = 10_000,
-      wsTimeout: Option[FiniteDuration] = None
+      default: RemoteDesc = RemoteDesc.Ref("http"),
+      wsTimeout: Option[FiniteDuration] = None,
+      wrap: RemoteDesc => RemoteDesc = identity
   ): Resource[IO, Stack] =
     val wsPort      = portNumber.getAndIncrement()
     val httpPort    = portNumber.getAndIncrement()
@@ -161,21 +163,27 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         "main" -> FrontendDesc(
           httpPath = Some(Uri.Path.unsafeFromString("/")),
           wsPath = Some(Uri.Path.unsafeFromString("/ws")),
-          remote = RemoteDesc.Switch(
-            remotes = wsRoutes(
-              "eth_subscribe",
-              "eth_unsubscribe",
-              "eth_chainId",
-              "debug_drop",
-              "big_notify",
-              "big_call",
-              "big_call_slow",
-              "slow_call",
-              "stall_call",
-              "never_call"
-            ) :+ SwitchBranch(RpcMethod("big_cached"), RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")),
-            default = RemoteDesc.Ref("http")
-          )
+          remote =
+            wrap(
+              RemoteDesc.Switch(
+                remotes = wsRoutes(
+                  "eth_subscribe",
+                  "eth_unsubscribe",
+                  "eth_chainId",
+                  "debug_drop",
+                  "big_notify",
+                  "big_call",
+                  "big_call_slow",
+                  "slow_call",
+                  "stall_call",
+                  "never_call"
+                ) :+ SwitchBranch(
+                  RpcMethod("big_cached"),
+                  RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")
+                ) :+ SwitchBranch(RpcMethod("eth_gasPrice"), RemoteDesc.Ref("http")),
+                default = default
+              )
+            )
         )
       )
     )
@@ -347,6 +355,49 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("a Switch with a Deny default allows only its branches, over WebSocket") {
+    fullStack(default = RemoteDesc.Deny).use { stack =>
+      stack.connect.use { conn =>
+        for
+          denied <- call(conn, rpc(1, "eth_blockNumber"))
+          ws     <- call(conn, rpc(2, "eth_chainId"))
+          http   <- call(conn, rpc(3, "eth_gasPrice"))
+        yield
+          assertEquals(denied.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.MethodNotFound))
+          assert(hasId(1)(denied), denied)
+          assertEquals(resultOf(ws), Some("0xws".asJson))
+          assertEquals(resultOf(http), Some("0xhttp".asJson))
+      }
+    }
+  }
+
+  test("a Switch with a Deny default allows only its branches, over HTTP") {
+    fullStack(default = RemoteDesc.Deny).use { stack =>
+      def post(frame: String): IO[Json] =
+        stack.http.expect[Json](
+          Request[IO](Method.POST, Uri.unsafeFromString(s"http://localhost:${stack.lobsterPort}/"))
+            .withEntity(io.circe.parser.parse(frame).toOption.get)
+        )
+      for
+        denied <- post(rpc(1, "eth_blockNumber"))
+        ws     <- post(rpc(2, "eth_chainId"))
+        http   <- post(rpc(3, "eth_gasPrice"))
+        batch  <- postBatch(stack, rpc(4, "eth_blockNumber"), rpc(5, "eth_chainId"), rpc(6, "eth_gasPrice"))
+      yield
+        assertEquals(denied.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.MethodNotFound))
+        assert(hasId(1)(denied), denied)
+        assertEquals(resultOf(ws), Some("0xws".asJson))
+        assertEquals(resultOf(http), Some("0xhttp".asJson))
+        val byId = batchItems(batch)
+        assertEquals(
+          byId.get(4).flatMap(_.hcursor.downField("error").get[Int]("code").toOption),
+          Some(JrpcErrors.MethodNotFound)
+        )
+        assertEquals(byId.get(5).flatMap(resultOf), Some("0xws".asJson))
+        assertEquals(byId.get(6).flatMap(resultOf), Some("0xhttp".asJson))
+    }
+  }
+
   test("a node that stops in the middle of a message closes the client with 1012") {
     fullStack(wsTimeout = Some(1.second)).use { stack =>
       stack.connectLowLevel.use { conn =>
@@ -434,6 +485,83 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       postBatch(stack, rpc(1, "stall_call"), rpc(2, "eth_chainId")).attempt.map { result =>
         assert(!result.left.exists(_.isInstanceOf[java.util.concurrent.TimeoutException]), s"the request hung: $result")
       }
+    }
+  }
+
+  private def filtered(mode: MethodFilterMode, methods: String*): RemoteDesc => RemoteDesc =
+    remote => RemoteDesc.MethodFilter(remote, mode, methods.toList)
+
+  private def codeOf(json: Json): Option[Int] = json.hcursor.downField("error").get[Int]("code").toOption
+
+  private def postOne(stack: Stack, frame: String): IO[Json] =
+    stack.http.expect[Json](
+      Request[IO](Method.POST, Uri.unsafeFromString(s"http://localhost:${stack.lobsterPort}/"))
+        .withEntity(io.circe.parser.parse(frame).toOption.get)
+    )
+
+  test("a MethodFilter in Deny mode refuses its methods, over WebSocket") {
+    fullStack(wrap = filtered(MethodFilterMode.Deny, "eth_gasPrice", "debug_.*")).use { stack =>
+      stack.connect.use { conn =>
+        for
+          denied  <- call(conn, rpc(1, "eth_gasPrice"))
+          pattern <- call(conn, rpc(2, "debug_drop"))
+          allowed <- call(conn, rpc(3, "eth_chainId"))
+          _       <- conn.send(WSFrame.Text(rpc(4, "eth_subscribe", "newHeads".asJson)))
+          sub     <- receive(conn, 2)
+        yield
+          assertEquals(codeOf(denied), Some(JrpcErrors.MethodNotFound))
+          assertEquals(codeOf(pattern), Some(JrpcErrors.MethodNotFound))
+          assertEquals(resultOf(allowed), Some("0xws".asJson))
+          assert(sub.exists(_.hcursor.downField("method").succeeded), s"expected a notification: $sub")
+      }
+    }
+  }
+
+  test("a MethodFilter in Deny mode refuses its methods, over HTTP") {
+    fullStack(wrap = filtered(MethodFilterMode.Deny, "eth_gasPrice", "debug_.*")).use { stack =>
+      for
+        denied  <- postOne(stack, rpc(1, "eth_gasPrice"))
+        allowed <- postOne(stack, rpc(2, "eth_chainId"))
+        batch   <- postBatch(stack, rpc(3, "eth_gasPrice"), rpc(4, "eth_chainId"), rpc(5, "eth_blockNumber"))
+      yield
+        assertEquals(codeOf(denied), Some(JrpcErrors.MethodNotFound))
+        assertEquals(resultOf(allowed), Some("0xws".asJson))
+        val byId = batchItems(batch)
+        assertEquals(byId.get(3).flatMap(codeOf), Some(JrpcErrors.MethodNotFound))
+        assertEquals(byId.get(4).flatMap(resultOf), Some("0xws".asJson))
+        assertEquals(byId.get(5).flatMap(resultOf), Some("0xhttp".asJson))
+    }
+  }
+
+  test("a MethodFilter in Allow mode lets only its methods through, over WebSocket") {
+    fullStack(wrap = filtered(MethodFilterMode.Allow, "eth_chainId", "eth_(un)?subscribe")).use { stack =>
+      stack.connect.use { conn =>
+        for
+          denied  <- call(conn, rpc(1, "eth_gasPrice"))
+          allowed <- call(conn, rpc(2, "eth_chainId"))
+          _       <- conn.send(WSFrame.Text(rpc(3, "eth_subscribe", "newHeads".asJson)))
+          _       <- receive(conn, 2)
+          unsub   <- call(conn, rpc(4, "eth_unsubscribe", "0xsub1".asJson))
+        yield
+          assertEquals(codeOf(denied), Some(JrpcErrors.MethodNotFound))
+          assertEquals(resultOf(allowed), Some("0xws".asJson))
+          assertEquals(resultOf(unsub), Some(true.asJson))
+      }
+    }
+  }
+
+  test("a MethodFilter in Allow mode lets only its methods through, over HTTP") {
+    fullStack(wrap = filtered(MethodFilterMode.Allow, "eth_chainId", "eth_(un)?subscribe")).use { stack =>
+      for
+        denied  <- postOne(stack, rpc(1, "eth_gasPrice"))
+        allowed <- postOne(stack, rpc(2, "eth_chainId"))
+        batch   <- postBatch(stack, rpc(3, "eth_gasPrice"), rpc(4, "eth_chainId"))
+      yield
+        assertEquals(codeOf(denied), Some(JrpcErrors.MethodNotFound))
+        assertEquals(resultOf(allowed), Some("0xws".asJson))
+        val byId = batchItems(batch)
+        assertEquals(byId.get(3).flatMap(codeOf), Some(JrpcErrors.MethodNotFound))
+        assertEquals(byId.get(4).flatMap(resultOf), Some("0xws".asJson))
     }
   }
 
