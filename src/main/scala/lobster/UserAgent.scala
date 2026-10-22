@@ -6,13 +6,15 @@ package lobster
 
 import io.circe.JsonObject
 import io.circe.syntax.*
+import lobster.desc.UserAgentDesc
 import org.http4s.Headers
 import org.typelevel.ci.*
 import org.typelevel.otel4s.Attribute
+import scala.util.matching.Regex
 
 /**
- * Normalized client name of a `User-Agent`. Only built by `UserAgent.client`, so its values stay
- * bounded and are safe to use as a metric attribute.
+ * Normalized client name of a `User-Agent`. Only built by `UserAgent.client`, or from the config
+ * by `UserAgent.Matcher`, so its values stay bounded and are safe to use as a metric attribute.
  */
 opaque type UserAgent = String
 
@@ -53,14 +55,36 @@ object UserAgent:
     "mozilla"           -> Browser
   )
 
-  def client(raw: Option[String]): UserAgent =
-    raw.map(_.trim.toLowerCase).filter(_.nonEmpty) match
-      case None     => Unknown
-      case Some(ua) => known.collectFirst { case (needle, name) if ua.contains(needle) => name }.getOrElse(Other)
+  def client(raw: Option[String]): UserAgent = Matcher.default.client(raw)
 
   def raw(headers: Headers): Option[String] = headers.get(ci"User-Agent").map(_.head.value)
 
   def fromHeaders(headers: Headers): UserAgent = client(raw(headers))
+
+  /**
+   * The built-in list, after the clients that the config adds (`userAgents`). A config pattern
+   * is a regex searched in the raw value: anchor it with `^`, and use `(?i)` to ignore case.
+   */
+  final class Matcher private (extra: List[(Regex, UserAgent)]):
+
+    def client(raw: Option[String]): UserAgent =
+      raw.map(_.trim).filter(_.nonEmpty) match
+        case None     => Unknown
+        case Some(ua) =>
+          val lower = ua.toLowerCase
+          extra
+            .collectFirst { case (pattern, name) if pattern.findFirstIn(ua).isDefined => name }
+            .orElse(known.collectFirst { case (needle, name) if lower.contains(needle) => name })
+            .getOrElse(Other)
+
+    def fromHeaders(headers: Headers): UserAgent = client(raw(headers))
+
+  object Matcher:
+    val default: Matcher = Matcher(Nil)
+
+    // The names come from the config, never from a request, so the attribute stays bounded.
+    def apply(clients: List[UserAgentDesc]): Matcher =
+      new Matcher(clients.map(c => c.pattern.r -> (c.name: UserAgent)))
 
   extension (userAgent: UserAgent)
     def value: String = userAgent

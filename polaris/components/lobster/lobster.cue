@@ -40,6 +40,13 @@ import "list"
 	maxBytes: int & >0
 }
 
+// A client name for the `user_agent.name` attribute, tested before the built-in list.
+// `pattern` is a regex searched in the raw `User-Agent`: anchor it with `^`, use `(?i)` to ignore case.
+#UserAgent: {
+	name:    =~"^[a-z0-9][a-z0-9._-]*$" & !="unknown" & !="other"
+	pattern: string
+}
+
 // Root config; only `remote` is required, the rest fall back to Scala defaults.
 #LobsterConfig: {
 	remote:                #Topology
@@ -53,6 +60,7 @@ import "list"
 	parsing?:              #ParserMode
 	cache?:                #CacheBudget
 	maxIncomingBatchSize?: int & >0
+	userAgents?: [...#UserAgent]
 }
 
 // Referential integrity tests

@@ -461,6 +461,20 @@ searches the header for a fixed, ordered list of client names (`ledgerwallet`, `
 `curl`, …), not case-sensitive. The first match gives the name. A browser gives `browser`, an unlisted
 client gives `other`, and a missing header gives `unknown`.
 
+To name more clients without a release, add them to the config. Lobster tests them in order, before
+the built-in list. A `pattern` is a regex searched in the raw header: anchor it with `^`, and use
+`(?i)` to ignore case. A `name` uses lowercase letters, digits, `.`, `_` or `-`, and cannot be
+`unknown` or `other`. Lobster validates both when it loads the config.
+
+```toml
+userAgents = [
+  { name = "explorer", pattern = "^ledger-explorer/" },
+  { name = "vault",    pattern = "(?i)vault-api" },
+]
+```
+
+The names come from the config, never from a request, so the attribute stays bounded.
+
 The client name is the `user_agent.name` field on the request logs, and the `user_agent.name`
 attribute on `lobster_incoming_request_number` and `lobster_incoming_batch_rejected_number`. It is
 not on `lobster_remote_request_number`, because it would multiply the `method` series of each remote.
