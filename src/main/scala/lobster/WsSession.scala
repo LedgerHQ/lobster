@@ -25,7 +25,7 @@ final class WsSession private (
    * Writes one notification to the client, and counts it once it is written whole.
    */
   def sendNotification(message: Stream[IO, WebSocketFrame]): IO[Unit] =
-    output.send(message) *> notified.update(_ + 1)
+    output.send(message ++ Stream.exec(notified.update(_ + 1)))
 
   def notifications: IO[Long] = notified.get
 

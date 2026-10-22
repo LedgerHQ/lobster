@@ -39,10 +39,13 @@ final class WsClients private (
 
   private def session(userAgent: UserAgent): Resource[IO, WsSession] =
     for
-      start   <- IO.monotonic.toResource
-      _       <- Resource.make(count(userAgent, 1))(_ => count(userAgent, -1))
-      session <- WsSession.make(pingInterval)
-      _       <- Resource.onFinalizeCase(exit => record(session, userAgent, start, exit))
+      start <- IO.monotonic.toResource
+      _     <- Resource.make(count(userAgent, 1))(_ => count(userAgent, -1))
+      // Recorded after the session release, which stops the remotes that send notifications.
+      opened <- Resource.makeCase(IO.deferred[WsSession])((opened, exit) =>
+        opened.tryGet.flatMap(_.traverse_(record(_, userAgent, start, exit)))
+      )
+      session <- WsSession.make(pingInterval).evalTap(opened.complete)
     yield session
 
   private def count(userAgent: UserAgent, delta: Long): IO[Unit] =
