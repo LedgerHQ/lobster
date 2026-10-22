@@ -6,6 +6,8 @@ package lobster
 
 import cats.effect.*
 import cats.effect.std.Supervisor
+import fs2.Stream
+import org.http4s.websocket.WebSocketFrame
 import scala.concurrent.duration.*
 
 /**
@@ -15,8 +17,17 @@ import scala.concurrent.duration.*
 final class WsSession private (
     val output: WsOutput,
     supervisor: Supervisor[IO],
-    resources: Ref[IO, Map[Unique.Token, Deferred[IO, Either[Throwable, Any]]]]
+    resources: Ref[IO, Map[Unique.Token, Deferred[IO, Either[Throwable, Any]]]],
+    notified: Ref[IO, Long]
 ):
+
+  /**
+   * Writes one notification to the client, and counts it once it is written whole.
+   */
+  def sendNotification(message: Stream[IO, WebSocketFrame]): IO[Unit] =
+    output.send(message) *> notified.update(_ + 1)
+
+  def notifications: IO[Long] = notified.get
 
   /**
    * Returns the resource of `key`, and opens it on the first call. A failed open is not
@@ -57,4 +68,5 @@ object WsSession:
       output     <- WsOutput.make(pingInterval)
       supervisor <- Supervisor[IO](await = false)
       resources  <- IO.ref(Map.empty[Unique.Token, Deferred[IO, Either[Throwable, Any]]]).toResource
-    yield WsSession(output, supervisor, resources)
+      notified   <- IO.ref(0L).toResource
+    yield WsSession(output, supervisor, resources, notified)

@@ -32,6 +32,7 @@ import org.http4s.headers.Authorization
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
 import org.typelevel.otel4s.metrics.Meter
+import org.typelevel.otel4s.sdk.testkit.metrics.MetricsTestkit
 import scala.concurrent.duration.*
 
 class WsIntegrationTest extends munit.CatsEffectSuite {
@@ -148,7 +149,8 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       maxWsClients: Int = 10_000,
       default: RemoteDesc = RemoteDesc.Ref("http"),
       wsTimeout: Option[FiniteDuration] = None,
-      wrap: RemoteDesc => RemoteDesc = identity
+      wrap: RemoteDesc => RemoteDesc = identity,
+      meter: Meter[IO] = Meter.noop[IO]
   ): Resource[IO, Stack] =
     val wsPort      = portNumber.getAndIncrement()
     val httpPort    = portNumber.getAndIncrement()
@@ -197,7 +199,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         lobsterPort,
         remotes,
         ParserMode.Strict,
-        Meter.noop[IO],
+        meter,
         maxWsClients = maxWsClients
       )
       _       <- LobsterServer.multiAdmin(host"0.0.0.0", adminPort, remotes)
@@ -294,6 +296,38 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
           code <- closeCode(conn)
         yield assertEquals(code, WsCloseCode.ServiceRestart)
       }
+    }
+  }
+
+  test("a closed connection records its duration and notifications, by close reason") {
+    MetricsTestkit.inMemory[IO]().use { testkit =>
+      val collect = testkit.collectMetrics.map(_.toList)
+      for
+        meter <- testkit.meterProvider.get("test")
+        open  <- fullStack(meter = meter).use { stack =>
+          val subscribed = stack.connect.use { conn =>
+            conn.send(WSFrame.Text(rpc(1, "eth_subscribe", "newHeads".asJson))) *> receive(conn, 2) *>
+              collect.map(MetricsProbe.gaugePoints(_, "lobster_ws_clients"))
+          }
+          val dropped = stack.connectLowLevel.use { conn =>
+            conn.send(WSFrame.Text(rpc(1, "debug_drop"))) *> closeCode(conn)
+          }
+          val closed = collect.map(MetricsProbe.histogramPoints(_, "lobster_ws_connection_duration").map(_.value).sum)
+          subscribed <* dropped <* eventually(closed.map(_ == 2))
+        }
+        metrics <- collect
+      yield
+        assertEquals(open.map(_.value).sum, 1L, open)
+        assert(open.forall(_.attributes.contains("user_agent.name")), open)
+        val durations = MetricsProbe.histogramPoints(metrics, "lobster_ws_connection_duration")
+        assertEquals(
+          durations.map(p => p.attributes("close_reason") -> p.value).toMap,
+          Map("client" -> 1L, "upstream" -> 1L)
+        )
+        val sent = MetricsProbe.histogramSums(metrics, "lobster_ws_connection_notifications")
+        assertEquals(sent.collect { case (a, sum) if a("close_reason") == "client" => sum }, List(1.0))
+        val gauge = MetricsProbe.gaugePoints(metrics, "lobster_ws_clients")
+        assertEquals(gauge.map(_.value).sum, 0L, gauge)
     }
   }
 

@@ -346,7 +346,7 @@ object LobsterServer {
       clients: WsClients
   )(using ParserMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
-      Stream.resource(clients.connect).flatMap {
+      Stream.resource(clients.connect(userAgent)).flatMap {
         case None =>
           Stream.exec(warn(withUserAgent(userAgent)(s"[WS] $path rejected: too many clients"))) ++
             Stream.fromEither[IO](WebSocketFrame.Close(WsCloseCode.TryAgainLater, "too many clients"))

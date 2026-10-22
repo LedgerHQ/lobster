@@ -8,7 +8,7 @@
 
 | Item | Notes |
 |------|-------|
-| `WsClients` | One per server: admission (`maxWsClients`), the `lobster_ws_clients` gauge, and the creation of sessions. |
+| `WsClients` | One per server: admission (`maxWsClients`), the connection metrics, and the creation of sessions. |
 | `WsSession` | One per client connection: its `WsOutput` and the resources that remotes attach to it (one upstream socket per `WsRemote`). The session ends with the client connection and closes its resources. |
 | `WsOutput` | The frames written to one client: one message at a time, through a synchronous queue, with the pings and the close frame. |
 | `WsRemote` | Leaf `Remote` for a WebSocket node. For a WebSocket client, it opens one upstream connection on the first request and keeps it in the session. Requests wait for the response with their `id`. Notifications go directly to the client. |
@@ -18,7 +18,8 @@
 | Server pings | Lobster pings each client every 30 s. The pong resets the Ember idle timeout (60 s), so a client that only receives notifications stays connected. |
 | HTTP client to a `WsRemote` | A short-lived upstream connection for each request. Methods that end with `subscribe` (this includes `unsubscribe`) are rejected with `-32600`. |
 | WS health check (`CheckJrpcWs`) | Opens a WS connection; success means the node is reachable. No message is sent. |
-| Metric | `lobster_ws_clients`: number of connected WebSocket clients. |
+| Metric | `lobster_ws_clients` (gauge): connected WebSocket clients, by `user_agent.name`. |
+| Metric | `lobster_ws_connection_duration` (histogram, s) and `lobster_ws_connection_notifications` (histogram): recorded when a connection closes, by `user_agent.name` and `close_reason` (`client`, `idle`, `upstream` for 1012, `error` for 1011). |
 
 ## Topology
 
