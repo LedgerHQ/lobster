@@ -24,34 +24,43 @@ class UserAgentTest extends CatsEffectSuite {
 
   // ---- User-Agent normalization (BACK-12542) --------------------------------
 
-  private def name(raw: String): String = UserAgent.client(Some(raw)).value
+  private val configured = UserAgent.Matcher(
+    List(
+      UserAgentDesc("explorer", "^ledger-explorer/"),
+      UserAgentDesc("mywallet", "(?i)mywallet"),
+      UserAgentDesc("node-fetch", "^node-fetch/"),
+      UserAgentDesc("node", "^node")
+    )
+  )
 
-  test("known clients map to their lower-cased product token") {
-    assertEquals(name("LedgerWallet/4.22.0-nightly.20260923143315"), "ledgerwallet")
-    assertEquals(name("LedgerLive/2.80.0 (darwin)"), "ledgerlive")
+  private def name(raw: String): String = configured.client(Some(raw)).value
+
+  test("a client of the config maps to its configured name") {
+    assertEquals(name("ledger-explorer/3.1"), "explorer")
+    assertEquals(name("Mozilla/5.0 (Macintosh) MyWallet/1.2"), "mywallet")
     assertEquals(name("node"), "node")
-    assertEquals(name("curl/8.4.0"), "curl")
-    assertEquals(name("okhttp/4.12.0"), "okhttp")
-    assertEquals(name("a4/2.15.3"), "a4")
   }
 
-  test("a client is found even when it is not the leading token") {
-    assertEquals(name("Python/3.11 aiohttp/3.9.1"), "aiohttp")
-    assertEquals(name("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 LedgerLive/3.50.0"), "ledgerlive")
+  test("the config order decides: the first matching client wins") {
+    assertEquals(name("node-fetch/1.0"), "node-fetch")
+    val reversed = UserAgent.Matcher(List(UserAgentDesc("node", "^node"), UserAgentDesc("node-fetch", "^node-fetch/")))
+    assertEquals(reversed.client(Some("node-fetch/1.0")).value, "node")
   }
 
-  test("specific names win over generic ones") {
-    assertEquals(name("Java-http-client/17.0.8"), "java-http-client")
-    assertEquals(name("node-fetch/1.0 (+https://github.com/bitinn/node-fetch)"), "node-fetch")
+  test("a pattern is a regex searched in the raw value, case-sensitive unless it says otherwise") {
+    assertEquals(configured.client(Some("proxy ledger-explorer/3.1")), UserAgent.Other)
+    assertEquals(configured.client(Some("LEDGER-EXPLORER/3.1")), UserAgent.Other)
+    assertEquals(name("MYWALLET/1.0"), "mywallet")
   }
 
-  test("browsers collapse to one value") {
-    assertEquals(UserAgent.client(Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")), UserAgent.Browser)
+  test("without config, no client has a name: Lobster has no built-in list") {
+    assertEquals(UserAgent.Matcher.empty.client(Some("curl/8.4.0")), UserAgent.Other)
+    assertEquals(UserAgent.Matcher.empty.client(Some("Mozilla/5.0 (Macintosh)")), UserAgent.Other)
   }
 
   test("unlisted clients collapse to other, so the attribute stays bounded") {
-    assertEquals(UserAgent.client(Some("my-random-bot/1.0")), UserAgent.Other)
-    assertEquals(UserAgent.client(Some(UUID.randomUUID.toString)), UserAgent.Other)
+    assertEquals(configured.client(Some("my-random-bot/1.0")), UserAgent.Other)
+    assertEquals(configured.client(Some(UUID.randomUUID.toString)), UserAgent.Other)
   }
 
   test("a raw string is not a UserAgent, so unbounded values cannot reach a metric") {
@@ -59,31 +68,8 @@ class UserAgentTest extends CatsEffectSuite {
   }
 
   test("absent or blank User-Agent is unknown") {
-    assertEquals(UserAgent.client(None), UserAgent.Unknown)
-    assertEquals(UserAgent.client(Some("   ")), UserAgent.Unknown)
-  }
-
-  // ---- clients from the config ------------------------------------------------
-
-  private val configured = UserAgent.Matcher(
-    List(UserAgentDesc("explorer", "^ledger-explorer/"), UserAgentDesc("mywallet", "(?i)mywallet"))
-  )
-
-  test("a client from the config wins over the built-in list") {
-    assertEquals(configured.client(Some("Mozilla/5.0 (Macintosh) MyWallet/1.2")).value, "mywallet")
-    assertEquals(configured.client(Some("ledger-explorer/3.1 node")).value, "explorer")
-  }
-
-  test("a config pattern is a regex searched in the raw value, case-sensitive unless it says otherwise") {
-    assertEquals(configured.client(Some("proxy ledger-explorer/3.1")), UserAgent.Other)
-    assertEquals(configured.client(Some("LEDGER-EXPLORER/3.1")), UserAgent.Other)
-    assertEquals(configured.client(Some("MYWALLET/1.0")).value, "mywallet")
-  }
-
-  test("without a config match, the built-in list and the fallbacks apply") {
-    assertEquals(configured.client(Some("curl/8.4.0")).value, "curl")
-    assertEquals(configured.client(Some("my-random-bot/1.0")), UserAgent.Other)
     assertEquals(configured.client(None), UserAgent.Unknown)
+    assertEquals(configured.client(Some("   ")), UserAgent.Unknown)
   }
 
   test("the HTTP route names the client with the configured matcher") {
@@ -105,20 +91,20 @@ class UserAgentTest extends CatsEffectSuite {
   // ---- log fields -----------------------------------------------------------
 
   test("the header is normalized once, and logged under the metric attribute name") {
-    val userAgent = UserAgent.fromHeaders(Headers(Header.Raw(ci"User-Agent", "LedgerWallet/4.22.0")))
-    assertEquals(userAgent.value, "ledgerwallet")
-    assertEquals(userAgent.logFields.toMap, Map("user_agent.name" -> Json.fromString("ledgerwallet")))
-    assertEquals(userAgent.attribute.value, "ledgerwallet")
+    val userAgent = configured.fromHeaders(Headers(Header.Raw(ci"User-Agent", "MyWallet/4.22.0")))
+    assertEquals(userAgent.value, "mywallet")
+    assertEquals(userAgent.logFields.toMap, Map("user_agent.name" -> Json.fromString("mywallet")))
+    assertEquals(userAgent.attribute.value, "mywallet")
   }
 
   test("absent User-Agent header is unknown") {
-    assertEquals(UserAgent.fromHeaders(Headers.empty), UserAgent.Unknown)
+    assertEquals(configured.fromHeaders(Headers.empty), UserAgent.Unknown)
     assertEquals(UserAgent.raw(Headers.empty), None)
   }
 
   test("the raw value of an unlisted client stays readable for the debug log") {
     val headers = Headers(Header.Raw(ci"User-Agent", "my-random-bot/1.0"))
-    assertEquals(UserAgent.fromHeaders(headers), UserAgent.Other)
+    assertEquals(configured.fromHeaders(headers), UserAgent.Other)
     assertEquals(UserAgent.raw(headers), Some("my-random-bot/1.0"))
   }
 
@@ -127,7 +113,7 @@ class UserAgentTest extends CatsEffectSuite {
   test("only the incoming request counter carries the normalized client") {
     val req = RPCRequest(
       RequestBody.single(mkJrpcRequest("eth_call")),
-      userAgent = UserAgent.client(Some("LedgerWallet/4.22.0"))
+      userAgent = configured.client(Some("MyWallet/4.22.0"))
     )
 
     MetricsProbe
@@ -139,7 +125,7 @@ class UserAgentTest extends CatsEffectSuite {
       .map { metrics =>
         val requests = MetricsProbe.counterPoints(metrics, "lobster_remote_request_number")
         val incoming = MetricsProbe.counterPoints(metrics, "lobster_incoming_request_number")
-        assertEquals(incoming.map(_.attributes("user_agent.name")), List("ledgerwallet"))
+        assertEquals(incoming.map(_.attributes("user_agent.name")), List("mywallet"))
         assertEquals(requests.map(_.attributes.contains("user_agent.name")), List(false))
       }
   }
@@ -149,7 +135,7 @@ class UserAgentTest extends CatsEffectSuite {
 
     MetricsProbe
       .collect(meter =>
-        OversizedBatchInstruments.init(meter).flatMap(_.recordRejected(body, UserAgent.client(Some("node"))))
+        OversizedBatchInstruments.init(meter).flatMap(_.recordRejected(body, configured.client(Some("node"))))
       )
       .map { metrics =>
         val points = MetricsProbe.counterPoints(metrics, "lobster_incoming_batch_rejected_number")

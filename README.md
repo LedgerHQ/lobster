@@ -456,20 +456,22 @@ Add the three to get the true inbound count per method.
 
 ### Caller identification
 
-Lobster reads the `User-Agent` header on each frontend request (HTTP and WebSocket upgrade). It
-searches the header for a fixed, ordered list of client names (`ledgerwallet`, `ledgerlive`, `node`,
-`curl`, …), not case-sensitive. The first match gives the name. A browser gives `browser`, an unlisted
-client gives `other`, and a missing header gives `unknown`.
+Lobster reads the `User-Agent` header on each frontend request (HTTP and WebSocket upgrade). It has
+no built-in list of clients: the `userAgents` list of the config names them. Lobster tests the list
+in order, and the first match gives the name. Put the specific patterns before the generic ones. An
+unlisted client gives `other`, and a missing header gives `unknown`. Without `userAgents`, each
+client with a header gives `other`.
 
-To name more clients without a release, add them to the config. Lobster tests them in order, before
-the built-in list. A `pattern` is a regex searched in the raw header: anchor it with `^`, and use
-`(?i)` to ignore case. A `name` uses lowercase letters, digits, `.`, `_` or `-`, and cannot be
-`unknown` or `other`. Lobster validates both when it loads the config.
+A `pattern` is a regex searched in the raw header: anchor it with `^`, and use `(?i)` to ignore case.
+A `name` uses lowercase letters, digits, `.`, `_` or `-`, and cannot be `unknown` or `other`. Lobster
+validates both when it loads the config. At `DEBUG` level, Lobster logs the raw header of each
+`other` client, to help complete the list.
 
 ```toml
 userAgents = [
-  { name = "explorer", pattern = "^ledger-explorer/" },
-  { name = "vault",    pattern = "(?i)vault-api" },
+  { name = "node-fetch", pattern = "^node-fetch/" },
+  { name = "node",       pattern = "^node" },          # after node-fetch, or it hides it
+  { name = "browser",    pattern = "^Mozilla/" },
 ]
 ```
 

@@ -56,7 +56,7 @@ object LobsterServer {
   private def withUserAgent(userAgent: UserAgent)(message: String): StructuredLog =
     StructuredLog(message, userAgent.logFields)
 
-  // Temporary: shows the raw value of unlisted clients, to complete the list in `UserAgent`.
+  // Shows the raw value of unlisted clients, to complete the `userAgents` config.
   private def logUnlistedUserAgent(headers: Headers, userAgent: UserAgent): IO[Unit] =
     IO.whenA(userAgent == UserAgent.Other)(
       debug(withUserAgent(userAgent)(s"Unlisted User-Agent: ${UserAgent.raw(headers).getOrElse("")}"))
@@ -209,7 +209,7 @@ object LobsterServer {
       parserMode: ParserMode,
       maxBatchSize: Int = 100,
       oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop,
-      userAgents: UserAgent.Matcher = UserAgent.Matcher.default
+      userAgents: UserAgent.Matcher = UserAgent.Matcher.empty
   ): HttpRoutes[IO] =
     HttpRoutes.of[IO] {
       case req if !isWsUpgrade(req) =>
@@ -393,7 +393,7 @@ object LobsterServer {
       maxBatchSize: Int = 100,
       maxWsClients: Int = 10_000,
       maxWsInFlightPerClient: Int = 64,
-      userAgents: UserAgent.Matcher = UserAgent.Matcher.default
+      userAgents: UserAgent.Matcher = UserAgent.Matcher.empty
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
