@@ -40,8 +40,9 @@ import "list"
 	maxBytes: int & >0
 }
 
-// A client name for the `user_agent.name` attribute, tested before the built-in list.
-// `pattern` is a regex searched in the raw `User-Agent`: anchor it with `^`, use `(?i)` to ignore case.
+// A client name for the `user_agent.name` attribute. The `userAgents` list is tested in order and
+// the first match wins. `pattern` is a regex searched in the raw `User-Agent`: anchor it with `^`,
+// use `(?i)` to ignore case.
 #UserAgent: {
 	name:    =~"^[a-z0-9][a-z0-9._-]*$" & !="unknown" & !="other"
 	pattern: string
