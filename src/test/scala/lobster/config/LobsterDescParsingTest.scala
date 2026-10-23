@@ -4,12 +4,15 @@
 
 package lobster.config
 
+import lobster.desc.UserAgentDesc
+
 class LobsterDescParsingTest extends munit.FunSuite {
 
-  private def config(maxIncomingBatchSize: Option[Int]): String =
+  private def config(maxIncomingBatchSize: Option[Int], extra: String = ""): String =
     s"""host = "0.0.0.0"
        |port = 8082
        |${maxIncomingBatchSize.fold("")(v => s"maxIncomingBatchSize = $v")}
+       |$extra
        |
        |[remote.backends]
        |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
@@ -32,5 +35,21 @@ class LobsterDescParsingTest extends munit.FunSuite {
 
   test("maxIncomingBatchSize rejects a non-positive value") {
     assert(parse(config(Some(0))).isLeft, "maxIncomingBatchSize <= 0 must be rejected")
+  }
+
+  test("userAgents is empty when omitted, and read in order when set") {
+    assertEquals(parse(config(None)).map(_.userAgents), Right(Nil))
+    val agents = """userAgents = [{ name = "a4", pattern = "^a4/" }, { name = "my.bot-1", pattern = "(?i)mybot" }]"""
+    assertEquals(
+      parse(config(None, agents)).map(_.userAgents),
+      Right(List(UserAgentDesc("a4", "^a4/"), UserAgentDesc("my.bot-1", "(?i)mybot")))
+    )
+  }
+
+  test("userAgents rejects an invalid pattern, an invalid name, and a reserved name") {
+    assert(parse(config(None, """userAgents = [{ name = "a4", pattern = "(" }]""")).isLeft)
+    assert(parse(config(None, """userAgents = [{ name = "A4 bot", pattern = "^a4/" }]""")).isLeft)
+    assert(parse(config(None, """userAgents = [{ name = "other", pattern = "^a4/" }]""")).isLeft)
+    assert(parse(config(None, """userAgents = [{ name = "unknown", pattern = "^a4/" }]""")).isLeft)
   }
 }

@@ -187,10 +187,13 @@ object LobsterServer {
       frontends: Map[Uri.Path, Frontend],
       parserMode: ParserMode,
       maxBatchSize: Int,
-      oversizedBatchInstruments: OversizedBatchInstruments
+      oversizedBatchInstruments: OversizedBatchInstruments,
+      userAgents: UserAgent.Matcher
   ): HttpRoutes[IO] =
     val dispatch =
-      frontends.view.mapValues(frontend => branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments)).toMap
+      frontends.view
+        .mapValues(frontend => branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents))
+        .toMap
     Kleisli: req =>
       dispatch.get(req.uri.path) match
         case Some(route) => route(req)
@@ -205,12 +208,13 @@ object LobsterServer {
       frontend: Frontend,
       parserMode: ParserMode,
       maxBatchSize: Int = 100,
-      oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop
+      oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop,
+      userAgents: UserAgent.Matcher = UserAgent.Matcher.default
   ): HttpRoutes[IO] =
     HttpRoutes.of[IO] {
       case req if !isWsUpgrade(req) =>
         given ParserMode = parserMode
-        val userAgent    = UserAgent.fromHeaders(req.headers)
+        val userAgent    = userAgents.fromHeaders(req.headers)
         logUnlistedUserAgent(req.headers, userAgent) *> req
           .as[RequestBody]
           .flatMap { request =>
@@ -362,14 +366,15 @@ object LobsterServer {
       frontends: Map[Uri.Path, Frontend],
       parserMode: ParserMode,
       clients: WsClients,
-      wsb: WebSocketBuilder2[IO]
+      wsb: WebSocketBuilder2[IO],
+      userAgents: UserAgent.Matcher
   ): HttpRoutes[IO] =
     given ParserMode = parserMode
     Kleisli: req =>
       frontends.get(req.uri.path) match
         case Some(frontend) =>
           val path      = req.uri.path.renderString
-          val userAgent = UserAgent.fromHeaders(req.headers)
+          val userAgent = userAgents.fromHeaders(req.headers)
           val pipe      =
             wsPipe(frontend, path, req.params, userAgent, clients)
           OptionT.liftF(
@@ -387,7 +392,8 @@ object LobsterServer {
       meter: Meter[IO],
       maxBatchSize: Int = 100,
       maxWsClients: Int = 10_000,
-      maxWsInFlightPerClient: Int = 64
+      maxWsInFlightPerClient: Int = 64,
+      userAgents: UserAgent.Matcher = UserAgent.Matcher.default
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
@@ -397,8 +403,8 @@ object LobsterServer {
         .withHost(host)
         .withPort(port)
         .withHttpWebSocketApp { wsb =>
-          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments) <+>
-            wsRoutes(frontends.ws, parserMode, clients, wsb)).orNotFound
+          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents) <+>
+            wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents)).orNotFound
         }
         .build
     yield server

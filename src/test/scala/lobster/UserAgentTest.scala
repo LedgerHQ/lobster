@@ -4,14 +4,20 @@
 
 package lobster
 
+import cats.effect.IO
+import fs2.Stream
 import io.circe.Json
 import java.util.UUID
 import lobster.Fixtures.*
+import lobster.desc.UserAgentDesc
 import lobster.remotes.Instrumented
 import lobster.remotes.Layer
 import munit.CatsEffectSuite
 import org.http4s.Header
 import org.http4s.Headers
+import org.http4s.Method
+import org.http4s.Request
+import org.http4s.implicits.*
 import org.typelevel.ci.*
 
 class UserAgentTest extends CatsEffectSuite {
@@ -26,6 +32,7 @@ class UserAgentTest extends CatsEffectSuite {
     assertEquals(name("node"), "node")
     assertEquals(name("curl/8.4.0"), "curl")
     assertEquals(name("okhttp/4.12.0"), "okhttp")
+    assertEquals(name("a4/2.15.3"), "a4")
   }
 
   test("a client is found even when it is not the leading token") {
@@ -54,6 +61,45 @@ class UserAgentTest extends CatsEffectSuite {
   test("absent or blank User-Agent is unknown") {
     assertEquals(UserAgent.client(None), UserAgent.Unknown)
     assertEquals(UserAgent.client(Some("   ")), UserAgent.Unknown)
+  }
+
+  // ---- clients from the config ------------------------------------------------
+
+  private val configured = UserAgent.Matcher(
+    List(UserAgentDesc("explorer", "^ledger-explorer/"), UserAgentDesc("mywallet", "(?i)mywallet"))
+  )
+
+  test("a client from the config wins over the built-in list") {
+    assertEquals(configured.client(Some("Mozilla/5.0 (Macintosh) MyWallet/1.2")).value, "mywallet")
+    assertEquals(configured.client(Some("ledger-explorer/3.1 node")).value, "explorer")
+  }
+
+  test("a config pattern is a regex searched in the raw value, case-sensitive unless it says otherwise") {
+    assertEquals(configured.client(Some("proxy ledger-explorer/3.1")), UserAgent.Other)
+    assertEquals(configured.client(Some("LEDGER-EXPLORER/3.1")), UserAgent.Other)
+    assertEquals(configured.client(Some("MYWALLET/1.0")).value, "mywallet")
+  }
+
+  test("without a config match, the built-in list and the fallbacks apply") {
+    assertEquals(configured.client(Some("curl/8.4.0")).value, "curl")
+    assertEquals(configured.client(Some("my-random-bot/1.0")), UserAgent.Other)
+    assertEquals(configured.client(None), UserAgent.Unknown)
+  }
+
+  test("the HTTP route names the client with the configured matcher") {
+    for
+      seen <- IO.ref(Option.empty[UserAgent])
+      capture = new Remote:
+        def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.exec(seen.set(Some(req.userAgent))) ++ RemoteMock(1, healthy = true)(req)
+        def healthCheck: Check = Check.always
+      routes  = LobsterServer.branch(Frontend(capture, None), ParserMode.Strict, userAgents = configured)
+      request = Request[IO](Method.POST, uri"/")
+        .withEntity("""{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[]}""")
+        .putHeaders(Header.Raw(ci"User-Agent", "ledger-explorer/3.1"))
+      _    <- routes.orNotFound.run(request).flatMap(_.body.compile.drain)
+      name <- seen.get
+    yield assertEquals(name.map(_.value), Some("explorer"))
   }
 
   // ---- log fields -----------------------------------------------------------

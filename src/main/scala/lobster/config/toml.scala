@@ -241,6 +241,19 @@ given Codec[ParserMode] =
     case str       => Left(s"Expected 'Strict' or 'Lenient' for ParsingRequest, got: $str")
   }
 
+private val userAgentName = "[a-z0-9][a-z0-9._-]*".r
+
+given Codec[UserAgentDesc] =
+  Codec
+    .derived[UserAgentDesc]
+    .emap: client =>
+      if !userAgentName.matches(client.name) then
+        Left(s"Invalid userAgents name '${client.name}': use lowercase letters, digits, '.', '_' or '-'")
+      else if Set("unknown", "other").contains(client.name) then
+        Left(s"Invalid userAgents name '${client.name}': it is reserved")
+      else if Try(client.pattern.r).isFailure then Left(s"Invalid userAgents pattern: ${client.pattern}")
+      else Right(client)
+
 given Codec[LobsterDesc] =
   val derived = Codec.derived[LobsterDesc]
   derived.emap: desc =>
