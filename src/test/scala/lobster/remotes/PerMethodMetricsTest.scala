@@ -22,62 +22,58 @@ import scala.concurrent.duration.*
 
 /**
  * Covers the per-method breakdown of the three instruments added for issue #349:
- * `lobster_remote_response_bytes`, `lobster_backpressure_rejected_number`, and
+ * `lobster_remote_response_bytes_total`, `lobster_backpressure_rejected_number`, and
  * `lobster_remote_cache_hit_number`.
  */
 class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
   // ---- 1. per-method response size ----------------------------------------
 
-  test("response bytes are recorded once per response object, with the method attribute") {
+  test("response bytes are summed per method on the frontend layer") {
     val req = batchOf(List("eth_blockNumber", "eth_getBalance", "eth_blockNumber"))
 
     MetricsProbe
       .collect { meter =>
         Instruments.init(meter).flatMap { instruments =>
-          Instrumented("node", Layer.Backend, instruments, RemoteMock(42, healthy = true))(req).compile.drain
+          Instrumented("/", Layer.Frontend, instruments, RemoteMock(42, healthy = true))(req).compile.drain
         }
       }
       .map { metrics =>
-        val points = MetricsProbe.histogramPoints(metrics, "lobster_remote_response_bytes")
-        assertEquals(countByMethod(points), Map("eth_blockNumber" -> 2L, "eth_getBalance" -> 1L))
-        assertEquals(points.map(attr(_, "remote.name")).distinct, List("node"))
-        assertEquals(points.map(attr(_, "layer")).distinct, List("backend"))
+        val points = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
+        val bytes  = (id: Int) => jsonRespBytes(RequestID.Num(id), 42).length.toLong
+
+        assertEquals(
+          countByMethod(points),
+          Map("eth_blockNumber" -> (bytes(1) + bytes(3)), "eth_getBalance" -> bytes(2))
+        )
+        assertEquals(points.map(attr(_, "remote.name")).distinct, List("/"))
+        assertEquals(points.map(attr(_, "layer")).distinct, List("frontend"))
       }
   }
 
-  test("response bytes measure each response object, not the whole batch") {
-    val req = batchOf(List("eth_blockNumber", "eth_getBalance"))
-
+  test("the backend layer records no response bytes") {
     MetricsProbe
       .collect { meter =>
         Instruments.init(meter).flatMap { instruments =>
-          Instrumented("node", Layer.Backend, instruments, RemoteMock(7, healthy = true))(req).compile.drain
+          Instrumented("node", Layer.Backend, instruments, RemoteMock(42, healthy = true))(someRequest).compile.drain
         }
       }
-      .map { metrics =>
-        val sums     = MetricsProbe.histogramSums(metrics, "lobster_remote_response_bytes")
-        val expected = jsonRespBytes(RequestID.Num(1), 7).length.toDouble
-
-        // One measurement per response object, each holding its own size, not the batch total.
-        assertEquals(sums.size, 2)
-        assert(sums.forall(_._2 == expected), s"expected $expected per object, got $sums")
-      }
+      .map(metrics => assertEquals(MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total"), Nil))
   }
 
-  test("a response object split across frames is recorded as one measurement") {
+  test("a response object split across frames counts all its bytes") {
     val req  = RPCRequest(RequestBody.single(mkJrpcRequest("eth_call", id = 1)))
     val mock = CachedTest.MultiFrameMock(AtomicInteger(0), result = 42)
 
     MetricsProbe
       .collect { meter =>
         Instruments.init(meter).flatMap { instruments =>
-          Instrumented("node", Layer.Backend, instruments, mock)(req).compile.drain
+          Instrumented("/", Layer.Frontend, instruments, mock)(req).compile.drain
         }
       }
       .map { metrics =>
-        val points = MetricsProbe.histogramPoints(metrics, "lobster_remote_response_bytes")
-        assertEquals(countByMethod(points), Map("eth_call" -> 1L))
+        val points = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
+        assertEquals(countByMethod(points), Map("eth_call" -> jsonRespBytes(RequestID.Num(1), 42).length.toLong))
       }
   }
 
@@ -87,20 +83,14 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
     MetricsProbe
       .collect { meter =>
         Instruments.init(meter).flatMap { instruments =>
-          Instrumented("node", Layer.Backend, instruments, ErrorThenOkRemote)(req).compile.drain
+          Instrumented("/", Layer.Frontend, instruments, ErrorThenOkRemote)(req).compile.drain
         }
       }
       .map { metrics =>
-        val sums = MetricsProbe.histogramSums(metrics, "lobster_remote_response_bytes").toMap
-        // Only the object that reaches BodyEnd is measured, and it carries its own size only.
-        assertEquals(sums.size, 1)
-        val (attributes, bytes) = sums.head
-        assertEquals(attributes("method"), "eth_blockNumber")
-        assertEquals(bytes, jsonRespBytes(RequestID.Num(2), 1).length.toDouble)
+        val points = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
+        assertEquals(countByMethod(points), Map("eth_blockNumber" -> jsonRespBytes(RequestID.Num(2), 1).length.toLong))
       }
   }
-
-  // ---- 2. per-method backpressure rejection count --------------------------
 
   test("rejected calls are counted per method") {
     val req = batchOf(List("eth_blockNumber", "eth_getBalance", "eth_blockNumber", "eth_blockNumber"))
