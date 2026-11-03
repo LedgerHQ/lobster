@@ -434,7 +434,7 @@ attribute (`frontend` or `backend`).
 | `lobster_remote_request_number` | counter | `method`, `success` | JSON-RPC calls a remote answered |
 | `lobster_incoming_request_number` | counter | `user_agent.name` | HTTP requests received before routing |
 | `lobster_incoming_batch_rejected_number` | counter | `method`, `user_agent.name` | JSON-RPC calls in batches over `maxIncomingBatchSize` |
-| `lobster_remote_response_bytes` | histogram | `method` | Response body size per JSON-RPC call |
+| `lobster_remote_response_bytes_total` | counter | `method` | Bytes of the JSON-RPC responses, `frontend` layer only |
 | `lobster_remote_cache_hit_number` | counter | `method`, `hit` | `Cache` lookups, split by hit and miss |
 | `lobster_cache_evictions` | gauge | — | Entries evicted from a `Cache` since start |
 | `lobster_cache_eviction_weight` | gauge | — | Bytes evicted from a `Cache` since start |

@@ -42,7 +42,11 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
         updateMetrics(req, ctx.value, errored = false) *>
           pending
             .getAndSet(0L)
-            .flatMap(instruments.recordResponseBytes(_, nameAttribute, layerAttribute, methodAttribute(req, ctx.value)))
+            .flatMap(bytes =>
+              IO.whenA(layer == Layer.Frontend)(
+                instruments.recordResponseBytes(bytes, nameAttribute, layerAttribute, methodAttribute(req, ctx.value))
+              )
+            )
       case ResponseFrame.BodyEnd(_, None, _) => pending.set(0L)
       case ResponseFrame.Error(id, _, _)     => updateMetrics(req, id, errored = true) *> pending.set(0L)
       case _                                 => IO.unit

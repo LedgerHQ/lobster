@@ -20,14 +20,14 @@ case class Instruments(
     batchDuration: Histogram[IO, Long],
     requestCount: Counter[IO, Long],
     incomingRequestCount: Counter[IO, Long],
-    responseBytes: Histogram[IO, Long],
+    responseBytes: Counter[IO, Long],
     cacheHitCount: Counter[IO, Long]
 ):
   def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
     if check then health.record(1L, attributes) else health.record(0L, attributes)
 
   def recordResponseBytes(bytes: Long, attributes: Attribute[?]*): IO[Unit] =
-    responseBytes.record(bytes, attributes)
+    responseBytes.add(bytes, attributes)
 
   def recordCacheOutcome(reqs: List[WireRequest], hit: Boolean, attributes: Attribute[?]*): IO[Unit] =
     Instruments.addByMethod(cacheHitCount, reqs, attributes :+ Attribute("hit", hit))
@@ -87,9 +87,9 @@ object Instruments {
       .withUnit("{request}")
       .create
 
-    val responseBytesHistogram = meter
-      .histogram[Long]("lobster_remote_response_bytes")
-      .withDescription("Size in bytes of a single JSON-RPC response object")
+    val responseBytes = meter
+      .counter[Long]("lobster_remote_response_bytes_total")
+      .withDescription("Total size in bytes of the JSON-RPC response objects")
       .withUnit("By")
       .create
 
@@ -99,7 +99,7 @@ object Instruments {
       .withUnit("{request}")
       .create
 
-    (health, batchNumber, batchDuration, requestNumber, incomingRequestNumber, responseBytesHistogram, cacheHitNumber)
+    (health, batchNumber, batchDuration, requestNumber, incomingRequestNumber, responseBytes, cacheHitNumber)
       .mapN(Instruments.apply)
 
   def noop: Instruments = Instruments(
@@ -108,7 +108,7 @@ object Instruments {
     batchDuration = Histogram.noop[IO, Long],
     requestCount = Counter.noop[IO, Long],
     incomingRequestCount = Counter.noop[IO, Long],
-    responseBytes = Histogram.noop[IO, Long],
+    responseBytes = Counter.noop[IO, Long],
     cacheHitCount = Counter.noop[IO, Long]
   )
 }
