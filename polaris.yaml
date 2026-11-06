@@ -5,6 +5,13 @@
 # Stable settings live here; per-invocation knobs stay on the CLI.
 # See https://github.com/LedgerHQ/polaris#polarisyaml
 
+# What the repository holds, for the shared Polaris MCP server. cue-extended lint checks the block and its maintainers.
+about:
+  description: "Lobster, the JSON-RPC proxy server in Scala 3 in front of the blockchain nodes: routing by method name, weighted load balancing, failover strategies, method rewriting, health checks, OpenTelemetry metrics, and its components and configuration."
+  maintainers:
+    - cue://ledger.com/polaris-architecture-domain/tf_ghe_cloud/teams/Teams."backend-blockchain"
+  allow-global-index: true
+
 dir: "."
 index: ".polaris-index"
 
