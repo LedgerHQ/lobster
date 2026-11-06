@@ -4,65 +4,42 @@
 
 name: cue-lint
 
+# cue vet, then cue-extended lint, which runs every polaris lint over the
+# repository: cue formatting, cue:// references (in markdown, CUE, Scala, Go,
+# YAML...), polaris.yaml, cue blocks of markdown, wiki-links, the index build.
+
 on:
   pull_request:
-    paths:
-      - "**/*.cue"
-      - "**/*.md"
-      - ".mise.toml"
-      - ".github/workflows/cue-lint.yml"
   push:
     branches: [main]
-    paths:
-      - "**/*.cue"
-      - "**/*.md"
-      - ".mise.toml"
 
 env:
   GITHUB_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+  # Ledger CUE modules (ledger.com/...) come from GHCR, so cue:// references to
+  # other domains, such as the maintainers in polaris.yaml, resolve.
+  CUE_REGISTRY: |-
+    inline:moduleRegistries: "ledger.com": {registry: "ghcr.io/ledgerhq", stripPrefix: true}
+    defaultRegistry: registry: "ghcr.io/ledgerhq"
 
 jobs:
   cue-lint:
-    name: cue vet + lint changed markdown
+    name: cue vet + cue-extended lint
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: ./.github/actions/cue-setup
       - name: cue vet
         run: mise run vet
-      - name: Resolve diff range
-        id: range
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "from=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-            echo "to=${{ github.event.pull_request.head.sha }}"   >> "$GITHUB_OUTPUT"
-          else
-            echo "from=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
-            echo "to=${{ github.sha }}"            >> "$GITHUB_OUTPUT"
-          fi
-      - name: cue-extended lint on changed markdown
-        run: |
-          mapfile -d '' -t CHANGED < <(git diff -z --name-only \
-            "${{ steps.range.outputs.from }}" \
-            "${{ steps.range.outputs.to }}" \
-            -- '*.md')
-          [ "${#CHANGED[@]}" -eq 0 ] && { echo "No markdown changed."; exit 0; }
-          FILES=()
-          for f in "${CHANGED[@]}"; do [ -f "$f" ] && FILES+=("$f"); done
-          [ "${#FILES[@]}" -eq 0 ] && exit 0
-          cue-extended lint "${FILES[@]}"
-      - name: cue-extended lint-refs on changed markdown
-        run: |
-          mapfile -d '' -t CHANGED < <(git diff -z --name-only \
-            "${{ steps.range.outputs.from }}" \
-            "${{ steps.range.outputs.to }}" \
-            -- '*.md')
-          [ "${#CHANGED[@]}" -eq 0 ] && { echo "No markdown changed."; exit 0; }
-          FILES=()
-          for f in "${CHANGED[@]}"; do [ -f "$f" ] && FILES+=("$f"); done
-          [ "${#FILES[@]}" -eq 0 ] && exit 0
-          cue-extended lint-refs "${FILES[@]}"
+      # The ledger.com modules on GHCR are private: cue reads the docker
+      # credentials. CI_BOT_TOKEN reads packages of other LedgerHQ repositories,
+      # which the token of this repository cannot.
+      - name: Login to GHCR
+        uses: docker/login-action@v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.CI_BOT_TOKEN }}
+      - name: cue-extended lint
+        run: cue-extended lint
