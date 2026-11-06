@@ -11,7 +11,7 @@ experimental = true
 polaris = "github:LedgerHQ/polaris"
 
 [tools."github:LedgerHQ/polaris"]
-version = "0.7.0"
+version = "0.13.3"
 
 [tools."github:LedgerHQ/polaris".platforms]
 linux-x64   = { asset_pattern = "cue-extended_*_linux_amd64.tar.gz" }
@@ -20,7 +20,7 @@ macos-x64   = { asset_pattern = "cue-extended_*_darwin_amd64.tar.gz" }
 macos-arm64 = { asset_pattern = "cue-extended_*_darwin_arm64.tar.gz" }
 
 [tools.polaris]
-version = "0.7.0"
+version = "0.13.3"
 
 [tools.polaris.platforms]
 linux-x64   = { asset_pattern = "polaris_*_linux_amd64.tar.gz" }
