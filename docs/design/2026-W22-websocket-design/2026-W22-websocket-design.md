@@ -323,7 +323,7 @@ import "ledger.com/lobster/polaris/components/lobster"
 // and polaris/components/lobster/response.cue.
 #RPCRequest:
 	{type: "Single", body: _} |
-	{type: "Batch", bodies: [_, ...]}
+		{type: "Batch", bodies: [_, ...]}
 ```
 
 The response is a `Stream[IO, ResponseFrame]`, which uniformly covers a single response, a batch, and a subscription. `HttpRemote` happens to produce a finite stream; `WsRemote` a possibly-infinite one. **The interface does not distinguish them.** `RPCRequest.Single` and `RPCRequest.Batch` carry the two arities; there is deliberately **no** `supports(method)` / `arity` on `Remote`.
@@ -351,7 +351,7 @@ check-group validated by `cue-extended lint`.
 // In polaris/components/lobster/remote.cue: add | #WsEndpoint.
 #Remote:
 	lobster.#Remote |
-	#WsEndpoint
+		#WsEndpoint
 
 // #WsSubscriptionRemote — Remote variants safe on a WS subscription method path.
 // Used as a membership predicate by the cue-extended lint rule that enforces I1/I2/I3
@@ -361,12 +361,12 @@ check-group validated by `cue-extended lint`.
 //   #JrpcFailover excluded I3 — same reason
 #WsSubscriptionRemote:
 	#WsEndpoint |
-	lobster.#Ref |
-	lobster.#LoadBalancer |
-	lobster.#Switch |
-	lobster.#QueryParamSwitch |
-	lobster.#Rewrite |
-	lobster.#Instrumented
+		lobster.#Ref |
+		lobster.#LoadBalancer |
+		lobster.#Switch |
+		lobster.#QueryParamSwitch |
+		lobster.#Rewrite |
+		lobster.#Instrumented
 // #Cache excluded        (I2)
 // #FallBack excluded     (I3)
 // #JrpcFailover excluded (I3)
@@ -398,7 +398,7 @@ Three HTTP-specific fields (`uri`, `queryParams`, `HttpResponse.status`) ride th
 // Batch has no metadata — batches come from HTTP only and routing is pre-resolved.
 #RPCRequestRpcFirst:
 	{type: "Single", body: _, metadata?: #Metadata} |
-	{type: "Batch", bodies: [_, ...]}
+		{type: "Batch", bodies: [_, ...]}
 ```
 
 - **`uri` dropped** — the frontend holds it for its own logs; no combinator reads it.
@@ -484,14 +484,14 @@ The existing `#Endpoint` is renamed `#HttpEndpoint` with discriminator `type: "H
 // upstream count. Without it a connection flood allocates unbounded per-client
 // queues → OOM even though each individual queue is capped.
 #WsEndpoint: {
-	type:               "WsEndpoint"
-	name:               string
-	uri:                #WsUri
-	authToken?:         string
-	healthDesc?:        #HealthCheck
-	ignoreInvalidCert?: bool
-	timeout?:           lobster.#Duration
-	subscriptionMethods: [#WsSubscriptionMethod, ...#WsSubscriptionMethod]
+	type:                    "WsEndpoint"
+	name:                    string
+	uri:                     #WsUri
+	authToken?:              string
+	healthDesc?:             #HealthCheck
+	ignoreInvalidCert?:      bool
+	timeout?:                lobster.#Duration
+	subscriptionMethods:     [#WsSubscriptionMethod, ...#WsSubscriptionMethod]
 	maxActiveSubscriptions?: int & >0
 	maxAttachedClients?:     int & >0
 	// Reconnect on transient drops is handled transparently by the mux (§3.4).
@@ -513,8 +513,8 @@ The existing `#Endpoint` is renamed `#HttpEndpoint` with discriminator `type: "H
 
 // #TopologyWs: backends accept the evolved #Remote (which includes #WsEndpoint).
 #TopologyWs: {
-	backends: {[Name=string]: #Remote}
-	frontends: {[Name=string]: #Frontend}
+	backends:  {[string]: #Remote}
+	frontends: {[string]: #Frontend}
 }
 
 // #LobsterConfigWs: only change from #LobsterConfig is remote uses #TopologyWs.
@@ -607,13 +607,13 @@ WS-specific counters and gauges (produced by the multiplexer):
 // no request field). Delta for polaris/components/lobster/health.cue.
 #HealthCheckAction:
 	lobster.#HealthCheckAction |
-	{type: "CheckJrpcWs"}
+		{type: "CheckJrpcWs"}
 
 // #HealthCheck re-declared against the evolved action so #WsEndpoint.healthDesc
 // can express CheckJrpcWs. Structurally identical to lobster.#HealthCheck.
 #HealthCheck:
 	{type: "AlwaysEnabled"} |
-	{type: "AlwaysDisabled"} |
-	{type: "Periodic", action: #HealthCheckAction, period: lobster.#Duration}
+		{type: "AlwaysDisabled"} |
+		{type: "Periodic", action: #HealthCheckAction, period: lobster.#Duration}
 ```
 
