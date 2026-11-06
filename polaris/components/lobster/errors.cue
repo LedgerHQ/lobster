@@ -7,16 +7,16 @@ package lobster
 #JrpcError: {
 	code:    string
 	message: string
-	data?:   {...}
+	data?: {...}
 	...
 }
 
 #Errors: {
 	[JrpcCode=string]: #JrpcError & {code: JrpcCode, _name: string}
 
-	"-32700": {_name: "Parse Error",     message: "Parse error"}
+	"-32700": {_name: "Parse Error", message: "Parse error"}
 	"-32600": {_name: "Invalid Request", message: string}
-	"-32603": {_name: "Internal Error",  message: string}
+	"-32603": {_name: "Internal Error", message: string}
 	"-32005": {
 		_name:   "Rate Limit Exhausted"
 		message: "Lobster rate limit exhausted"

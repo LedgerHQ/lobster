@@ -37,15 +37,19 @@ In practice the distinction only bites when **all three** hold: (1) the def is c
 
 When applying a "schema-as-function" to a typed instance, embedding is **mandatory**, not stylistic. Unification fails:
 
-```cue
+```cue reset
+@experiment(aliasv2)
+
+package example
+
 #Input: {a: uint, b: uint}
 
 input: #Input
 input: {a: 1, b: 2}
 
-#Output: Out={
+#Output: {
 	#Input
-	c: Out.a + Out.b
+	c: self.a + self.b
 }
 
 // ❌ res: #Output & input  → "res.c: field not allowed"
@@ -59,7 +63,7 @@ input: {a: 1, b: 2}
 
 Why: `&` is strict intersection (closedness preserved on both sides). Struct-literal embedding wraps embeddings in a fresh open container — the container's openness wins.
 
-The self-alias `Out=` on `#Output` is also mandatory here: `c: a + b` would not vet because `a` and `b` only enter the struct via embedding, and lexical resolution doesn't see post-unification fields. Capture self with `Out=` and use `Out.a + Out.b`.
+The self-reference on `#Output` is also mandatory here: `c: a + b` would not vet because `a` and `b` only enter the struct via embedding, and lexical resolution doesn't see post-unification fields. Refer to the enclosing struct with `self` (`@experiment(aliasv2)`, which replaces the old self-alias `Out=`) and use `self.a + self.b`.
 
 This pattern replaces the verbose function form `(#f & {in: input}).out` for cases where the input already exists as a top-level value.
 
@@ -67,7 +71,7 @@ This pattern replaces the verbose function form `(#f & {in: input}).out` for cas
 
 Inside a `for k, v in ... { (k): ... }` comprehension that **constructs a value of type `#Def`** with one or two fields filled in, prefer the embedding form:
 
-```cue
+```cue no-vet
 tables: {
 	for k, v in archive {(k): {#_renderTable, table: v}}
 	for k, v in explorer {(k): {#_renderTable, table: v}}
@@ -78,7 +82,7 @@ Reads as: *"`tables[k]` IS-A `#_renderTable` with `table: v`"*. Single-line, the
 
 The unification form works equivalently here, but is noisier:
 
-```cue
+```cue no-vet
 // Equivalent, more verbose — prefer embedding above for value construction.
 tables: {
 	for k, v in archive {
@@ -100,7 +104,7 @@ Use unification when the **shape carries the meaning of the line**, not just a v
 
 ## Anti-patterns
 
-```cue
+```cue no-vet
 // ❌ Unification stretched across 3 lines for a single-field construction
 tables: {
 	for k, v in archive {
@@ -114,7 +118,7 @@ tables: {
 }
 ```
 
-```cue
+```cue no-vet
 // ❌ Embedding when defining a derived type — the `&` carries meaning
 #ExplorerTxRow: {#ExplorerTxBase, orderBy: ["block_number", "tx_index"]}
 
