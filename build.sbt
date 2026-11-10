@@ -42,7 +42,7 @@ val circeVersion           = "0.14.17"
 val munitVersion           = "1.3.6"
 val fs2Version             = "3.14.0"
 val otel4sVersion          = "0.19.4"
-val scribeVersion          = "3.19.0"
+val scribeVersion          = "3.19.1"
 val jacksonVersion         = "3.2.4"
 val catsCoreVersion        = "2.13.0"
 val catsEffectVersion      = "3.7.1"
@@ -100,9 +100,9 @@ lazy val root = (project in file("."))
         MergeStrategy.singleOrError
       case PathList("META-INF", "resources", "webjars", "swagger-ui", _*) =>
         MergeStrategy.singleOrError
-      case PathList("module-info.class")                    => MergeStrategy.discard
-      case x if x.endsWith("/module-info.class")            => MergeStrategy.discard
-      case x                                                =>
+      case PathList("module-info.class")         => MergeStrategy.discard
+      case x if x.endsWith("/module-info.class") => MergeStrategy.discard
+      case x                                     =>
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
     },
