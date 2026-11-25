@@ -13,8 +13,8 @@ examples: "websocket-allowlist": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
 			"eth-http": {type: "HttpEndpoint", name: "eth-http", uri: "https://eth-mainnet.example.com/rpc"}
-			"eth-ws": {type: "WsEndpoint", name: "eth-ws", uri: "wss://eth-mainnet.example.com/rpc"}
-			deny: {type: "Deny"}
+			"eth-ws":   {type: "WsEndpoint", name: "eth-ws", uri: "wss://eth-mainnet.example.com/rpc"}
+			deny:       {type: "Deny"}
 			subscriptions: {type: "Switch", default: "deny", remotes: [
 				{name: "eth_subscribe", remote: "eth-ws"},
 				{name: "eth_unsubscribe", remote: "eth-ws"},
@@ -22,7 +22,7 @@ examples: "websocket-allowlist": lobster.#LobsterConfig & {
 		}
 		frontends: {
 			http: {httpPath: "/", remote: "eth-http"}
-			ws: {wsPath: "/ws", remote: "subscriptions"}
+			ws:   {wsPath: "/ws", remote: "subscriptions"}
 		}
 	}
 }

@@ -14,6 +14,6 @@ package lobster
 
 #ResponseFrame:
 	{type: "Header", chunk: bytes} |
-	{type: "Body", chunk: bytes} |
-	{type: "BodyEnd", chunk: bytes, id?: #IDContext} |
-	{type: "Error", id: #RequestID, raw: bytes, lobsterErrorMessage?: string}
+		{type: "Body", chunk: bytes} |
+		{type: "BodyEnd", chunk: bytes, id?: #IDContext} |
+		{type: "Error", id: #RequestID, raw: bytes, lobsterErrorMessage?: string}
