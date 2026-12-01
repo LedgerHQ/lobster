@@ -49,10 +49,8 @@ class Failover(primary: Remote, secondary: Remote, override val healthCheck: Che
         case e: ResponseFrame.Error => req.byID.get(e.id).toRight(e)
         case frame                  => Left(frame)
       } { retries =>
-        val failoverBody =
-          if retries.tail.isEmpty then RequestBody.single(retries.head)
-          else RequestBody.multiple(retries)
-        Stream.exec(info(errorLog(retries.size))) ++ fallback(req.copy(body = failoverBody))
+        val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
+        Stream.exec(info(errorLog(retries.size))) ++ fallback(failoverReq)
       }
     )
 

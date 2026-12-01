@@ -15,7 +15,7 @@ class PassOrGroupTest extends munit.CatsEffectSuite:
     for
       gate <- Deferred[IO, Unit]
       source = Stream.emits(List(1, 2)) ++ Stream.eval(gate.get).drain ++ Stream.emit(3)
-      pipe   = passOrGroup[IO, Int, Int](Left(_))(nel => Stream.emits(nel.toList))
+      pipe   = passOrGroup[IO, Int, Int](Left(_))(chunk => Stream.chunk(chunk))
       firstTwo <- source.through(pipe).take(2).compile.toList
     yield assertEquals(firstTwo, List(1, 2))
   }
@@ -23,8 +23,8 @@ class PassOrGroupTest extends munit.CatsEffectSuite:
   test("preserves order of grouped Right elements and invokes onGroup once at the end") {
     for
       calls <- Ref.of[IO, List[List[Int]]](Nil)
-      pipe = passOrGroup[IO, Int, Int](n => if n % 2 == 0 then Right(n) else Left(n)) { nel =>
-        Stream.exec(calls.update(_ :+ nel.toList)) ++ Stream.emits(nel.toList.map(_ * 10))
+      pipe = passOrGroup[IO, Int, Int](n => if n % 2 == 0 then Right(n) else Left(n)) { chunk =>
+        Stream.exec(calls.update(_ :+ chunk.toList)) ++ Stream.chunk(chunk.map(_ * 10))
       }
       out      <- Stream.emits(List(1, 2, 3, 4, 5)).through(pipe).compile.toList
       recorded <- calls.get
