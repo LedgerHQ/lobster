@@ -38,6 +38,32 @@ class FailoverTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("a configured non-failover error code is returned as-is without failing over") {
+    val primaryRemote = CodedErrorRemoteMock(32015, healthy = true)
+    val remote        = RemoteClient(Failover(primaryRemote, secondaryRemote, nonFailoverErrorCodes = Set(32015)))
+
+    val expected = CompletedResponse(
+      Status.Ok,
+      HashSet(
+        Json.obj(
+          "jsonrpc" -> "2.0".asJson,
+          "id"      -> 1.asJson,
+          "error"   -> Json.obj("code" -> 32015.asJson, "message" -> "fake".asJson)
+        )
+      )
+    )
+    remote.process(someRequest).flatMap(res => IO(assertEquals(res, expected)))
+  }
+
+  test("an error code not configured as non-failover still fails over") {
+    val primaryRemote = CodedErrorRemoteMock(-32000, healthy = true)
+    val remote        = RemoteClient(Failover(primaryRemote, secondaryRemote, nonFailoverErrorCodes = Set(32015)))
+
+    remote
+      .process(someRequest)
+      .flatMap(res => IO(assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
+  }
+
   test("when primary is unhealthy, secondary serves and errors are not failed over to the unhealthy primary") {
     // someJrpcRequest.id = RequestID.Num(1); ErrorRemoteMock uses its `i` as the error frame id
     val primaryRemote  = RemoteMock(42, healthy = false)
@@ -121,6 +147,13 @@ object FailoverTest:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
     override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
       Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
+
+    override val healthCheck: Check = Check(healthy)
+
+  case class CodedErrorRemoteMock(code: Int, healthy: Boolean) extends Remote:
+    val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / "coded", Query.empty)
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(code, "fake", None)))
 
     override val healthCheck: Check = Check(healthy)
 
