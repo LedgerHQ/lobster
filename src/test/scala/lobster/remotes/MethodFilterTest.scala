@@ -26,17 +26,16 @@ class MethodFilterTest extends munit.CatsEffectSuite {
 
   private def refused(frames: List[ResponseFrame]): List[RequestID] =
     frames.collect {
-      case ResponseFrame.BodyEnd(
+      case ResponseFrame.ErrorBodyEnd(
             _,
             Some(ctx),
-            _,
-            Some(ErrorContext(ErrorSource.Policy, Some(JrpcErrors.MethodNotFound), _))
+            ErrorContext(ErrorSource.Policy, Some(JrpcErrors.MethodNotFound), _)
           ) =>
         ctx.value
     }
 
   private def answered(frames: List[ResponseFrame]): List[RequestID] =
-    frames.collect { case ResponseFrame.BodyEnd(_, Some(ctx), _, None) => ctx.value }
+    frames.collect { case ResponseFrame.BodyEnd(_, Some(ctx), _) => ctx.value }
 
   private def run(mode: MethodFilterMode, patterns: List[String], methods: String*) =
     for

@@ -56,7 +56,8 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
             val jrpcOK = response.body
               .through(decode)
               .collect:
-                case end: ResponseFrame.BodyEnd => !end.isError
+                case _: ResponseFrame.BodyEnd      => true
+                case _: ResponseFrame.ErrorBodyEnd => false
               .compile
               .last
               .map(_.getOrElse(false))

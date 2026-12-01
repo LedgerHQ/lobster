@@ -24,41 +24,42 @@ final case class ErrorContext(
 )
 
 enum ResponseFrame:
-  case Header(chunk: Chunk[Byte], error: Option[ErrorContext] = None)
-  case Body(chunk: Chunk[Byte], error: Option[ErrorContext] = None)
-  case BodyEnd(
-      chunk: Chunk[Byte],
-      id: Option[IDContext],
-      metadata: Option[Chunk[Byte]] = None,
-      error: Option[ErrorContext] = None
-  )
+  case Header(chunk: Chunk[Byte])
+  case Body(chunk: Chunk[Byte])
+  case BodyEnd(chunk: Chunk[Byte], id: Option[IDContext], metadata: Option[Chunk[Byte]] = None)
+  case ErrorHeader(chunk: Chunk[Byte], error: ErrorContext)
+  case ErrorBody(chunk: Chunk[Byte], error: ErrorContext)
+  case ErrorBodyEnd(chunk: Chunk[Byte], id: Option[IDContext], error: ErrorContext)
 
-  def error: Option[ErrorContext]
-
-  def isError: Boolean = error.isDefined
+  def isError: Boolean = this match
+    case _: ErrorHeader | _: ErrorBody | _: ErrorBodyEnd => true
+    case _                                               => false
 
   def bytes: Chunk[Byte] = this match
-    case Header(chunk, _)        => chunk
-    case Body(chunk, _)          => chunk
-    case BodyEnd(chunk, _, _, _) => chunk
+    case Header(chunk)             => chunk
+    case Body(chunk)               => chunk
+    case BodyEnd(chunk, _, _)      => chunk
+    case ErrorHeader(chunk, _)     => chunk
+    case ErrorBody(chunk, _)       => chunk
+    case ErrorBodyEnd(chunk, _, _) => chunk
 
   def byteSize: Int = bytes.size
 
 object ResponseFrame:
 
-  def lobsterErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.BodyEnd =
+  def lobsterErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Lobster(error.message))
 
-  def policyErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.BodyEnd =
+  def policyErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Policy)
 
-  private def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.BodyEnd =
+  private def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
     val idJson = id match
       case RequestID.Num(v) => Json.fromInt(v)
       case RequestID.Txt(v) => Json.fromString(v)
     val json = Json.obj("jsonrpc" -> Json.fromString("2.0"), "id" -> idJson, "error" -> error.asJson)
-    ResponseFrame.BodyEnd(
+    ResponseFrame.ErrorBodyEnd(
       Chunk.array(json.noSpaces.getBytes("UTF-8")),
       Some(IDContext(id, 0, 0)),
-      error = Some(ErrorContext(source, Some(error.code), Some(error.message)))
+      ErrorContext(source, Some(error.code), Some(error.message))
     )

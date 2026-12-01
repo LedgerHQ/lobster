@@ -38,7 +38,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
   // arrive together, and `BodyEnd`/`Error` close the object, so the counter resets on both.
   private def onFrame(req: RPCRequest, pending: Ref[IO, Long])(frame: ResponseFrame): IO[Unit] =
     frame match
-      case ResponseFrame.BodyEnd(_, Some(ctx), _, None) =>
+      case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
         updateMetrics(req, ctx.value, errored = false) *>
           pending
             .getAndSet(0L)
@@ -47,10 +47,11 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
                 instruments.recordResponseBytes(bytes, nameAttribute, layerAttribute, methodAttribute(req, ctx.value))
               )
             )
-      case ResponseFrame.BodyEnd(_, Some(ctx), _, Some(_)) =>
+      case ResponseFrame.BodyEnd(_, None, _)           => pending.set(0L)
+      case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) =>
         updateMetrics(req, ctx.value, errored = true) *> pending.set(0L)
-      case ResponseFrame.BodyEnd(_, None, _, _) => pending.set(0L)
-      case _                                    => IO.unit
+      case ResponseFrame.ErrorBodyEnd(_, None, _) => pending.set(0L)
+      case _                                      => IO.unit
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream

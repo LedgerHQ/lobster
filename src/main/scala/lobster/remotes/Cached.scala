@@ -102,11 +102,9 @@ class Cached(
         case Some((frame, rest)) =>
           frame match
             case h: ResponseFrame.Header =>
-              Pull.output1(h) >> go(rest, if h.isError then Chunk.empty else acc ++ h.chunk)
+              Pull.output1(h) >> go(rest, acc ++ h.chunk)
             case b: ResponseFrame.Body =>
-              Pull.output1(b) >> go(rest, if b.isError then Chunk.empty else acc ++ b.chunk)
-            case e: ResponseFrame.BodyEnd if e.isError =>
-              Pull.output1(e) >> go(rest, Chunk.empty)
+              Pull.output1(b) >> go(rest, acc ++ b.chunk)
             case e: ResponseFrame.BodyEnd =>
               val allBytes = acc ++ e.chunk
               val cacheOp  = e.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)) match
@@ -114,6 +112,8 @@ class Cached(
                   cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl)
                 case None => IO.unit
               Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
+            case err =>
+              Pull.output1(err) >> go(rest, Chunk.empty)
         case None => Pull.done
 
     s => go(s, Chunk.empty).stream

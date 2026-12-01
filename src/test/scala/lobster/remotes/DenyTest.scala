@@ -12,7 +12,7 @@ class DenyTest extends munit.CatsEffectSuite {
 
   private def errorOf(frame: ResponseFrame): Option[(RequestID, Int, ErrorSource)] =
     frame match
-      case ResponseFrame.BodyEnd(_, Some(ctx), _, Some(ErrorContext(source, Some(code), _))) =>
+      case ResponseFrame.ErrorBodyEnd(_, Some(ctx), ErrorContext(source, Some(code), _)) =>
         Some((ctx.value, code, source))
       case _ => None
 

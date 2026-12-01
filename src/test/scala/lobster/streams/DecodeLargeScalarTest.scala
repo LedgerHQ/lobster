@@ -28,8 +28,7 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
     val parts = List("""{"jsonrpc":"2.0","id":1,"result":"0xab""", "abababab", """ab"}""")
     frames(parts*).map { out =>
       out match
-        case ResponseFrame.Header(_, None) :: ResponseFrame
-              .Body(_, None) :: ResponseFrame.BodyEnd(_, Some(ctx), _, None) :: Nil =>
+        case ResponseFrame.Header(_) :: ResponseFrame.Body(_) :: ResponseFrame.BodyEnd(_, Some(ctx), _) :: Nil =>
           assertEquals(ctx.value, RequestID.Num(1))
         case other => fail(s"expected Header, Body, BodyEnd; got $other")
       assertEquals(bytes(out), parts.mkString)
@@ -45,7 +44,7 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
   test("a string result whose quote is not there yet waits") {
     frames("""{"jsonrpc":"2.0","id":3,"result":""", """ "abc"}""").map { out =>
       assertEquals(
-        out.lastOption.collect { case ResponseFrame.BodyEnd(_, Some(ctx), _, None) => ctx.value },
+        out.lastOption.collect { case ResponseFrame.BodyEnd(_, Some(ctx), _) => ctx.value },
         Some(RequestID.Num(3))
       )
     }

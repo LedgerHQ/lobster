@@ -29,11 +29,19 @@ object ResponseFrameTestSupport:
       s.pull.uncons1.flatMap:
         case Some((frame, rest)) =>
           frame match
-            case ResponseFrame.Header(bytes, _) =>
+            case ResponseFrame.Header(bytes) =>
               go(rest, acc ++ bytes)
-            case ResponseFrame.Body(bytes, _) =>
+            case ResponseFrame.Body(bytes) =>
               go(rest, acc ++ bytes)
-            case ResponseFrame.BodyEnd(bytes, _, _, _) =>
+            case ResponseFrame.ErrorHeader(bytes, _) =>
+              go(rest, acc ++ bytes)
+            case ResponseFrame.ErrorBody(bytes, _) =>
+              go(rest, acc ++ bytes)
+            case ResponseFrame.BodyEnd(bytes, _, _) =>
+              parseChunk(acc ++ bytes) match
+                case Right(json) => Pull.output1(json) >> go(rest, Chunk.empty)
+                case Left(err)   => Pull.raiseError[F](err)
+            case ResponseFrame.ErrorBodyEnd(bytes, _, _) =>
               parseChunk(acc ++ bytes) match
                 case Right(json) => Pull.output1(json) >> go(rest, Chunk.empty)
                 case Left(err)   => Pull.raiseError[F](err)
