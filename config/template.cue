@@ -14,6 +14,6 @@ examples: "template": lobster.#LobsterConfig & {
 	telemetry: "Yes"
 	remote: {
 		backends: backend: {type: "HttpEndpoint", name: "backend", uri: "http://backend:8545"}
-		frontends: "/": {httpPath: "/", remote: "backend"}
+		frontends: "/":    {httpPath: "/", remote: "backend"}
 	}
 }

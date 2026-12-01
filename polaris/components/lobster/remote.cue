@@ -38,7 +38,7 @@ package lobster
 }
 
 #LoadBalancer: {
-	type: "LoadBalancer"
+	type:    "LoadBalancer"
 	remotes: [...#WeightedRemote]
 }
 
@@ -65,8 +65,8 @@ package lobster
 
 // Route by method. Under Regexp, branch order matters (specific first).
 #Switch: {
-	type: "Switch"
-	remotes: [...#SwitchBranch]
+	type:        "Switch"
+	remotes:     [...#SwitchBranch]
 	default:     #Remote
 	routing?:    #RoutingMode
 	healthMode?: #SwitchHealthMode
@@ -78,16 +78,16 @@ package lobster
 }
 
 #QueryParamSwitch: {
-	type: "QueryParamSwitch"
-	key:  string
-	remotes: [...#QueryParamBranch]
+	type:        "QueryParamSwitch"
+	key:         string
+	remotes:     [...#QueryParamBranch]
 	default:     #Remote
 	healthMode?: #SwitchHealthMode
 }
 
 #Rewrite: {
-	type:   "Rewrite"
-	remote: #Remote
+	type:    "Rewrite"
+	remote:  #Remote
 	mapping: {[#RpcMethod]: #RpcMethod}
 }
 
@@ -140,24 +140,24 @@ package lobster
 // those methods do not. A pattern is a regex that matches the whole method name.
 // A method that does not go through gets -32601 Method not found.
 #MethodFilter: {
-	type: "MethodFilter"
-	mode: "Allow" | "Deny"
+	type:    "MethodFilter"
+	mode:    "Allow" | "Deny"
 	methods: [...string]
-	remote: #Remote
+	remote:  #Remote
 }
 
 #Remote:
 	#Ref |
-	#HttpEndpoint |
-	#WsEndpoint |
-	#LoadBalancer |
-	#FallBack |
-	#JrpcFailover |
-	#Switch |
-	#QueryParamSwitch |
-	#Rewrite |
-	#Instrumented |
-	#Cache |
-	#Backpressure |
-	#Deny |
-	#MethodFilter
+		#HttpEndpoint |
+		#WsEndpoint |
+		#LoadBalancer |
+		#FallBack |
+		#JrpcFailover |
+		#Switch |
+		#QueryParamSwitch |
+		#Rewrite |
+		#Instrumented |
+		#Cache |
+		#Backpressure |
+		#Deny |
+		#MethodFilter

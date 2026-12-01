@@ -12,7 +12,7 @@ examples: "regexp-routing": lobster.#LobsterConfig & {
 		backends: {
 			regular: {type: "HttpEndpoint", name: "regular", uri: "http://regular-node:8545"}
 			archive: {type: "HttpEndpoint", name: "archive", uri: "http://archive-node:8545"}
-			fast: {type: "HttpEndpoint", name: "fast", uri: "http://fast-node:8545"}
+			fast:    {type: "HttpEndpoint", name: "fast", uri: "http://fast-node:8545"}
 			router: {type: "Switch", routing: "Regexp", default: "regular", remotes: [
 				{name: "eth_call", remote: "fast"},
 				{name: "eth_.*", remote: "archive"},

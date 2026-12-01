@@ -23,7 +23,7 @@ import "list"
 }
 
 #Topology: {
-	backends: {[Name=string]: #Remote}
+	backends:  {[Name=string]: #Remote}
 	frontends: {[Name=string]: #Frontend}
 
 	// Referential integrity tests
@@ -61,12 +61,12 @@ import "list"
 	parsing?:              #ParserMode
 	cache?:                #CacheBudget
 	maxIncomingBatchSize?: int & >0
-	userAgents?: [...#UserAgent]
+	userAgents?:           [...#UserAgent]
 }
 
 // Referential integrity tests
 _#refsIn: {
-	in: _
+	in:  _
 	out: [...string]
 	if (in & string) != _|_ {out: [in]}
 	if (in & string) == _|_ {
