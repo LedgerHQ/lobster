@@ -11,6 +11,7 @@ import fs2.Chunk
 import fs2.Stream
 import lobster.Check.*
 import lobster.circe.decodeRpcError
+import lobster.streams.groupAdjacentWhen
 import scribe.cats.io.*
 
 object Failover:
@@ -62,10 +63,10 @@ class Failover(
       fallback: Remote
   ): Stream[IO, ResponseFrame] =
     body
-      .groupAdjacentBy(_.isError)
+      .groupAdjacentWhen(_.isError)
       .flatMap:
-        case (false, chunk) => Stream.chunk(chunk)
-        case (true, chunk)  =>
+        case Left(frame) => Stream.emit(frame)
+        case Right(chunk) =>
           val (kept, toRetry) = chunk
             .collect { case e: ResponseFrame.Error => e }
             .partitionEither(e => if isNonFailover(e) then Left(e) else Right(req.byID.get(e.id)))
