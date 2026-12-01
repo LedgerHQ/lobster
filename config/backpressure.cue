@@ -26,7 +26,7 @@ examples: "backpressure": lobster.#LobsterConfig & {
 				strategy: {
 					type:     "TokenBucket"
 					capacity: 100000
-					refresh: {interval: "24h", time: "00:00:00", zone: "Europe/Paris"}
+					refresh:  {interval: "24h", time: "00:00:00", zone: "Europe/Paris"}
 				}
 			}
 		}

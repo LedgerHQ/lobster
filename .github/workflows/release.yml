@@ -95,7 +95,7 @@ jobs:
           command: Docker/stage
 
       - name: Setup GHCR
-        uses: docker/login-action@v4.6.0
+        uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -106,14 +106,14 @@ jobs:
         uses: LedgerHQ/actions-security/actions/jfrog-login@actions/jfrog-login-1
 
       - name: Login to JFrog OCI Registry
-        uses: docker/login-action@v4.6.0
+        uses: docker/login-action@v4.8.0
         with:
           registry: jfrog.ledgerlabs.net/bbs-oci-prod-green
           username: ${{ steps.jfrog-login.outputs.oidc-user }}
           password: ${{ steps.jfrog-login.outputs.oidc-token }}
 
       - name: Login to JFrog OCI Registry (infra base images)
-        uses: docker/login-action@v4.6.0
+        uses: docker/login-action@v4.8.0
         with:
           registry: jfrog.ledgerlabs.net/infra-oci-prod-green
           username: ${{ steps.jfrog-login.outputs.oidc-user }}

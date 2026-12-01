@@ -5,7 +5,7 @@
 experimental = true
 
 [tools]
-"github:cue-lang/cue" = "0.16.1"
+"github:cue-lang/cue" = "0.18.0-rc.4"
 
 [tool_alias]
 polaris = "github:LedgerHQ/polaris"
