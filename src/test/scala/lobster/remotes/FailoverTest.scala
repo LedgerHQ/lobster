@@ -5,8 +5,11 @@
 package lobster.remotes
 
 import cats.data.NonEmptyList
+import cats.effect.Deferred
 import cats.effect.IO
+import cats.effect.Ref
 import cats.syntax.all.*
+import fs2.Chunk
 import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
@@ -100,6 +103,50 @@ class FailoverTest extends munit.CatsEffectSuite {
     remote
       .process(request)
       .flatMap(obtained => IO(assertEquals(obtained, expected)))
+  }
+
+  test("streams non-error frames immediately without buffering until primary completes") {
+    for
+      gate <- Deferred[IO, Unit]
+      header  = ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":""".getBytes("UTF-8")))
+      body    = ResponseFrame.Body(Chunk.array("123".getBytes("UTF-8")))
+      end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), None)
+      primary = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.emits(List(header, body)) ++ Stream.eval(gate.get).drain ++ Stream.emit(end)
+        override val healthCheck: Check = Check(true)
+      failover = Failover(primary = primary, secondary = secondaryRemote)
+      // Taking the first 2 frames must succeed before `gate` is ever completed.
+      firstTwo <- failover(RPCRequest(someRequest.body)).take(2).compile.toList
+    yield assertEquals(firstTwo, List(header, body))
+  }
+
+  test("dispatches interleaved batch errors to secondary in a single call") {
+    for
+      calls <- Ref.of[IO, List[List[RequestID]]](Nil)
+      countingSecondary = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.exec(calls.update(_ :+ req.body.toList.map(_.id))) ++ secondaryRemote(req)
+        override val healthCheck: Check = Check(true)
+      remote = RemoteClient(
+        Failover(
+          primary = SemiErrorRemoteMock(1, healthy = true),
+          secondary = countingSecondary
+        )
+      )
+      request = someRequest.copy(body =
+        RequestBody.multiple(
+          NonEmptyList.of(
+            mkJrpcRequest("method1", id = 1),
+            mkJrpcRequest("method2", id = 2),
+            mkJrpcRequest("method1", id = 3),
+            mkJrpcRequest("method2", id = 4)
+          )
+        )
+      )
+      _        <- remote.process(request)
+      recorded <- calls.get
+    yield assertEquals(recorded, List(List(RequestID.Num(2), RequestID.Num(4))))
   }
 
 }
