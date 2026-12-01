@@ -8,6 +8,7 @@ package remotes
 import cats.effect.IO
 import fs2.Stream
 import lobster.Check.*
+import lobster.streams.groupAdjacentWhen
 import scribe.cats.io.*
 
 object Failover:
@@ -45,7 +46,7 @@ class Failover(primary: Remote, secondary: Remote, override val healthCheck: Che
       fallback: Remote
   ): Stream[IO, ResponseFrame] =
     body
-      .through(streams.groupAdjacentWhen(_.isError))
+      .groupAdjacentWhen(_.isError)
       .flatMap:
         case Left(frame)  => Stream.emit(frame)
         case Right(chunk) =>
