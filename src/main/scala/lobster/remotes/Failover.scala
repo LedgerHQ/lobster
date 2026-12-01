@@ -44,15 +44,16 @@ class Failover(primary: Remote, secondary: Remote, override val healthCheck: Che
       req: RPCRequest,
       fallback: Remote
   ): Stream[IO, ResponseFrame] =
-    body.through(
-      streams.passOrGroup[IO, ResponseFrame, WireRequest] {
-        case e: ResponseFrame.Error => req.byID.get(e.id).toRight(e)
-        case frame                  => Left(frame)
-      } { retries =>
-        val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
-        Stream.exec(info(errorLog(retries.size))) ++ fallback(failoverReq)
-      }
-    )
+    body
+      .through(streams.groupAdjacentWhen(_.isError))
+      .flatMap:
+        case Left(frame)  => Stream.emit(frame)
+        case Right(chunk) =>
+          val retries = chunk.collect { case e: ResponseFrame.Error if req.byID.contains(e.id) => req.byID(e.id) }
+          if retries.isEmpty then Stream.empty
+          else
+            val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
+            Stream.exec(info(errorLog(retries.size))) ++ fallback(failoverReq)
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,

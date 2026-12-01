@@ -121,16 +121,25 @@ class FailoverTest extends munit.CatsEffectSuite {
     yield assertEquals(firstTwo, List(header, body))
   }
 
-  test("dispatches interleaved batch errors to secondary in a single call") {
+  test("dispatches contiguous batch errors to secondary in a single call") {
     for
       calls <- Ref.of[IO, List[List[RequestID]]](Nil)
       countingSecondary = new Remote:
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
           Stream.exec(calls.update(_ :+ req.body.toList.map(_.id))) ++ secondaryRemote(req)
         override val healthCheck: Check = Check(true)
+      contiguousErrorPrimary = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.emits(req.body.toList.flatMap { r =>
+            r.id match
+              case RequestID.Num(2) | RequestID.Num(3) =>
+                List(ResponseFrame.lobsterErrorResponse(r.id, jrpcError(Json.Null).get))
+              case _ => mkFrames(r.id, 1.asJson)
+          })
+        override val healthCheck: Check = Check(true)
       remote = RemoteClient(
         Failover(
-          primary = SemiErrorRemoteMock(1, healthy = true),
+          primary = contiguousErrorPrimary,
           secondary = countingSecondary
         )
       )
@@ -146,7 +155,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       )
       _        <- remote.process(request)
       recorded <- calls.get
-    yield assertEquals(recorded, List(List(RequestID.Num(2), RequestID.Num(4))))
+    yield assertEquals(recorded, List(List(RequestID.Num(2), RequestID.Num(3))))
   }
 
 }

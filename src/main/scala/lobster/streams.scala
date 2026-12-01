@@ -257,25 +257,59 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
       frames => Stream.emit(open) ++ go(frames, false).stream ++ Stream.emit(close)
 
 /**
- * Streams `Left` elements downstream immediately without buffering, while accumulating `Right`
- * elements into a single [[Chunk]] passed to `onGroup` once the upstream stream completes.
+ * Groups contiguous elements matching `p` into `Right(chunk)` while forwarding non-matching
+ * elements immediately as `Left(a)` without buffering.
+ *
+ * Unlike `fs2.Stream#groupAdjacentBy`, runs where `p` is `false` are never accumulated in memory,
+ * so large streaming payloads pass through without extra buffering.
  */
-def passOrGroup[F[_], A, B](
-    partition: A => Either[A, B]
-)(onGroup: Chunk[B] => Stream[F, A]): Pipe[F, A, A] =
-  def go(s: Stream[F, A], grouped: List[B]): Pull[F, A, Unit] =
-    s.pull.uncons.flatMap:
-      case Some((chunk, rest)) =>
-        var nextGrouped = grouped
-        val passed      = scala.collection.mutable.ArrayBuffer.empty[A]
-        chunk.foreach: a =>
-          partition(a) match
-            case Left(pass) => passed += pass
-            case Right(b)   => nextGrouped = b :: nextGrouped
-        val emit = if passed.nonEmpty then Pull.output(Chunk.from(passed)) else Pull.done
-        emit >> go(rest, nextGrouped)
-      case None =>
-        if grouped.isEmpty then Pull.done
-        else onGroup(Chunk.from(grouped.reverse)).pull.echo
+def groupAdjacentWhen[F[_], A](p: A => Boolean): Pipe[F, A, Either[A, Chunk[A]]] =
+  groupAdjacentWhenLimit(Int.MaxValue)(p)
 
-  s => go(s, Nil).stream
+/**
+ * Like [[groupAdjacentWhen]], but bounds each emitted `Right(chunk)` to at most `limit` elements.
+ */
+def groupAdjacentWhenLimit[F[_], A](limit: Int)(p: A => Boolean): Pipe[F, A, Either[A, Chunk[A]]] =
+  require(limit > 0, s"limit must be positive, got $limit")
+
+  def emitQueue(acc: scala.collection.immutable.Queue[Either[A, Chunk[A]]]): Pull[F, Either[A, Chunk[A]], Unit] =
+    if acc.isEmpty then Pull.done else Pull.output(Chunk.from(acc))
+
+  def go(pending: Chunk[A], s: Stream[F, A]): Pull[F, Either[A, Chunk[A]], Unit] =
+    s.pull.uncons.flatMap:
+      case Some((hd, tl)) => doChunk(hd, tl, pending, scala.collection.immutable.Queue.empty)
+      case None           => if pending.isEmpty then Pull.done else Pull.output1(Right(pending))
+
+  @tailrec
+  def doChunk(
+      chunk: Chunk[A],
+      rest: Stream[F, A],
+      pending: Chunk[A],
+      acc: scala.collection.immutable.Queue[Either[A, Chunk[A]]]
+  ): Pull[F, Either[A, Chunk[A]], Unit] =
+    if chunk.isEmpty then emitQueue(acc) >> go(pending, rest)
+    else if pending.isEmpty && !p(chunk(0)) then
+      chunk.indexWhere(p) match
+        case None =>
+          val lefts = chunk.map(Left(_))
+          val out   = if acc.isEmpty then lefts else Chunk.from(acc) ++ lefts
+          Pull.output(out) >> go(Chunk.empty, rest)
+        case Some(i) =>
+          val (falses, tail) = chunk.splitAt(i)
+          doChunk(tail, rest, Chunk.empty, acc.enqueueAll(falses.toList.map(Left(_))))
+    else
+      chunk.indexWhere(!p(_)) match
+        case None =>
+          if pending.size + chunk.size < limit then emitQueue(acc) >> go(pending ++ chunk, rest)
+          else
+            val (prefix, suffix) = chunk.splitAt(limit - pending.size)
+            doChunk(suffix, rest, Chunk.empty, acc.enqueue(Right(pending ++ prefix)))
+        case Some(i) =>
+          val (trues, tail) = chunk.splitAt(i)
+          if pending.size + trues.size <= limit then
+            doChunk(tail, rest, Chunk.empty, acc.enqueue(Right(pending ++ trues)))
+          else
+            val (prefix, suffix) = trues.splitAt(limit - pending.size)
+            doChunk(suffix ++ tail, rest, Chunk.empty, acc.enqueue(Right(pending ++ prefix)))
+
+  s => go(Chunk.empty, s).stream
