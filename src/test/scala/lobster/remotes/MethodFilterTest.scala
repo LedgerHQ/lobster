@@ -25,10 +25,8 @@ class MethodFilterTest extends munit.CatsEffectSuite {
     else RequestBody.multiple(NonEmptyList.fromListUnsafe(wires))
 
   private def refused(frames: List[ResponseFrame]): List[RequestID] =
-    frames.collect {
-      case ResponseFrame.Error(id, raw, ErrorSource.Policy)
-          if circe.decodeRpcError(raw).exists(_.code == JrpcErrors.MethodNotFound) =>
-        id
+    frames.collect { case ResponseFrame.Error(id, _, ErrorSource.Policy, Some(JrpcErrors.MethodNotFound), _) =>
+      id
     }
 
   private def answered(frames: List[ResponseFrame]): List[RequestID] =

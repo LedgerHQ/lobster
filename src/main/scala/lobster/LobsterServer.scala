@@ -88,10 +88,10 @@ object LobsterServer {
       uri: String,
       body: RequestBody,
       req: WireRequest,
-      raw: Chunk[Byte],
+      errorCode: Option[Int],
+      errorMessage: Option[String],
       userAgent: UserAgent
   ): IO[Unit] =
-    val rpcError = lobster.circe.decodeRpcError(raw)
     warn(
       withUserAgent(userAgent)(
         s"[${body.fingerprint}] --> $uri ${req.method.value} id=${req.id.show} params=${req.params.fold("")(_.noSpaces)})"
@@ -100,14 +100,14 @@ object LobsterServer {
       warn(
         StructuredLog(
           message =
-            s"[${body.fingerprint}] <-x $uri ${req.method.value} id=${req.id.show} RPC error from node: ${rpcError.map(_.message).getOrElse("unknown")}",
+            s"[${body.fingerprint}] <-x $uri ${req.method.value} id=${req.id.show} RPC error from node: ${errorMessage.getOrElse("unknown")}",
           extra = UserAgent
             .logFields(userAgent)
             .deepMerge(
               JsonObject(
                 "rpc.method"       -> req.method.value.asJson,
-                "rpc.errorCode"    -> rpcError.map(_.code).asJson,
-                "rpc.errorMessage" -> rpcError.map(_.message).asJson
+                "rpc.errorCode"    -> errorCode.asJson,
+                "rpc.errorMessage" -> errorMessage.asJson
               )
             )
         )
@@ -122,18 +122,18 @@ object LobsterServer {
   ): ResponseFrame => IO[Unit] =
     val log = withUserAgent(userAgent)
     {
-      case ResponseFrame.BodyEnd(_, Some(ctx), _)         => debug(log(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
-      case ResponseFrame.BodyEnd(_, None, _)              => debug(log(s"[${body.fingerprint}] <-- $uri (id unknown)"))
-      case ResponseFrame.Error(id, raw, ErrorSource.Node) =>
+      case ResponseFrame.BodyEnd(_, Some(ctx), _) => debug(log(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
+      case ResponseFrame.BodyEnd(_, None, _)      => debug(log(s"[${body.fingerprint}] <-- $uri (id unknown)"))
+      case ResponseFrame.Error(id, _, ErrorSource.Node, code, message) =>
         byID.get(id) match
           case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
-            logNodeRpcError(uri, body, req, raw, userAgent)
+            logNodeRpcError(uri, body, req, code, message, userAgent)
           case _ =>
             debug(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
-      case ResponseFrame.Error(id, _, ErrorSource.Lobster(msg)) =>
+      case ResponseFrame.Error(id, _, ErrorSource.Lobster(msg), _, _) =>
         warn(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg"))
       // A refusal is a decision of the configuration, not a failure: never a WARN, whatever `logRpcError`.
-      case ResponseFrame.Error(id, _, ErrorSource.Policy) =>
+      case ResponseFrame.Error(id, _, ErrorSource.Policy, _, _) =>
         debug(log(s"[${body.fingerprint}] <-x $uri id=${id.show} method refused by the configuration"))
       case _ => IO.unit
     }

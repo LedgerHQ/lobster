@@ -24,7 +24,9 @@ enum ResponseFrame:
   case Error(
       id: RequestID,
       raw: Chunk[Byte],
-      source: ErrorSource = ErrorSource.Node
+      source: ErrorSource = ErrorSource.Node,
+      code: Option[Int] = None,
+      message: Option[String] = None
   ) // Error should be send for the whole object, can't be used along Header, Body, ...
 
   def isError: Boolean = this match
@@ -32,10 +34,10 @@ enum ResponseFrame:
     case _        => false
 
   def bytes: Chunk[Byte] = this match
-    case Header(chunk)        => chunk
-    case Body(chunk)          => chunk
-    case BodyEnd(chunk, _, _) => chunk
-    case Error(_, raw, _)     => raw
+    case Header(chunk)          => chunk
+    case Body(chunk)            => chunk
+    case BodyEnd(chunk, _, _)   => chunk
+    case Error(_, raw, _, _, _) => raw
 
   def byteSize: Int = bytes.size
 
@@ -52,4 +54,10 @@ object ResponseFrame:
       case RequestID.Num(v) => Json.fromInt(v)
       case RequestID.Txt(v) => Json.fromString(v)
     val json = Json.obj("jsonrpc" -> Json.fromString("2.0"), "id" -> idJson, "error" -> error.asJson)
-    ResponseFrame.Error(id, Chunk.array(json.noSpaces.getBytes("UTF-8")), source)
+    ResponseFrame.Error(
+      id,
+      Chunk.array(json.noSpaces.getBytes("UTF-8")),
+      source,
+      Some(error.code),
+      Some(error.message)
+    )

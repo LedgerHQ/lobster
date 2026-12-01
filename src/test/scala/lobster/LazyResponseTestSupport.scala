@@ -37,8 +37,8 @@ object ResponseFrameTestSupport:
               parseChunk(acc ++ bytes) match
                 case Right(json) => Pull.output1(json) >> go(rest, Chunk.empty)
                 case Left(err)   => Pull.raiseError[F](err)
-            case ResponseFrame.Error(_, raw, _) =>
-              parseChunk(raw) match
+            case e: ResponseFrame.Error =>
+              parseChunk(e.raw) match
                 case Right(json) => Pull.output1(json) >> go(rest, Chunk.empty)
                 case Left(err)   => Pull.raiseError[F](err)
         case None => Pull.done

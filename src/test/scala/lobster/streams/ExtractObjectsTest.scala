@@ -43,7 +43,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
   private def id(frames: List[ResponseFrame]): Option[RequestID] =
     frames.collectFirst:
       case ResponseFrame.BodyEnd(_, Some(ctx), _) => ctx.value
-      case ResponseFrame.Error(id, _, _)          => id
+      case e: ResponseFrame.Error                 => e.id
 
   test("single error response with numeric ID") {
     scan("""{"id":1,"error":{"code":-32603,"message":"Internal error"},"jsonrpc":"2.0"}""").map { frames =>

@@ -7,6 +7,7 @@ import cats.effect.IO
 import fs2.Chunk
 import fs2.Stream
 import java.nio.charset.StandardCharsets
+import lobster.ErrorSource
 import lobster.RequestID
 import lobster.ResponseFrame
 import lobster.streams.decode
@@ -60,7 +61,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
   private def ids(frames: List[ResponseFrame]): List[Option[RequestID]] =
     frames.collect:
       case ResponseFrame.BodyEnd(_, ctx, _) => ctx.map(_.value)
-      case ResponseFrame.Error(id, _, _)    => Some(id)
+      case e: ResponseFrame.Error           => Some(e.id)
 
   // Concatenates all raw bytes from a list of frames (spanning one complete object)
   private def rawBytesOf(frames: List[ResponseFrame]): String =
@@ -68,7 +69,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
       case ResponseFrame.Header(chunk)        => chunk.toArray.toSeq
       case ResponseFrame.Body(chunk)          => chunk.toArray.toSeq
       case ResponseFrame.BodyEnd(chunk, _, _) => chunk.toArray.toSeq
-      case ResponseFrame.Error(_, raw, _)     => raw.toArray.toSeq
+      case e: ResponseFrame.Error             => e.raw.toArray.toSeq
     new String(bytes.toArray, StandardCharsets.UTF_8)
 
   // For each completed object, returns the substring identified by its IDContext bounds.
@@ -530,4 +531,58 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     yield
       assertEquals(objectCount(frames), 2)
       assertEquals(ids(frames), List(numId(1), numId(2)))
+  }
+
+  // ── Error code & message extraction ───────────────────────────
+
+  test("extracts error code and message across chunk boundaries") {
+    val json = """{"jsonrpc":"2.0","id":7,"error":{"code":-32015,"message":"execution reverted"}}"""
+    for frames <- scanChunked(json, chunkSize = 3)
+    yield frames match
+      case List(e: ResponseFrame.Error) =>
+        assertEquals(e.id, RequestID.Num(7))
+        assertEquals(e.source, ErrorSource.Node)
+        assertEquals(e.code, Some(-32015))
+        assertEquals(e.message, Some("execution reverted"))
+      case other => fail(s"expected single Error frame, got $other")
+  }
+
+  test("ignores nested code/message inside error.data") {
+    val json =
+      """{"jsonrpc":"2.0","id":1,"error":{"data":{"code":999,"message":"nested","arr":[{"code":888}]},"code":-32000,"message":"top"}}"""
+    for frames <- scanChunked(json, chunkSize = 5)
+    yield frames match
+      case List(e: ResponseFrame.Error) =>
+        assertEquals(e.code, Some(-32000))
+        assertEquals(e.message, Some("top"))
+      case other => fail(s"expected single Error frame, got $other")
+  }
+
+  test("extracts error code even when message is missing or null") {
+    val missing = """{"jsonrpc":"2.0","id":1,"error":{"code":32015}}"""
+    val nulled  = """{"jsonrpc":"2.0","id":2,"error":{"code":-32015,"message":null}}"""
+    for
+      f1 <- scanChunked(missing, chunkSize = 4)
+      f2 <- scanChunked(nulled, chunkSize = 4)
+    yield
+      f1 match
+        case List(e: ResponseFrame.Error) =>
+          assertEquals(e.code, Some(32015))
+          assertEquals(e.message, None)
+        case other => fail(s"expected single Error frame, got $other")
+      f2 match
+        case List(e: ResponseFrame.Error) =>
+          assertEquals(e.code, Some(-32015))
+          assertEquals(e.message, None)
+        case other => fail(s"expected single Error frame, got $other")
+  }
+
+  test("handles non-object error value without crashing") {
+    val json = """{"jsonrpc":"2.0","id":1,"error":"plain string error"}"""
+    for frames <- scanChunked(json, chunkSize = 4)
+    yield frames match
+      case List(e: ResponseFrame.Error) =>
+        assertEquals(e.code, None)
+        assertEquals(e.message, None)
+      case other => fail(s"expected single Error frame, got $other")
   }

@@ -48,7 +48,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
               )
             )
       case ResponseFrame.BodyEnd(_, None, _) => pending.set(0L)
-      case ResponseFrame.Error(id, _, _)     => updateMetrics(req, id, errored = true) *> pending.set(0L)
+      case e: ResponseFrame.Error            => updateMetrics(req, e.id, errored = true) *> pending.set(0L)
       case _                                 => IO.unit
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =

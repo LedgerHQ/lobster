@@ -164,7 +164,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                 val id    = acc.id.map(_.value).getOrElse(RequestID.Num(0))
                 val frame =
                   if acc.resultNonNull.contains(false) || acc.errorNonNull then
-                    ResponseFrame.Error(id, pending ++ slice)
+                    ResponseFrame.Error(id, pending ++ slice, ErrorSource.Node, acc.errorCode, acc.errorMessage)
                   else
                     ResponseFrame.lobsterErrorResponse(
                       id,
