@@ -292,7 +292,7 @@ Each entry in `[remote.frontends]` has the following fields:
 - **LoadBalancer**: `{ type = "LoadBalancer", remotes = [{ remote = "...", weight = N }] }`
 - **Switch**: `{ type = "Switch", remotes = [{ name = "method", remote = "..." }], default = "..." }`
 - **FallBack**: `{ type = "FallBack", primary = "...", fallback = "..." }`
-- **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [healthMode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — JSON-RPC error responses are replayed on `fallback`, except those whose `error.code` is in `nonFailoverErrorCodes` (returned as-is; empty by default, so every error fails over)
+- **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — JSON-RPC error responses are replayed on `fallback`, except those whose `error.code` is in `nonFailoverErrorCodes` (returned as-is; empty by default, so every error fails over)
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Cache**: `{ type = "Cache", remote = "...", ttl = "60s" }`
 - **Backpressure**: `{ type = "Backpressure", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`

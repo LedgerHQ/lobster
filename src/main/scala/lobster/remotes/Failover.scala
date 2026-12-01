@@ -6,6 +6,7 @@ package lobster
 package remotes
 
 import cats.effect.IO
+import cats.syntax.foldable.*
 import fs2.Stream
 import lobster.Check.*
 import lobster.circe.decodeRpcError
@@ -64,9 +65,10 @@ class Failover(
       .flatMap:
         case (false, chunk) => Stream.chunk(chunk)
         case (true, chunk)  =>
-          val errors  = chunk.collect { case e: ResponseFrame.Error => e }
-          val kept    = errors.filter(isNonFailover)
-          val retries = errors.filterNot(isNonFailover).collect { case e if req.byID.contains(e.id) => req.byID(e.id) }
+          val (kept, failed) = chunk
+            .collect { case e: ResponseFrame.Error => e }
+            .partitionEither(e => if isNonFailover(e) then Left(e) else Right(e))
+          val retries = failed.collect { case e if req.byID.contains(e.id) => req.byID(e.id) }
           val replay  =
             if retries.isEmpty then Stream.empty
             else
