@@ -25,12 +25,18 @@ class MethodFilterTest extends munit.CatsEffectSuite {
     else RequestBody.multiple(NonEmptyList.fromListUnsafe(wires))
 
   private def refused(frames: List[ResponseFrame]): List[RequestID] =
-    frames.collect { case ResponseFrame.Error(id, _, ErrorSource.Policy, Some(JrpcErrors.MethodNotFound), _) =>
-      id
+    frames.collect {
+      case ResponseFrame.BodyEnd(
+            _,
+            Some(ctx),
+            _,
+            Some(ErrorContext(ErrorSource.Policy, Some(JrpcErrors.MethodNotFound), _))
+          ) =>
+        ctx.value
     }
 
   private def answered(frames: List[ResponseFrame]): List[RequestID] =
-    frames.collect { case ResponseFrame.BodyEnd(_, Some(ctx), _) => ctx.value }
+    frames.collect { case ResponseFrame.BodyEnd(_, Some(ctx), _, None) => ctx.value }
 
   private def run(mode: MethodFilterMode, patterns: List[String], methods: String*) =
     for
@@ -73,7 +79,7 @@ class MethodFilterTest extends munit.CatsEffectSuite {
 
   test("refusals come before the node answers, so each response object stays whole") {
     run(MethodFilterMode.Deny, List("debug_.*"), "eth_call", "debug_traceCall").map { (frames, _) =>
-      assert(frames.head.isInstanceOf[ResponseFrame.Error], frames)
+      assert(frames.head.isError, frames)
     }
   }
 

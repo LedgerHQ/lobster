@@ -54,43 +54,34 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
   // Number of complete objects (each BodyEnd or Error = one object boundary)
   private def objectCount(frames: List[ResponseFrame]): Int =
     frames.count:
-      case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error => true
-      case _                                                 => false
+      case _: ResponseFrame.BodyEnd => true
+      case _                        => false
 
   // IDs from boundary frames
   private def ids(frames: List[ResponseFrame]): List[Option[RequestID]] =
     frames.collect:
-      case ResponseFrame.BodyEnd(_, ctx, _) => ctx.map(_.value)
-      case e: ResponseFrame.Error           => Some(e.id)
+      case ResponseFrame.BodyEnd(_, ctx, _, _) => ctx.map(_.value)
 
   // Concatenates all raw bytes from a list of frames (spanning one complete object)
   private def rawBytesOf(frames: List[ResponseFrame]): String =
-    val bytes = frames.flatMap:
-      case ResponseFrame.Header(chunk)        => chunk.toArray.toSeq
-      case ResponseFrame.Body(chunk)          => chunk.toArray.toSeq
-      case ResponseFrame.BodyEnd(chunk, _, _) => chunk.toArray.toSeq
-      case e: ResponseFrame.Error             => e.raw.toArray.toSeq
+    val bytes = frames.flatMap(_.bytes.toArray.toSeq)
     new String(bytes.toArray, StandardCharsets.UTF_8)
 
   // For each completed object, returns the substring identified by its IDContext bounds.
   private def idSlices(frames: List[ResponseFrame]): List[String] =
     groupByObject(frames).flatMap { group =>
-      val combined = group.flatMap:
-        case ResponseFrame.Header(c)        => c.toArray.toSeq
-        case ResponseFrame.Body(c)          => c.toArray.toSeq
-        case ResponseFrame.BodyEnd(c, _, _) => c.toArray.toSeq
-        case _                              => Seq.empty
-      val ctxOpt = group.collectFirst { case ResponseFrame.BodyEnd(_, Some(ctx), _) => ctx }
+      val combined = group.flatMap(_.bytes.toArray.toSeq)
+      val ctxOpt   = group.collectFirst { case ResponseFrame.BodyEnd(_, Some(ctx), _, _) => ctx }
       ctxOpt.map(ctx => new String(combined.slice(ctx.from, ctx.to).toArray, StandardCharsets.UTF_8))
     }
 
-  // Groups frames by object boundary (BodyEnd or Error closes a group)
+  // Groups frames by object boundary (BodyEnd closes a group)
   private def groupByObject(frames: List[ResponseFrame]): List[List[ResponseFrame]] =
     frames
       .foldLeft(List.empty[List[ResponseFrame]] -> List.empty[ResponseFrame]):
         case ((groups, current), frame) =>
           frame match
-            case _: ResponseFrame.BodyEnd | _: ResponseFrame.Error =>
+            case _: ResponseFrame.BodyEnd =>
               ((current :+ frame) :: groups, List.empty)
             case _ =>
               (groups, current :+ frame)
@@ -125,7 +116,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     yield
       assertEquals(objectCount(frames), 1)
       assertEquals(ids(frames), List(numId(1)))
-      assert(!frames.exists(_.isInstanceOf[ResponseFrame.Error]))
+      assert(!frames.exists(_.isError))
   }
 
   test("single error response in one chunk") {
@@ -133,7 +124,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     yield
       assertEquals(objectCount(frames), 1)
       assertEquals(ids(frames), List(numId(1)))
-      assert(frames.exists(_.isInstanceOf[ResponseFrame.Error]))
+      assert(frames.exists(_.isError))
   }
 
   test("unknown fields in a response are ignored") {
@@ -457,14 +448,14 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     for frames <- scan("""{"id":1,"result":null,"jsonrpc":"2.0"}""")
     yield
       assertEquals(objectCount(frames), 1)
-      assert(frames.exists(_.isInstanceOf[ResponseFrame.Error]))
+      assert(frames.exists(_.isError))
   }
 
   test("response with no result and no error field is a synthetic error") {
     for frames <- scan("""{"id":1,"jsonrpc":"2.0"}""")
     yield
       assertEquals(objectCount(frames), 1)
-      assert(frames.exists(_.isInstanceOf[ResponseFrame.Error]))
+      assert(frames.exists(_.isError))
   }
 
   // ── Consecutive batch arrays ──────────────────────────────────
@@ -535,27 +526,31 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
 
   // ── Error code & message extraction ───────────────────────────
 
-  test("extracts error code and message across chunk boundaries") {
+  test("extracts error code and message across chunk boundaries and streams body") {
     val json = """{"jsonrpc":"2.0","id":7,"error":{"code":-32015,"message":"execution reverted"}}"""
     for frames <- scanChunked(json, chunkSize = 3)
-    yield frames match
-      case List(e: ResponseFrame.Error) =>
-        assertEquals(e.id, RequestID.Num(7))
-        assertEquals(e.source, ErrorSource.Node)
-        assertEquals(e.code, Some(-32015))
-        assertEquals(e.message, Some("execution reverted"))
-      case other => fail(s"expected single Error frame, got $other")
+    yield
+      assert(frames.forall(_.isError))
+      assertEquals(rawBytesOf(frames), json)
+      assert(frames.exists(_.isInstanceOf[ResponseFrame.Body]), s"expected streamed Body frames, got $frames")
+      frames.last match
+        case ResponseFrame.BodyEnd(_, Some(ctx), _, Some(err)) =>
+          assertEquals(ctx.value, RequestID.Num(7))
+          assertEquals(err.source, ErrorSource.Node)
+          assertEquals(err.code, Some(-32015))
+          assertEquals(err.message, Some("execution reverted"))
+        case other => fail(s"expected Error BodyEnd frame, got $other")
   }
 
   test("ignores nested code/message inside error.data") {
     val json =
       """{"jsonrpc":"2.0","id":1,"error":{"data":{"code":999,"message":"nested","arr":[{"code":888}]},"code":-32000,"message":"top"}}"""
     for frames <- scanChunked(json, chunkSize = 5)
-    yield frames match
-      case List(e: ResponseFrame.Error) =>
-        assertEquals(e.code, Some(-32000))
-        assertEquals(e.message, Some("top"))
-      case other => fail(s"expected single Error frame, got $other")
+    yield frames.last match
+      case ResponseFrame.BodyEnd(_, _, _, Some(err)) =>
+        assertEquals(err.code, Some(-32000))
+        assertEquals(err.message, Some("top"))
+      case other => fail(s"expected Error BodyEnd frame, got $other")
   }
 
   test("extracts error code even when message is missing or null") {
@@ -565,24 +560,24 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
       f1 <- scanChunked(missing, chunkSize = 4)
       f2 <- scanChunked(nulled, chunkSize = 4)
     yield
-      f1 match
-        case List(e: ResponseFrame.Error) =>
-          assertEquals(e.code, Some(32015))
-          assertEquals(e.message, None)
-        case other => fail(s"expected single Error frame, got $other")
-      f2 match
-        case List(e: ResponseFrame.Error) =>
-          assertEquals(e.code, Some(-32015))
-          assertEquals(e.message, None)
-        case other => fail(s"expected single Error frame, got $other")
+      f1.last match
+        case ResponseFrame.BodyEnd(_, _, _, Some(err)) =>
+          assertEquals(err.code, Some(32015))
+          assertEquals(err.message, None)
+        case other => fail(s"expected Error BodyEnd frame, got $other")
+      f2.last match
+        case ResponseFrame.BodyEnd(_, _, _, Some(err)) =>
+          assertEquals(err.code, Some(-32015))
+          assertEquals(err.message, None)
+        case other => fail(s"expected Error BodyEnd frame, got $other")
   }
 
   test("handles non-object error value without crashing") {
     val json = """{"jsonrpc":"2.0","id":1,"error":"plain string error"}"""
     for frames <- scanChunked(json, chunkSize = 4)
-    yield frames match
-      case List(e: ResponseFrame.Error) =>
-        assertEquals(e.code, None)
-        assertEquals(e.message, None)
-      case other => fail(s"expected single Error frame, got $other")
+    yield frames.last match
+      case ResponseFrame.BodyEnd(_, _, _, Some(err)) =>
+        assertEquals(err.code, None)
+        assertEquals(err.message, None)
+      case other => fail(s"expected Error BodyEnd frame, got $other")
   }

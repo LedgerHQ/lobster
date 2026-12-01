@@ -132,12 +132,20 @@ class CutResponseTest extends munit.CatsEffectSuite {
     }
   }
 
-  // An error object is held whole until its end, so nothing is sent yet: a clean JSON error is possible.
-  test("a non-2xx response cut inside an error object gives a clean JSON error") {
+  // Once error.code is read, an error object streams like a result object: a cut inside it
+  // gives the client a network error instead of invalid JSON.
+  test("a non-2xx response cut inside a streaming error object gives the client a network error") {
     stack(
       """{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"overloaded","data":[""",
       Status.ServiceUnavailable
     ).use { (client, port) =>
+      post(client, port, single).map(result => assert(result.isLeft, s"expected a cut response, got: $result"))
+    }
+  }
+
+  // Before error.code is read, nothing is sent yet: a clean JSON error is still possible.
+  test("a non-2xx response cut before error.code gives a clean JSON error") {
+    stack("""{"jsonrpc":"2.0","id":1,"error":{""", Status.ServiceUnavailable).use { (client, port) =>
       post(client, port, single).map { result =>
         val json = result.toOption.flatMap(io.circe.parser.parse(_).toOption)
         assertEquals(json.flatMap(_.hcursor.get[Int]("id").toOption), Some(1), result)

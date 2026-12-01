@@ -122,18 +122,21 @@ object LobsterServer {
   ): ResponseFrame => IO[Unit] =
     val log = withUserAgent(userAgent)
     {
-      case ResponseFrame.BodyEnd(_, Some(ctx), _) => debug(log(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
-      case ResponseFrame.BodyEnd(_, None, _)      => debug(log(s"[${body.fingerprint}] <-- $uri (id unknown)"))
-      case ResponseFrame.Error(id, _, ErrorSource.Node, code, message) =>
+      case ResponseFrame.BodyEnd(_, Some(ctx), _, None) => debug(log(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
+      case ResponseFrame.BodyEnd(_, None, _, None)      => debug(log(s"[${body.fingerprint}] <-- $uri (id unknown)"))
+      case ResponseFrame.BodyEnd(_, ctx, _, Some(ErrorContext(ErrorSource.Node, code, message))) =>
+        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
         byID.get(id) match
           case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
             logNodeRpcError(uri, body, req, code, message, userAgent)
           case _ =>
             debug(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
-      case ResponseFrame.Error(id, _, ErrorSource.Lobster(msg), _, _) =>
+      case ResponseFrame.BodyEnd(_, ctx, _, Some(ErrorContext(ErrorSource.Lobster(msg), _, _))) =>
+        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
         warn(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg"))
       // A refusal is a decision of the configuration, not a failure: never a WARN, whatever `logRpcError`.
-      case ResponseFrame.Error(id, _, ErrorSource.Policy, _, _) =>
+      case ResponseFrame.BodyEnd(_, ctx, _, Some(ErrorContext(ErrorSource.Policy, _, _))) =>
+        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
         debug(log(s"[${body.fingerprint}] <-x $uri id=${id.show} method refused by the configuration"))
       case _ => IO.unit
     }

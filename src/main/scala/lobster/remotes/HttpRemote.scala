@@ -51,17 +51,16 @@ class HttpRemote(
       case None       => identity
       case Some(meta) =>
         _.map:
-          case bodyEnd: ResponseFrame.BodyEnd => bodyEnd.copy(metadata = Some(meta))
-          case frame                          => frame
+          case bodyEnd: ResponseFrame.BodyEnd if !bodyEnd.isError => bodyEnd.copy(metadata = Some(meta))
+          case frame                                              => frame
 
   private def applyJsonRPCVersionPatch: Pipe[IO, ResponseFrame, ResponseFrame] =
     version match
       case Version.V1 =>
         _.map:
-          case ResponseFrame.Header(chunk) => ResponseFrame.Header(patchJsonRpcV1Prefix(chunk))
-          case e @ ResponseFrame.Error(_, raw, ErrorSource.Node, _, _) => e.copy(raw = patchJsonRpcV1Prefix(raw))
-          case frame: ResponseFrame.Error                              => frame
-          case frame                                                   => frame
+          case h @ ResponseFrame.Header(chunk, err) if err.forall(_.source == ErrorSource.Node) =>
+            h.copy(chunk = patchJsonRpcV1Prefix(chunk))
+          case frame => frame
       case Version.V2 => identity
 
   private def makeError(status: Status, req: HttpRequest, message: String, data: Json) =
@@ -161,8 +160,8 @@ class HttpRemote(
       })
 
   private def isPending(answered: Set[RequestID])(frame: ResponseFrame): Boolean = frame match
-    case e: ResponseFrame.Error => !answered.contains(e.id)
-    case _                      => true
+    case end: ResponseFrame.BodyEnd => end.id.forall(ctx => !answered.contains(ctx.value))
+    case _                          => true
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     val httpReq = HttpRequest(uri.renderString, req.body, req.metadata, req.userAgent)

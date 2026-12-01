@@ -20,7 +20,7 @@ private[remotes] def rpcObjectSyncPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFra
         case None                                  => Pull.done
         case Some((h: ResponseFrame.Header, rest)) =>
           Pull.eval(sem.acquire) >> Pull.output1(h) >> inRpcObject(rest)
-        case Some((e: ResponseFrame.Error, rest)) =>
+        case Some((e: ResponseFrame.BodyEnd, rest)) =>
           Pull.eval(sem.acquire) >> Pull.output1(e) >> Pull.eval(sem.release) >> go(rest)
         case Some((f, rest)) => Pull.output1(f) >> go(rest)
 

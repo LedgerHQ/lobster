@@ -28,7 +28,8 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
     val parts = List("""{"jsonrpc":"2.0","id":1,"result":"0xab""", "abababab", """ab"}""")
     frames(parts*).map { out =>
       out match
-        case ResponseFrame.Header(_) :: ResponseFrame.Body(_) :: ResponseFrame.BodyEnd(_, Some(ctx), _) :: Nil =>
+        case ResponseFrame.Header(_, None) :: ResponseFrame
+              .Body(_, None) :: ResponseFrame.BodyEnd(_, Some(ctx), _, None) :: Nil =>
           assertEquals(ctx.value, RequestID.Num(1))
         case other => fail(s"expected Header, Body, BodyEnd; got $other")
       assertEquals(bytes(out), parts.mkString)
@@ -37,14 +38,14 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
 
   test("a null result cut inside the literal stays an Error") {
     frames("""{"jsonrpc":"2.0","id":2,"result":nu""", """ll}""").map { out =>
-      assert(out.forall(_.isInstanceOf[ResponseFrame.Error]), out)
+      assert(out.nonEmpty && out.forall(_.isError), out)
     }
   }
 
   test("a string result whose quote is not there yet waits") {
     frames("""{"jsonrpc":"2.0","id":3,"result":""", """ "abc"}""").map { out =>
       assertEquals(
-        out.lastOption.collect { case ResponseFrame.BodyEnd(_, Some(ctx), _) => ctx.value },
+        out.lastOption.collect { case ResponseFrame.BodyEnd(_, Some(ctx), _, None) => ctx.value },
         Some(RequestID.Num(3))
       )
     }

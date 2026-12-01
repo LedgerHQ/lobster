@@ -150,8 +150,8 @@ final private class WsUpstream(
   private val printer = Printer.noSpaces
 
   private def withOrigin(frame: ResponseFrame): ResponseFrame = frame match
-    case end: ResponseFrame.BodyEnd => end.copy(metadata = origin)
-    case other                      => other
+    case end: ResponseFrame.BodyEnd if !end.isError => end.copy(metadata = origin)
+    case other                                      => other
 
   def call(written: Option[Deferred[IO, Unit]])(wire: WireRequest): Stream[IO, ResponseFrame] =
     def failed(error: JrpcError) = Stream.emit(ResponseFrame.lobsterErrorResponse(wire.id, error))

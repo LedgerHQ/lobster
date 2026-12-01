@@ -46,11 +46,17 @@ class Failover(primary: Remote, secondary: Remote, override val healthCheck: Che
       fallback: Remote
   ): Stream[IO, ResponseFrame] =
     body
+      .collect {
+        case f if !f.isError            => f
+        case end: ResponseFrame.BodyEnd => end
+      }
       .groupAdjacentWhen(_.isError)
       .flatMap:
         case Left(frame)  => Stream.emit(frame)
         case Right(chunk) =>
-          val retries = chunk.collect { case e: ResponseFrame.Error if req.byID.contains(e.id) => req.byID(e.id) }
+          val retries = chunk.collect {
+            case ResponseFrame.BodyEnd(_, Some(ctx), _, Some(_)) if req.byID.contains(ctx.value) => req.byID(ctx.value)
+          }
           if retries.isEmpty then Stream.empty
           else
             val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
