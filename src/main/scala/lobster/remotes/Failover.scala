@@ -5,9 +5,7 @@
 package lobster
 package remotes
 
-import cats.data.NonEmptyList
 import cats.effect.IO
-import fs2.Pull
 import fs2.Stream
 import lobster.Check.*
 import scribe.cats.io.*
@@ -41,34 +39,22 @@ class Failover(primary: Remote, secondary: Remote, override val healthCheck: Che
               case true  => failoverErrors(primary(req), req, secondary)
               case false => primary(req)
 
-  /**
-   * Walks the primary frame stream, forwarding non-error frames immediately without buffering
-   * (preserving streaming for large responses) and collecting failed requests to replay in a
-   * single call to `fallback` once the primary stream finishes.
-   */
   private def failoverErrors(
       body: Stream[IO, ResponseFrame],
       req: RPCRequest,
       fallback: Remote
   ): Stream[IO, ResponseFrame] =
-    def go(s: Stream[IO, ResponseFrame], retries: List[WireRequest]): Pull[IO, ResponseFrame, Unit] =
-      s.pull.uncons1.flatMap:
-        case Some((e: ResponseFrame.Error, rest)) =>
-          val nextRetries = req.byID.get(e.id).fold(retries)(_ :: retries)
-          go(rest, nextRetries)
-        case Some((frame, rest)) =>
-          Pull.output1(frame) >> go(rest, retries)
-        case None =>
-          NonEmptyList.fromList(retries.reverse) match
-            case None      => Pull.done
-            case Some(nel) =>
-              val failoverBody =
-                if nel.tail.isEmpty then RequestBody.single(nel.head)
-                else RequestBody.multiple(nel)
-              val failoverReq = req.copy(body = failoverBody)
-              Pull.eval(info(errorLog(nel.size))) >> fallback(failoverReq).pull.echo
-
-    go(body, Nil).stream
+    body.through(
+      streams.passOrGroup[IO, ResponseFrame, WireRequest] {
+        case e: ResponseFrame.Error => req.byID.get(e.id).toRight(e)
+        case frame                  => Left(frame)
+      } { retries =>
+        val failoverBody =
+          if retries.tail.isEmpty then RequestBody.single(retries.head)
+          else RequestBody.multiple(retries)
+        Stream.exec(info(errorLog(retries.size))) ++ fallback(req.copy(body = failoverBody))
+      }
+    )
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,

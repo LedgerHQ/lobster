@@ -5,6 +5,7 @@
 package lobster
 package streams
 
+import cats.data.NonEmptyList
 import cats.effect.IO
 import fs2.Chunk
 import fs2.Pipe
@@ -255,3 +256,23 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
           case None => Pull.done
 
       frames => Stream.emit(open) ++ go(frames, false).stream ++ Stream.emit(close)
+
+/**
+ * Streams `Left` elements downstream immediately without buffering, while accumulating `Right`
+ * elements into a single [[NonEmptyList]] passed to `onGroup` once the upstream stream completes.
+ */
+def passOrGroup[F[_], A, B](
+    partition: A => Either[A, B]
+)(onGroup: NonEmptyList[B] => Stream[F, A]): Pipe[F, A, A] =
+  def go(s: Stream[F, A], grouped: List[B]): Pull[F, A, Unit] =
+    s.pull.uncons1.flatMap:
+      case Some((a, rest)) =>
+        partition(a) match
+          case Left(pass) => Pull.output1(pass) >> go(rest, grouped)
+          case Right(b)   => go(rest, b :: grouped)
+      case None =>
+        NonEmptyList.fromList(grouped.reverse) match
+          case None      => Pull.done
+          case Some(nel) => onGroup(nel).pull.echo
+
+  s => go(s, Nil).stream
