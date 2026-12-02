@@ -46,11 +46,10 @@ class Failover(primary: Remote, secondary: Remote, override val healthCheck: Che
       fallback: Remote
   ): Stream[IO, ResponseFrame] =
     body
-      .collect {
-        case f if !f.isError                 => f
-        case end: ResponseFrame.ErrorBodyEnd => end
-      }
-      .groupAdjacentWhen(_.isError)
+      .filterNot:
+        case _: ResponseFrame.ErrorHeader | _: ResponseFrame.ErrorBody => true
+        case _                                                         => false
+      .groupAdjacentWhen(_.isInstanceOf[ResponseFrame.ErrorBodyEnd])
       .flatMap:
         case Left(frame)  => Stream.emit(frame)
         case Right(chunk) =>
