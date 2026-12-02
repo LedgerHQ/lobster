@@ -32,7 +32,9 @@ class Failover(
 
   // An error from the node whose JSON-RPC code is configured as non-failover is returned as-is.
   private def isNonFailover(err: ErrorContext): Boolean =
-    err.source == ErrorSource.Node && err.code.exists(nonFailoverErrorCodes.contains)
+    nonFailoverErrorCodes.nonEmpty && err.source == ErrorSource.Node && (err.code match
+      case Some(code) => nonFailoverErrorCodes.contains(code)
+      case None       => false)
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
@@ -70,8 +72,9 @@ class Failover(
       .flatMap:
         case Left(frame)  => Stream.emit(frame)
         case Right(chunk) =>
-          val retries = chunk.collect {
-            case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) if req.byID.contains(ctx.value) => req.byID(ctx.value)
+          val retries = chunk.flatMap {
+            case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => fs2.Chunk.from(req.byID.get(ctx.value))
+            case _                                           => fs2.Chunk.empty
           }
           if retries.isEmpty then Stream.empty
           else

@@ -25,7 +25,8 @@ import tools.jackson.core.JsonToken
  */
 private enum StreamState:
   case Header(pending: Chunk[Byte])
-  case Body(error: Option[ErrorContext])
+  case Body
+  case ErrorBody(error: ErrorContext)
 
 /**
  * Reads the top-level members of a JSON-RPC response: `id` (with its byte range), `result` and `error`.
@@ -132,38 +133,45 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
               go(tail, StreamState.Header(Chunk.empty), cont)
 
             // Chunk exhausted mid-object, already in body-streaming mode — flush remaining bytes
-            case (StreamState.Body(None), cont: CutResult.Continue) =>
+            case (StreamState.Body, cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
               Pull.output1(ResponseFrame.Body(remaining)) >>
-                go(tail, StreamState.Body(None), resetChunkOffset(cont))
+                go(tail, StreamState.Body, resetChunkOffset(cont))
 
-            case (StreamState.Body(Some(_)), cont: CutResult.Continue) =>
-              val remaining  = head.drop((scannerStartAt + cont.objectStartAt).toInt)
-              val currentErr = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)
+            case (errBody @ StreamState.ErrorBody(prevErr), cont: CutResult.Continue) =>
+              val remaining               = head.drop((scannerStartAt + cont.objectStartAt).toInt)
+              val (currentErr, nextPhase) =
+                if (cont.acc.errorCode eq prevErr.code) && (cont.acc.errorMessage eq prevErr.message) then
+                  (prevErr, errBody)
+                else
+                  val updated = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)
+                  (updated, StreamState.ErrorBody(updated))
               Pull.output1(ResponseFrame.ErrorBody(remaining, currentErr)) >>
-                go(tail, StreamState.Body(Some(currentErr)), resetChunkOffset(cont))
+                go(tail, nextPhase, resetChunkOffset(cont))
 
             // Chunk exhausted mid-object, header just passed — transition to Body and flush
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
               if isHeaderPassed(cont.acc) || isStringResultStarted(cont, pending ++ remaining) then
                 Pull.output1(ResponseFrame.Header(pending ++ remaining)) >>
-                  go(tail, StreamState.Body(None), resetChunkOffset(cont))
+                  go(tail, StreamState.Body, resetChunkOffset(cont))
               else if isErrorHeaderPassed(cont.acc) then
                 val err = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)
                 Pull.output1(ResponseFrame.ErrorHeader(pending ++ remaining, err)) >>
-                  go(tail, StreamState.Body(Some(err)), resetChunkOffset(cont))
+                  go(tail, StreamState.ErrorBody(err), resetChunkOffset(cont))
               else go(tail, StreamState.Header(pending ++ remaining), resetChunkOffset(cont))
 
             // Object complete, in body-streaming mode — emit BodyEnd / ErrorBodyEnd with final slice
-            case (StreamState.Body(None), CutResult.Done(objectStartAt, objectEndAt, acc)) =>
+            case (StreamState.Body, CutResult.Done(objectStartAt, objectEndAt, acc)) =>
               val slice = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
               Pull.output1(ResponseFrame.BodyEnd(slice, acc.id)) >>
                 scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
 
-            case (StreamState.Body(Some(_)), CutResult.Done(objectStartAt, objectEndAt, acc)) =>
+            case (StreamState.ErrorBody(prevErr), CutResult.Done(objectStartAt, objectEndAt, acc)) =>
               val slice    = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
-              val finalErr = ErrorContext(ErrorSource.Node, acc.errorCode, acc.errorMessage)
+              val finalErr =
+                if (acc.errorCode eq prevErr.code) && (acc.errorMessage eq prevErr.message) then prevErr
+                else ErrorContext(ErrorSource.Node, acc.errorCode, acc.errorMessage)
               Pull.output1(ResponseFrame.ErrorBodyEnd(slice, acc.id, finalErr)) >>
                 scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
 
