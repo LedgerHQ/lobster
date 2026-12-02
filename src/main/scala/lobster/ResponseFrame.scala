@@ -24,7 +24,7 @@ final case class ErrorContext(
 )
 
 enum ResponseFrame:
-  case Header(chunk: Chunk[Byte])
+  case Header(chunk: Chunk[Byte], id: Option[IDContext] = None)
   case Body(chunk: Chunk[Byte])
   case BodyEnd(chunk: Chunk[Byte], id: Option[IDContext], metadata: Option[Chunk[Byte]] = None)
   case ErrorHeader(chunk: Chunk[Byte], error: ErrorContext)
@@ -36,7 +36,7 @@ enum ResponseFrame:
     case _                                               => false
 
   def bytes: Chunk[Byte] = this match
-    case Header(chunk)             => chunk
+    case Header(chunk, _)          => chunk
     case Body(chunk)               => chunk
     case BodyEnd(chunk, _, _)      => chunk
     case ErrorHeader(chunk, _)     => chunk
@@ -53,6 +53,13 @@ object ResponseFrame:
   def policyErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Policy)
 
+  def spliceId(chunk: Chunk[Byte], from: Int, to: Int, id: RequestID): (Chunk[Byte], IDContext) =
+    val newId = id match
+      case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
+      case RequestID.Txt(v) => s""""id":${Json.fromString(v).noSpaces}""".getBytes("UTF-8")
+    val patched = chunk.take(from) ++ Chunk.array(newId) ++ chunk.drop(to)
+    (patched, IDContext(id, from, from + newId.length))
+
   /**
    * Builds a response from raw JSON bytes by splicing `id` at the recorded `"id":value` byte
    * `bounds`, without re-parsing the payload.
@@ -63,13 +70,7 @@ object ResponseFrame:
       id: RequestID,
       metadata: Option[Chunk[Byte]] = None
   ): Chunk[ResponseFrame] =
-    val (start, end) = bounds
-    val newId        = id match
-      case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
-      case RequestID.Txt(v) => s""""id":${Json.fromString(v).noSpaces}""".getBytes("UTF-8")
-    val c       = Chunk.array(bytes)
-    val patched = c.take(start) ++ Chunk.array(newId) ++ c.drop(end)
-    val ctx     = IDContext(id, start, start + newId.length)
+    val (patched, ctx) = spliceId(Chunk.array(bytes), bounds._1, bounds._2, id)
     Chunk(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx), metadata))
 
   private def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =

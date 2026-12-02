@@ -140,31 +140,56 @@ class CoalesceTest extends munit.CatsEffectSuite:
       assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":"from-fallback"}""")
   }
 
-  test("response exceeding maxResponseBytes streams to leader and falls back for followers") {
+  test("streams multi-chunk EVM (id-first) and Solana (id-last) responses to followers without full buffering") {
+    val payload = "a" * 4096
     for
       started <- Deferred[IO, Unit]
       release <- Deferred[IO, Unit]
       calls   <- Ref.of[IO, Int](0)
-      big   = s""""${"x" * 200}""""
       inner = new Remote:
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-          val id = req.body.values.head.id
-          Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >> okFrames(id, big)
+          val wr    = req.body.values.head
+          val json  = s"""{"jsonrpc":"2.0","id":${wr.id.show},"result":"$payload"}"""
+          val bytes = json.getBytes(UTF_8)
+          Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >>
+            Stream.emits(bytes.grouped(512).map(Chunk.array).toVector).flatMap(Stream.chunk).through(streams.decode)
         override def healthCheck: Check = Check.always
 
-      coalesce <- Coalesce.make(inner, "test", maxResponseBytes = 64)
-      f1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getBlock"))).start
+      coalesce <- Coalesce.make(inner, "test")
+      e1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "evm"))).start
       _        <- started.get
-      f2       <- collectBody(coalesce(rpcReq(RequestID.Num(2), "getBlock"))).start
+      e2       <- collectBody(coalesce(rpcReq(RequestID.Txt("evm-2"), "evm"))).start
       _        <- IO.sleep(20.millis)
       _        <- release.complete(())
-      r1       <- f1.joinWithNever
-      r2       <- f2.joinWithNever
-      count    <- calls.get
+      r1       <- e1.joinWithNever
+      r2       <- e2.joinWithNever
+
+      started2 <- Deferred[IO, Unit]
+      release2 <- Deferred[IO, Unit]
+      inner2 = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val wr    = req.body.values.head
+          val json  = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
+          val bytes = json.getBytes(UTF_8)
+          Stream.eval(calls.update(_ + 1) *> started2.complete(()) *> release2.get) >>
+            Stream.emits(bytes.grouped(512).map(Chunk.array).toVector).flatMap(Stream.chunk).through(streams.decode)
+        override def healthCheck: Check = Check.always
+
+      coalesce2 <- Coalesce.make(inner2, "test-sol")
+      s1        <- collectBody(coalesce2(rpcReq(RequestID.Num(10), "sol"))).start
+      _         <- started2.get
+      s2        <- collectBody(coalesce2(rpcReq(RequestID.Txt("sol-20"), "sol"))).start
+      _         <- IO.sleep(20.millis)
+      _         <- release2.complete(())
+      sr1       <- s1.joinWithNever
+      sr2       <- s2.joinWithNever
+      count     <- calls.get
     yield
       assertEquals(count, 2)
-      assertEquals(r1, s"""{"jsonrpc":"2.0","id":1,"result":$big}""")
-      assertEquals(r2, s"""{"jsonrpc":"2.0","id":2,"result":$big}""")
+      assertEquals(r1, s"""{"jsonrpc":"2.0","id":1,"result":"$payload"}""")
+      assertEquals(r2, s"""{"jsonrpc":"2.0","id":"evm-2","result":"$payload"}""")
+      assertEquals(sr1, s"""{"jsonrpc":"2.0","result":"$payload","id":10}""")
+      assertEquals(sr2, s"""{"jsonrpc":"2.0","result":"$payload","id":"sol-20"}""")
   }
 
   test("RPC error responses are not shared; followers fall back to inner") {

@@ -170,7 +170,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
               if isHeaderPassed(cont.acc) || isStringResultStarted(cont, pending ++ remaining) then
-                emitAnd(out, ResponseFrame.Header(pending ++ remaining)) >>
+                emitAnd(out, ResponseFrame.Header(pending ++ remaining, cont.acc.id)) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
               else if isErrorHeaderPassed(cont.acc) then
                 val err = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)
