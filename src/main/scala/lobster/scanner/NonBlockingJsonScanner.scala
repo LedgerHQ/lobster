@@ -16,8 +16,6 @@ import tools.jackson.core.json.JsonFactory
 
 object NonBlockingJsonScanner:
 
-  private val MaxErrorMessageLength = 4096
-
   val jsonFactory = JsonFactory
     .builder()
     .streamReadConstraints(
@@ -249,11 +247,7 @@ object NonBlockingJsonScanner:
                   catch case NonFatal(_) => None
                 acc.copy(errorCode = code)
               case "message" if token == JsonToken.VALUE_STRING =>
-                val len = parser.getStringLength()
-                val msg =
-                  if len <= MaxErrorMessageLength then parser.getString()
-                  else new String(parser.getStringCharacters(), parser.getStringOffset(), MaxErrorMessageLength)
-                acc.copy(errorMessage = Some(msg))
+                acc.copy(errorMessage = Some(parser.getString()))
               case _ => acc
             loop(
               InErrorObject,
