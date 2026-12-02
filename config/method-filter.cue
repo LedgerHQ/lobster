@@ -13,14 +13,14 @@ import lobster "ledger.com/lobster/polaris/components/lobster"
 examples: "method-filter": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
-			"eth-http": {type: "HttpEndpoint", name: "eth-http", uri: "https://eth-mainnet.example.com/rpc"}
-			"eth-ws": {type: "WsEndpoint", name: "eth-ws", uri: "wss://eth-mainnet.example.com/rpc"}
-			public: {type: "MethodFilter", mode: "Deny", methods: ["debug_.*", "admin_.*", "personal_.*"], remote: "eth-http"}
+			"eth-http":    {type: "HttpEndpoint", name: "eth-http", uri: "https://eth-mainnet.example.com/rpc"}
+			"eth-ws":      {type: "WsEndpoint", name: "eth-ws", uri: "wss://eth-mainnet.example.com/rpc"}
+			public:        {type: "MethodFilter", mode: "Deny", methods: ["debug_.*", "admin_.*", "personal_.*"], remote: "eth-http"}
 			subscriptions: {type: "MethodFilter", mode: "Allow", methods: ["eth_(un)?subscribe", "eth_chainId"], remote: "eth-ws"}
 		}
 		frontends: {
 			http: {httpPath: "/", remote: "public"}
-			ws: {wsPath: "/ws", remote: "subscriptions"}
+			ws:   {wsPath: "/ws", remote: "subscriptions"}
 		}
 	}
 }

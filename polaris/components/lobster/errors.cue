@@ -7,7 +7,7 @@ package lobster
 #JrpcError: {
 	code:    string
 	message: string
-	data?: {...}
+	data?:   {...}
 	...
 }
 

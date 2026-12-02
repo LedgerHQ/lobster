@@ -15,7 +15,9 @@ examples: "health-checks": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
 			primary: {
-				type: "HttpEndpoint", name: "primary", uri: "http://primary:8545"
+				type: "HttpEndpoint"
+				name: "primary"
+				uri:  "http://primary:8545"
 				healthDesc: {
 					type:   "Periodic"
 					period: "30s"
@@ -23,7 +25,7 @@ examples: "health-checks": lobster.#LobsterConfig & {
 				}
 			}
 			secondary: {type: "HttpEndpoint", name: "secondary", uri: "http://secondary:8545", healthDesc: type: "AlwaysEnabled"}
-			main: {type: "FallBack", primary: "primary", fallback: "secondary"}
+			main:      {type: "FallBack", primary: "primary", fallback: "secondary"}
 		}
 		frontends: "/": {httpPath: "/", remote: "main"}
 	}
