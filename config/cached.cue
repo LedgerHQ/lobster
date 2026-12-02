@@ -17,7 +17,7 @@ examples: "cached": lobster.#LobsterConfig & {
 	cache: maxBytes: 1073741824
 	remote: {
 		backends: {
-			node: {type: "HttpEndpoint", name: "node", uri: "http://node:8545"}
+			node:        {type: "HttpEndpoint", name: "node", uri: "http://node:8545"}
 			cached_node: {type: "Cache", name: "cached_node", remote: "node", ttl: "60s"}
 		}
 		frontends: "/": {httpPath: "/", remote: "cached_node"}

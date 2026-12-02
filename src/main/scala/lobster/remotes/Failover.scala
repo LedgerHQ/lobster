@@ -12,13 +12,27 @@ import lobster.streams.groupAdjacentWhen
 import scribe.cats.io.*
 
 object Failover:
-  def apply(primary: Remote, secondary: Remote, mode: FailoverHealthMode = FailoverHealthMode.All): Failover =
+  def apply(
+      primary: Remote,
+      secondary: Remote,
+      mode: FailoverHealthMode = FailoverHealthMode.All,
+      nonFailoverErrorCodes: Set[Int] = Set.empty
+  ): Failover =
     val hc = mode match
       case FailoverHealthMode.All => primary.healthCheck && secondary.healthCheck
       case FailoverHealthMode.Any => primary.healthCheck || secondary.healthCheck
-    new Failover(primary, secondary, hc)
+    new Failover(primary, secondary, hc, nonFailoverErrorCodes)
 
-class Failover(primary: Remote, secondary: Remote, override val healthCheck: Check) extends Remote:
+class Failover(
+    primary: Remote,
+    secondary: Remote,
+    override val healthCheck: Check,
+    nonFailoverErrorCodes: Set[Int] = Set.empty
+) extends Remote:
+
+  // An error from the node whose JSON-RPC code is configured as non-failover is returned as-is.
+  private def isNonFailover(err: ErrorContext): Boolean =
+    err.source == ErrorSource.Node && err.code.exists(nonFailoverErrorCodes.contains)
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
@@ -47,9 +61,12 @@ class Failover(primary: Remote, secondary: Remote, override val healthCheck: Che
   ): Stream[IO, ResponseFrame] =
     body
       .filterNot:
-        case _: ResponseFrame.ErrorHeader | _: ResponseFrame.ErrorBody => true
-        case _                                                         => false
-      .groupAdjacentWhen(_.isInstanceOf[ResponseFrame.ErrorBodyEnd])
+        case ResponseFrame.ErrorHeader(_, err) => !isNonFailover(err)
+        case ResponseFrame.ErrorBody(_, err)   => !isNonFailover(err)
+        case _                                 => false
+      .groupAdjacentWhen:
+        case ResponseFrame.ErrorBodyEnd(_, _, err) => !isNonFailover(err)
+        case _                                     => false
       .flatMap:
         case Left(frame)  => Stream.emit(frame)
         case Right(chunk) =>

@@ -10,10 +10,10 @@ import lobster "ledger.com/lobster/polaris/components/lobster"
 examples: "mev-protection": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
-			regular: {type: "HttpEndpoint", name: "regular", uri: "http://localhost:8545"}
-			mev_blink: {type: "HttpEndpoint", name: "mev_blink", uri: "http://mev-blink:8545"}
-			mev_merkle: {type: "HttpEndpoint", name: "mev_merkle", uri: "http://mev-merkle:8545", path: "/v1/jsonrpc"}
-			mev_blink_rewrite: {type: "Rewrite", remote: "mev_blink", mapping: ledger_sendMevProtectedTransaction: "eth_sendRawTransaction"}
+			regular:            {type: "HttpEndpoint", name: "regular", uri: "http://localhost:8545"}
+			mev_blink:          {type: "HttpEndpoint", name: "mev_blink", uri: "http://mev-blink:8545"}
+			mev_merkle:         {type: "HttpEndpoint", name: "mev_merkle", uri: "http://mev-merkle:8545", path: "/v1/jsonrpc"}
+			mev_blink_rewrite:  {type: "Rewrite", remote: "mev_blink", mapping: ledger_sendMevProtectedTransaction: "eth_sendRawTransaction"}
 			mev_merkle_rewrite: {type: "Rewrite", remote: "mev_merkle", mapping: ledger_sendMevProtectedTransaction: "eth_sendRawTransaction"}
 			mev_pool: {type: "LoadBalancer", remotes: [
 				{remote: "mev_blink_rewrite", weight: 1},

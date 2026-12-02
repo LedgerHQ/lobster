@@ -48,8 +48,12 @@ object RemoteDesc:
 
   case class FallBack(primary: RemoteDesc, fallback: RemoteDesc) extends Value
 
-  case class Failover(primary: RemoteDesc, fallback: RemoteDesc, mode: FailoverHealthMode = FailoverHealthMode.All)
-      extends Value
+  case class Failover(
+      primary: RemoteDesc,
+      fallback: RemoteDesc,
+      mode: FailoverHealthMode = FailoverHealthMode.All,
+      nonFailoverErrorCodes: List[Int] = Nil
+  ) extends Value
 
   case class Switch(
       remotes: List[SwitchBranch],

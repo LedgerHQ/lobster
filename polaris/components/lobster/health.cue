@@ -15,10 +15,10 @@ package lobster
 
 #HealthCheckAction:
 	{type: "CheckHttp", path: string} |
-	{type: "CheckJrpc", request: #WireRequest} |
-	{type: "CheckJrpcWs"}
+		{type: "CheckJrpc", request: #WireRequest} |
+		{type: "CheckJrpcWs"}
 
 #HealthCheck:
 	{type: "AlwaysEnabled"} |
-	{type: "AlwaysDisabled"} |
-	{type: "Periodic", action: #HealthCheckAction, period: #Duration}
+		{type: "AlwaysDisabled"} |
+		{type: "Periodic", action: #HealthCheckAction, period: #Duration}

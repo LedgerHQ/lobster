@@ -187,7 +187,8 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
         (next(remote.primary), next(remote.fallback)).mapN(Fallback.apply)
 
       case remote: RemoteDesc.Failover =>
-        (next(remote.primary), next(remote.fallback)).mapN(Failover(_, _, remote.mode))
+        (next(remote.primary), next(remote.fallback))
+          .mapN(Failover(_, _, remote.mode, remote.nonFailoverErrorCodes.toSet))
 
       case remote: RemoteDesc.Switch =>
         val branches = remote.remotes.traverse { branch =>

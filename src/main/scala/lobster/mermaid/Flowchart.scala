@@ -186,7 +186,7 @@ object Flowchart {
           .andThen(run(fallbackDesc))
           .andThen(Context.addRelation(desc, fallbackDesc, "Fallback ⚠"))
 
-      case RemoteDesc.Failover(primaryDesc, secondaryDesc, _) =>
+      case RemoteDesc.Failover(primaryDesc, secondaryDesc, _, _) =>
         Context
           .define(desc, node("JrpcFailover 🔁"))
           .andThen(run(primaryDesc))
