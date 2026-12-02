@@ -574,7 +574,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         adminPort = adminPort,
         remote = TopologyDesc(
           backends = Map(
-            "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
+            "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort", timeout = Some(1.second)),
             "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
