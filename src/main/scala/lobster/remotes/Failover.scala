@@ -6,6 +6,7 @@ package lobster
 package remotes
 
 import cats.effect.IO
+import fs2.Chunk
 import fs2.Stream
 import lobster.Check.*
 import lobster.streams.groupAdjacentWhen
@@ -31,10 +32,10 @@ class Failover(
 ) extends Remote:
 
   // An error from the node whose JSON-RPC code is configured as non-failover is returned as-is.
-  private def isNonFailover(err: ErrorContext): Boolean =
-    nonFailoverErrorCodes.nonEmpty && err.source == ErrorSource.Node && (err.code match
-      case Some(code) => nonFailoverErrorCodes.contains(code)
-      case None       => false)
+  private def shouldFailover(err: ErrorContext): Boolean =
+    nonFailoverErrorCodes.isEmpty || err.source != ErrorSource.Node || (err.code match
+      case Some(code) => !nonFailoverErrorCodes.contains(code)
+      case None       => true)
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
@@ -62,19 +63,17 @@ class Failover(
       fallback: Remote
   ): Stream[IO, ResponseFrame] =
     body
-      .filterNot:
-        case ResponseFrame.ErrorHeader(_, err) => !isNonFailover(err)
-        case ResponseFrame.ErrorBody(_, err)   => !isNonFailover(err)
-        case _                                 => false
       .groupAdjacentWhen:
-        case ResponseFrame.ErrorBodyEnd(_, _, err) => !isNonFailover(err)
+        case ResponseFrame.ErrorHeader(_, err)     => shouldFailover(err)
+        case ResponseFrame.ErrorBody(_, err)       => shouldFailover(err)
+        case ResponseFrame.ErrorBodyEnd(_, _, err) => shouldFailover(err)
         case _                                     => false
       .flatMap:
         case Left(frame)  => Stream.emit(frame)
         case Right(chunk) =>
           val retries = chunk.flatMap {
-            case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => fs2.Chunk.from(req.byID.get(ctx.value))
-            case _                                           => fs2.Chunk.empty
+            case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => Chunk.from(req.byID.get(ctx.value))
+            case _                                           => Chunk.empty
           }
           if retries.isEmpty then Stream.empty
           else
