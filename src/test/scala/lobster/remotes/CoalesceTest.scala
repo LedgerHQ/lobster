@@ -1,0 +1,258 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package lobster.remotes
+
+import cats.data.NonEmptyList
+import cats.effect.Deferred
+import cats.effect.IO
+import cats.effect.Ref
+import fs2.Chunk
+import fs2.Stream
+import io.circe.Json
+import io.circe.syntax.*
+import java.nio.charset.StandardCharsets.UTF_8
+import lobster.*
+import lobster.Fixtures.*
+import lobster.desc.RemoteDesc
+import scala.concurrent.duration.*
+
+class CoalesceTest extends munit.CatsEffectSuite:
+
+  private def okFrames(id: RequestID, result: String = "\"0x42\""): Stream[IO, ResponseFrame] =
+    val idJson = id match
+      case RequestID.Num(v) => s""""id":$v"""
+      case RequestID.Txt(v) => s""""id":"$v""""
+    val json = s"""{"jsonrpc":"2.0",$idJson,"result":$result}"""
+    Stream
+      .chunk(Chunk.array(json.getBytes(UTF_8)))
+      .covary[IO]
+      .through(streams.decode)
+
+  private def collectBody(stream: Stream[IO, ResponseFrame], shape: Shape = Shape.Single): IO[String] =
+    stream
+      .through(streams.encode(shape))
+      .compile
+      .toList
+      .map(chunks => new String(Chunk.concat(chunks).toArray, UTF_8))
+
+  private def rpcReq(id: RequestID, method: String, params: Option[Json] = None): RPCRequest =
+    RPCRequest(RequestBody.single(WireRequest(id, RpcMethod(method), params)))
+
+  test("concurrent identical requests share a single upstream call and preserve each caller's id") {
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val id = req.body.values.head.id
+          Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >> okFrames(id, "123")
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test")
+      f1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getSlot"))).start
+      _        <- started.get
+      f2       <- collectBody(coalesce(rpcReq(RequestID.Num(2), "getSlot"))).start
+      f3       <- collectBody(coalesce(rpcReq(RequestID.Txt("req-3"), "getSlot"))).start
+      _        <- IO.sleep(20.millis)
+      _        <- release.complete(())
+      r1       <- f1.joinWithNever
+      r2       <- f2.joinWithNever
+      r3       <- f3.joinWithNever
+      count    <- calls.get
+    yield
+      assertEquals(count, 1)
+      assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":123}""")
+      assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":123}""")
+      assertEquals(r3, """{"jsonrpc":"2.0","id":"req-3","result":123}""")
+  }
+
+  test("sequential identical requests are not cached") {
+    for
+      calls <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val id = req.body.values.head.id
+          Stream.eval(calls.updateAndGet(_ + 1)).flatMap(n => okFrames(id, n.toString))
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test")
+      r1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getSlot")))
+      r2       <- collectBody(coalesce(rpcReq(RequestID.Num(2), "getSlot")))
+      count    <- calls.get
+    yield
+      assertEquals(count, 2)
+      assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":1}""")
+      assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":2}""")
+  }
+
+  test("distinct methods or params are not coalesced") {
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val wr = req.body.values.head
+          Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >>
+            okFrames(wr.id, s""""${wr.method.value}"""")
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test")
+      f1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getSlot", Some(Json.arr(1.asJson))))).start
+      _        <- started.get
+      f2       <- collectBody(coalesce(rpcReq(RequestID.Num(2), "getSlot", Some(Json.arr(2.asJson))))).start
+      f3       <- collectBody(coalesce(rpcReq(RequestID.Num(3), "getBlockHeight"))).start
+      _        <- IO.sleep(20.millis)
+      _        <- release.complete(())
+      _        <- f1.joinWithNever
+      _        <- f2.joinWithNever
+      _        <- f3.joinWithNever
+      count    <- calls.get
+    yield assertEquals(count, 3)
+  }
+
+  test("leader cancellation wakes followers cleanly and lets them execute inner") {
+    for
+      started <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val id = req.body.values.head.id
+          Stream.eval(calls.getAndUpdate(_ + 1)).flatMap {
+            case 0 => Stream.eval(started.complete(()) *> IO.never[Unit]) >> okFrames(id)
+            case _ => okFrames(id, "\"from-fallback\"")
+          }
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test")
+      f1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getSlot"))).start
+      _        <- started.get
+      f2       <- collectBody(coalesce(rpcReq(RequestID.Num(2), "getSlot"))).start
+      _        <- IO.sleep(20.millis)
+      _        <- f1.cancel
+      r2       <- f2.joinWithNever
+      count    <- calls.get
+    yield
+      assertEquals(count, 2)
+      assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":"from-fallback"}""")
+  }
+
+  test("response exceeding maxResponseBytes streams to leader and falls back for followers") {
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      big   = s""""${"x" * 200}""""
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val id = req.body.values.head.id
+          Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >> okFrames(id, big)
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test", maxResponseBytes = 64)
+      f1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getBlock"))).start
+      _        <- started.get
+      f2       <- collectBody(coalesce(rpcReq(RequestID.Num(2), "getBlock"))).start
+      _        <- IO.sleep(20.millis)
+      _        <- release.complete(())
+      r1       <- f1.joinWithNever
+      r2       <- f2.joinWithNever
+      count    <- calls.get
+    yield
+      assertEquals(count, 2)
+      assertEquals(r1, s"""{"jsonrpc":"2.0","id":1,"result":$big}""")
+      assertEquals(r2, s"""{"jsonrpc":"2.0","id":2,"result":$big}""")
+  }
+
+  test("RPC error responses are not shared; followers fall back to inner") {
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val id = req.body.values.head.id
+          Stream.eval(calls.getAndUpdate(_ + 1)).flatMap {
+            case 0 =>
+              val errJson = s"""{"jsonrpc":"2.0","id":${id.show},"error":{"code":-32000,"message":"boom"}}"""
+              Stream.eval(started.complete(()) *> release.get) >>
+                Stream.chunk(Chunk.array(errJson.getBytes(UTF_8))).covary[IO].through(streams.decode)
+            case _ =>
+              okFrames(id, "\"recovered\"")
+          }
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test")
+      f1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getSlot"))).start
+      _        <- started.get
+      f2       <- collectBody(coalesce(rpcReq(RequestID.Num(2), "getSlot"))).start
+      _        <- IO.sleep(20.millis)
+      _        <- release.complete(())
+      r1       <- f1.joinWithNever
+      r2       <- f2.joinWithNever
+      count    <- calls.get
+    yield
+      assertEquals(count, 2)
+      assert(r1.contains("boom"))
+      assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":"recovered"}""")
+  }
+
+  test("batches pass through without coalescing") {
+    for
+      calls <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(calls.update(_ + 1)) >>
+            Stream.emits(req.body.toList).flatMap(wr => okFrames(wr.id, "1"))
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test")
+      batch = RPCRequest(
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2)))
+      )
+      out   <- collectBody(coalesce(batch), Shape.Multiple)
+      count <- calls.get
+    yield
+      assertEquals(count, 1)
+      assertEquals(out, """[{"jsonrpc":"2.0","id":1,"result":1},{"jsonrpc":"2.0","id":2,"result":1}]""")
+  }
+
+  test("TOML config parses Coalesce with default and explicit maxResponseBytes") {
+    val toml =
+      """
+        |[remote.backends.node]
+        |type = "HttpEndpoint"
+        |name = "node"
+        |uri = "http://localhost:8899"
+        |
+        |[remote.backends.coalesced_default]
+        |type = "Coalesce"
+        |name = "coalesced_default"
+        |remote = "node"
+        |
+        |[remote.backends.coalesced_custom]
+        |type = "Coalesce"
+        |name = "coalesced_custom"
+        |remote = "node"
+        |maxResponseBytes = 262144
+        |
+        |[remote.frontends."/"]
+        |httpPath = "/"
+        |remote = "coalesced_default"
+        |""".stripMargin
+
+    val parsed = config.parse(toml, Map.empty)
+    assert(parsed.isRight, s"expected valid config, got $parsed")
+    val backends = parsed.toOption.get.remote.backends
+    assertEquals(
+      backends("coalesced_default"),
+      RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coalesced_default", Coalesce.DefaultMaxResponseBytes)
+    )
+    assertEquals(
+      backends("coalesced_custom"),
+      RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coalesced_custom", 262144)
+    )
+  }

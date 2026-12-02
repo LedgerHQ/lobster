@@ -165,6 +165,7 @@ given Codec[RemoteDesc.QueryParamSwitch] = Codec.derived
 given Codec[RemoteDesc.Rewrite]          = Codec.derived
 given Codec[RemoteDesc.Instrumented]     = Codec.derived
 given Codec[RemoteDesc.Cache]            = Codec.derived
+given Codec[RemoteDesc.Coalesce]         = Codec.derived
 
 given Codec[RefreshConfig] =
   val derived = Codec.derived[RefreshConfig]
@@ -192,6 +193,7 @@ given Codec[RemoteDesc] =
     case "Rewrite"          => Codec.summon[RemoteDesc.Rewrite].widen
     case "Instrumented"     => Codec.summon[RemoteDesc.Instrumented].widen
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
+    case "Coalesce"         => Codec.summon[RemoteDesc.Coalesce].widen
     case "Backpressure"     => Codec.summon[RemoteDesc.Backpressure].widen
     case "Deny"             => Codec.constant(RemoteDesc.Deny)
     case "MethodFilter"     => Codec.summon[RemoteDesc.MethodFilter].widen
