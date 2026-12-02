@@ -34,8 +34,10 @@ class Failover(
 ) extends Remote:
 
   // An error whose JSON-RPC code is configured as non-failover is returned as-is.
-  private def isNonFailover(e: ResponseFrame.Error): Boolean =
-    nonFailoverErrorCodes.nonEmpty && decodeRpcError(e.raw).exists(err => nonFailoverErrorCodes.contains(err.code))
+  // Chosen once: with no codes configured, errors are never parsed.
+  private val isNonFailover: ResponseFrame.Error => Boolean =
+    if nonFailoverErrorCodes.isEmpty then _ => false
+    else e => decodeRpcError(e.raw).exists(err => nonFailoverErrorCodes.contains(err.code))
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
