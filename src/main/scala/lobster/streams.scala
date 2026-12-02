@@ -170,7 +170,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
               if isHeaderPassed(cont.acc) || isStringResultStarted(cont, pending ++ remaining) then
-                emitAnd(out, ResponseFrame.Header(pending ++ remaining)) >>
+                emitAnd(out, ResponseFrame.Header(pending ++ remaining, cont.acc.id)) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
               else if isErrorHeaderPassed(cont.acc) then
                 val err = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)
@@ -212,7 +212,8 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                   scannerStartAt + objectEndAt,
                   StreamState.Header(Chunk.empty),
                   initialState,
-                  out :+ ResponseFrame.Header(headerChunk) :+ ResponseFrame.BodyEnd(bodyEndChunk, acc.id)
+                  out :+ ResponseFrame.Header(headerChunk, acc.id.filter(_.to <= headerChunk.size)) :+
+                    ResponseFrame.BodyEnd(bodyEndChunk, acc.id)
                 )
               else if acc.resultNonNull.contains(false) || acc.errorNonNull then
                 val err                         = ErrorContext(ErrorSource.Node, acc.errorCode, acc.errorMessage)
@@ -339,10 +340,12 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
   shape match
     case Shape.Single =>
       frames =>
-        frames.chunks.collect:
-          case chunk if chunk.nonEmpty =>
-            if chunk.size == 1 then wireBytes(chunk(0))
-            else collectSingle(chunk, 0, Nil)
+        frames.chunks
+          .collect:
+            case chunk if chunk.nonEmpty =>
+              if chunk.size == 1 then wireBytes(chunk(0))
+              else collectSingle(chunk, 0, Nil)
+          .filter(_.nonEmpty)
 
     case Shape.Multiple =>
       def go(s: Stream[IO, ResponseFrame], opened: Boolean, pendingComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
@@ -352,7 +355,8 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
           case Some((chunk, rest)) =>
             val initial            = if opened then Nil else open :: Nil
             val (encoded, pending) = collectMultiple(chunk, 0, pendingComma, initial)
-            Pull.output1(encoded) >> go(rest, opened = true, pending)
+            val out                = if encoded.nonEmpty then Pull.output1(encoded) else Pull.done
+            out >> go(rest, opened = true, pending)
           case None =>
             Pull.output1(if opened then close else emptyArray)
 

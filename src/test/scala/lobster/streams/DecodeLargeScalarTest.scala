@@ -28,7 +28,7 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
     val parts = List("""{"jsonrpc":"2.0","id":1,"result":"0xab""", "abababab", """ab"}""")
     frames(parts*).map { out =>
       out match
-        case ResponseFrame.Header(_) :: ResponseFrame.Body(_) :: ResponseFrame.BodyEnd(_, Some(ctx), _) :: Nil =>
+        case ResponseFrame.Header(_, _) :: ResponseFrame.Body(_) :: ResponseFrame.BodyEnd(_, Some(ctx), _) :: Nil =>
           assertEquals(ctx.value, RequestID.Num(1))
         case other => fail(s"expected Header, Body, BodyEnd; got $other")
       assertEquals(bytes(out), parts.mkString)
