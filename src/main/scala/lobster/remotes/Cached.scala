@@ -98,22 +98,29 @@ class Cached(
    */
   private def intercept(missByID: Map[RequestID, WireRequest]): Pipe[IO, ResponseFrame, ResponseFrame] =
     def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte]): Pull[IO, ResponseFrame, Unit] =
-      s.pull.uncons1.flatMap:
-        case Some((frame, rest)) =>
-          frame match
-            case h: ResponseFrame.Header =>
-              Pull.output1(h) >> go(rest, acc ++ h.chunk)
-            case b: ResponseFrame.Body =>
-              Pull.output1(b) >> go(rest, acc ++ b.chunk)
-            case e: ResponseFrame.BodyEnd =>
-              val allBytes = acc ++ e.chunk
-              val cacheOp  = e.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)) match
-                case Some((ctx, wr)) =>
-                  cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl)
-                case None => IO.unit
-              Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
-            case err =>
-              Pull.output1(err) >> go(rest, Chunk.empty)
+      s.pull.uncons.flatMap:
+        case Some((chunk, rest)) if chunk.isEmpty =>
+          go(rest, acc)
+        case Some((chunk, rest)) =>
+          def step(idx: Int, curAcc: Chunk[Byte]): Pull[IO, ResponseFrame, Chunk[Byte]] =
+            if idx >= chunk.size then Pull.pure(curAcc)
+            else
+              chunk(idx) match
+                case h: ResponseFrame.Header =>
+                  step(idx + 1, curAcc ++ h.chunk)
+                case b: ResponseFrame.Body =>
+                  step(idx + 1, curAcc ++ b.chunk)
+                case e: ResponseFrame.BodyEnd =>
+                  val allBytes = curAcc ++ e.chunk
+                  val cacheOp  = e.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)) match
+                    case Some((ctx, wr)) =>
+                      cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl)
+                    case None => IO.unit
+                  Pull.eval(cacheOp) >> step(idx + 1, Chunk.empty)
+                case _ =>
+                  step(idx + 1, Chunk.empty)
+
+          step(0, acc).flatMap(nextAcc => Pull.output(chunk) >> go(rest, nextAcc))
         case None => Pull.done
 
     s => go(s, Chunk.empty).stream

@@ -16,6 +16,7 @@ import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
+import fs2.io.net.SocketOption
 import io.circe.Json
 import io.circe.JsonObject
 import io.circe.syntax.*
@@ -53,14 +54,20 @@ object OversizedBatchInstruments:
 
 object LobsterServer {
 
+  private inline def isDebugEnabled: Boolean =
+    scribe.Logger.root.includes(scribe.Level.Debug)
+
+  private inline def debugIO(inline msg: => StructuredLog): IO[Unit] =
+    if isDebugEnabled then debug(msg) else IO.unit
+
   private def withUserAgent(userAgent: UserAgent)(message: String): StructuredLog =
     StructuredLog(message, userAgent.logFields)
 
   // Shows the raw value of unlisted clients, to complete the `userAgents` config.
   private def logUnlistedUserAgent(headers: Headers, userAgent: UserAgent): IO[Unit] =
-    IO.whenA(userAgent == UserAgent.Other)(
-      debug(withUserAgent(userAgent)(s"Unlisted User-Agent: ${UserAgent.raw(headers).getOrElse("")}"))
-    )
+    if userAgent == UserAgent.Other then
+      debugIO(withUserAgent(userAgent)(s"Unlisted User-Agent: ${UserAgent.raw(headers).getOrElse("")}"))
+    else IO.unit
 
   private inline def logRequestBody(
       inline log: StructuredLog => IO[Unit]
@@ -71,7 +78,8 @@ object LobsterServer {
       log(withUserAgent(userAgent)(line))
 
   private def logRequestBodyDebug(uri: String, body: RequestBody, userAgent: UserAgent): IO[Unit] =
-    logRequestBody(debug(_))(uri, body, userAgent)
+    if isDebugEnabled then logRequestBody(debug(_))(uri, body, userAgent)
+    else IO.unit
 
   private def logRequestBodyWarn(uri: String, body: RequestBody, userAgent: UserAgent): IO[Unit] =
     logRequestBody(warn(_))(uri, body, userAgent)
@@ -115,35 +123,42 @@ object LobsterServer {
 
   private def logResponse(
       uri: String,
-      body: RequestBody,
-      byID: Map[RequestID, WireRequest],
+      rpcReq: RPCRequest,
       logMethodPattern: Option[Regex],
       userAgent: UserAgent
   ): ResponseFrame => IO[Unit] =
-    val log = withUserAgent(userAgent)
+    val body = rpcReq.body
     {
-      case ResponseFrame.BodyEnd(_, Some(ctx), _) => debug(log(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
-      case ResponseFrame.BodyEnd(_, None, _)      => debug(log(s"[${body.fingerprint}] <-- $uri (id unknown)"))
+      case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
+        debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
+      case ResponseFrame.BodyEnd(_, None, _) =>
+        debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri (id unknown)"))
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Node, code, message)) =>
         val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
-        byID.get(id) match
-          case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
-            logNodeRpcError(uri, body, req, code, message, userAgent)
-          case _ =>
-            debug(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
+        if logMethodPattern.isDefined then
+          rpcReq.byID.get(id) match
+            case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
+              logNodeRpcError(uri, body, req, code, message, userAgent)
+            case _ =>
+              debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
+        else debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Lobster(msg), _, _)) =>
         val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
-        warn(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg"))
+        warn(
+          withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg")
+        )
       // A refusal is a decision of the configuration, not a failure: never a WARN, whatever `logRpcError`.
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Policy, _, _)) =>
         val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
-        debug(log(s"[${body.fingerprint}] <-x $uri id=${id.show} method refused by the configuration"))
+        debugIO(
+          withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} method refused by the configuration")
+        )
       case _ => IO.unit
     }
 
   private def logBodyCompleted(uri: String, body: RequestBody, userAgent: UserAgent): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
-      debug(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri Done: Succeeded"))
+      debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri Done: Succeeded"))
 
     case Resource.ExitCase.Canceled =>
       logRequestBodyWarn(uri, body, userAgent) *>
@@ -232,14 +247,12 @@ object LobsterServer {
               val rpcReq = RPCRequest(request, req.params, userAgent)
               val body   = frontend
                 .remote(rpcReq)
-                .evalTap(logResponse(uri, request, rpcReq.byID, frontend.logMethodPattern, userAgent))
+                .evalTapChunk(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
                 .through(
-                  streams.recoverBetweenObjects((e, answered) =>
-                    onErrorEmitFailure(uri, request, userAgent, answered)(e)
-                  )
+                  streams
+                    .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))
                 )
                 .through(streams.encode(request.shape))
-                .prefetch
                 .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
               logRequestBodyDebug(uri, request, userAgent).as(
                 Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
@@ -332,7 +345,7 @@ object LobsterServer {
           val rpcReq   = RPCRequest(body, metadata, userAgent, Transport.Ws(session, written))
           val response = frontend
             .remote(rpcReq)
-            .evalTap(logResponse(path, body, rpcReq.byID, frontend.logMethodPattern, userAgent))
+            .evalTapChunk(logResponse(path, rpcReq, frontend.logMethodPattern, userAgent))
             .through(streams.encode(Shape.Single))
             .through(wsMessage)
           val failure = (e: Throwable) =>
@@ -405,6 +418,7 @@ object LobsterServer {
         .default[IO]
         .withHost(host)
         .withPort(port)
+        .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
         .withHttpWebSocketApp { wsb =>
           (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents) <+>
             wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents)).orNotFound
@@ -466,6 +480,7 @@ object LobsterServer {
       .default[IO]
       .withHost(host)
       .withPort(port)
+      .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
       .withHttpApp(app)
       .build
 }
