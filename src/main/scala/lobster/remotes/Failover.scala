@@ -70,7 +70,7 @@ class Failover(
           val (kept, toRetry) = chunk
             .collect { case e: ResponseFrame.Error => e }
             .partitionEither(e => if isNonFailover(e) then Left(e) else Right(req.byID.get(e.id)))
-          val retries = toRetry.flatMap(Chunk.iterable(_))
+          val retries = toRetry.flatMap(Chunk.from(_))
           val replay  =
             if retries.isEmpty then Stream.empty
             else
