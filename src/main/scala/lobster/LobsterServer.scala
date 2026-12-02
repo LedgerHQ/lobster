@@ -57,13 +57,16 @@ object LobsterServer {
   private inline def isDebugEnabled: Boolean =
     scribe.Logger.root.includes(scribe.Level.Debug)
 
+  private inline def debugIO(inline msg: => StructuredLog): IO[Unit] =
+    if isDebugEnabled then debug(msg) else IO.unit
+
   private def withUserAgent(userAgent: UserAgent)(message: String): StructuredLog =
     StructuredLog(message, userAgent.logFields)
 
   // Shows the raw value of unlisted clients, to complete the `userAgents` config.
   private def logUnlistedUserAgent(headers: Headers, userAgent: UserAgent): IO[Unit] =
-    if userAgent == UserAgent.Other && isDebugEnabled then
-      debug(withUserAgent(userAgent)(s"Unlisted User-Agent: ${UserAgent.raw(headers).getOrElse("")}"))
+    if userAgent == UserAgent.Other then
+      debugIO(withUserAgent(userAgent)(s"Unlisted User-Agent: ${UserAgent.raw(headers).getOrElse("")}"))
     else IO.unit
 
   private inline def logRequestBody(
@@ -125,48 +128,37 @@ object LobsterServer {
       userAgent: UserAgent
   ): ResponseFrame => IO[Unit] =
     val body = rpcReq.body
-    if isDebugEnabled then
-      val log = withUserAgent(userAgent)
-      {
-        case ResponseFrame.BodyEnd(_, Some(ctx), _) => debug(log(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
-        case ResponseFrame.BodyEnd(_, None, _)      => debug(log(s"[${body.fingerprint}] <-- $uri (id unknown)"))
-        case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Node, code, message)) =>
-          val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+    {
+      case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
+        debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
+      case ResponseFrame.BodyEnd(_, None, _) =>
+        debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri (id unknown)"))
+      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Node, code, message)) =>
+        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        if logMethodPattern.isDefined then
           rpcReq.byID.get(id) match
             case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
               logNodeRpcError(uri, body, req, code, message, userAgent)
             case _ =>
-              debug(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
-        case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Lobster(msg), _, _)) =>
-          val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
-          warn(log(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg"))
-        // A refusal is a decision of the configuration, not a failure: never a WARN, whatever `logRpcError`.
-        case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Policy, _, _)) =>
-          val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
-          debug(log(s"[${body.fingerprint}] <-x $uri id=${id.show} method refused by the configuration"))
-        case _ => IO.unit
-      }
-    else
-      {
-        case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Node, code, message))
-            if logMethodPattern.isDefined =>
-          val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
-          rpcReq.byID.get(id) match
-            case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
-              logNodeRpcError(uri, body, req, code, message, userAgent)
-            case _ => IO.unit
-        case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Lobster(msg), _, _)) =>
-          val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
-          warn(
-            withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg")
-          )
-        case _ => IO.unit
-      }
+              debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
+        else debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
+      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Lobster(msg), _, _)) =>
+        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        warn(
+          withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg")
+        )
+      // A refusal is a decision of the configuration, not a failure: never a WARN, whatever `logRpcError`.
+      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Policy, _, _)) =>
+        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        debugIO(
+          withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} method refused by the configuration")
+        )
+      case _ => IO.unit
+    }
 
   private def logBodyCompleted(uri: String, body: RequestBody, userAgent: UserAgent): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
-      if isDebugEnabled then debug(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri Done: Succeeded"))
-      else IO.unit
+      debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri Done: Succeeded"))
 
     case Resource.ExitCase.Canceled =>
       logRequestBodyWarn(uri, body, userAgent) *>
