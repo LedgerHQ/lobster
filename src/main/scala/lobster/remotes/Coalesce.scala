@@ -12,6 +12,8 @@ import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
+import io.circe.Json
+import java.nio.charset.StandardCharsets.UTF_8
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
@@ -62,20 +64,37 @@ class Coalesce(
 
   private val nameAttribute = Attribute("remote.name", name)
 
-  private def keyFor(wr: WireRequest): Key =
-    Key(wr.method.value, wr.params.map(_.noSpaces))
+  private def keyFor(wr: WireRequest, metadata: Map[String, String]): Key =
+    Key(wr.method.value, wr.params.map(_.noSpaces), metadata)
+
+  private def needsJsonEscape(s: String): Boolean =
+    @scala.annotation.tailrec
+    def loop(i: Int): Boolean =
+      if i >= s.length then false
+      else
+        val c = s.charAt(i)
+        if c == '"' || c == '\\' || c < 0x20 then true
+        else loop(i + 1)
+    loop(0)
 
   private def idToken(id: RequestID): Array[Byte] = id match
-    case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
-    case RequestID.Txt(v) => s""""id":"$v"""".getBytes("UTF-8")
+    case RequestID.Num(v) => s""""id":$v""".getBytes(UTF_8)
+    case RequestID.Txt(v) =>
+      if !needsJsonEscape(v) then s""""id":"$v"""".getBytes(UTF_8)
+      else s""""id":${Json.fromString(v).noSpaces}""".getBytes(UTF_8)
 
-  private def synthesize(req: WireRequest, bytes: Array[Byte], bounds: (Int, Int)): Chunk[ResponseFrame] =
+  private def synthesize(
+      req: WireRequest,
+      bytes: Array[Byte],
+      bounds: (Int, Int),
+      metadata: Option[Chunk[Byte]]
+  ): Chunk[ResponseFrame] =
     val (start, end) = bounds
     val newId        = idToken(req.id)
     val c            = Chunk.array(bytes)
     val patched      = c.take(start) ++ Chunk.array(newId) ++ c.drop(end)
     val ctx          = IDContext(req.id, start, start + newId.length)
-    Chunk(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx)))
+    Chunk(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx), metadata))
 
   private def removeFlight(key: Key, flight: Flight): IO[Unit] =
     inFlight.update(m => if m.get(key).exists(_ eq flight) then m - key else m)
@@ -116,7 +135,7 @@ class Coalesce(
                   else
                     val allBytes = curAcc ++ e.chunk
                     val outcome  = e.id match
-                      case Some(ctx) => Outcome.Shared(allBytes.toArray, (ctx.from, ctx.to))
+                      case Some(ctx) => Outcome.Shared(allBytes.toArray, (ctx.from, ctx.to), e.metadata)
                       case None      => Outcome.Fallback
                     Pull.eval(finishFlight(key, flight, outcome)) >> step(idx + 1, Chunk.empty, true)
 
@@ -130,24 +149,27 @@ class Coalesce(
         case None =>
           Pull.done
 
-    s =>
-      go(s, Chunk.empty, overflowed = false).stream
-        .onFinalize(finishFlight(key, flight, Outcome.Fallback))
+    s => go(s, Chunk.empty, overflowed = false).stream
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.transport != Transport.Http || req.body.shape != Shape.Single then inner(req)
     else
-      val wr  = req.body.values.head
-      val key = keyFor(wr)
+      val wr                                  = req.body.values.head
+      val key                                 = keyFor(wr, req.metadata)
+      val acquire: IO[Either[Flight, Flight]] =
+        Deferred[IO, Outcome].flatMap: freshDeferred =>
+          val fresh = new Flight(freshDeferred)
+          inFlight.modify: map =>
+            map.get(key) match
+              case Some(existing) => (map, Right(existing))
+              case None           => (map.updated(key, fresh), Left(fresh))
+
+      val release: Either[Flight, Flight] => IO[Unit] =
+        case Left(leaderFlight) => finishFlight(key, leaderFlight, Outcome.Fallback)
+        case Right(_)           => IO.unit
+
       Stream
-        .eval(
-          Deferred[IO, Outcome].flatMap: freshDeferred =>
-            val fresh = new Flight(freshDeferred)
-            inFlight.modify: map =>
-              map.get(key) match
-                case Some(existing) => (map, Right(existing))
-                case None           => (map.updated(key, fresh), Left(fresh))
-        )
+        .bracket(acquire)(release)
         .flatMap:
           case Left(leaderFlight) =>
             inner(req).through(interceptLeader(key, leaderFlight))
@@ -156,9 +178,9 @@ class Coalesce(
             Stream
               .eval(existingFlight.done.get)
               .flatMap:
-                case Outcome.Shared(bytes, bounds) =>
+                case Outcome.Shared(bytes, bounds, metadata) =>
                   Stream.exec(instruments.recordJoined(wr.method, nameAttribute)) ++
-                    Stream.chunk(synthesize(wr, bytes, bounds))
+                    Stream.chunk(synthesize(wr, bytes, bounds, metadata))
                 case Outcome.Fallback =>
                   inner(req)
 
@@ -170,10 +192,10 @@ object Coalesce:
 
   val DefaultMaxResponseBytes: Int = 1024 * 1024
 
-  final case class Key(method: String, paramsJson: Option[String])
+  final case class Key(method: String, paramsJson: Option[String], metadata: Map[String, String])
 
   enum Outcome:
-    case Shared(bytes: Array[Byte], bounds: (Int, Int))
+    case Shared(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]])
     case Fallback
 
   final class Flight(val done: Deferred[IO, Outcome])

@@ -246,3 +246,66 @@ class CoalesceTest extends munit.CatsEffectSuite:
       RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coalesced")
     )
   }
+
+  test("requests with different metadata (query params) are not coalesced") {
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val id  = req.body.values.head.id
+          val tag = req.metadata.getOrElse("route", "default")
+          Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >>
+            okFrames(id, s""""$tag"""")
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test")
+      reqA = RPCRequest(
+        RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getSlot"), None)),
+        Map("route" -> "a")
+      )
+      reqB = RPCRequest(
+        RequestBody.single(WireRequest(RequestID.Num(2), RpcMethod("getSlot"), None)),
+        Map("route" -> "b")
+      )
+      f1    <- collectBody(coalesce(reqA)).start
+      _     <- started.get
+      f2    <- collectBody(coalesce(reqB)).start
+      _     <- IO.sleep(20.millis)
+      _     <- release.complete(())
+      r1    <- f1.joinWithNever
+      r2    <- f2.joinWithNever
+      count <- calls.get
+    yield
+      assertEquals(count, 2)
+      assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":"a"}""")
+      assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":"b"}""")
+  }
+
+  test("follower string id with quotes or backslashes is JSON-escaped and BodyEnd metadata is preserved") {
+    val meta = Chunk.array(""", "__metadata": {"__lobster_origin": "node1"}""".getBytes(UTF_8))
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val id = req.body.values.head.id
+          Stream.eval(started.complete(()) *> release.get) >>
+            okFrames(id, "1").map:
+              case end: ResponseFrame.BodyEnd => end.copy(metadata = Some(meta))
+              case frame                      => frame
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test")
+      f1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getSlot"))).start
+      _        <- started.get
+      f2       <- collectBody(coalesce(rpcReq(RequestID.Txt("a\"b\\c"), "getSlot"))).start
+      _        <- IO.sleep(20.millis)
+      _        <- release.complete(())
+      r1       <- f1.joinWithNever
+      r2       <- f2.joinWithNever
+    yield
+      assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":1, "__metadata": {"__lobster_origin": "node1"}}""")
+      assertEquals(r2, """{"jsonrpc":"2.0","id":"a\"b\\c","result":1, "__metadata": {"__lobster_origin": "node1"}}""")
+  }
