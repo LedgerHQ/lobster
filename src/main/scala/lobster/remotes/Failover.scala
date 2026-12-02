@@ -65,7 +65,7 @@ class Failover(
     body
       .groupAdjacentWhen(_.isError)
       .flatMap:
-        case Left(frame) => Stream.emit(frame)
+        case Left(frame)  => Stream.emit(frame)
         case Right(chunk) =>
           val (kept, toRetry) = chunk
             .collect { case e: ResponseFrame.Error => e }
