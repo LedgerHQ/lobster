@@ -41,7 +41,8 @@ object CoalesceInstruments:
  *
  * While the leader waits for the first chunk from `inner` (TTFB), concurrent callers with the
  * same `(method, params, metadata)` attach a bounded `Channel` to the in-flight entry. As soon as
- * the first chunk arrives from upstream, the flight closes (so subsequent calls hit upstream — no
+ * the first chunk arrives from upstream, the flight atomically transitions from `Open` to
+ * `Streaming` (and the key is removed from `inFlight`, so subsequent calls hit upstream — no
  * caching):
  *   - 0 followers: pure passthrough (zero copies, zero channels, zero buffering).
  *   - N followers: each `Header`, `Body`, and `BodyEnd` chunk is fanned out live to all attached
@@ -50,9 +51,10 @@ object CoalesceInstruments:
  *     e.g. Solana).
  *
  * Safety invariants:
- *   - Bracketed lifecycle (`Stream.bracket`): leader cancellation or failure before the first
- *     chunk wakes all followers with `FollowerMsg.Fallback` so they run `inner` independently;
- *     mid-stream leader failure aborts followers cleanly without emitting invalid JSON.
+ *   - Bracketed lifecycle (`Stream.bracket`) with a single `Ref[IO, FlightState]`: leader
+ *     cancellation or failure before the first chunk wakes all followers with
+ *     `FollowerMsg.Fallback` so they run `inner` independently; mid-stream leader failure aborts
+ *     followers cleanly without emitting invalid JSON.
  *   - Slow-follower isolation: non-blocking `trySend` closes any follower whose bounded buffer
  *     fills up, so a slow client never stalls the leader or other followers.
  *   - Batches (`Shape.Multiple`) and WebSocket requests (`Transport.Ws`) pass through untouched.
@@ -75,7 +77,7 @@ class Coalesce(
     followers.traverse_(f => f.channel.trySend(msg) *> f.channel.close.void)
 
   private def broadcast(followers: List[Follower], frame: ResponseFrame): IO[Unit] =
-    val msg = FollowerMsg.Frames(Chunk.singleton(frame))
+    val msg = FollowerMsg.Frames(Chunk.singleton(frame), isLast = false)
     followers.traverse_ { f =>
       f.channel.trySend(msg).flatMap {
         case Right(true) => IO.unit
@@ -83,17 +85,27 @@ class Coalesce(
       }
     }
 
-  private def closeFlight(key: Key, flight: Flight): IO[List[Follower]] =
-    IO.delay(inFlight.remove(key, flight)) *>
-      flight.state.modify {
-        case FlightState.Open(followers) => (FlightState.Closed, followers.reverse)
-        case FlightState.Closed          => (FlightState.Closed, Nil)
-      }
+  /**
+   * Atomically removes `flight` from `inFlight` and transitions `Open(fs)` to `Streaming(fs)` (or
+   * `Closed` if `fs` is empty), so there is no cancellation window between closing registration
+   * and tracking active followers for finalizer cleanup.
+   */
+  private def startStreaming(key: Key, flight: Flight): IO[List[Follower]] =
+    IO.uncancelable { _ =>
+      IO.delay(inFlight.remove(key, flight)) *>
+        flight.state.modify {
+          case FlightState.Open(Nil)       => (FlightState.Closed, Nil)
+          case FlightState.Open(followers) =>
+            val ordered = followers.reverse
+            (FlightState.Streaming(ordered), ordered)
+          case other => (other, Nil)
+        }
+    }
 
   private def interceptLeader(key: Key, flight: Flight): Pipe[IO, ResponseFrame, ResponseFrame] =
 
-    def finishActive(followers: List[Follower], msg: FollowerMsg): IO[Unit] =
-      flight.active.set(Nil) *> sendAndClose(followers, msg)
+    def finishStreaming(followers: List[Follower], msg: FollowerMsg): IO[Unit] =
+      sendAndClose(followers, msg) *> flight.state.set(FlightState.Closed)
 
     def fanOutFrame(
         frame: ResponseFrame,
@@ -106,7 +118,7 @@ class Coalesce(
           followers
             .traverse { (f, _) =>
               val (patched, fCtx) = ResponseFrame.spliceId(h, ctx.from, ctx.to, f.id)
-              val msg             = FollowerMsg.Frames(Chunk.singleton(ResponseFrame.Header(patched, Some(fCtx))))
+              val msg = FollowerMsg.Frames(Chunk.singleton(ResponseFrame.Header(patched, Some(fCtx))), isLast = false)
               f.channel.trySend(msg).flatMap {
                 case Right(true) => IO.pure((f, Some(fCtx)))
                 case _           => f.channel.close.as((f, Some(fCtx)))
@@ -124,8 +136,8 @@ class Coalesce(
           val sendEnd =
             if headerIdSpliced then
               followers.traverse_ { (f, fCtx) =>
-                val msg = FollowerMsg.Frames(Chunk.singleton(ResponseFrame.BodyEnd(e, fCtx, meta)))
-                f.channel.trySend(msg) *> f.channel.trySend(FollowerMsg.Done) *> f.channel.close.void
+                val msg = FollowerMsg.Frames(Chunk.singleton(ResponseFrame.BodyEnd(e, fCtx, meta)), isLast = true)
+                f.channel.trySend(msg) *> f.channel.close.void
               }
             else
               idOpt match
@@ -136,18 +148,20 @@ class Coalesce(
                     followers.traverse_ { (f, _) =>
                       val (patched, localCtx) = ResponseFrame.spliceId(e, localFrom, localTo, f.id)
                       val fullCtx             = IDContext(f.id, ctx.from, ctx.from + (localCtx.to - localCtx.from))
-                      val msg                 =
-                        FollowerMsg.Frames(Chunk.singleton(ResponseFrame.BodyEnd(patched, Some(fullCtx), meta)))
-                      f.channel.trySend(msg) *> f.channel.trySend(FollowerMsg.Done) *> f.channel.close.void
+                      val msg                 = FollowerMsg.Frames(
+                        Chunk.singleton(ResponseFrame.BodyEnd(patched, Some(fullCtx), meta)),
+                        isLast = true
+                      )
+                      f.channel.trySend(msg) *> f.channel.close.void
                     }
                   else sendAndClose(followers.map(_._1), FollowerMsg.Aborted)
                 case None =>
                   sendAndClose(followers.map(_._1), FollowerMsg.Aborted)
-          (flight.active.set(Nil) *> sendEnd).as((Nil, headerIdSpliced, offset + e.size, true))
+          (sendEnd *> flight.state.set(FlightState.Closed)).as((Nil, headerIdSpliced, offset + e.size, true))
 
         case _ =>
           val msg = if offset == 0 then FollowerMsg.Fallback else FollowerMsg.Aborted
-          finishActive(followers.map(_._1), msg).as((Nil, headerIdSpliced, offset, true))
+          finishStreaming(followers.map(_._1), msg).as((Nil, headerIdSpliced, offset, true))
 
     def fanOutChunk(
         chunk: Chunk[ResponseFrame],
@@ -162,11 +176,9 @@ class Coalesce(
             val full = (h ++ e).toArray
             val send = followers.traverse_ { (f, _) =>
               val frames = ResponseFrame.withId(full, (ctx.from, ctx.to), f.id, meta)
-              f.channel.trySend(FollowerMsg.Frames(frames)) *> f.channel.trySend(
-                FollowerMsg.Done
-              ) *> f.channel.close.void
+              f.channel.trySend(FollowerMsg.Frames(frames, isLast = true)) *> f.channel.close.void
             }
-            (flight.active.set(Nil) *> send).as((Nil, true, full.length, true))
+            (send *> flight.state.set(FlightState.Closed)).as((Nil, true, full.length, true))
           case _ =>
             fanOutStep(chunk, 0, followers, headerIdSpliced, offset)
       else fanOutStep(chunk, 0, followers, headerIdSpliced, offset)
@@ -209,18 +221,17 @@ class Coalesce(
           awaitFirstChunk(rest)
         case Some((chunk, rest)) =>
           Pull
-            .eval(closeFlight(key, flight))
+            .eval(startStreaming(key, flight))
             .flatMap:
               case Nil =>
                 // Zero followers joined: pure passthrough, zero overhead.
                 Pull.output(chunk) >> rest.pull.echo
               case followers =>
-                Pull
-                  .eval(flight.active.set(followers) *> fanOutChunk(chunk, followers.map(_ -> None), false, 0))
-                  .flatMap { case (nextF, nextSpliced, nextOff, done) =>
+                Pull.eval(fanOutChunk(chunk, followers.map(_ -> None), false, 0)).flatMap {
+                  case (nextF, nextSpliced, nextOff, done) =>
                     if done then Pull.output(chunk) >> rest.pull.echo
                     else Pull.output(chunk) >> streamWithFollowers(rest, nextF, nextSpliced, nextOff)
-                  }
+                }
         case None =>
           Pull.done
 
@@ -229,12 +240,11 @@ class Coalesce(
   private def followChannel(follower: Follower, req: RPCRequest): Stream[IO, ResponseFrame] =
     def go(s: Stream[IO, FollowerMsg], receivedAny: Boolean): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons1.flatMap:
-        case Some((FollowerMsg.Frames(chunk), rest)) =>
+        case Some((FollowerMsg.Frames(chunk, isLast), rest)) =>
           val record =
             if !receivedAny then Pull.eval(instruments.recordJoined(follower.method, nameAttribute)) else Pull.done
-          record >> Pull.output(chunk) >> go(rest, receivedAny = true)
-        case Some((FollowerMsg.Done, _)) =>
-          Pull.done
+          val next = if isLast then Pull.done else go(rest, receivedAny = true)
+          record >> Pull.output(chunk) >> next
         case Some((FollowerMsg.Fallback, _)) =>
           inner(req).pull.echo
         case Some((FollowerMsg.Aborted, _)) =>
@@ -252,26 +262,30 @@ class Coalesce(
       val key = keyFor(wr, req.metadata)
 
       val acquire: IO[Role] =
-        (Ref.of[IO, FlightState](FlightState.Open(Nil)), Ref.of[IO, List[Follower]](Nil)).tupled.flatMap {
-          (stateRef, activeRef) =>
-            val fresh = new Flight(stateRef, activeRef)
-            IO.delay(inFlight.putIfAbsent(key, fresh)).flatMap {
-              case null     => IO.pure(Role.Leader(fresh))
-              case existing =>
-                Channel.bounded[IO, FollowerMsg](FollowerBufferChunks).flatMap { ch =>
-                  val follower = new Follower(wr.id, wr.method, ch)
-                  existing.state.modify {
-                    case FlightState.Open(fs) => (FlightState.Open(follower :: fs), Role.Joined(follower))
-                    case FlightState.Closed   => (FlightState.Closed, Role.Bypass)
-                  }
+        Ref.of[IO, FlightState](FlightState.Open(Nil)).flatMap { stateRef =>
+          val fresh = new Flight(stateRef)
+          IO.delay(inFlight.putIfAbsent(key, fresh)).flatMap {
+            case null     => IO.pure(Role.Leader(fresh))
+            case existing =>
+              Channel.bounded[IO, FollowerMsg](FollowerBufferChunks).flatMap { ch =>
+                val follower = new Follower(wr.id, wr.method, ch)
+                existing.state.modify {
+                  case FlightState.Open(fs) => (FlightState.Open(follower :: fs), Role.Joined(follower))
+                  case other                => (other, Role.Bypass)
                 }
-            }
+              }
+          }
         }
 
       val release: Role => IO[Unit] =
         case Role.Leader(flight) =>
-          closeFlight(key, flight).flatMap(sendAndClose(_, FollowerMsg.Fallback)) *>
-            flight.active.getAndSet(Nil).flatMap(sendAndClose(_, FollowerMsg.Aborted))
+          IO.delay(inFlight.remove(key, flight)) *>
+            flight.state
+              .getAndSet(FlightState.Closed)
+              .flatMap:
+                case FlightState.Open(fs)      => sendAndClose(fs.reverse, FollowerMsg.Fallback)
+                case FlightState.Streaming(fs) => sendAndClose(fs, FollowerMsg.Aborted)
+                case FlightState.Closed        => IO.unit
         case Role.Joined(follower) =>
           follower.channel.close.void
         case Role.Bypass =>
@@ -295,9 +309,8 @@ object Coalesce:
   final case class Key(method: String, params: Option[Json], metadata: Map[String, String])
 
   private[remotes] enum FollowerMsg:
-    case Frames(chunk: Chunk[ResponseFrame])
+    case Frames(chunk: Chunk[ResponseFrame], isLast: Boolean)
     case Fallback
-    case Done
     case Aborted
 
   private[remotes] final class Follower(
@@ -308,11 +321,11 @@ object Coalesce:
 
   private[remotes] enum FlightState:
     case Open(followers: List[Follower])
+    case Streaming(followers: List[Follower])
     case Closed
 
   private[remotes] final class Flight(
-      private[remotes] val state: Ref[IO, FlightState],
-      private[remotes] val active: Ref[IO, List[Follower]]
+      private[remotes] val state: Ref[IO, FlightState]
   )
 
   private enum Role:

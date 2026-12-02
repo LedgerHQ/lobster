@@ -369,3 +369,34 @@ class CoalesceTest extends munit.CatsEffectSuite:
       assertEquals(r1, """{"jsonrpc":"2.0","result":"0xabc","error":null,"id":1}""")
       assertEquals(r2, """{"jsonrpc":"2.0","result":"0xabc","error":null,"id":42}""")
   }
+
+  test("coalescing over Failover handles single-chunk responses split into separate Header and BodyEnd chunks") {
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      primary = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val id = req.body.values.head.id
+          Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >> okFrames(id, "\"from-primary\"")
+        override def healthCheck: Check = Check.always
+      secondary = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          okFrames(req.body.values.head.id, "\"from-secondary\"")
+        override def healthCheck: Check = Check.always
+
+      failover = Failover(primary, secondary)
+      coalesce <- Coalesce.make(failover, "coalesced-failover")
+      f1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getSlot"))).start
+      _        <- started.get
+      f2       <- collectBody(coalesce(rpcReq(RequestID.Num(99), "getSlot"))).start
+      _        <- IO.sleep(20.millis)
+      _        <- release.complete(())
+      r1       <- f1.joinWithNever
+      r2       <- f2.joinWithNever
+      count    <- calls.get
+    yield
+      assertEquals(count, 1)
+      assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":"from-primary"}""")
+      assertEquals(r2, """{"jsonrpc":"2.0","id":99,"result":"from-primary"}""")
+  }

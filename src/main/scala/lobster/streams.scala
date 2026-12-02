@@ -212,7 +212,8 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                   scannerStartAt + objectEndAt,
                   StreamState.Header(Chunk.empty),
                   initialState,
-                  out :+ ResponseFrame.Header(headerChunk) :+ ResponseFrame.BodyEnd(bodyEndChunk, acc.id)
+                  out :+ ResponseFrame.Header(headerChunk, acc.id.filter(_.to <= headerChunk.size)) :+
+                    ResponseFrame.BodyEnd(bodyEndChunk, acc.id)
                 )
               else if acc.resultNonNull.contains(false) || acc.errorNonNull then
                 val err                         = ErrorContext(ErrorSource.Node, acc.errorCode, acc.errorMessage)
