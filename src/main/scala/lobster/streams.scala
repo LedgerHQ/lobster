@@ -340,10 +340,12 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
   shape match
     case Shape.Single =>
       frames =>
-        frames.chunks.collect:
-          case chunk if chunk.nonEmpty =>
-            if chunk.size == 1 then wireBytes(chunk(0))
-            else collectSingle(chunk, 0, Nil)
+        frames.chunks
+          .collect:
+            case chunk if chunk.nonEmpty =>
+              if chunk.size == 1 then wireBytes(chunk(0))
+              else collectSingle(chunk, 0, Nil)
+          .filter(_.nonEmpty)
 
     case Shape.Multiple =>
       def go(s: Stream[IO, ResponseFrame], opened: Boolean, pendingComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
@@ -353,7 +355,8 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
           case Some((chunk, rest)) =>
             val initial            = if opened then Nil else open :: Nil
             val (encoded, pending) = collectMultiple(chunk, 0, pendingComma, initial)
-            Pull.output1(encoded) >> go(rest, opened = true, pending)
+            val out                = if encoded.nonEmpty then Pull.output1(encoded) else Pull.done
+            out >> go(rest, opened = true, pending)
           case None =>
             Pull.output1(if opened then close else emptyArray)
 
