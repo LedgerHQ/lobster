@@ -108,10 +108,9 @@ package lobster
 
 // Deduplicates identical in-flight single HTTP JSON-RPC requests (singleflight).
 #Coalesce: {
-	type:              "Coalesce"
-	remote:            #Remote
-	name:              string
-	maxResponseBytes?: int & >0
+	type:   "Coalesce"
+	remote: #Remote
+	name:   string
 }
 
 // Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side

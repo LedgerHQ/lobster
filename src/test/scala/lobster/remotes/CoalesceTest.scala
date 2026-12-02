@@ -220,7 +220,7 @@ class CoalesceTest extends munit.CatsEffectSuite:
       assertEquals(out, """[{"jsonrpc":"2.0","id":1,"result":1},{"jsonrpc":"2.0","id":2,"result":1}]""")
   }
 
-  test("TOML config parses Coalesce with default and explicit maxResponseBytes") {
+  test("TOML config parses Coalesce") {
     val toml =
       """
         |[remote.backends.node]
@@ -228,31 +228,21 @@ class CoalesceTest extends munit.CatsEffectSuite:
         |name = "node"
         |uri = "http://localhost:8899"
         |
-        |[remote.backends.coalesced_default]
+        |[remote.backends.coalesced]
         |type = "Coalesce"
-        |name = "coalesced_default"
+        |name = "coalesced"
         |remote = "node"
-        |
-        |[remote.backends.coalesced_custom]
-        |type = "Coalesce"
-        |name = "coalesced_custom"
-        |remote = "node"
-        |maxResponseBytes = 262144
         |
         |[remote.frontends."/"]
         |httpPath = "/"
-        |remote = "coalesced_default"
+        |remote = "coalesced"
         |""".stripMargin
 
     val parsed = config.parse(toml, Map.empty)
     assert(parsed.isRight, s"expected valid config, got $parsed")
     val backends = parsed.toOption.get.remote.backends
     assertEquals(
-      backends("coalesced_default"),
-      RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coalesced_default", Coalesce.DefaultMaxResponseBytes)
-    )
-    assertEquals(
-      backends("coalesced_custom"),
-      RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coalesced_custom", 262144)
+      backends("coalesced"),
+      RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coalesced")
     )
   }

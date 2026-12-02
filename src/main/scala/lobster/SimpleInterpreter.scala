@@ -236,7 +236,7 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
         next(remote.remote).flatMap { child =>
           for
             instruments <- Eff.fromIO(CoalesceInstruments.init(meter))
-            coalesce    <- Eff.fromIO(Coalesce.make(child, remote.name, remote.maxResponseBytes, instruments))
+            coalesce    <- Eff.fromIO(Coalesce.make(child, remote.name, instruments = instruments))
           yield coalesce
         }
 

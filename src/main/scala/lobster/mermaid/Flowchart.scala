@@ -238,7 +238,7 @@ object Flowchart {
           .andThen(Context.define(desc, node(s"Cache 🗄️ (ttl=$ttl)")))
           .andThen(Context.addRelation(desc, childDesc, "caches"))
 
-      case RemoteDesc.Coalesce(childDesc, _, _) =>
+      case RemoteDesc.Coalesce(childDesc, _) =>
         run(childDesc)
           .andThen(Context.define(desc, node("Coalesce 🧲")))
           .andThen(Context.addRelation(desc, childDesc, "coalesces"))
