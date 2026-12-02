@@ -8,6 +8,7 @@ import cats.effect.IO
 import cats.effect.Resource
 import cats.syntax.all.*
 import com.comcast.ip4s.*
+import fs2.io.net.SocketOption
 import lobster.*
 import lobster.desc.*
 import org.http4s.*
@@ -49,10 +50,20 @@ class HttpLoadTest extends munit.CatsEffectSuite:
       frontends = Map("main" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("node")))
     )
     for
-      _       <- EmberServerBuilder.default[IO].withPort(Port.fromInt(nodePort).get).withHttpApp(node.orNotFound).build
+      _ <- EmberServerBuilder
+        .default[IO]
+        .withPort(Port.fromInt(nodePort).get)
+        .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
+        .withHttpApp(node.orNotFound)
+        .build
       remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(topology)
       _       <- LobsterServer.multiEntrypoint(host"0.0.0.0", lobsterPort, remotes, ParserMode.Strict, Meter.noop[IO])
-      client  <- EmberClientBuilder.default[IO].withMaxTotal(400).withMaxPerKey(_ => 400).build
+      client  <- EmberClientBuilder
+        .default[IO]
+        .withMaxTotal(400)
+        .withMaxPerKey(_ => 400)
+        .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
+        .build
     yield client
 
   private def call(client: Client[IO], body: String): IO[Unit] =

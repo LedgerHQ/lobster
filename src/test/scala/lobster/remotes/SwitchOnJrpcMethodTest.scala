@@ -119,4 +119,18 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
     regexpRemote.process(request).flatMap(obtained => IO(assertEquals(obtained, expected)))
   }
+
+  test("rpcObjectSyncPipe releases semaphore when a stream fails mid-object") {
+    import cats.effect.std.Semaphore
+    import fs2.Chunk
+    import fs2.Stream
+    for
+      sem <- Semaphore[IO](1)
+      broken = Stream.emit(ResponseFrame.Header(Chunk.array("{".getBytes("UTF-8"))))
+      res   <- broken.through(rpcObjectSyncPipe(sem)).compile.drain.attempt
+      avail <- sem.available
+    yield
+      assert(res.isLeft)
+      assertEquals(avail, 1L)
+  }
 }

@@ -333,6 +333,42 @@ class CachedTest extends munit.CatsEffectSuite {
         assertEquals(counter.get(), 2)
     }
   }
+
+  test("cache hit preserves BodyEnd metadata and matches params regardless of JSON object key order") {
+    val meta = fs2.Chunk.array(""", "__metadata": {"__lobster_origin": "node1"}""".getBytes("UTF-8"))
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      val counter = AtomicInteger(0)
+      val inner   = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
+            val r     = req.body.values.head
+            val bytes = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":42}""".getBytes("UTF-8")
+            Stream.emit(Fixtures.bodyEnd(bytes, r.id).copy(metadata = Some(meta)))
+          }
+        override def healthCheck: Check = Check.always
+
+      val cached = new Cached(inner, cache, ttl, "test")
+      val p1     = io.circe.parser.parse("""{"a":1,"b":2}""").toOption.get
+      val p2     = io.circe.parser.parse("""{"b":2,"a":1}""").toOption.get
+      val req1   = httpRequestOf(WireRequest(RequestID.Num(1), RpcMethod("eth_call"), Some(p1)))
+      val req2   = httpRequestOf(WireRequest(RequestID.Num(2), RpcMethod("eth_call"), Some(p2)))
+
+      def run(req: RPCRequest): IO[String] =
+        cached(req)
+          .through(streams.encode(Shape.Single))
+          .compile
+          .toList
+          .map(chunks => new String(fs2.Chunk.concat(chunks).toArray, "UTF-8"))
+
+      for
+        r1 <- run(req1)
+        r2 <- run(req2)
+      yield
+        assertEquals(counter.get(), 1)
+        assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":42, "__metadata": {"__lobster_origin": "node1"}}""")
+        assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":42, "__metadata": {"__lobster_origin": "node1"}}""")
+    }
+  }
 }
 
 object CachedTest:
