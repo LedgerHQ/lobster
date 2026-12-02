@@ -309,3 +309,38 @@ class CoalesceTest extends munit.CatsEffectSuite:
       assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":1, "__metadata": {"__lobster_origin": "node1"}}""")
       assertEquals(r2, """{"jsonrpc":"2.0","id":"a\"b\\c","result":1, "__metadata": {"__lobster_origin": "node1"}}""")
   }
+
+  test("coalescing a JSON-RPC V1 HttpRemote shifts IDContext bounds and splices follower id cleanly") {
+    import cats.effect.Resource
+    import org.http4s.*
+    import org.http4s.client.Client
+    import org.http4s.headers.`Content-Type`
+
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      client = Client[IO] { _ =>
+        Resource.eval(
+          calls.update(_ + 1) *> started.complete(()) *> release.get.as(
+            Response[IO](Status.Ok)
+              .withEntity("""{"result":"0xabc","error":null,"id":1}""")
+              .withContentType(`Content-Type`(MediaType.application.json))
+          )
+        )
+      }
+      httpRemote = HttpRemote(client, Uri.unsafeFromString("http://localhost:8332"), Check.always, Version.V1, "btc")
+      coalesce <- Coalesce.make(httpRemote, "coalesced-btc")
+      f1       <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getblockcount"))).start
+      _        <- started.get
+      f2       <- collectBody(coalesce(rpcReq(RequestID.Num(42), "getblockcount"))).start
+      _        <- IO.sleep(20.millis)
+      _        <- release.complete(())
+      r1       <- f1.joinWithNever
+      r2       <- f2.joinWithNever
+      count    <- calls.get
+    yield
+      assertEquals(count, 1)
+      assertEquals(r1, """{"jsonrpc":"2.0","result":"0xabc","error":null,"id":1}""")
+      assertEquals(r2, """{"jsonrpc":"2.0","result":"0xabc","error":null,"id":42}""")
+  }

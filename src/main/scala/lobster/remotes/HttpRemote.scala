@@ -38,8 +38,14 @@ class HttpRemote(
 ) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
+  private val jsonRpcV1Prefix: Chunk[Byte] = Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8"))
+  private val jsonRpcV1Shift: Int          = jsonRpcV1Prefix.size - 1
+
   private def patchJsonRpcV1Prefix(chunk: Chunk[Byte]): Chunk[Byte] =
-    if chunk.isEmpty then chunk else Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8")) ++ chunk.drop(1)
+    if chunk.isEmpty then chunk else jsonRpcV1Prefix ++ chunk.drop(1)
+
+  private def shiftId(id: Option[IDContext]): Option[IDContext] =
+    id.map(ctx => ctx.copy(from = ctx.from + jsonRpcV1Shift, to = ctx.to + jsonRpcV1Shift))
 
   private val originMetaBytes: Option[Chunk[Byte]] =
     Option.when(exposeMetadata)(
@@ -61,6 +67,10 @@ class HttpRemote(
           case ResponseFrame.Header(chunk) => ResponseFrame.Header(patchJsonRpcV1Prefix(chunk))
           case e @ ResponseFrame.ErrorHeader(chunk, err) if err.source == ErrorSource.Node =>
             e.copy(chunk = patchJsonRpcV1Prefix(chunk))
+          case end: ResponseFrame.BodyEnd =>
+            end.copy(id = shiftId(end.id))
+          case end @ ResponseFrame.ErrorBodyEnd(_, _, err) if err.source == ErrorSource.Node =>
+            end.copy(id = shiftId(end.id))
           case frame => frame
       case Version.V2 => identity
 
