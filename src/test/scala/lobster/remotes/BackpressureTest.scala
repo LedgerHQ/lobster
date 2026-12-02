@@ -44,9 +44,9 @@ class BackpressureTest extends munit.CatsEffectSuite {
     RPCRequest(RequestBody.multiple(reqs))
 
   private def hasOnlyErrors(frames: List[ResponseFrame]): Boolean =
-    frames.nonEmpty && frames.forall(_.isInstanceOf[ResponseFrame.Error])
+    frames.nonEmpty && frames.forall(_.isError)
   private def hasOnlySuccesses(frames: List[ResponseFrame]): Boolean =
-    frames.nonEmpty && frames.forall(!_.isInstanceOf[ResponseFrame.Error])
+    frames.nonEmpty && frames.forall(!_.isError)
   private def isAdmitted(a: Admission): Boolean = a match
     case Admission.Admitted => true
     case _                  => false

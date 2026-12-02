@@ -38,12 +38,12 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
       .toList
 
   private def errored(frames: List[ResponseFrame]): Boolean =
-    frames.exists(_.isInstanceOf[ResponseFrame.Error])
+    frames.exists(_.isError)
 
   private def id(frames: List[ResponseFrame]): Option[RequestID] =
     frames.collectFirst:
-      case ResponseFrame.BodyEnd(_, Some(ctx), _) => ctx.value
-      case ResponseFrame.Error(id, _, _)          => id
+      case ResponseFrame.BodyEnd(_, Some(ctx), _)      => ctx.value
+      case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => ctx.value
 
   test("single error response with numeric ID") {
     scan("""{"id":1,"error":{"code":-32603,"message":"Internal error"},"jsonrpc":"2.0"}""").map { frames =>
@@ -112,8 +112,8 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
     scan("""{"id":1,"result":"first","jsonrpc":"2.0"}{"id":"second","error":{"code":-1},"jsonrpc":"2.0"}""").map {
       frames =>
         val ends = frames.collect:
-          case e: ResponseFrame.Error         => (e.id, true)
-          case ResponseFrame.BodyEnd(_, i, _) => (i.get.value, false)
+          case ResponseFrame.BodyEnd(_, i, _)      => (i.get.value, false)
+          case ResponseFrame.ErrorBodyEnd(_, i, _) => (i.get.value, true)
         assertEquals(ends.length, 2)
         assertEquals(ends(0), (RequestID.Num(1), false))
         assertEquals(ends(1), (RequestID.Txt("second"), true))
@@ -220,7 +220,11 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
     val errBytes = """{"id":1,"error":{"code":-1,"message":"x"},"jsonrpc":"2.0"}""".getBytes("UTF-8")
     val okBytes  = """{"id":2,"result":"a","jsonrpc":"2.0"}""".getBytes("UTF-8")
     val frames   = List[ResponseFrame](
-      ResponseFrame.Error(RequestID.Num(1), fs2.Chunk.array(errBytes), ErrorSource.Node),
+      ResponseFrame.ErrorBodyEnd(
+        fs2.Chunk.array(errBytes),
+        Some(IDContext(RequestID.Num(1), 0, 0)),
+        ErrorContext(ErrorSource.Node)
+      ),
       ResponseFrame.Header(fs2.Chunk.empty),
       ResponseFrame.BodyEnd(fs2.Chunk.array(okBytes), None)
     )

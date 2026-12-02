@@ -112,7 +112,7 @@ class Cached(
                   cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl)
                 case None => IO.unit
               Pull.eval(cacheOp) >> Pull.output1(e) >> go(rest, Chunk.empty)
-            case err: ResponseFrame.Error =>
+            case err =>
               Pull.output1(err) >> go(rest, Chunk.empty)
         case None => Pull.done
 

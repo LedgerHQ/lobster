@@ -6,11 +6,9 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import cats.syntax.foldable.*
 import fs2.Chunk
 import fs2.Stream
 import lobster.Check.*
-import lobster.circe.decodeRpcError
 import lobster.streams.groupAdjacentWhen
 import scribe.cats.io.*
 
@@ -33,11 +31,15 @@ class Failover(
     nonFailoverErrorCodes: Set[Int] = Set.empty
 ) extends Remote:
 
-  // An error whose JSON-RPC code is configured as non-failover is returned as-is.
-  // Chosen once: with no codes configured, errors are never parsed.
-  private val isNonFailover: ResponseFrame.Error => Boolean =
-    if nonFailoverErrorCodes.isEmpty then _ => false
-    else e => decodeRpcError(e.raw).exists(err => nonFailoverErrorCodes.contains(err.code))
+  // An error from the node whose JSON-RPC code is configured as non-failover is returned as-is.
+  // Chosen once: with no codes configured, every error fails over.
+  private val shouldFailover: ErrorContext => Boolean =
+    if nonFailoverErrorCodes.isEmpty then _ => true
+    else
+      err =>
+        err.source != ErrorSource.Node || (err.code match
+          case Some(code) => !nonFailoverErrorCodes.contains(code)
+          case None       => true)
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
@@ -65,20 +67,22 @@ class Failover(
       fallback: Remote
   ): Stream[IO, ResponseFrame] =
     body
-      .groupAdjacentWhen(_.isError)
+      .groupAdjacentWhen:
+        case ResponseFrame.ErrorHeader(_, err)     => shouldFailover(err)
+        case ResponseFrame.ErrorBody(_, err)       => shouldFailover(err)
+        case ResponseFrame.ErrorBodyEnd(_, _, err) => shouldFailover(err)
+        case _                                     => false
       .flatMap:
         case Left(frame)  => Stream.emit(frame)
         case Right(chunk) =>
-          val (kept, toRetry) = chunk
-            .collect { case e: ResponseFrame.Error => e }
-            .partitionEither(e => if isNonFailover(e) then Left(e) else Right(req.byID.get(e.id)))
-          val retries = toRetry.flatMap(Chunk.from(_))
-          val replay  =
-            if retries.isEmpty then Stream.empty
-            else
-              val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
-              Stream.exec(info(errorLog(retries.size))) ++ fallback(failoverReq)
-          Stream.chunk(kept) ++ replay
+          val retries = chunk.flatMap {
+            case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => Chunk.from(req.byID.get(ctx.value))
+            case _                                           => Chunk.empty
+          }
+          if retries.isEmpty then Stream.empty
+          else
+            val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
+            Stream.exec(info(errorLog(retries.size))) ++ fallback(failoverReq)
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,

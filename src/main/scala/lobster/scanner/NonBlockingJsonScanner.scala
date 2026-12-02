@@ -27,6 +27,8 @@ object NonBlockingJsonScanner:
       id: Option[IDContext] = None,
       resultNonNull: Option[Boolean] = None,
       errorNonNull: Boolean = false,
+      errorCode: Option[Int] = None,
+      errorMessage: Option[String] = None,
       method: Boolean = false // a top-level `method`: a request or notification, not a response
   )
 
@@ -126,15 +128,27 @@ object NonBlockingJsonScanner:
           case START_OBJECT_IN_OBJECT =>
             loop(InObjectSkipping, acc, DepthToSkip(1), PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
           case START_OBJECT_IN_OBJECT_HAS_PREV_KEY =>
-            loop(
-              InObjectSkipping,
-              callMember(),
-              DepthToSkip(1),
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
+            val nextAcc = callMember()
+            if previousKey.get == "error" then
+              loop(
+                InErrorObject,
+                nextAcc,
+                DepthToSkip.zero,
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+            else
+              loop(
+                InObjectSkipping,
+                nextAcc,
+                DepthToSkip(1),
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
           case START_OBJECT_IN_OBJECT_SKIPPING =>
             loop(InObjectSkipping, acc, depthToSkip.inc, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
 
@@ -210,6 +224,85 @@ object NonBlockingJsonScanner:
             )
           case VALUE_IN_OBJECT_SKIPPING =>
             loop(InObjectSkipping, acc, depthToSkip, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
+
+          case END_ERROR_OBJECT =>
+            loop(InObject, acc, DepthToSkip.zero, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
+
+          case PROPERTY_NAME_IN_ERROR_OBJECT =>
+            loop(
+              InErrorObjectHasPrevKey,
+              acc,
+              DepthToSkip.zero,
+              PreviousKey.of(parser.currentName()),
+              0L,
+              objectStartAt,
+              objectStartParserOffset
+            )
+
+          case VALUE_IN_ERROR_OBJECT =>
+            val nextAcc = previousKey.get match
+              case "code" if token == JsonToken.VALUE_NUMBER_INT =>
+                val code =
+                  try Some(parser.getIntValue())
+                  catch case NonFatal(_) => None
+                acc.copy(errorCode = code)
+              case "message" if token == JsonToken.VALUE_STRING =>
+                acc.copy(errorMessage = Some(parser.getString()))
+              case _ => acc
+            loop(
+              InErrorObject,
+              nextAcc,
+              DepthToSkip.zero,
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
+            )
+
+          case START_NESTED_IN_ERROR_OBJECT =>
+            loop(
+              InErrorObjectSkipping,
+              acc,
+              DepthToSkip(1),
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
+            )
+
+          case START_NESTED_IN_ERROR_SKIPPING =>
+            loop(
+              InErrorObjectSkipping,
+              acc,
+              depthToSkip.inc,
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
+            )
+
+          case END_NESTED_IN_ERROR_SKIPPING =>
+            val newDepth = depthToSkip.dec
+            loop(
+              if newDepth.isSkipping then InErrorObjectSkipping else InErrorObject,
+              acc,
+              newDepth,
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
+            )
+
+          case SKIP_IN_ERROR_SKIPPING =>
+            loop(
+              InErrorObjectSkipping,
+              acc,
+              depthToSkip,
+              PreviousKey.absent,
+              0L,
+              objectStartAt,
+              objectStartParserOffset
+            )
 
           case MALFORMED_JSON =>
             CutResult.Error(JsonScanException(s"malformed JSON: unexpected $token in scan state $scanState"))

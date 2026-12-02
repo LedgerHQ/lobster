@@ -37,7 +37,7 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
 
   test("a null result cut inside the literal stays an Error") {
     frames("""{"jsonrpc":"2.0","id":2,"result":nu""", """ll}""").map { out =>
-      assert(out.forall(_.isInstanceOf[ResponseFrame.Error]), out)
+      assert(out.nonEmpty && out.forall(_.isError), out)
     }
   }
 

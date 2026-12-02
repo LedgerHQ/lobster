@@ -22,7 +22,7 @@ object ResponseFrameTestSupport:
   /**
    * Accumulates [[ResponseFrame.Header]], [[ResponseFrame.Body]], and [[ResponseFrame.BodyEnd]]
    * bytes between object boundaries and parses each complete object to [[io.circe.Json]].
-   * Object boundaries are [[ResponseFrame.BodyEnd]] and [[ResponseFrame.Error]].
+   * Object boundaries are [[ResponseFrame.BodyEnd]].
    */
   def toJson[F[_]: RaiseThrowable]: Pipe[F, ResponseFrame, Json] =
     def go(s: Stream[F, ResponseFrame], acc: Chunk[Byte]): Pull[F, Json, Unit] =
@@ -33,12 +33,16 @@ object ResponseFrameTestSupport:
               go(rest, acc ++ bytes)
             case ResponseFrame.Body(bytes) =>
               go(rest, acc ++ bytes)
+            case ResponseFrame.ErrorHeader(bytes, _) =>
+              go(rest, acc ++ bytes)
+            case ResponseFrame.ErrorBody(bytes, _) =>
+              go(rest, acc ++ bytes)
             case ResponseFrame.BodyEnd(bytes, _, _) =>
               parseChunk(acc ++ bytes) match
                 case Right(json) => Pull.output1(json) >> go(rest, Chunk.empty)
                 case Left(err)   => Pull.raiseError[F](err)
-            case ResponseFrame.Error(_, raw, _) =>
-              parseChunk(raw) match
+            case ResponseFrame.ErrorBodyEnd(bytes, _, _) =>
+              parseChunk(acc ++ bytes) match
                 case Right(json) => Pull.output1(json) >> go(rest, Chunk.empty)
                 case Left(err)   => Pull.raiseError[F](err)
         case None => Pull.done

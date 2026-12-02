@@ -94,6 +94,18 @@ class FailoverTest extends munit.CatsEffectSuite {
       .flatMap(res => IO(assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
   }
 
+  test("a Lobster internal error still fails over even when its code is in nonFailoverErrorCodes") {
+    val primaryRemote = new Remote:
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(32015, "internal", None)))
+      override val healthCheck: Check = Check(true)
+    val remote = RemoteClient(Failover(primaryRemote, secondaryRemote, nonFailoverErrorCodes = Set(32015)))
+
+    remote
+      .process(someRequest)
+      .flatMap(res => IO(assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
+  }
+
   test("when primary is unhealthy, secondary serves and errors are not failed over to the unhealthy primary") {
     // someJrpcRequest.id = RequestID.Num(1); ErrorRemoteMock uses its `i` as the error frame id
     val primaryRemote  = RemoteMock(42, healthy = false)
@@ -233,10 +245,14 @@ object FailoverTest:
 
     override val healthCheck: Check = Check(healthy)
 
+  private def nodeErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
+    val base = ResponseFrame.lobsterErrorResponse(id, error)
+    base.copy(error = base.error.copy(source = ErrorSource.Node))
+
   case class CodedErrorRemoteMock(code: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / "coded", Query.empty)
     override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-      Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(code, "fake", None)))
+      Stream(nodeErrorResponse(RequestID.Num(1), JrpcError(code, "fake", None)))
 
     override val healthCheck: Check = Check(healthy)
 
@@ -246,8 +262,8 @@ object FailoverTest:
     override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
       Stream.emits(req.body.toList.flatMap { r =>
         r.id match
-          case RequestID.Num(2) => List(ResponseFrame.lobsterErrorResponse(r.id, JrpcError(32015, "fake", None)))
-          case RequestID.Num(3) => List(ResponseFrame.lobsterErrorResponse(r.id, JrpcError(-32000, "fake", None)))
+          case RequestID.Num(2) => List(nodeErrorResponse(r.id, JrpcError(32015, "fake", None)))
+          case RequestID.Num(3) => List(nodeErrorResponse(r.id, JrpcError(-32000, "fake", None)))
           case _                => mkFrames(r.id, 1.asJson)
       })
 

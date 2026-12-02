@@ -12,8 +12,8 @@ class DenyTest extends munit.CatsEffectSuite {
 
   private def errorOf(frame: ResponseFrame): Option[(RequestID, Int, ErrorSource)] =
     frame match
-      case ResponseFrame.Error(id, raw, source) =>
-        circe.decodeRpcError(raw).map(error => (id, error.code, source))
+      case ResponseFrame.ErrorBodyEnd(_, Some(ctx), ErrorContext(source, Some(code), _)) =>
+        Some((ctx.value, code, source))
       case _ => None
 
   test("every method gets -32601, as a policy refusal") {
