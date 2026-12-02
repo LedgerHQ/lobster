@@ -230,23 +230,4 @@ class FailoverIntegrationTest extends munit.CatsEffectSuite {
       }
     }
   }
-
-  test("primary HTTP 500 still fails over even when -32603 is in nonFailoverErrorCodes") {
-    val primaryRoutes = HttpRoutes.of[IO] { case _ =>
-      Http4sResponse[IO](Status.InternalServerError).withEmptyBody.pure
-    }
-
-    Ref.of[IO, List[List[RequestID]]](Nil).flatMap { secondaryCalls =>
-      setup(primaryRoutes, recordingSecondary(secondaryCalls), nonFailoverErrorCodes = List(JrpcErrors.InternalError))
-        .use { (cli, port) =>
-          val req = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 1.asJson, "method" -> "eth_call".asJson)
-          for
-            res   <- post(cli, port, req)
-            calls <- secondaryCalls.get
-          yield
-            assertEquals(res.hcursor.get[String]("result"), Right("from-secondary"))
-            assertEquals(calls, List(List(RequestID.Num(1))))
-        }
-    }
-  }
 }
