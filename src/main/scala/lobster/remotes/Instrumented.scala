@@ -64,7 +64,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
       .flatMap { responseBytes =>
         Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute)) >>
           downstream(req)
-            .evalTap(frame => responseBytes.update(_ + frame.byteSize) *> onFrame(req, responseBytes)(frame))
+            .evalTapChunk(frame => responseBytes.update(_ + frame.byteSize) *> onFrame(req, responseBytes)(frame))
       }
 
   override def healthCheck: Check = downstream.healthCheck

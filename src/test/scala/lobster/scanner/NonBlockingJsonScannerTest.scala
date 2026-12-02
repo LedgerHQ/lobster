@@ -585,3 +585,79 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
         assertEquals(err.message, None)
       case other => fail(s"expected ErrorBodyEnd frame, got $other")
   }
+
+  // ── Chunk preservation & partial flush on exception ───────────
+
+  test("single response coalesces into one byte chunk through evalTapChunk and encode") {
+    import lobster.Shape
+    import lobster.streams.encode
+    val json = ok(1)
+    Stream
+      .chunk(Chunk.array(json.getBytes(StandardCharsets.UTF_8)))
+      .covary[IO]
+      .through(decode)
+      .evalTapChunk(_ => IO.unit)
+      .through(encode(Shape.Single))
+      .compile
+      .toList
+      .map { chunks =>
+        assertEquals(chunks.size, 1)
+        assertEquals(new String(chunks.head.toArray, StandardCharsets.UTF_8), json)
+      }
+  }
+
+  test("batch in one input chunk coalesces into two byte chunks through evalTapChunk and encode") {
+    import lobster.Shape
+    import lobster.streams.encode
+    val json = s"[${ok(1)},${ok(2)},${ok(3)}]"
+    Stream
+      .chunk(Chunk.array(json.getBytes(StandardCharsets.UTF_8)))
+      .covary[IO]
+      .through(decode)
+      .evalTapChunk(_ => IO.unit)
+      .through(encode(Shape.Multiple))
+      .compile
+      .toList
+      .map { chunks =>
+        assertEquals(chunks.size, 2)
+        assertEquals(new String(Chunk.concat(chunks).toArray, StandardCharsets.UTF_8), json)
+      }
+  }
+
+  test("streaming Body chunk in batch encode passes through without copying") {
+    import lobster.Shape
+    import lobster.streams.encode
+    val bodyChunk = Chunk.array(""""payload"""".getBytes(StandardCharsets.UTF_8))
+    val frames    =
+      Stream.emit(ResponseFrame.Header(Chunk.array("""{"id":1,"result":""".getBytes(StandardCharsets.UTF_8)))) ++
+        Stream.emit(ResponseFrame.Body(bodyChunk)) ++
+        Stream.emit(ResponseFrame.BodyEnd(Chunk.array("}".getBytes(StandardCharsets.UTF_8)), None))
+    frames
+      .through(encode(Shape.Multiple))
+      .compile
+      .toList
+      .map { chunks =>
+        assert(chunks.exists(_ eq bodyChunk), "expected Body chunk to pass through without copying")
+      }
+  }
+
+  test("valid object preceding an overflow id in the same chunk is flushed before failing") {
+    val json = s"""[${ok(1)},{"id":2147483648,"result":"ok","jsonrpc":"2.0"}]"""
+    for
+      seen <- IO.ref(List.empty[RequestID])
+      res  <- Stream
+        .chunk(Chunk.array(json.getBytes(StandardCharsets.UTF_8)))
+        .covary[IO]
+        .through(decode)
+        .evalTap {
+          case ResponseFrame.BodyEnd(_, Some(ctx), _) => seen.update(_ :+ ctx.value)
+          case _                                      => IO.unit
+        }
+        .compile
+        .drain
+        .attempt
+      ids <- seen.get
+    yield
+      assert(res.isLeft, "expected overflow id to fail the stream")
+      assertEquals(ids, List(RequestID.Num(1)))
+  }

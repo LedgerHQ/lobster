@@ -18,6 +18,7 @@ import lobster.scanner.NonBlockingJsonScanner
 import lobster.scanner.NonBlockingJsonScanner.Acc
 import lobster.scanner.NonBlockingJsonScanner.CutResult
 import scala.annotation.tailrec
+import scala.util.control.NonFatal
 import tools.jackson.core.JsonToken
 
 /**
@@ -127,7 +128,10 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             state: CutResult.Continue,
             out: Vector[ResponseFrame]
         ): Pull[IO, ResponseFrame, Unit] =
-          (phase, session.computeCut(state)) match
+          val cut =
+            try session.computeCut(state)
+            catch case NonFatal(e) => return emit(out) >> Pull.raiseError[IO](e)
+          (phase, cut) match
 
             case (_, CutResult.Error(e)) =>
               val previewBytes = head.take(256).toArray
@@ -302,9 +306,14 @@ private def wireBytes(frame: ResponseFrame): Chunk[Byte] = frame match
  */
 def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
 
+  def concatReversed(parts: List[Chunk[Byte]]): Chunk[Byte] = parts match
+    case Nil         => Chunk.empty
+    case only :: Nil => only
+    case many        => Chunk.concat(many.reverse)
+
   @tailrec
   def collectSingle(chunk: Chunk[ResponseFrame], idx: Int, parts: List[Chunk[Byte]]): Chunk[Byte] =
-    if idx >= chunk.size then Chunk.concat(parts.reverse)
+    if idx >= chunk.size then concatReversed(parts)
     else
       val bytes = wireBytes(chunk(idx))
       collectSingle(chunk, idx + 1, if bytes.nonEmpty then bytes :: parts else parts)
@@ -316,7 +325,7 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
       pendingComma: Boolean,
       parts: List[Chunk[Byte]]
   ): (Chunk[Byte], Boolean) =
-    if idx >= chunk.size then (Chunk.concat(parts.reverse), pendingComma)
+    if idx >= chunk.size then (concatReversed(parts), pendingComma)
     else
       val frame       = chunk(idx)
       val withComma   = if pendingComma then comma :: parts else parts

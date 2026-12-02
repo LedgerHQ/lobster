@@ -247,7 +247,7 @@ object LobsterServer {
               val rpcReq = RPCRequest(request, req.params, userAgent)
               val body   = frontend
                 .remote(rpcReq)
-                .evalTap(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
+                .evalTapChunk(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
                 .through(
                   streams
                     .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))
@@ -345,7 +345,7 @@ object LobsterServer {
           val rpcReq   = RPCRequest(body, metadata, userAgent, Transport.Ws(session, written))
           val response = frontend
             .remote(rpcReq)
-            .evalTap(logResponse(path, rpcReq, frontend.logMethodPattern, userAgent))
+            .evalTapChunk(logResponse(path, rpcReq, frontend.logMethodPattern, userAgent))
             .through(streams.encode(Shape.Single))
             .through(wsMessage)
           val failure = (e: Throwable) =>
