@@ -7,13 +7,13 @@ package remotes
 
 import cats.effect.Deferred
 import cats.effect.IO
-import cats.effect.Ref
 import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
+import java.util.concurrent.ConcurrentHashMap
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
@@ -54,7 +54,7 @@ object CoalesceInstruments:
  */
 class Coalesce(
     inner: Remote,
-    inFlight: Ref[IO, Map[Coalesce.Key, Coalesce.Flight]],
+    inFlight: ConcurrentHashMap[Coalesce.Key, Coalesce.Flight],
     name: String,
     maxResponseBytes: Int = Coalesce.DefaultMaxResponseBytes,
     instruments: CoalesceInstruments = CoalesceInstruments.noop
@@ -65,23 +65,11 @@ class Coalesce(
   private val nameAttribute = Attribute("remote.name", name)
 
   private def keyFor(wr: WireRequest, metadata: Map[String, String]): Key =
-    Key(wr.method.value, wr.params.map(_.noSpaces), metadata)
-
-  private def needsJsonEscape(s: String): Boolean =
-    @scala.annotation.tailrec
-    def loop(i: Int): Boolean =
-      if i >= s.length then false
-      else
-        val c = s.charAt(i)
-        if c == '"' || c == '\\' || c < 0x20 then true
-        else loop(i + 1)
-    loop(0)
+    Key(wr.method.value, wr.params, metadata)
 
   private def idToken(id: RequestID): Array[Byte] = id match
     case RequestID.Num(v) => s""""id":$v""".getBytes(UTF_8)
-    case RequestID.Txt(v) =>
-      if !needsJsonEscape(v) then s""""id":"$v"""".getBytes(UTF_8)
-      else s""""id":${Json.fromString(v).noSpaces}""".getBytes(UTF_8)
+    case RequestID.Txt(v) => s""""id":${Json.fromString(v).noSpaces}""".getBytes(UTF_8)
 
   private def synthesize(
       req: WireRequest,
@@ -97,7 +85,7 @@ class Coalesce(
     Chunk(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx), metadata))
 
   private def removeFlight(key: Key, flight: Flight): IO[Unit] =
-    inFlight.update(m => if m.get(key).exists(_ eq flight) then m - key else m)
+    IO.delay(inFlight.remove(key, flight)).void
 
   private def finishFlight(key: Key, flight: Flight, outcome: Outcome): IO[Unit] =
     removeFlight(key, flight) *> flight.done.complete(outcome).void
@@ -158,11 +146,10 @@ class Coalesce(
       val key                                 = keyFor(wr, req.metadata)
       val acquire: IO[Either[Flight, Flight]] =
         Deferred[IO, Outcome].flatMap: freshDeferred =>
-          val fresh = new Flight(freshDeferred)
-          inFlight.modify: map =>
-            map.get(key) match
-              case Some(existing) => (map, Right(existing))
-              case None           => (map.updated(key, fresh), Left(fresh))
+          IO.delay:
+            val fresh    = new Flight(freshDeferred)
+            val existing = inFlight.putIfAbsent(key, fresh)
+            if existing == null then Left(fresh) else Right(existing)
 
       val release: Either[Flight, Flight] => IO[Unit] =
         case Left(leaderFlight) => finishFlight(key, leaderFlight, Outcome.Fallback)
@@ -192,7 +179,7 @@ object Coalesce:
 
   val DefaultMaxResponseBytes: Int = 1024 * 1024
 
-  final case class Key(method: String, paramsJson: Option[String], metadata: Map[String, String])
+  final case class Key(method: String, params: Option[Json], metadata: Map[String, String])
 
   enum Outcome:
     case Shared(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]])
@@ -206,7 +193,6 @@ object Coalesce:
       maxResponseBytes: Int = DefaultMaxResponseBytes,
       instruments: CoalesceInstruments = CoalesceInstruments.noop
   ): IO[Coalesce] =
-    Ref
-      .of[IO, Map[Key, Flight]](Map.empty)
+    IO.delay(new ConcurrentHashMap[Key, Flight]())
       .map: inFlight =>
         new Coalesce(inner, inFlight, name, maxResponseBytes, instruments)
