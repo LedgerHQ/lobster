@@ -32,10 +32,14 @@ class Failover(
 ) extends Remote:
 
   // An error from the node whose JSON-RPC code is configured as non-failover is returned as-is.
-  private def shouldFailover(err: ErrorContext): Boolean =
-    nonFailoverErrorCodes.isEmpty || err.source != ErrorSource.Node || (err.code match
-      case Some(code) => !nonFailoverErrorCodes.contains(code)
-      case None       => true)
+  // Chosen once: with no codes configured, every error fails over.
+  private val shouldFailover: ErrorContext => Boolean =
+    if nonFailoverErrorCodes.isEmpty then _ => true
+    else
+      err =>
+        err.source != ErrorSource.Node || (err.code match
+          case Some(code) => !nonFailoverErrorCodes.contains(code)
+          case None       => true)
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
