@@ -12,7 +12,6 @@ import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
 import io.circe.Json
-import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.ConcurrentHashMap
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
@@ -66,23 +65,6 @@ class Coalesce(
 
   private def keyFor(wr: WireRequest, metadata: Map[String, String]): Key =
     Key(wr.method.value, wr.params, metadata)
-
-  private def idToken(id: RequestID): Array[Byte] = id match
-    case RequestID.Num(v) => s""""id":$v""".getBytes(UTF_8)
-    case RequestID.Txt(v) => s""""id":${Json.fromString(v).noSpaces}""".getBytes(UTF_8)
-
-  private def synthesize(
-      req: WireRequest,
-      bytes: Array[Byte],
-      bounds: (Int, Int),
-      metadata: Option[Chunk[Byte]]
-  ): Chunk[ResponseFrame] =
-    val (start, end) = bounds
-    val newId        = idToken(req.id)
-    val c            = Chunk.array(bytes)
-    val patched      = c.take(start) ++ Chunk.array(newId) ++ c.drop(end)
-    val ctx          = IDContext(req.id, start, start + newId.length)
-    Chunk(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx), metadata))
 
   private def removeFlight(key: Key, flight: Flight): IO[Unit] =
     IO.delay(inFlight.remove(key, flight)).void
@@ -167,7 +149,7 @@ class Coalesce(
               .flatMap:
                 case Outcome.Shared(bytes, bounds, metadata) =>
                   Stream.exec(instruments.recordJoined(wr.method, nameAttribute)) ++
-                    Stream.chunk(synthesize(wr, bytes, bounds, metadata))
+                    Stream.chunk(ResponseFrame.withId(bytes, bounds, wr.id, metadata))
                 case Outcome.Fallback =>
                   inner(req)
 

@@ -53,6 +53,25 @@ object ResponseFrame:
   def policyErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Policy)
 
+  /**
+   * Builds a response from raw JSON bytes by splicing `id` at the recorded `"id":value` byte
+   * `bounds`, without re-parsing the payload.
+   */
+  def withId(
+      bytes: Array[Byte],
+      bounds: (Int, Int),
+      id: RequestID,
+      metadata: Option[Chunk[Byte]] = None
+  ): Chunk[ResponseFrame] =
+    val (start, end) = bounds
+    val newId        = id match
+      case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
+      case RequestID.Txt(v) => s""""id":${Json.fromString(v).noSpaces}""".getBytes("UTF-8")
+    val c       = Chunk.array(bytes)
+    val patched = c.take(start) ++ Chunk.array(newId) ++ c.drop(end)
+    val ctx     = IDContext(id, start, start + newId.length)
+    Chunk(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx), metadata))
+
   private def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
     val idJson = id match
       case RequestID.Num(v) => Json.fromInt(v)

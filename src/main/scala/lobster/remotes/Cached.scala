@@ -13,7 +13,6 @@ import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
 import lobster.cache.ResponseCache
-import lobster.cache.ResponseCache.Entry
 import org.typelevel.otel4s.Attribute
 import scala.concurrent.duration.FiniteDuration
 
@@ -43,18 +42,6 @@ class Cached(
   private def keyFor(wr: WireRequest): ResponseCache.Key =
     ResponseCache.Key(nodeId, wr.method.value, wr.params.map(_.noSpaces))
 
-  private def idToken(id: RequestID): Array[Byte] = id match
-    case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
-    case RequestID.Txt(v) => s""""id":"$v"""".getBytes("UTF-8")
-
-  private def synthesize(req: WireRequest, entry: Entry): List[ResponseFrame] =
-    val (start, end) = entry.bounds
-    val newId        = idToken(req.id)
-    val c            = Chunk.array(entry.bytes)
-    val patched      = c.take(start) ++ Chunk.array(newId) ++ c.drop(end)
-    val ctx          = IDContext(req.id, start, start + newId.length)
-    List(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx)))
-
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(
@@ -75,7 +62,8 @@ class Cached(
             instruments.recordCacheOutcome(misses, hit = false, nameAttribute)
         )
 
-        val hitStream = Stream.emits(hits.flatMap((wr, entry) => synthesize(wr, entry)))
+        val hitStream =
+          Stream.emits(hits.flatMap((wr, entry) => ResponseFrame.withId(entry.bytes, entry.bounds, wr.id).toList))
 
         val responses = NonEmptyList.fromList(misses) match
           case None =>
