@@ -41,6 +41,59 @@ class FailoverTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("a configured non-failover error code is returned as-is without failing over") {
+    val primaryRemote = CodedErrorRemoteMock(32015, healthy = true)
+    val remote        = RemoteClient(Failover(primaryRemote, secondaryRemote, nonFailoverErrorCodes = Set(32015)))
+
+    val expected = CompletedResponse(
+      Status.Ok,
+      HashSet(
+        Json.obj(
+          "jsonrpc" -> "2.0".asJson,
+          "id"      -> 1.asJson,
+          "error"   -> Json.obj("code" -> 32015.asJson, "message" -> "fake".asJson)
+        )
+      )
+    )
+    remote.process(someRequest).flatMap(res => IO(assertEquals(res, expected)))
+  }
+
+  test("batch: only errors without a configured non-failover code reach the fallback, each response once") {
+    val remote =
+      RemoteClient(Failover(MixedErrorRemoteMock(healthy = true), secondaryRemote, nonFailoverErrorCodes = Set(32015)))
+    val request = someRequest.copy(body =
+      RequestBody.multiple(
+        NonEmptyList.of(
+          mkJrpcRequest("method1", id = 1),
+          mkJrpcRequest("method1", id = 2),
+          mkJrpcRequest("method1", id = 3)
+        )
+      )
+    )
+    val expected = CompletedResponse(
+      Status.Ok,
+      HashSet(
+        Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 1.asJson, "result" -> 1.asJson),
+        Json.obj(
+          "jsonrpc" -> "2.0".asJson,
+          "id"      -> 2.asJson,
+          "error"   -> Json.obj("code" -> 32015.asJson, "message" -> "fake".asJson)
+        ),
+        Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 3.asJson, "result" -> 2.asJson)
+      )
+    )
+    remote.process(request).flatMap(res => IO(assertEquals(res, expected)))
+  }
+
+  test("an error code not configured as non-failover still fails over") {
+    val primaryRemote = CodedErrorRemoteMock(-32000, healthy = true)
+    val remote        = RemoteClient(Failover(primaryRemote, secondaryRemote, nonFailoverErrorCodes = Set(32015)))
+
+    remote
+      .process(someRequest)
+      .flatMap(res => IO(assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
+  }
+
   test("when primary is unhealthy, secondary serves and errors are not failed over to the unhealthy primary") {
     // someJrpcRequest.id = RequestID.Num(1); ErrorRemoteMock uses its `i` as the error frame id
     val primaryRemote  = RemoteMock(42, healthy = false)
@@ -177,6 +230,26 @@ object FailoverTest:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
     override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
       Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
+
+    override val healthCheck: Check = Check(healthy)
+
+  case class CodedErrorRemoteMock(code: Int, healthy: Boolean) extends Remote:
+    val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / "coded", Query.empty)
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(code, "fake", None)))
+
+    override val healthCheck: Check = Check(healthy)
+
+  // id 1 succeeds, id 2 fails with a non-failover code, id 3 fails with another code.
+  case class MixedErrorRemoteMock(healthy: Boolean) extends Remote:
+    val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / "mixed", Query.empty)
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream.emits(req.body.toList.flatMap { r =>
+        r.id match
+          case RequestID.Num(2) => List(ResponseFrame.lobsterErrorResponse(r.id, JrpcError(32015, "fake", None)))
+          case RequestID.Num(3) => List(ResponseFrame.lobsterErrorResponse(r.id, JrpcError(-32000, "fake", None)))
+          case _                => mkFrames(r.id, 1.asJson)
+      })
 
     override val healthCheck: Check = Check(healthy)
 

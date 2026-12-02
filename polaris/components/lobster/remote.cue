@@ -56,6 +56,8 @@ package lobster
 	primary:    #Remote
 	fallback:   #Remote
 	healthMode: #FailoverHealthMode | *"All"
+	// JSON-RPC error codes returned as-is instead of replayed on fallback.
+	nonFailoverErrorCodes: [...int] | *[]
 }
 
 #SwitchBranch: {
