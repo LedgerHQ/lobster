@@ -6,6 +6,7 @@ package lobster
 
 import cats.effect.IO
 import cats.effect.kernel.Resource
+import fs2.io.net.SocketOption
 import fs2.io.net.tls.TLSContext
 import java.net.Socket
 import java.net.http.HttpClient
@@ -39,6 +40,7 @@ object LobsterClient {
       .default[IO]
       .withMaxTotal(maxTotalConnections)
       .withMaxPerKey(_ => maxConnectionsPerHost)
+      .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
 
     val builderWithTimeout = timeoutOpt match {
       case Some(value) =>

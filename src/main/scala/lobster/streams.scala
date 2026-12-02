@@ -107,35 +107,48 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
 
         /**
          * Extracts and emits all complete JSON objects from the current chunk, advancing
-         * `scannerStartAt`.
+         * `scannerStartAt`. Frames produced from the same input chunk are emitted together in a
+         * single `Chunk[ResponseFrame]` so downstream stages (`streams.encode`) can coalesce
+         * small frames into a single write syscall without delaying streaming of large chunks.
          */
+        def emit(out: Vector[ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
+          if out.isEmpty then Pull.done
+          else if out.size == 1 then Pull.output1(out.head)
+          else Pull.output(Chunk.from(out))
+
+        def emitAnd(out: Vector[ResponseFrame], last: ResponseFrame): Pull[IO, ResponseFrame, Unit] =
+          if out.isEmpty then Pull.output1(last)
+          else Pull.output(Chunk.from(out :+ last))
+
+        @tailrec
         def scanChunk(
             scannerStartAt: BytesOffset,
             phase: StreamState,
-            state: CutResult.Continue
+            state: CutResult.Continue,
+            out: Vector[ResponseFrame]
         ): Pull[IO, ResponseFrame, Unit] =
           (phase, session.computeCut(state)) match
 
             case (_, CutResult.Error(e)) =>
               val previewBytes = head.take(256).toArray
               val preview      = new String(previewBytes, "UTF-8")
-              Pull.raiseError[IO](
+              emit(out) >> Pull.raiseError[IO](
                 JsonScanException(
                   s"${e.getMessage} | upstream body prefix (first ${previewBytes.length}B): $preview"
                 )
               )
 
             case (_, CutResult.TopLevelArray(at)) =>
-              scanChunk(scannerStartAt + at, StreamState.Header(Chunk.empty), initialState)
+              scanChunk(scannerStartAt + at, StreamState.Header(Chunk.empty), initialState, out)
 
             // Chunk exhausted between objects — reset phase for the next object
             case (_, cont: CutResult.Continue) if cont.scanState == AwaitTopLevel =>
-              go(tail, StreamState.Header(Chunk.empty), cont)
+              emit(out) >> go(tail, StreamState.Header(Chunk.empty), cont)
 
             // Chunk exhausted mid-object, already in body-streaming mode — flush remaining bytes
             case (StreamState.Body, cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
-              Pull.output1(ResponseFrame.Body(remaining)) >>
+              emitAnd(out, ResponseFrame.Body(remaining)) >>
                 go(tail, StreamState.Body, resetChunkOffset(cont))
 
             case (errBody @ StreamState.ErrorBody(prevErr), cont: CutResult.Continue) =>
@@ -146,34 +159,42 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                 else
                   val updated = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)
                   (updated, StreamState.ErrorBody(updated))
-              Pull.output1(ResponseFrame.ErrorBody(remaining, currentErr)) >>
+              emitAnd(out, ResponseFrame.ErrorBody(remaining, currentErr)) >>
                 go(tail, nextPhase, resetChunkOffset(cont))
 
             // Chunk exhausted mid-object, header just passed — transition to Body and flush
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
               if isHeaderPassed(cont.acc) || isStringResultStarted(cont, pending ++ remaining) then
-                Pull.output1(ResponseFrame.Header(pending ++ remaining)) >>
+                emitAnd(out, ResponseFrame.Header(pending ++ remaining)) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
               else if isErrorHeaderPassed(cont.acc) then
                 val err = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)
-                Pull.output1(ResponseFrame.ErrorHeader(pending ++ remaining, err)) >>
+                emitAnd(out, ResponseFrame.ErrorHeader(pending ++ remaining, err)) >>
                   go(tail, StreamState.ErrorBody(err), resetChunkOffset(cont))
-              else go(tail, StreamState.Header(pending ++ remaining), resetChunkOffset(cont))
+              else emit(out) >> go(tail, StreamState.Header(pending ++ remaining), resetChunkOffset(cont))
 
             // Object complete, in body-streaming mode — emit BodyEnd / ErrorBodyEnd with final slice
             case (StreamState.Body, CutResult.Done(objectStartAt, objectEndAt, acc)) =>
               val slice = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
-              Pull.output1(ResponseFrame.BodyEnd(slice, acc.id)) >>
-                scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
+              scanChunk(
+                scannerStartAt + objectEndAt,
+                StreamState.Header(Chunk.empty),
+                initialState,
+                out :+ ResponseFrame.BodyEnd(slice, acc.id)
+              )
 
             case (StreamState.ErrorBody(prevErr), CutResult.Done(objectStartAt, objectEndAt, acc)) =>
               val slice    = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
               val finalErr =
                 if (acc.errorCode eq prevErr.code) && (acc.errorMessage eq prevErr.message) then prevErr
                 else ErrorContext(ErrorSource.Node, acc.errorCode, acc.errorMessage)
-              Pull.output1(ResponseFrame.ErrorBodyEnd(slice, acc.id, finalErr)) >>
-                scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
+              scanChunk(
+                scannerStartAt + objectEndAt,
+                StreamState.Header(Chunk.empty),
+                initialState,
+                out :+ ResponseFrame.ErrorBodyEnd(slice, acc.id, finalErr)
+              )
 
             // Object complete, header mode — emit Header + BodyEnd (or ErrorHeader + ErrorBodyEnd).
             // BodyEnd always carries at least the closing `}` so that wireBytes can inject
@@ -183,26 +204,35 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
               if isHeaderPassed(acc) then
                 val (headerChunk, bodyEndChunk) =
                   if pending.isEmpty then (slice.dropRight(1), slice.takeRight(1)) else (pending, slice)
-                Pull.output1(ResponseFrame.Header(headerChunk)) >>
-                  Pull.output1(ResponseFrame.BodyEnd(bodyEndChunk, acc.id)) >>
-                  scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
+                scanChunk(
+                  scannerStartAt + objectEndAt,
+                  StreamState.Header(Chunk.empty),
+                  initialState,
+                  out :+ ResponseFrame.Header(headerChunk) :+ ResponseFrame.BodyEnd(bodyEndChunk, acc.id)
+                )
               else if acc.resultNonNull.contains(false) || acc.errorNonNull then
                 val err                         = ErrorContext(ErrorSource.Node, acc.errorCode, acc.errorMessage)
                 val (headerChunk, bodyEndChunk) =
                   if pending.isEmpty then (slice.dropRight(1), slice.takeRight(1)) else (pending, slice)
-                Pull.output1(ResponseFrame.ErrorHeader(headerChunk, err)) >>
-                  Pull.output1(ResponseFrame.ErrorBodyEnd(bodyEndChunk, acc.id, err)) >>
-                  scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
+                scanChunk(
+                  scannerStartAt + objectEndAt,
+                  StreamState.Header(Chunk.empty),
+                  initialState,
+                  out :+ ResponseFrame.ErrorHeader(headerChunk, err) :+ ResponseFrame.ErrorBodyEnd(
+                    bodyEndChunk,
+                    acc.id,
+                    err
+                  )
+                )
               else
                 val id    = acc.id.map(_.value).getOrElse(RequestID.Num(0))
                 val frame = ResponseFrame.lobsterErrorResponse(
                   id,
                   JrpcErrors.internalError("invalid wire response: no result and/or no error")
                 )
-                Pull.output1(frame) >>
-                  scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState)
+                scanChunk(scannerStartAt + objectEndAt, StreamState.Header(Chunk.empty), initialState, out :+ frame)
 
-        scanChunk(BytesOffset.zero, phase, state)
+        scanChunk(BytesOffset.zero, phase, state, Vector.empty)
 
       case None =>
         if state.scanState == AwaitTopLevel
@@ -246,6 +276,7 @@ def recoverBetweenObjects(
 private val open         = Chunk.array("[".getBytes("UTF-8"))
 private val comma        = Chunk.array(",".getBytes("UTF-8"))
 private val close        = Chunk.array("]".getBytes("UTF-8"))
+private val emptyArray   = Chunk.array("[]".getBytes("UTF-8"))
 private val closingBrace = Chunk.array("}".getBytes("UTF-8"))
 
 /**
@@ -262,28 +293,61 @@ private def wireBytes(frame: ResponseFrame): Chunk[Byte] = frame match
 /**
  * fs2 [[Pipe]] that encodes a [[ResponseFrame]] stream into a raw byte stream.
  *
+ * Frames that arrive in the same chunk are coalesced into a single `Chunk[Byte]` to minimise
+ * downstream write syscalls while keeping streaming chunks untouched.
+ *
  * For [[Shape.Multiple]] the output is a JSON array — commas separate objects, never appearing
  * before the first one or after the last. Object boundaries are [[ResponseFrame.BodyEnd]] and
  * [[ResponseFrame.ErrorBodyEnd]]; a comma is emitted before any frame that follows one of those.
  */
 def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
 
+  @tailrec
+  def collectSingle(chunk: Chunk[ResponseFrame], idx: Int, parts: List[Chunk[Byte]]): Chunk[Byte] =
+    if idx >= chunk.size then Chunk.concat(parts.reverse)
+    else
+      val bytes = wireBytes(chunk(idx))
+      collectSingle(chunk, idx + 1, if bytes.nonEmpty then bytes :: parts else parts)
+
+  @tailrec
+  def collectMultiple(
+      chunk: Chunk[ResponseFrame],
+      idx: Int,
+      pendingComma: Boolean,
+      parts: List[Chunk[Byte]]
+  ): (Chunk[Byte], Boolean) =
+    if idx >= chunk.size then (Chunk.concat(parts.reverse), pendingComma)
+    else
+      val frame       = chunk(idx)
+      val withComma   = if pendingComma then comma :: parts else parts
+      val bytes       = wireBytes(frame)
+      val nextParts   = if bytes.nonEmpty then bytes :: withComma else withComma
+      val nextPending = frame match
+        case _: ResponseFrame.BodyEnd | _: ResponseFrame.ErrorBodyEnd => true
+        case _                                                        => false
+      collectMultiple(chunk, idx + 1, nextPending, nextParts)
+
   shape match
     case Shape.Single =>
-      frames => frames.map(wireBytes)
+      frames =>
+        frames.chunks.collect:
+          case chunk if chunk.nonEmpty =>
+            if chunk.size == 1 then wireBytes(chunk(0))
+            else collectSingle(chunk, 0, Nil)
 
     case Shape.Multiple =>
-      def go(s: Stream[IO, ResponseFrame], pendingComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
-        s.pull.uncons1.flatMap:
-          case Some((frame, rest)) =>
-            val prefix      = if pendingComma then Pull.output1(comma) else Pull.done
-            val nextPending = frame match
-              case _: ResponseFrame.BodyEnd | _: ResponseFrame.ErrorBodyEnd => true
-              case _                                                        => false
-            prefix >> Pull.output1(wireBytes(frame)) >> go(rest, nextPending)
-          case None => Pull.done
+      def go(s: Stream[IO, ResponseFrame], opened: Boolean, pendingComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
+        s.pull.uncons.flatMap:
+          case Some((chunk, rest)) if chunk.isEmpty =>
+            go(rest, opened, pendingComma)
+          case Some((chunk, rest)) =>
+            val initial            = if opened then Nil else open :: Nil
+            val (encoded, pending) = collectMultiple(chunk, 0, pendingComma, initial)
+            Pull.output1(encoded) >> go(rest, opened = true, pending)
+          case None =>
+            Pull.output1(if opened then close else emptyArray)
 
-      frames => Stream.emit(open) ++ go(frames, false).stream ++ Stream.emit(close)
+      frames => go(frames, opened = false, pendingComma = false).stream
 
 extension [F[_], A](stream: Stream[F, A])
   /**
