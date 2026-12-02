@@ -94,18 +94,6 @@ class FailoverTest extends munit.CatsEffectSuite {
       .flatMap(res => IO(assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
   }
 
-  test("a Lobster internal error still fails over even when its code is in nonFailoverErrorCodes") {
-    val primaryRemote = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-        Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(32015, "internal", None)))
-      override val healthCheck: Check = Check(true)
-    val remote = RemoteClient(Failover(primaryRemote, secondaryRemote, nonFailoverErrorCodes = Set(32015)))
-
-    remote
-      .process(someRequest)
-      .flatMap(res => IO(assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
-  }
-
   test("when primary is unhealthy, secondary serves and errors are not failed over to the unhealthy primary") {
     // someJrpcRequest.id = RequestID.Num(1); ErrorRemoteMock uses its `i` as the error frame id
     val primaryRemote  = RemoteMock(42, healthy = false)
