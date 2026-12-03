@@ -659,3 +659,54 @@ class CoalesceTest extends munit.CatsEffectSuite:
       assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":"from-primary"}""")
       assertEquals(r2, """{"jsonrpc":"2.0","id":99,"result":"from-primary"}""")
   }
+
+  test("single-chunk fast-path falls back cleanly when IDContext bounds are out of range") {
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val id = req.body.values.head.id
+          Stream.eval(calls.getAndUpdate(_ + 1)).flatMap {
+            case 0 =>
+              val raw    = s"""{"jsonrpc":"2.0","id":${id.show},"result":1}""".getBytes("UTF-8")
+              val badCtx = IDContext(id, 0, raw.length + 10)
+              Stream.eval(started.complete(()) *> release.get) >>
+                Stream.chunk(
+                  Chunk(
+                    ResponseFrame.Header(Chunk.array(raw.dropRight(1))),
+                    ResponseFrame.BodyEnd(Chunk.array(raw.takeRight(1)), Some(badCtx))
+                  )
+                )
+            case _ =>
+              okFrames(id, "2")
+          }
+        override def healthCheck: Check = Check.always
+
+      inFlight = new java.util.concurrent.ConcurrentHashMap[Coalesce.Key, Coalesce.Flight]()
+      coalesce = new Coalesce(inner, inFlight, "coalesced-bad-bounds")
+      f1 <- collectBody(coalesce(rpcReq(RequestID.Num(1), "eth_blockNumber"))).start
+      _  <- started.get
+      f2 <- collectBody(coalesce(rpcReq(RequestID.Num(2), "eth_blockNumber"))).start
+      _  <- {
+        def awaitFollower: IO[Unit] =
+          IO.delay(Option(inFlight.get(Coalesce.Key("eth_blockNumber", None, Map.empty)))).flatMap {
+            case Some(flight) =>
+              flight.state.get.flatMap {
+                case Coalesce.FlightState.Open(fs) if fs.nonEmpty => IO.unit
+                case _                                            => IO.sleep(5.millis) *> awaitFollower
+              }
+            case None => IO.sleep(5.millis) *> awaitFollower
+          }
+        awaitFollower
+      }
+      _     <- release.complete(())
+      r1    <- f1.joinWithNever
+      r2    <- f2.joinWithNever
+      count <- calls.get
+    yield
+      assertEquals(count, 2)
+      assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":1}""")
+      assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":2}""")
+  }
