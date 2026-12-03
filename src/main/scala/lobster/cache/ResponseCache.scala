@@ -37,7 +37,12 @@ object ResponseCache:
   /**
    * Cache lookup key: isolates entries per [[lobster.remotes.Cached]] instance and per RPC call shape.
    */
-  final case class Key(nodeId: Int, method: String, params: Option[Json])
+  final case class Key(
+      nodeId: Int,
+      method: String,
+      params: Option[Json],
+      metadata: Map[String, String] = Map.empty
+  )
 
   final case class Entry(
       bytes: Array[Byte],
@@ -48,6 +53,10 @@ object ResponseCache:
       metadata: Option[Chunk[Byte]] = None
   )
 
+  private val weigher: Weigher[Key, Entry] = (key, entry) =>
+    val metaBytes = key.metadata.foldLeft(0L)((acc, kv) => acc + kv._1.length + kv._2.length)
+    math.min(Int.MaxValue.toLong, entry.weight.toLong + metaBytes).toInt
+
   def of(desc: CacheDesc, name: String, meter: Meter[IO]): Resource[IO, ResponseCache] =
     build(desc, name, Ticker.systemTicker(), meter)
 
@@ -55,9 +64,8 @@ object ResponseCache:
    * Synchronous constructor — no OTel metrics registered.
    */
   def make(desc: CacheDesc): ResponseCache =
-    val expiry: Expiry[Key, Entry]   = Expiry.writing((_, value) => value.ttlNanos)
-    val weigher: Weigher[Key, Entry] = (_, entry) => entry.weight
-    val underlying                   = Caffeine
+    val expiry: Expiry[Key, Entry] = Expiry.writing((_, value) => value.ttlNanos)
+    val underlying                 = Caffeine
       .newBuilder()
       .ticker(Ticker.systemTicker())
       .expireAfter(expiry)
@@ -87,8 +95,7 @@ object ResponseCache:
     build(desc, name, ticker, meter)
 
   private def build(desc: CacheDesc, name: String, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
-    val expiry: Expiry[Key, Entry]   = Expiry.writing((_, value) => value.ttlNanos)
-    val weigher: Weigher[Key, Entry] = (_, entry) => entry.weight
+    val expiry: Expiry[Key, Entry] = Expiry.writing((_, value) => value.ttlNanos)
     Resource
       .eval(IO.delay {
         Caffeine

@@ -412,6 +412,71 @@ class CachedTest extends munit.CatsEffectSuite {
         assertEquals(counter.get(), 2)
     }
   }
+
+  test("requests with different metadata (query params) do not share cache entries") {
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      val counter = AtomicInteger(0)
+      val inner   = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
+            val r     = req.body.values.head
+            val env   = req.metadata.getOrElse("env", "default")
+            val bytes = jsonResp(r.id, Json.fromString(env)).noSpaces.getBytes("UTF-8")
+            Stream.emit(Fixtures.bodyEnd(bytes, r.id))
+          }
+        override def healthCheck: Check = Check.always
+
+      val client = RemoteClient(new Cached(inner, cache, ttl, "test"))
+      val reqA   = RPCRequest(RequestBody.single(mkJrpcRequest("getSlot", id = 1)), metadata = Map("env" -> "a"))
+      val reqB   = RPCRequest(RequestBody.single(mkJrpcRequest("getSlot", id = 2)), metadata = Map("env" -> "b"))
+      val reqA2  = RPCRequest(RequestBody.single(mkJrpcRequest("getSlot", id = 3)), metadata = Map("env" -> "a"))
+
+      for
+        rA  <- client.process(reqA)
+        rB  <- client.process(reqB)
+        rA2 <- client.process(reqA2)
+      yield
+        assertEquals(counter.get(), 2)
+        assertEquals(rA, CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString("a")))))
+        assertEquals(rB, CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString("b")))))
+        assertEquals(rA2, CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(3), Json.fromString("a")))))
+    }
+  }
+
+  test("batch with duplicate JSON-RPC IDs does not poison cache for those IDs") {
+    withCached(CountingPerRequestMock(_)) { (client, counter) =>
+      val dupBatch = httpRequestOf(
+        RequestBody.multiple(
+          NonEmptyList.of(
+            mkJrpcRequest("method_a", id = 1),
+            mkJrpcRequest("method_b", id = 1),
+            mkJrpcRequest("method_unique", id = 2)
+          )
+        )
+      )
+
+      for
+        _  <- client.process(dupBatch)
+        rA <- client.process(httpRequestOf(mkJrpcRequest("method_a", id = 10)))
+        rB <- client.process(httpRequestOf(mkJrpcRequest("method_b", id = 11)))
+        rU <- client.process(httpRequestOf(mkJrpcRequest("method_unique", id = 12)))
+      yield
+        // 3 from initial batch + 2 misses for ambiguous id=1 items + 0 for cached method_unique = 5
+        assertEquals(counter.get(), 5)
+        assertEquals(
+          rA,
+          CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(10), Json.fromString("method_a"))))
+        )
+        assertEquals(
+          rB,
+          CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(11), Json.fromString("method_b"))))
+        )
+        assertEquals(
+          rU,
+          CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(12), Json.fromString("method_unique"))))
+        )
+    }
+  }
 }
 
 object CachedTest:
