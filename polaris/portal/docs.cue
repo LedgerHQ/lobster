@@ -16,6 +16,8 @@ import (
 
 site: pportal.#Portal & {
 	title:     "Lobster"
+	assets:    "assets"
+	logo:      "favicon.svg"
 	overrides: "theme"
 	groups: [
 		{

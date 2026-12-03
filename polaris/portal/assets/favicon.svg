@@ -1,0 +1,28 @@
+<!--
+SPDX-FileCopyrightText: 2026 Ledger SAS
+
+SPDX-License-Identifier: Apache-2.0
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="14" fill="#131214"/>
+  <!-- Antennae -->
+  <path d="M27 16 C22 10, 15 9, 10 11" stroke="#FF5A36" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M37 16 C42 10, 49 9, 54 11" stroke="#FF5A36" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- Left claw -->
+  <path d="M23 26 C15 24, 11 19, 13 14 C15 11, 19 13, 18 17 C21 15, 23 18, 21 22" fill="#FF5A36"/>
+  <!-- Right claw -->
+  <path d="M41 26 C49 24, 53 19, 51 14 C49 11, 45 13, 46 17 C43 15, 41 18, 43 22" fill="#FF5A36"/>
+  <!-- Body -->
+  <ellipse cx="32" cy="30" rx="8.5" ry="12" fill="#FF5A36"/>
+  <!-- Tail segments -->
+  <rect x="25.5" y="39" width="13" height="4.5" rx="2.2" fill="#E04422"/>
+  <rect x="27" y="44.5" width="10" height="4" rx="2" fill="#E04422"/>
+  <!-- Tail fan -->
+  <path d="M27 49 L21 55 C25 56, 29 54, 32 51 C35 54, 39 56, 43 55 L37 49 Z" fill="#FF5A36"/>
+  <!-- Legs -->
+  <path d="M24 30 L16 33 M24 35 L16 39 M25 40 L18 44" stroke="#FF5A36" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M40 30 L48 33 M40 35 L48 39 M39 40 L46 44" stroke="#FF5A36" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- Eyes -->
+  <circle cx="29" cy="21" r="1.6" fill="#131214"/>
+  <circle cx="35" cy="21" r="1.6" fill="#131214"/>
+</svg>
