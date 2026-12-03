@@ -6,7 +6,7 @@
 // @ref: @/polaris/portal/routes/
 // @ref: @/polaris/portal/components/
 // @ref: @/polaris/portal/content/
-// @ref: @/.polaris/config.yaml
+// @ref: @/polaris.yaml
 package portal
 
 import (
