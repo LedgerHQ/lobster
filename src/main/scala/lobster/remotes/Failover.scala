@@ -72,17 +72,25 @@ class Failover(
         case ResponseFrame.ErrorBody(_, err)       => shouldFailover(err)
         case ResponseFrame.ErrorBodyEnd(_, _, err) => shouldFailover(err)
         case _                                     => false
-      .flatMap:
-        case Left(frame)  => Stream.emit(frame)
-        case Right(chunk) =>
-          val retries = chunk.flatMap {
-            case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => Chunk.from(req.byID.get(ctx.value))
-            case _                                           => Chunk.empty
-          }
-          if retries.isEmpty then Stream.empty
-          else
-            val failoverReq = req.copy(body = RequestBody.fromChunk(retries))
-            Stream.exec(info(errorLog(retries.size))) ++ fallback(failoverReq)
+      .chunks
+      .flatMap: chunk =>
+        if chunk.forall(_.isLeft) then Stream.chunk(chunk.collect { case Left(frame) => frame })
+        else
+          Stream
+            .chunk(chunk)
+            .flatMap:
+              case Left(frame)     => Stream.emit(frame)
+              case Right(errChunk) =>
+                val retries = errChunk.flatMap {
+                  case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => Chunk.from(req.byID.get(ctx.value))
+                  case _                                           => Chunk.empty
+                }
+                if retries.isEmpty then Stream.chunk(errChunk)
+                else
+                  val failoverBody =
+                    if retries.size == 1 then RequestBody.single(retries(0))
+                    else RequestBody.fromChunk(retries)
+                  Stream.exec(info(errorLog(retries.size))) ++ fallback(req.copy(body = failoverBody))
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,
