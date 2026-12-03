@@ -6,7 +6,6 @@ package lobster.remotes
 
 import cats.data.NonEmptyList
 import cats.effect.IO
-import com.github.benmanes.caffeine.cache.Ticker
 import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
@@ -15,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
 import lobster.*
 import lobster.Fixtures.*
 import lobster.cache.ResponseCache
+import lobster.cache.ResponseCache.Ticker
 import lobster.desc.CacheDesc
 import lobster.remotes.CachedTest.*
 import org.http4s.Status

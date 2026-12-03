@@ -9,17 +9,24 @@ import io.circe.JsonObject
 import io.circe.syntax.*
 import java.time.Instant
 import scribe.LogRecord
-import scribe.json.ScribeJsonSupport
 import scribe.message.Message
+import scribe.output.LogOutput
+import scribe.output.TextOutput
+import scribe.output.format.OutputFormat
 import scribe.throwable.Trace
 import scribe.throwable.TraceElement
+import scribe.writer.Writer
 
-// mostly a copy-paste from https://github.com/outr/scribe/blob/master/jsonCirce/shared/src/main/scala/scribe/json/ScribeCirceJsonSupport.scala, a bit modified to have a better interface with DDG
-case object JsonLogTransformer extends ScribeJsonSupport[Json]:
+case object JsonLogTransformer:
 
   def json2String(json: Json): String = json.deepDropNullValues.noSpaces
 
-  override def logRecord2Json(record: LogRecord): Json = {
+  def writer(underlying: Writer): Writer = new Writer:
+    override def write(record: LogRecord, output: LogOutput, outputFormat: OutputFormat): Unit =
+      val json = json2String(logRecord2Json(record))
+      underlying.write(record, new TextOutput(json), outputFormat)
+
+  def logRecord2Json(record: LogRecord): Json = {
     def formatStackElem(element: TraceElement): String =
       s"at ${element.`class`}.${element.method}(${element.fileName}:${element.line})"
 
@@ -74,5 +81,5 @@ case object JsonLogTransformer extends ScribeJsonSupport[Json]:
       "logger.method_name" -> record.methodName.fold(Json.Null)(_.asJson)
     )
 
-    jsonExtras(record, JsonObject(context*).deepMerge(error).deepMerge(json).deepMerge(extraFields).asJson)
+    JsonObject(context*).deepMerge(error).deepMerge(json).deepMerge(extraFields).asJson
   }

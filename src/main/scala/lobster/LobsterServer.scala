@@ -33,7 +33,6 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
-import scala.io.Source
 import scala.util.matching.Regex
 import scribe.cats.io.*
 
@@ -432,19 +431,33 @@ object LobsterServer {
       case false => ServiceUnavailable()
     }
 
+  private val mermaidTemplate: String =
+    """<!DOCTYPE html>
+      |<html lang="en">
+      |<head>
+      |    <meta charset="UTF-8">
+      |    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      |    <title>🦞 Lobster Proxy Flow Chart</title>
+      |    <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+      |</head>
+      |<body>
+      |<div class="mermaid">
+      |{{mermaid}}
+      |</div>
+      |<script>
+      |    mermaid.initialize({ startOnLoad: true });
+      |</script>
+      |</body>
+      |</html>""".stripMargin
+
   def flowchart(remote: Remote): IO[Response[IO]] =
     Flowchart
       .applyIO(remote)
-      .flatMap { flowchart =>
-        Resource
-          .make(IO(Source.fromResource("mermaid/mermaid.html")))(source => IO(source.close()))
-          .use { source =>
-            val htmlResponse = source.getLines().mkString("\n").replace("{{mermaid}}", flowchart)
-            Response[IO](Status.Ok)
-              .withBodyStream(Stream.emit(htmlResponse).through(fs2.text.utf8.encode))
-              .withContentType(`Content-Type`(MediaType.text.html))
-              .pure
-          }
+      .map { flowchart =>
+        val htmlResponse = mermaidTemplate.replace("{{mermaid}}", flowchart)
+        Response[IO](Status.Ok)
+          .withBodyStream(Stream.emit(htmlResponse).through(fs2.text.utf8.encode))
+          .withContentType(`Content-Type`(MediaType.text.html))
       }
       .onError(e => error("Failed to generate flowchart", e))
 

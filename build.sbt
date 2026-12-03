@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import com.typesafe.sbt.packager.docker.ExecCmd
+import scala.scalanative.build.*
 import scala.sys.process.Process
 
 ThisBuild / scalaVersion  := "3.9.0"
@@ -47,7 +48,7 @@ val catsCoreVersion        = "2.13.0"
 val catsEffectVersion      = "3.7.1"
 val munitCatsEffectVersion = "2.2.1"
 val tomlVersion            = "0.3.0"
-val caffeineVersion        = "3.3.1"
+val scalaJavaTimeVersion   = "2.11.0"
 
 // Regenerate config/gen/<name>.toml from the typed CUE examples in config/.
 // There is one `<name>.cue` per example, each holding a `examples.<name>`
@@ -130,6 +131,7 @@ lazy val root = (project in file("."))
       case ExecCmd("ENTRYPOINT", _*) => true
       case _                         => false
     },
+    Compile / unmanagedSourceDirectories += (ThisBuild / baseDirectory).value / "src" / "main" / "scala-jvm",
     libraryDependencies ++= Seq(
       "org.typelevel"                %% "cats-core"                  % catsCoreVersion,
       "org.http4s"                   %% "http4s-core"                % http4sVersion,
@@ -155,9 +157,48 @@ lazy val root = (project in file("."))
       "com.outr"                     %% "scribe"                     % scribeVersion,
       "com.outr"                     %% "scribe-slf4j2"              % scribeVersion,
       "com.outr"                     %% "scribe-cats"                % scribeVersion,
-      "com.outr"                     %% "scribe-json-circe"          % scribeVersion,
-      "com.indoorvivants"            %% "toml"                       % tomlVersion,
-      "com.github.ben-manes.caffeine" % "caffeine"                   % caffeineVersion
+      "com.indoorvivants"            %% "toml"                       % tomlVersion
+    )
+  )
+
+lazy val lobsterNative = (project in file("native"))
+  .enablePlugins(ScalaNativePlugin, BuildInfoPlugin)
+  .settings(
+    name                                 := "lobster",
+    buildInfoKeys                        := Seq[BuildInfoKey](name, version),
+    buildInfoPackage                     := "lobster",
+    Compile / mainClass                  := Some("lobster.Lobster"),
+    Compile / unmanagedSourceDirectories := Seq(
+      (ThisBuild / baseDirectory).value / "src" / "main" / "scala",
+      (ThisBuild / baseDirectory).value / "src" / "main" / "scala-native"
+    ),
+    nativeConfig ~= {
+      _.withMode(Mode.releaseFast)
+        .withGC(GC.immix)
+        .withMultithreading(true)
+    },
+    libraryDependencies ++= Seq(
+      "org.typelevel"     %% "cats-core"            % catsCoreVersion,
+      "org.typelevel"     %% "cats-effect"          % catsEffectVersion,
+      "co.fs2"            %% "fs2-core"             % fs2Version,
+      "co.fs2"            %% "fs2-io"               % fs2Version,
+      "org.http4s"        %% "http4s-core"          % http4sVersion,
+      "org.http4s"        %% "http4s-client"        % http4sVersion,
+      "org.http4s"        %% "http4s-server"        % http4sVersion,
+      "org.http4s"        %% "http4s-dsl"           % http4sVersion,
+      "org.http4s"        %% "http4s-ember-client"  % http4sVersion,
+      "org.http4s"        %% "http4s-ember-server"  % http4sVersion,
+      "org.http4s"        %% "http4s-circe"         % http4sVersion,
+      "io.circe"          %% "circe-generic"        % circeVersion,
+      "io.circe"          %% "circe-literal"        % circeVersion,
+      "io.circe"          %% "circe-parser"         % circeVersion,
+      "org.typelevel"     %% "otel4s-sdk"           % otel4sVersion,
+      "org.typelevel"     %% "otel4s-sdk-exporter"  % otel4sVersion,
+      "com.outr"          %% "scribe"               % scribeVersion,
+      "com.outr"          %% "scribe-cats"          % scribeVersion,
+      "com.indoorvivants" %% "toml"                 % tomlVersion,
+      "io.github.cquiroz" %% "scala-java-time"      % scalaJavaTimeVersion,
+      "io.github.cquiroz" %% "scala-java-time-tzdb" % scalaJavaTimeVersion
     )
   )
 

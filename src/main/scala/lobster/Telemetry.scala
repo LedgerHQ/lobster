@@ -5,7 +5,6 @@
 package lobster
 
 import cats.effect.*
-import java.lang.management.ManagementFactory
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.metrics.Meter
@@ -56,26 +55,7 @@ object Telemetry:
             resource.mergeUnsafe(custom)
       .evalMap: base =>
         base.sdk.meterProvider.get(effectiveName)
-      .flatMap(jvmMetrics(_).map(_ => Meter.noop[IO]))
-
-  private def jvmMetrics(meter: Meter[IO]): Resource[IO, Unit] =
-    val memory = ManagementFactory.getMemoryMXBean
-    val os     = ManagementFactory.getOperatingSystemMXBean
-      .asInstanceOf[com.sun.management.OperatingSystemMXBean]
-    for
-      _ <- meter
-        .observableGauge[Long]("jvm.memory.heap.used")
-        .withDescription("JVM heap memory used")
-        .withUnit("By")
-        .createWithCallback: obs =>
-          IO.delay(memory.getHeapMemoryUsage.getUsed).flatMap(obs.record(_))
-      _ <- meter
-        .observableGauge[Double]("jvm.cpu.recent_utilization")
-        .withDescription("Recent CPU utilization for the JVM process")
-        .withUnit("1")
-        .createWithCallback: obs =>
-          IO.delay(os.getProcessCpuLoad).flatMap(obs.record(_))
-    yield ()
+      .flatMap(PlatformMetrics.runtimeMetrics(_).map(_ => Meter.noop[IO]))
 
   def initialize(enabled: Enabled, serviceNameOverride: Option[String] = None): Resource[IO, Meter[IO]] =
     enabled match
