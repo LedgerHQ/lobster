@@ -40,16 +40,12 @@ class Cached(
   private val nameAttribute = Attribute("remote.name", name)
 
   private def keyFor(wr: WireRequest): ResponseCache.Key =
-    ResponseCache.Key(nodeId, wr.method.value, wr.params.map(_.noSpaces))
+    ResponseCache.Key(nodeId, wr.method.value, wr.params)
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(
-        Stream
-          .emits(req.body.values.toList)
-          .evalMap(wr => cache.get(keyFor(wr)).tupleLeft(wr))
-          .compile
-          .toList
+        req.body.values.toList.traverse(wr => cache.get(keyFor(wr)).tupleLeft(wr))
       )
       .flatMap { lookups =>
         val (hits, misses) = lookups.partitionMap {
@@ -63,7 +59,9 @@ class Cached(
         )
 
         val hitStream =
-          Stream.emits(hits.flatMap((wr, entry) => ResponseFrame.withId(entry.bytes, entry.bounds, wr.id).toList))
+          Stream.emits(
+            hits.flatMap((wr, entry) => ResponseFrame.withId(entry.bytes, entry.bounds, wr.id, entry.metadata).toList)
+          )
 
         val responses = NonEmptyList.fromList(misses) match
           case None =>
@@ -80,38 +78,50 @@ class Cached(
       }
 
   /**
-   * Accumulate all frame bytes per response object; on BodyEnd, store the flat chunk in the cache
-   * keyed by the corresponding miss request. The id-token byte range comes from the [[IDContext]]
-   * carried by the BodyEnd frame, populated during the upstream parse.
+   * Accumulate frame bytes per response object up to `cache.maxBytes`; on BodyEnd, store the flat
+   * chunk in the cache keyed by the corresponding miss request. Responses exceeding `cache.maxBytes`
+   * drop the accumulator immediately and keep streaming without caching.
    */
   private def intercept(missByID: Map[RequestID, WireRequest]): Pipe[IO, ResponseFrame, ResponseFrame] =
-    def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte]): Pull[IO, ResponseFrame, Unit] =
+    val maxBytes = cache.maxBytes
+
+    def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte], tooLarge: Boolean): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons.flatMap:
         case Some((chunk, rest)) if chunk.isEmpty =>
-          go(rest, acc)
+          go(rest, acc, tooLarge)
         case Some((chunk, rest)) =>
-          def step(idx: Int, curAcc: Chunk[Byte]): Pull[IO, ResponseFrame, Chunk[Byte]] =
-            if idx >= chunk.size then Pull.pure(curAcc)
+          def step(
+              idx: Int,
+              curAcc: Chunk[Byte],
+              curTooLarge: Boolean
+          ): Pull[IO, ResponseFrame, (Chunk[Byte], Boolean)] =
+            if idx >= chunk.size then Pull.pure((curAcc, curTooLarge))
             else
               chunk(idx) match
                 case h: ResponseFrame.Header =>
-                  step(idx + 1, curAcc ++ h.chunk)
+                  if curTooLarge || curAcc.size.toLong + h.chunk.size > maxBytes then step(idx + 1, Chunk.empty, true)
+                  else step(idx + 1, curAcc ++ h.chunk, false)
                 case b: ResponseFrame.Body =>
-                  step(idx + 1, curAcc ++ b.chunk)
+                  if curTooLarge || curAcc.size.toLong + b.chunk.size > maxBytes then step(idx + 1, Chunk.empty, true)
+                  else step(idx + 1, curAcc ++ b.chunk, false)
                 case e: ResponseFrame.BodyEnd =>
-                  val allBytes = curAcc ++ e.chunk
-                  val cacheOp  = e.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)) match
-                    case Some((ctx, wr)) =>
-                      cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl)
-                    case None => IO.unit
-                  Pull.eval(cacheOp) >> step(idx + 1, Chunk.empty)
+                  val cacheOp =
+                    if curTooLarge || curAcc.size.toLong + e.chunk.size > maxBytes then IO.unit
+                    else
+                      val allBytes = curAcc ++ e.chunk
+                      e.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)) match
+                        case Some((ctx, wr)) =>
+                          cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl, e.metadata)
+                        case None => IO.unit
+                  Pull.eval(cacheOp) >> step(idx + 1, Chunk.empty, false)
                 case _ =>
-                  step(idx + 1, Chunk.empty)
+                  step(idx + 1, Chunk.empty, false)
 
-          step(0, acc).flatMap(nextAcc => Pull.output(chunk) >> go(rest, nextAcc))
+          step(0, acc, tooLarge).flatMap: (nextAcc, nextTooLarge) =>
+            Pull.output(chunk) >> go(rest, nextAcc, nextTooLarge)
         case None => Pull.done
 
-    s => go(s, Chunk.empty).stream
+    s => go(s, Chunk.empty, tooLarge = false).stream
 
   override def healthCheck: Check = inner.healthCheck
 

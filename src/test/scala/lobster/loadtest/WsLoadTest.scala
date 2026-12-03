@@ -9,6 +9,7 @@ import cats.effect.Resource
 import cats.syntax.all.*
 import com.comcast.ip4s.*
 import fs2.Stream
+import fs2.io.net.SocketOption
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.*
@@ -84,6 +85,7 @@ class WsLoadTest extends munit.CatsEffectSuite:
       _ <- EmberServerBuilder
         .default[IO]
         .withPort(Port.fromInt(nodePort).get)
+        .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
         .withHttpWebSocketApp(ws => node(ws).orNotFound)
         .build
       remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(topology)

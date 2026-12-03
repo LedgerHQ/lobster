@@ -10,6 +10,8 @@ import com.github.benmanes.caffeine.cache.Caffeine
 import com.github.benmanes.caffeine.cache.Expiry
 import com.github.benmanes.caffeine.cache.Ticker
 import com.github.benmanes.caffeine.cache.Weigher
+import fs2.Chunk
+import io.circe.Json
 import java.time.Duration
 import lobster.RequestID
 import lobster.desc.CacheDesc
@@ -18,8 +20,16 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.FiniteDuration
 
 trait ResponseCache:
+  def maxBytes: Long
   def get(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]]
-  def put(key: ResponseCache.Key, bytes: Array[Byte], id: RequestID, bounds: (Int, Int), ttl: FiniteDuration): IO[Unit]
+  def put(
+      key: ResponseCache.Key,
+      bytes: Array[Byte],
+      id: RequestID,
+      bounds: (Int, Int),
+      ttl: FiniteDuration,
+      metadata: Option[Chunk[Byte]] = None
+  ): IO[Unit]
   def cleanUp: IO[Unit]
 
 object ResponseCache:
@@ -27,9 +37,16 @@ object ResponseCache:
   /**
    * Cache lookup key: isolates entries per [[lobster.remotes.Cached]] instance and per RPC call shape.
    */
-  final case class Key(nodeId: Int, method: String, paramsJson: Option[String])
+  final case class Key(nodeId: Int, method: String, params: Option[Json])
 
-  final case class Entry(bytes: Array[Byte], originalId: RequestID, bounds: (Int, Int), ttlNanos: Duration, weight: Int)
+  final case class Entry(
+      bytes: Array[Byte],
+      originalId: RequestID,
+      bounds: (Int, Int),
+      ttlNanos: Duration,
+      weight: Int,
+      metadata: Option[Chunk[Byte]] = None
+  )
 
   def of(desc: CacheDesc, name: String, meter: Meter[IO]): Resource[IO, ResponseCache] =
     build(desc, name, Ticker.systemTicker(), meter)
@@ -48,9 +65,19 @@ object ResponseCache:
       .weigher(weigher)
       .build[Key, Entry]()
     new ResponseCache:
+      val maxBytes: Long                   = desc.maxBytes
       def get(key: Key): IO[Option[Entry]] = IO.delay(Option(underlying.getIfPresent(key)))
-      def put(key: Key, bytes: Array[Byte], id: RequestID, bounds: (Int, Int), ttl: FiniteDuration): IO[Unit] =
-        IO.delay { underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length)) }
+      def put(
+          key: Key,
+          bytes: Array[Byte],
+          id: RequestID,
+          bounds: (Int, Int),
+          ttl: FiniteDuration,
+          metadata: Option[Chunk[Byte]] = None
+      ): IO[Unit] =
+        IO.delay {
+          underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length, metadata))
+        }
       def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
 
   /**
@@ -75,9 +102,19 @@ object ResponseCache:
       })
       .flatMap { underlying =>
         val cache: ResponseCache = new ResponseCache:
+          val maxBytes: Long                   = desc.maxBytes
           def get(key: Key): IO[Option[Entry]] = IO.delay(Option(underlying.getIfPresent(key)))
-          def put(key: Key, bytes: Array[Byte], id: RequestID, bounds: (Int, Int), ttl: FiniteDuration): IO[Unit] =
-            IO.delay { underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length)) }
+          def put(
+              key: Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[Chunk[Byte]] = None
+          ): IO[Unit] =
+            IO.delay {
+              underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length, metadata))
+            }
           def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
 
         // Hits and misses are reported per method by lobster_remote_cache_hit_number, in Cached.
