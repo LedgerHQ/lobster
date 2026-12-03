@@ -17,6 +17,7 @@ import javax.net.ssl.SSLEngine
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509ExtendedTrustManager
 import org.http4s.client.Client
+import org.http4s.client.middleware.GZip
 import org.http4s.client.websocket.WSClient
 import org.http4s.ember.client.EmberClient
 import org.http4s.ember.client.EmberClientBuilder
@@ -80,13 +81,13 @@ object LobsterClient {
         )
         .withUnit("{connection}")
         .createWithCallback(m => inflight.get.flatMap(v => m.record(v, nameAttr)))
-    yield Client[IO] { req =>
+    yield GZip()(Client[IO] { req =>
       client.run(req).flatMap { resp =>
         Resource
           .make(inflight.update(_ + 1L))(_ => inflight.update(_ - 1L))
           .map(_ => resp)
       }
-    }
+    })
   }
 }
 

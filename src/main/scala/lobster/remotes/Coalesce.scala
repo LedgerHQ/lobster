@@ -5,8 +5,10 @@
 package lobster
 package remotes
 
+import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Ref
+import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
@@ -255,8 +257,57 @@ class Coalesce(
 
     go(follower.channel.stream, receivedAny = false).stream
 
+  private def tryJoinExisting(wr: WireRequest, metadata: Map[String, String]): IO[Option[Follower]] =
+    val key = keyFor(wr, metadata)
+    IO.delay(inFlight.get(key)).flatMap {
+      case null     => IO.pure(None)
+      case existing =>
+        Channel.bounded[IO, FollowerMsg](FollowerBufferChunks).flatMap { ch =>
+          val follower = new Follower(wr.id, wr.method, ch)
+          existing.state.modify {
+            case FlightState.Open(fs) => (FlightState.Open(follower :: fs), Some(follower))
+            case other                => (other, None)
+          }
+        }
+    }
+
+  private def applyBatch(req: RPCRequest): Stream[IO, ResponseFrame] =
+    val acquire: IO[(List[(WireRequest, Follower)], List[WireRequest])] =
+      req.body.values.toList
+        .traverse(wr => tryJoinExisting(wr, req.metadata).map(wr -> _))
+        .map(_.partitionMap {
+          case (wr, Some(f)) => Left(wr -> f)
+          case (wr, None)    => Right(wr)
+        })
+
+    val release: ((List[(WireRequest, Follower)], List[WireRequest])) => IO[Unit] = { case (joined, _) =>
+      joined.traverse_ { case (_, f) => f.channel.close.void }
+    }
+
+    Stream.bracket(acquire)(release).flatMap {
+      case (Nil, _) =>
+        inner(req)
+      case (joined, misses) =>
+        val joinedStreams = joined.map { case (wr, f) =>
+          followChannel(f, req.copy(body = RequestBody.single(wr)))
+        }
+        val missStream = NonEmptyList.fromList(misses).map { missList =>
+          val missBody =
+            if missList.tail.isEmpty then RequestBody.single(missList.head)
+            else RequestBody.multiple(missList)
+          inner(req.copy(body = missBody))
+        }
+        val allStreams = joinedStreams ++ missStream.toList
+        if allStreams.size == 1 then allStreams.head
+        else
+          Stream.eval(Semaphore[IO](1)).flatMap { sem =>
+            Stream.emits(allStreams).map(_.through(rpcObjectSyncPipe(sem))).parJoinUnbounded
+          }
+    }
+
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    if req.transport != Transport.Http || req.body.shape != Shape.Single then inner(req)
+    if req.transport != Transport.Http then inner(req)
+    else if req.body.shape == Shape.Multiple then applyBatch(req)
     else
       val wr  = req.body.values.head
       val key = keyFor(wr, req.metadata)
