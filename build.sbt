@@ -119,6 +119,10 @@ lazy val root = (project in file("."))
     Test / envVars := Map("RELEASE_NAME" -> name.value),
     Test / testOptions ++= (if (sys.env.contains("LOADTEST")) Nil
                             else Seq(Tests.Argument(new TestFramework("munit.Framework"), "--exclude-tags=loadtest"))),
+    Universal / javaOptions ++= Seq(
+      "-J-XX:+UseG1GC",
+      "-Dcats.effect.tracing.mode=none"
+    ),
     dockerBaseImage                      := "jfrog.ledgerlabs.net/infra-oci-prod-green/debian-jdk:21",
     Docker / daemonUserUid               := None,
     Docker / daemonUser                  := "ledger",
