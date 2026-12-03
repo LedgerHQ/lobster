@@ -39,13 +39,13 @@ class Cached(
 
   private val nameAttribute = Attribute("remote.name", name)
 
-  private def keyFor(wr: WireRequest): ResponseCache.Key =
-    ResponseCache.Key(nodeId, wr.method.value, wr.params)
+  private def keyFor(wr: WireRequest, metadata: Map[String, String]): ResponseCache.Key =
+    ResponseCache.Key(nodeId, wr.method.value, wr.params, metadata)
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(
-        req.body.values.toList.traverse(wr => cache.get(keyFor(wr)).tupleLeft(wr))
+        req.body.values.toList.traverse(wr => cache.get(keyFor(wr, req.metadata)).tupleLeft(wr))
       )
       .flatMap { lookups =>
         val (hits, misses) = lookups.partitionMap {
@@ -70,8 +70,10 @@ class Cached(
             val missBody =
               if missList.tail.isEmpty then RequestBody.single(missList.head)
               else RequestBody.multiple(missList)
-            val missByID    = missList.toList.map(wr => wr.id -> wr).toMap
-            val intercepted = inner(req.copy(body = missBody)).through(intercept(missByID))
+            // Exclude ambiguous duplicate JSON-RPC IDs from caching so one item's response cannot
+            // be stored under another item's cache key.
+            val missByID    = missList.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
+            val intercepted = inner(req.copy(body = missBody)).through(intercept(missByID, req.metadata))
             hitStream ++ intercepted
 
         recordOutcome ++ responses
@@ -82,7 +84,10 @@ class Cached(
    * chunk in the cache keyed by the corresponding miss request. Responses exceeding `cache.maxBytes`
    * drop the accumulator immediately and keep streaming without caching.
    */
-  private def intercept(missByID: Map[RequestID, WireRequest]): Pipe[IO, ResponseFrame, ResponseFrame] =
+  private def intercept(
+      missByID: Map[RequestID, WireRequest],
+      metadata: Map[String, String]
+  ): Pipe[IO, ResponseFrame, ResponseFrame] =
     val maxBytes = cache.maxBytes
 
     def go(s: Stream[IO, ResponseFrame], acc: Chunk[Byte], tooLarge: Boolean): Pull[IO, ResponseFrame, Unit] =
@@ -111,7 +116,7 @@ class Cached(
                       val allBytes = curAcc ++ e.chunk
                       e.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)) match
                         case Some((ctx, wr)) =>
-                          cache.put(keyFor(wr), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl, e.metadata)
+                          cache.put(keyFor(wr, metadata), allBytes.toArray, wr.id, (ctx.from, ctx.to), ttl, e.metadata)
                         case None => IO.unit
                   Pull.eval(cacheOp) >> step(idx + 1, Chunk.empty, false)
                 case _ =>
