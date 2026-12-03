@@ -533,74 +533,81 @@ class Coalesce(
         case Role.Bypass           => inner(req)
 
   private def applyBatch(req: RPCRequest): Stream[IO, ResponseFrame] =
-    val acquire: IO[BatchPlan] =
-      req.body.values.toList
-        .foldM(
-          (
-            List.empty[(WireRequest, Key, Flight)],
-            List.empty[WireRequest],
-            List.empty[(WireRequest, Follower)],
-            Set.empty[RequestID]
-          )
-        ) { case ((leaders, bypass, joined, seenIds), wr) =>
-          val key = keyFor(wr, req.metadata)
-          IO.delay(inFlight.get(key)).flatMap {
-            case existing if existing != null =>
-              tryJoinFlight(wr, existing).map:
-                case Some(f) => (leaders, bypass, (wr, f) :: joined, seenIds)
-                case None    => (leaders, wr :: bypass, joined, seenIds)
-            case null =>
-              if seenIds.contains(wr.id) then IO.pure((leaders, wr :: bypass, joined, seenIds))
-              else
+    val items = req.body.values.toList
+    // Duplicate JSON-RPC IDs within the same batch make response-to-request correlation ambiguous
+    // (a bypassed item's response could match a leader's ID); pass the whole batch through untouched.
+    if items.map(_.id).distinct.size != items.size then inner(req)
+    else
+      val acquire: IO[BatchPlan] =
+        items
+          .foldM(
+            (List.empty[(WireRequest, Key, Flight)], List.empty[WireRequest], List.empty[(WireRequest, Follower)])
+          ) { case ((leaders, bypass, joined), wr) =>
+            val key = keyFor(wr, req.metadata)
+            IO.delay(inFlight.get(key)).flatMap {
+              case existing if existing != null =>
+                tryJoinFlight(wr, existing).map:
+                  case Some(f) => (leaders, bypass, (wr, f) :: joined)
+                  case None    => (leaders, wr :: bypass, joined)
+              case null =>
                 Ref.of[IO, FlightState](FlightState.Open(Nil)).flatMap { stateRef =>
                   val fresh = new Flight(stateRef)
                   IO.delay(inFlight.putIfAbsent(key, fresh)).flatMap {
                     case null =>
-                      IO.pure(((wr, key, fresh) :: leaders, bypass, joined, seenIds + wr.id))
+                      IO.pure(((wr, key, fresh) :: leaders, bypass, joined))
                     case existing =>
                       tryJoinFlight(wr, existing).map:
-                        case Some(f) => (leaders, bypass, (wr, f) :: joined, seenIds)
-                        case None    => (leaders, wr :: bypass, joined, seenIds)
+                        case Some(f) => (leaders, bypass, (wr, f) :: joined)
+                        case None    => (leaders, wr :: bypass, joined)
                   }
                 }
-          }
-        }
-        .map { (leaders, bypass, joined, _) =>
-          BatchPlan(leaders.reverse, bypass.reverse, joined.reverse)
-        }
-
-    val release: BatchPlan => IO[Unit] = plan =>
-      plan.joined.traverse_((_, f) => f.channel.close.void) *>
-        plan.leaders.traverse_((_, key, flight) => releaseLeader(key, flight))
-
-    Stream
-      .bracket(acquire)(release)
-      .flatMap { plan =>
-        val upstreamItems = plan.leaders.map(_._1) ++ plan.bypass
-
-        def upstreamStream: Option[Stream[IO, ResponseFrame]] =
-          NonEmptyList.fromList(upstreamItems).map { nel =>
-            val reqBody =
-              if nel.tail.isEmpty then RequestBody.single(nel.head)
-              else RequestBody.multiple(nel)
-            val upstreamReq = req.copy(body = reqBody)
-            if plan.leaders.isEmpty then inner(upstreamReq)
-            else if nel.tail.isEmpty && plan.leaders.size == 1 then
-              val (_, key, flight) = plan.leaders.head
-              inner(upstreamReq).through(interceptLeader(key, flight))
-            else inner(upstreamReq).through(interceptBatchLeaders(plan.leaders))
-          }
-
-        if plan.joined.isEmpty then upstreamStream.getOrElse(inner(req))
-        else
-          Stream.eval(Semaphore[IO](1)).flatMap { sem =>
-            val leaderPart   = upstreamStream.map(_.through(rpcObjectSyncPipe(sem))).toList
-            val followerPart = plan.joined.map { (wr, f) =>
-              followBatchItem(f, req.copy(body = RequestBody.single(wr)), sem)
             }
-            Stream.emits(leaderPart ++ followerPart).parJoinUnbounded
           }
-      }
+          .map { (leaders, bypass, joined) =>
+            BatchPlan(leaders.reverse, bypass.reverse, joined.reverse)
+          }
+
+      val releaseLeaders: List[(WireRequest, Key, Flight)] => IO[Unit] =
+        _.traverse_((_, key, flight) => releaseLeader(key, flight))
+
+      val release: BatchPlan => IO[Unit] = plan =>
+        plan.joined.traverse_((_, f) => f.channel.close.void) *>
+          releaseLeaders(plan.leaders)
+
+      Stream
+        .bracket(acquire)(release)
+        .flatMap { plan =>
+          val upstreamItems = plan.leaders.map(_._1) ++ plan.bypass
+
+          def upstreamStream: Option[Stream[IO, ResponseFrame]] =
+            NonEmptyList.fromList(upstreamItems).map { nel =>
+              val reqBody =
+                if nel.tail.isEmpty then RequestBody.single(nel.head)
+                else RequestBody.multiple(nel)
+              val upstreamReq = req.copy(body = reqBody)
+              val raw         =
+                if plan.leaders.isEmpty then inner(upstreamReq)
+                else if nel.tail.isEmpty && plan.leaders.size == 1 then
+                  val (_, key, flight) = plan.leaders.head
+                  inner(upstreamReq).through(interceptLeader(key, flight))
+                else inner(upstreamReq).through(interceptBatchLeaders(plan.leaders))
+              // Release leader flights as soon as the upstream branch finishes (even on empty or
+              // incomplete upstream responses) so intra-batch followers do not hang waiting for the
+              // outer bracket finalizer. `releaseLeader` is idempotent.
+              if plan.leaders.isEmpty then raw
+              else raw.onFinalize(releaseLeaders(plan.leaders))
+            }
+
+          if plan.joined.isEmpty then upstreamStream.getOrElse(inner(req))
+          else
+            Stream.eval(Semaphore[IO](1)).flatMap { sem =>
+              val leaderPart   = upstreamStream.map(_.through(rpcObjectSyncPipe(sem))).toList
+              val followerPart = plan.joined.map { (wr, f) =>
+                followBatchItem(f, req.copy(body = RequestBody.single(wr)), sem)
+              }
+              Stream.emits(leaderPart ++ followerPart).parJoinUnbounded
+            }
+        }
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.transport != Transport.Http then inner(req)

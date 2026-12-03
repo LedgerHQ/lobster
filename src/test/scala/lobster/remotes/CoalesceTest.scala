@@ -445,6 +445,65 @@ class CoalesceTest extends munit.CatsEffectSuite:
       assertEquals(byId, Map(1 -> "small", 2 -> payload, 3 -> payload, 4 -> payload))
   }
 
+  test("incomplete upstream batch releases leader flights so intra-batch followers fall back without hanging") {
+    for
+      calls <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(calls.getAndUpdate(_ + 1)).flatMap {
+            case 0 => Stream.empty // upstream returns empty response for the batch leader
+            case _ => Stream.emits(req.body.toList).flatMap(wr => okFrames(wr.id, "\"fallback\""))
+          }
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test-incomplete-batch")
+      batch = RPCRequest(
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2)))
+      )
+      out   <- collectBody(coalesce(batch), Shape.Multiple)
+      count <- calls.get
+    yield
+      assertEquals(count, 2)
+      val arr = io.circe.parser.parse(out).fold(e => fail(s"invalid out ($e)"), _.asArray.get)
+      assertEquals(arr.size, 1)
+      assertEquals(arr.head.hcursor.get[Int]("id"), Right(2))
+      assertEquals(arr.head.hcursor.get[String]("result"), Right("fallback"))
+  }
+
+  test("batch with duplicate request IDs bypasses coalescing to avoid cross-request response misrouting") {
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(calls.getAndUpdate(_ + 1)).flatMap { n =>
+            val gate = if n == 0 then Stream.exec(started.complete(()) *> release.get) else Stream.empty
+            // Return B's response first even though A was requested first (both share id=1).
+            val items = if req.body.toList.size > 1 then req.body.toList.reverse else req.body.toList
+            gate ++ Stream.emits(items).flatMap(wr => okFrames(wr.id, s""""${wr.method.value}""""))
+          }
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test-dup-id")
+      dupBatch = RPCRequest(
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 1)))
+      )
+      fBatch  <- collectBody(coalesce(dupBatch), Shape.Multiple).start
+      _       <- started.get
+      fSingle <- collectBody(coalesce(rpcReq(RequestID.Num(99), "mA")), Shape.Single).start
+      _       <- IO.sleep(20.millis)
+      _       <- release.complete(())
+      _       <- fBatch.joinWithNever
+      rSingle <- fSingle.joinWithNever
+      count   <- calls.get
+    yield
+      assertEquals(count, 2) // dup-id batch did not publish flights; single mA ran independently
+      val jSingle = io.circe.parser.parse(rSingle).fold(e => fail(s"invalid rSingle ($e)"), identity)
+      assertEquals(jSingle.hcursor.get[Int]("id"), Right(99))
+      assertEquals(jSingle.hcursor.get[String]("result"), Right("mA"))
+  }
+
   test("TOML config parses Coalesce") {
     val toml =
       """
