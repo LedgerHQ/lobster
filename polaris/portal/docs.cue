@@ -25,6 +25,7 @@ site: pportal.#Portal & {
 			pages: [
 				routes.#Overview.page,
 				routes.#Quickstart.page,
+				routes.#Onboarding.page,
 			]
 		},
 		{
