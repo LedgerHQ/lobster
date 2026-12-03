@@ -212,10 +212,13 @@ class Coalesce(
         (chunk(0), chunk(1)) match
           case (ResponseFrame.Header(h, _), ResponseFrame.BodyEnd(e, Some(ctx), meta)) =>
             val full = (h ++ e).toArray
-            val send = followers.traverse_ { (f, _) =>
-              val frames = ResponseFrame.withId(full, (ctx.from, ctx.to), f.id, meta)
-              sendFinal(f, FollowerMsg.Frames(frames, isLast = true))
-            }
+            val send =
+              if ctx.from >= 0 && ctx.to <= full.length then
+                followers.traverse_ { (f, _) =>
+                  val frames = ResponseFrame.withId(full, (ctx.from, ctx.to), f.id, meta)
+                  sendFinal(f, FollowerMsg.Frames(frames, isLast = true))
+                }
+              else sendAndClose(followers.map(_._1), FollowerMsg.Fallback)
             (send *> flight.state.set(FlightState.Closed)).as((Nil, true, full.length, true))
           case _ =>
             fanOutStep(chunk, 0, followers, headerIdSpliced, offset)
