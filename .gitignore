@@ -32,4 +32,6 @@ toml-verif/deposit/*
 !toml-verif/deposit/example.toml
 investigation/
 .polaris-index/
+.polaris/portal/
 .mcp.json
+.polaris/index

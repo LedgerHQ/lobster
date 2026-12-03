@@ -12,7 +12,7 @@ inputs:
   java-version:
     description: 'Java version'
     required: true
-    default: 21
+    default: 25
   java-distribution:
     description: 'Java distribution'
     required: true
@@ -27,7 +27,7 @@ runs:
   steps:
 
     - name: Setup Java
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v6
       with:
         distribution: ${{ inputs.java-distribution }}
         java-version: ${{ inputs.java-version }}

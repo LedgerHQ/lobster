@@ -6,12 +6,13 @@ experimental = true
 
 [tools]
 "github:cue-lang/cue" = "0.18.0-rc.4"
+hugo                  = "0.145.0"
 
 [tool_alias]
 polaris = "github:LedgerHQ/polaris"
 
 [tools."github:LedgerHQ/polaris"]
-version = "0.13.4"
+version = "0.17.0"
 
 [tools."github:LedgerHQ/polaris".platforms]
 linux-x64   = { asset_pattern = "cue-extended_*_linux_amd64.tar.gz" }
@@ -20,7 +21,7 @@ macos-x64   = { asset_pattern = "cue-extended_*_darwin_amd64.tar.gz" }
 macos-arm64 = { asset_pattern = "cue-extended_*_darwin_arm64.tar.gz" }
 
 [tools.polaris]
-version = "0.13.4"
+version = "0.17.0"
 
 [tools.polaris.platforms]
 linux-x64   = { asset_pattern = "polaris_*_linux_amd64.tar.gz" }
@@ -39,3 +40,19 @@ run = "cue fmt ./polaris/... ./config"
 [tasks."polaris:index"]
 description = "Build polaris search index under .polaris-index."
 run = "polaris index --refresh ./polaris/..."
+
+[tasks."gen:lobster-kb"]
+description = "Regenerate Polaris L1 KB facts from compiled Scala types and tests."
+run = "sbt '; set Test / javaOptions += \"-Dlobster.kb.regen=true\" ; testOnly lobster.polaris.LobsterKbExportSpec ; reload'"
+
+[tasks."portal:export"]
+description = "Export the Polaris documentation portal views to JSON (no Hugo needed)."
+run = "polaris portal export"
+
+[tasks."portal:build"]
+description = "Build the Polaris documentation portal as static HTML."
+run = "polaris portal build"
+
+[tasks."portal:serve"]
+description = "Serve the Polaris documentation portal with live reload."
+run = "polaris portal serve"
