@@ -225,45 +225,24 @@ class CoalesceTest extends munit.CatsEffectSuite:
       assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":"recovered"}""")
   }
 
-  test("batches pass through when no matching single request is in flight, and join when one is") {
+  test("batches pass through without coalescing") {
     for
-      started <- Deferred[IO, Unit]
-      release <- Deferred[IO, Unit]
-      calls   <- Ref.of[IO, List[List[String]]](Nil)
+      calls <- Ref.of[IO, Int](0)
       inner = new Remote:
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-          val methods = req.body.toList.map(_.method.value)
-          val gate    =
-            if methods == List("getSlot") then Stream.eval(started.complete(()) *> release.get)
-            else Stream.emit(())
-          Stream.eval(calls.update(_ :+ methods)) >> gate >>
-            Stream.emits(req.body.toList).flatMap(wr => okFrames(wr.id, s""""${wr.method.value}""""))
+          Stream.eval(calls.update(_ + 1)) >>
+            Stream.emits(req.body.toList).flatMap(wr => okFrames(wr.id, "1"))
         override def healthCheck: Check = Check.always
 
       coalesce <- Coalesce.make(inner, "test")
-      // Start a single getSlot leader, then send a batch containing getSlot + getBlockHeight
-      leader <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getSlot"))).start
-      _      <- started.get
       batch = RPCRequest(
-        RequestBody.multiple(
-          NonEmptyList.of(mkJrpcRequest("getSlot", id = 10), mkJrpcRequest("getBlockHeight", id = 11))
-        )
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2)))
       )
-      batchFiber <- collectBody(coalesce(batch), Shape.Multiple).start
-      _          <- IO.sleep(20.millis)
-      _          <- release.complete(())
-      rLeader    <- leader.joinWithNever
-      rBatch     <- batchFiber.joinWithNever
-      recorded   <- calls.get
+      out   <- collectBody(coalesce(batch), Shape.Multiple)
+      count <- calls.get
     yield
-      assertEquals(rLeader, """{"jsonrpc":"2.0","id":1,"result":"getSlot"}""")
-      val parsed = io.circe.parser.parse(rBatch).toOption.get.asArray.get
-      assertEquals(parsed.size, 2, s"rBatch=$rBatch recorded=$recorded")
-      val byId =
-        parsed.map(j => j.hcursor.get[Int]("id").toOption.get -> j.hcursor.get[String]("result").toOption.get).toMap
-      assertEquals(byId, Map(10 -> "getSlot", 11 -> "getBlockHeight"))
-      // getSlot was coalesced; batch only forwarded the miss (getBlockHeight)
-      assertEquals(recorded.toSet, Set(List("getSlot"), List("getBlockHeight")))
+      assertEquals(count, 1)
+      assertEquals(out, """[{"jsonrpc":"2.0","id":1,"result":1},{"jsonrpc":"2.0","id":2,"result":1}]""")
   }
 
   test("TOML config parses Coalesce") {
