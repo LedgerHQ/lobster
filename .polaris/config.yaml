@@ -13,9 +13,11 @@ about:
   allow-global-index: true
 
 dir: "."
-index: ".polaris-index"
+index: .polaris/index
 
 search:
   limit: 10
   scoring: pcst
   pcst-algorithm: gw
+
+portal: cue://ledger.com/lobster/polaris/portal/site

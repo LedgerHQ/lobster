@@ -4,7 +4,7 @@
 import com.typesafe.sbt.packager.docker.ExecCmd
 import scala.sys.process.Process
 
-ThisBuild / scalaVersion  := "3.9.0"
+ThisBuild / scalaVersion  := "3.10.1"
 ThisBuild / versionScheme := Some("semver-spec")
 ThisBuild / organization  := "co.ledger"
 
@@ -116,14 +116,14 @@ lazy val root = (project in file("."))
       "-XX:+AlwaysPreTouch",
       "-Xlog:gc*:file=target/gc.log:time,uptime,level,tags"
     ),
-    Test / envVars := Map("RELEASE_NAME" -> name.value),
+    Test / envVars := Map("RELEASE_NAME" -> name.value) ++ sys.env.get("LOBSTER_KB_REGEN").map("LOBSTER_KB_REGEN" -> _),
     Test / testOptions ++= (if (sys.env.contains("LOADTEST")) Nil
                             else Seq(Tests.Argument(new TestFramework("munit.Framework"), "--exclude-tags=loadtest"))),
     Universal / javaOptions ++= Seq(
       "-J-XX:+UseG1GC",
       "-Dcats.effect.tracing.mode=none"
     ),
-    dockerBaseImage                      := "jfrog.ledgerlabs.net/infra-oci-prod-green/debian-jdk:21",
+    dockerBaseImage                      := "jfrog.ledgerlabs.net/infra-oci-prod-green/debian-jdk:v25.0.5.0.9",
     Docker / daemonUserUid               := None,
     Docker / daemonUser                  := "ledger",
     Docker / daemonGroup                 := "ledger",

@@ -198,7 +198,7 @@ docker run --network=host \
 
 1. **Create a Dockerfile:**
    ```dockerfile
-   FROM openjdk:21-jre-slim
+   FROM eclipse-temurin:25-jre
    COPY target/lobster-uber.jar /app/lobster.jar
    COPY docs/topology-examples/load-balancer.toml /app/config.toml
    EXPOSE 8082 18082

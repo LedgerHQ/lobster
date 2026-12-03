@@ -3,5 +3,10 @@
 
 module: "ledger.com/lobster"
 language: {
-	version: "v0.16.0"
+	version: "v0.18.0"
+}
+deps: {
+	"ledger.com/polaris@v0": {
+		v: "v0.16.5"
+	}
 }

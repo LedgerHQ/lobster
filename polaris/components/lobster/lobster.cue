@@ -4,8 +4,6 @@
 
 package lobster
 
-import "list"
-
 // The whole config: the nodes you talk to, the URL paths that expose them,
 // and the server settings (ports, log level, telemetry...).
 
@@ -23,15 +21,15 @@ import "list"
 }
 
 #Topology: {
-	backends:  {[Name=string]: #Remote}
-	frontends: {[Name=string]: #Frontend}
+	backends:  {[string]: #Remote}
+	frontends: {[string]: #Frontend}
 
 	// Referential integrity tests
 	_backendNames: close({for k, _ in backends {(k): _}})
-	_refs: list.Concat([
-		list.Concat([for _, b in backends {(_#refsIn & {in: b}).out}]),
-		list.Concat([for _, f in frontends {(_#refsIn & {in: f.remote}).out}]),
-	])
+	_refs: [
+		for _, b in backends for r in (_#refsIn & {in: b}).out {r},
+		for _, f in frontends for r in (_#refsIn & {in: f.remote}).out {r},
+	]
 	_refExistence: _backendNames & {for r in _refs {(r): _}}
 }
 
@@ -70,13 +68,13 @@ _#refsIn: {
 	out: [...string]
 	if (in & string) != _|_ {out: [in]}
 	if (in & string) == _|_ {
-		_kids: list.Concat([
-			[if (in.remote & _) != _|_ {in.remote}],
-			[if (in.primary & _) != _|_ {in.primary}],
-			[if (in.fallback & _) != _|_ {in.fallback}],
-			[if (in.default & _) != _|_ {in.default}],
-			[if (in.remotes & _) != _|_ for e in in.remotes {e.remote}],
-		])
-		out: list.Concat([for k in _kids {(_#refsIn & {in: k}).out}])
+		_kids: [
+			if (in.remote & _) != _|_ {in.remote},
+			if (in.primary & _) != _|_ {in.primary},
+			if (in.fallback & _) != _|_ {in.fallback},
+			if (in.default & _) != _|_ {in.default},
+			if (in.remotes & _) != _|_ for e in in.remotes {e.remote},
+		]
+		out: [for k in _kids for r in (_#refsIn & {in: k}).out {r}]
 	}
 }
