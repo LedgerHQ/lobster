@@ -100,6 +100,25 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     assertIO(regexpRemote.process(mkRequest("debug_traceTransaction")), R42)
   }
 
+  test("Regexp: capturing groups in an earlier branch do not break later branches") {
+    val capturingSwitch = RemoteClient(
+      Switch.method(
+        IndexedSeq(
+          RpcMethod("eth_(getBalance|getCode)") -> remote1,
+          RpcMethod("net_(version|listening)")  -> remote2
+        ),
+        remote42,
+        SwitchHealthMode.AlwaysEnabled,
+        RoutingMode.Regexp
+      )
+    )
+    for
+      _ <- assertIO(capturingSwitch.process(mkRequest("eth_getBalance")), CompletedResponse.simpleMock(1))
+      _ <- assertIO(capturingSwitch.process(mkRequest("net_version")), CompletedResponse.simpleMock(2))
+      _ <- assertIO(capturingSwitch.process(mkRequest("debug_trace")), CompletedResponse.simpleMock(42))
+    yield ()
+  }
+
   test("Regexp: batch of heterogeneous methods are dispatched") {
     val r1 = mkJrpcRequest("eth_call", id = 1)
     val r2 = mkJrpcRequest("net_version", id = 2)
