@@ -30,8 +30,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/cue-setup
-      - name: cue vet
-        run: mise run vet
       # The ledger.com modules on GHCR are private: cue reads the docker
       # credentials. CI_BOT_TOKEN reads packages of other LedgerHQ repositories,
       # which the token of this repository cannot.
@@ -41,5 +39,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.CI_BOT_TOKEN }}
+      - name: cue vet
+        run: mise run vet
       - name: cue-extended lint
         run: cue-extended lint
