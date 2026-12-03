@@ -211,6 +211,51 @@ class FailoverTest extends munit.CatsEffectSuite {
     yield assertEquals(recorded, List(List(RequestID.Num(2), RequestID.Num(3))))
   }
 
+  test("single-request failover preserves Shape.Single on secondary") {
+    for
+      seenShapes <- Ref.of[IO, List[Shape]](Nil)
+      capturingSecondary = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.exec(seenShapes.update(_ :+ req.body.shape)) ++ secondaryRemote(req)
+        override val healthCheck: Check = Check(true)
+      remote = RemoteClient(Failover(primary = ErrorRemoteMock(1, healthy = true), secondary = capturingSecondary))
+      res    <- remote.process(someRequest)
+      shapes <- seenShapes.get
+    yield
+      assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))
+      assertEquals(shapes, List(Shape.Single))
+  }
+
+  test("preserves chunk grouping of non-error frames") {
+    val header  = ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":1""".getBytes("UTF-8")))
+    val end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), None)
+    val primary = new Remote:
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.chunk(Chunk(header, end))
+      override val healthCheck: Check = Check(true)
+    val failover = Failover(primary = primary, secondary = secondaryRemote)
+    failover(RPCRequest(someRequest.body)).chunks.compile.toList.map { chunks =>
+      assertEquals(chunks, List(Chunk(header, end)))
+    }
+  }
+
+  test("forwards unmappable error frames (id = None) instead of dropping them to Stream.empty") {
+    val errCtx  = ErrorContext(ErrorSource.Node, Some(-32000), Some("null id error"))
+    val errHead = ResponseFrame.ErrorHeader(
+      Chunk.array("""{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"null id error"}""".getBytes("UTF-8")),
+      errCtx
+    )
+    val errEnd  = ResponseFrame.ErrorBodyEnd(Chunk.array("}".getBytes("UTF-8")), None, errCtx)
+    val primary = new Remote:
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.chunk(Chunk(errHead, errEnd))
+      override val healthCheck: Check = Check(true)
+    val failover = Failover(primary = primary, secondary = secondaryRemote)
+    failover(RPCRequest(someRequest.body)).compile.toList.map { frames =>
+      assertEquals(frames, List(errHead, errEnd))
+    }
+  }
+
 }
 
 object FailoverTest:
