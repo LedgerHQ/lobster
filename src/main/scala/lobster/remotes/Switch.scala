@@ -115,17 +115,14 @@ class QueryParamSwitch(key: String, dispatch: Map[String, Remote], default: Remo
     dispatch.map((v, r) => s"$key=$v" -> r) + ("default" -> default)
 
 class RegexpMethodSwitch(
-    branches: IndexedSeq[Remote],
-    combined: Regex,
+    branches: IndexedSeq[(Regex, Remote)],
     default: Remote,
     check: Check
 ) extends Remote:
 
+  // Each pattern is matched alone: joined into one regex, capturing group numbers and names would collide.
   private def resolve(method: RpcMethod): Remote =
-    combined.findFirstMatchIn(method.value) match
-      case None    => default
-      case Some(m) =>
-        branches.indices.find(i => m.group(i + 1) != null).fold(default)(branches)
+    branches.find(_._1.findFirstIn(method.value).isDefined).fold(default)(_._2)
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.body.values.tail.isEmpty then resolve(req.body.values.head.method)(req)
@@ -134,7 +131,7 @@ class RegexpMethodSwitch(
   override def healthCheck: Check = check
 
   override def dependencies: Map[String, Remote] =
-    branches.zipWithIndex.map((r, i) => s"branch_$i" -> r).toMap + ("default" -> default)
+    branches.zipWithIndex.map { case ((_, r), i) => s"branch_$i" -> r }.toMap + ("default" -> default)
 
 object Switch:
   def onRemoteNotFound(batch: RequestBody): Stream[IO, ResponseFrame] =
@@ -161,8 +158,7 @@ object Switch:
       case RoutingMode.Exact =>
         MethodSwitch(switch.toMap, default, check)
       case RoutingMode.Regexp =>
-        val combined = switch.map((m, _) => s"(${m.value})").mkString("|").r
-        RegexpMethodSwitch(switch.map(_._2), combined, default, check)
+        RegexpMethodSwitch(switch.map((m, r) => (m.value.r, r)), default, check)
 
   private def compileHealthCheck(remotes: Seq[Remote], default: Remote, healthMode: SwitchHealthMode): Check =
     val all = remotes.prepended(default).toSet
