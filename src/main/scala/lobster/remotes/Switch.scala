@@ -23,8 +23,9 @@ import scala.util.matching.Regex
 private[remotes] def rpcObjectSyncPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, ResponseFrame] =
   stream =>
     Stream.eval(Ref.of[IO, Boolean](false)).flatMap { held =>
-      val acquire: IO[Unit] = sem.acquire *> held.set(true)
-      val release: IO[Unit] = held.getAndSet(false).flatMap(wasHeld => IO.whenA(wasHeld)(sem.release))
+      val acquire: IO[Unit] = IO.uncancelable(poll => poll(sem.acquire) *> held.set(true))
+      val release: IO[Unit] =
+        IO.uncancelable(_ => held.getAndSet(false).flatMap(wasHeld => IO.whenA(wasHeld)(sem.release)))
 
       // Checks whether `chunk` starts outside an object and finishes cleanly at an object boundary
       // (zero or more complete objects), so it can be emitted intact under a single lock acquisition.

@@ -369,6 +369,49 @@ class CachedTest extends munit.CatsEffectSuite {
         assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":42, "__metadata": {"__lobster_origin": "node1"}}""")
     }
   }
+
+  test("oversized multi-frame response resets tooLarge so a following small response in the same batch is cached") {
+    val capDesc = CacheDesc(maxBytes = 80L)
+    ResponseCache.of(capDesc, "test", Meter.noop[IO]).use { cache =>
+      val counter = AtomicInteger(0)
+      val bigBody = "x" * 120
+      val inner   = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
+            Stream.emits(req.body.toList).flatMap { r =>
+              if r.method.value == "big" then
+                val full = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"$bigBody"}""".getBytes("UTF-8")
+                val ctx  = Fixtures.idContextOf(full, r.id)
+                Stream(
+                  ResponseFrame.Header(fs2.Chunk.array(full.take(40))),
+                  ResponseFrame.Body(fs2.Chunk.array(full.slice(40, 100))),
+                  ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(100)), Some(ctx))
+                )
+              else
+                val small = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":1}""".getBytes("UTF-8")
+                Stream.emit(Fixtures.bodyEnd(small, r.id))
+            }
+          }
+        override def healthCheck: Check = Check.always
+
+      val cached = new Cached(inner, cache, ttl, "test")
+      val client = RemoteClient(cached)
+      val batch  = httpRequestOf(
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("big", id = 1), mkJrpcRequest("small", id = 2)))
+      )
+
+      for
+        r1 <- client.process(batch)
+        r2 <- client.process(httpRequestOf(mkJrpcRequest("small", id = 3)))
+        r3 <- client.process(httpRequestOf(mkJrpcRequest("big", id = 4)))
+      yield
+        // batch (1 call) + small hit (0 calls) + big miss (1 call) = 2 upstream calls
+        assertEquals(r1.body.size, 2)
+        assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(3), 1))
+        assertEquals(r3.body.head.hcursor.get[String]("result"), Right(bigBody))
+        assertEquals(counter.get(), 2)
+    }
+  }
 }
 
 object CachedTest:
