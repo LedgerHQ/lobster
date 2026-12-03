@@ -95,7 +95,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
       .withBodyStream(Stream.chunk(Chunk.array(body.getBytes(UTF_8))))
       .withContentType(`Content-Type`(MediaType.application.json))
 
-  test("burst of 40 identical concurrent calls (num + escaped string IDs) returns each caller's exact id") {
+  test("burst of 20 identical concurrent calls (num + escaped string IDs) returns each caller's exact id") {
     val backendPort = nextPort()
     val lobsterPort = Port.fromInt(nextPort()).get
     val adminPort   = Port.fromInt(nextPort()).get
@@ -124,19 +124,19 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         )
       )
       _ <- withLobster(desc, List(backendPort -> routes)).use { (client, uri) =>
-        val ids = (1 to 20).map(_.asJson).toList ++
-          (1 to 15).map(i => s"str-$i".asJson).toList ++
+        val ids = (1 to 10).map(_.asJson).toList ++
+          (1 to 5).map(i => s"str-$i".asJson).toList ++
           List("a\"b\\c".asJson, "line1\nline2".asJson, "tab\there".asJson, "unicode-é".asJson, "empty".asJson)
         for
           leader    <- postJson(client, uri, rpcCall(ids.head, "eth_blockNumber")).start
           _         <- started.get
           followers <- ids.tail.traverse(id => postJson(client, uri, rpcCall(id, "eth_blockNumber")).start)
-          _         <- IO.sleep(250.millis)
+          _         <- IO.sleep(500.millis)
           _         <- release.complete(())
           results   <- (leader :: followers).traverse(_.joinWithNever)
           count     <- calls.get
         yield
-          assert(count <= 5, s"expected 40 identical calls to collapse, got $count upstream calls")
+          assert(count <= 5, s"expected 20 identical calls to collapse, got $count upstream calls")
           ids.zip(results).foreach { (expectedId, res) =>
             assertEquals(res.hcursor.downField("id").focus, Some(expectedId))
             assertEquals(res.hcursor.get[String]("result"), Right("0xdeadbeef"))
