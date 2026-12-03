@@ -10,16 +10,14 @@ import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
-import lobster.scanner.AwaitTopLevel
 import lobster.scanner.BytesOffset
 import lobster.scanner.JsonScanException
-import lobster.scanner.JsonTokenReader
 import lobster.scanner.NonBlockingJsonScanner
 import lobster.scanner.NonBlockingJsonScanner.Acc
 import lobster.scanner.NonBlockingJsonScanner.CutResult
+import lobster.scanner.ScanState
 import scala.annotation.tailrec
 import scala.util.control.NonFatal
-import tools.jackson.core.JsonToken
 
 /**
  * Lifecycle phase for the current JSON object in the stream.
@@ -30,33 +28,6 @@ private enum StreamState:
   case ErrorBody(error: ErrorContext)
 
 /**
- * Reads the top-level members of a JSON-RPC response: `id` (with its byte range), `result` and `error`.
- */
-private[lobster] def responseMember(
-    acc: Acc,
-    key: String,
-    valueType: JsonToken,
-    valueReader: JsonTokenReader,
-    from: Int,
-    to: Int
-): Acc =
-  import JsonToken.*
-  key match
-    case "id" =>
-      valueType match
-        case VALUE_NUMBER_INT => acc.copy(id = Some(IDContext(RequestID.Num(valueReader.readInt), from, to)))
-        case VALUE_STRING     => acc.copy(id = Some(IDContext(RequestID.Txt(valueReader.readString), from, to)))
-        case _                => acc
-    case "result" =>
-      if acc.resultNonNull.isDefined then acc
-      else if valueType == VALUE_NULL then acc.copy(resultNonNull = Some(false))
-      else acc.copy(resultNonNull = Some(true))
-    case "error" =>
-      if valueType != VALUE_NULL then acc.copy(errorNonNull = true)
-      else acc
-    case _ => acc
-
-/**
  * fs2 [[Pipe]] that incrementally scans a raw byte stream and emits [[ResponseFrame]]s.
  */
 def decode: Pipe[IO, Byte, ResponseFrame] =
@@ -65,36 +36,11 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
 
   def isErrorHeaderPassed(acc: Acc): Boolean = acc.errorNonNull && acc.errorCode.isDefined
 
-  // The parser emits a string value only at its closing quote. A `result` whose value starts with
-  // a quote is a non-null string already, so its Header can go before the end of the string:
-  // a large string result (contract code, base64 account data) is streamed, not held.
-  def isStringResultStarted(cont: CutResult.Continue, obj: Chunk[Byte]): Boolean =
-    @tailrec def valueStart(i: Int, afterColon: Boolean): Option[Byte] =
-      if i >= obj.size then None
-      else
-        val b = obj(i)
-        if !afterColon then valueStart(i + 1, b == ':')
-        else if b == ' ' || b == '\n' || b == '\r' || b == '\t' then valueStart(i + 1, afterColon = true)
-        else Some(b)
-    val keyAt = (cont.previousKeyStartOffset - cont.objectStartParserOffset).toInt
-    cont.acc.resultNonNull.isEmpty && cont.previousKey.isDefined && cont.previousKey.get == "result" &&
-    keyAt >= 0 && valueStart(keyAt, afterColon = false).contains('"'.toByte)
-
-  val session      = NonBlockingJsonScanner.ScanSession(responseMember)
+  val session      = new NonBlockingJsonScanner.ScanSession
   val initialState = session.initialState
 
-  // Continuation into the next chunk: only the chunk-relative objectStartAt is reset.
-  // Parser-lifetime offsets (previousKeyStartOffset, objectStartParserOffset) are preserved.
   def resetChunkOffset(c: CutResult.Continue): CutResult.Continue =
-    CutResult.Continue(
-      c.scanState,
-      c.acc,
-      c.depthToSkip,
-      c.previousKey,
-      c.previousKeyStartOffset,
-      BytesOffset.zero,
-      c.objectStartParserOffset
-    )
+    CutResult.Continue(c.scanState, c.acc, BytesOffset.zero)
 
   def go(
       stream: Stream[IO, Byte],
@@ -104,7 +50,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
     stream.pull.uncons.flatMap {
       case Some((head, tail)) =>
         val chunkSlice = head.toArraySlice
-        session.feeder.feedInput(chunkSlice.values, chunkSlice.offset, chunkSlice.offset + chunkSlice.length)
+        session.feedInput(chunkSlice.values, chunkSlice.offset, chunkSlice.offset + chunkSlice.length)
 
         /**
          * Extracts and emits all complete JSON objects from the current chunk, advancing
@@ -146,7 +92,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
               scanChunk(scannerStartAt + at, StreamState.Header(Chunk.empty), initialState, out)
 
             // Chunk exhausted between objects — reset phase for the next object
-            case (_, cont: CutResult.Continue) if cont.scanState == AwaitTopLevel =>
+            case (_, cont: CutResult.Continue) if cont.scanState == ScanState.AwaitTopLevel =>
               emit(out) >> go(tail, StreamState.Header(Chunk.empty), cont)
 
             // Chunk exhausted mid-object, already in body-streaming mode — flush remaining bytes
@@ -169,7 +115,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             // Chunk exhausted mid-object, header just passed — transition to Body and flush
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
-              if isHeaderPassed(cont.acc) || isStringResultStarted(cont, pending ++ remaining) then
+              if isHeaderPassed(cont.acc) then
                 emitAnd(out, ResponseFrame.Header(pending ++ remaining, cont.acc.id)) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
               else if isErrorHeaderPassed(cont.acc) then
@@ -240,7 +186,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
         scanChunk(BytesOffset.zero, phase, state, Vector.empty)
 
       case None =>
-        if state.scanState == AwaitTopLevel
+        if state.scanState == ScanState.AwaitTopLevel
         then Pull.done
         else Pull.raiseError(JsonScanException("invalid wire response stream: finished mid-object"))
     }

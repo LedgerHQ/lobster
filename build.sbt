@@ -43,7 +43,6 @@ val munitVersion           = "1.3.6"
 val fs2Version             = "3.16.0"
 val otel4sVersion          = "0.19.5"
 val scribeVersion          = "3.19.1"
-val jacksonVersion         = "3.3.0"
 val catsCoreVersion        = "2.13.0"
 val catsEffectVersion      = "3.7.1"
 val munitCatsEffectVersion = "2.2.1"
@@ -132,7 +131,6 @@ lazy val root = (project in file("."))
       case _                         => false
     },
     libraryDependencies ++= Seq(
-      "tools.jackson.core"            % "jackson-core"               % jacksonVersion,
       "org.typelevel"                %% "cats-core"                  % catsCoreVersion,
       "org.http4s"                   %% "http4s-core"                % http4sVersion,
       "org.http4s"                   %% "http4s-client"              % http4sVersion,

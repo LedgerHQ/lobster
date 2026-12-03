@@ -15,7 +15,6 @@ import io.circe.Printer
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import lobster.circe.given
-import lobster.scanner.JsonTokenReader
 import lobster.scanner.NonBlockingJsonScanner
 import lobster.scanner.NonBlockingJsonScanner.Acc
 import lobster.scanner.NonBlockingJsonScanner.CutResult
@@ -28,7 +27,6 @@ import org.http4s.websocket.WebSocketFrame
 import scala.concurrent.duration.*
 import scodec.bits.ByteVector
 import scribe.cats.io.*
-import tools.jackson.core.JsonToken
 
 /**
  * The kind of a message received from a WebSocket upstream.
@@ -52,29 +50,12 @@ private[lobster] enum WsInbound:
  */
 private[lobster] object WsInbound:
 
-  private def wsMember(
-      acc: Acc,
-      key: String,
-      valueType: JsonToken,
-      valueReader: JsonTokenReader,
-      from: Int,
-      to: Int
-  ): Acc =
-    if key == "method" then acc.copy(method = true)
-    else streams.responseMember(acc, key, valueType, valueReader, from, to)
-
   // A response needs its id and its outcome, because `method` can come after the id.
   private def kind(acc: Acc): Option[WsInbound] =
     if acc.method then Some(Notification)
     else acc.id.collect { case ctx if acc.resultNonNull.isDefined || acc.errorNonNull => Response(ctx) }
 
-  // The parser emits a string value only at its end. A response is thus routed as soon as its
-  // `result` or `error` starts, so that a large string result is streamed instead of held.
-  private def started(state: CutResult.Continue): Option[WsInbound] =
-    val key = state.previousKey
-    state.acc.id.collect { case ctx if key.isDefined && (key.get == "result" || key.get == "error") => Response(ctx) }
-
-  def session(): NonBlockingJsonScanner.ScanSession = NonBlockingJsonScanner.ScanSession(wsMember)
+  def session(): NonBlockingJsonScanner.ScanSession = new NonBlockingJsonScanner.ScanSession
 
   /**
    * Feeds the next fragment. `Left` holds the scan state when more fragments are necessary.
@@ -84,9 +65,9 @@ private[lobster] object WsInbound:
       state: CutResult.Continue,
       fragment: Array[Byte]
   ): Either[CutResult.Continue, WsInbound] =
-    session.feeder.feedInput(fragment, 0, fragment.length)
+    session.feedInput(fragment, 0, fragment.length)
     session.computeCut(state) match
-      case next: CutResult.Continue  => kind(next.acc).orElse(started(next)).toRight(next)
+      case next: CutResult.Continue  => kind(next.acc).toRight(next)
       case CutResult.Done(_, _, acc) =>
         Right(kind(acc).orElse(acc.id.map(Response(_))).getOrElse(Invalid("message has no id")))
       case CutResult.Error(e)         => Right(Invalid(s"malformed JSON: ${e.getMessage}"))
