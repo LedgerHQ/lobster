@@ -225,12 +225,13 @@ class CoalesceTest extends munit.CatsEffectSuite:
       assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":"recovered"}""")
   }
 
-  test("batches pass through without coalescing") {
+  test("intra-batch duplicate items coalesce into a single upstream call") {
     for
-      calls <- Ref.of[IO, Int](0)
+      calls         <- Ref.of[IO, Int](0)
+      upstreamItems <- Ref.of[IO, Int](0)
       inner = new Remote:
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-          Stream.eval(calls.update(_ + 1)) >>
+          Stream.eval(calls.update(_ + 1) *> upstreamItems.update(_ + req.body.toList.size)) >>
             Stream.emits(req.body.toList).flatMap(wr => okFrames(wr.id, "1"))
         override def healthCheck: Check = Check.always
 
@@ -240,9 +241,267 @@ class CoalesceTest extends munit.CatsEffectSuite:
       )
       out   <- collectBody(coalesce(batch), Shape.Multiple)
       count <- calls.get
+      items <- upstreamItems.get
     yield
       assertEquals(count, 1)
-      assertEquals(out, """[{"jsonrpc":"2.0","id":1,"result":1},{"jsonrpc":"2.0","id":2,"result":1}]""")
+      assertEquals(items, 1)
+      val arr = io.circe.parser.parse(out).toOption.flatMap(_.asArray).get
+      assertEquals(arr.size, 2)
+      assertEquals(arr.map(_.hcursor.get[Int]("id").toOption.get).toSet, Set(1, 2))
+      assert(arr.forall(_.hcursor.get[Int]("result") == Right(1)))
+  }
+
+  test("cross-batch coalescing (Solana id-last multi-chunk) shares overlapping items without splitting leader batch") {
+    val payload = "s" * 2048
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      batches <- Ref.of[IO, List[List[String]]](Nil)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val methods = req.body.toList.map(_.method.value)
+          val wait    =
+            if methods.size > 1 then started.complete(()) *> release.get
+            else IO.unit
+          Stream.eval(batches.update(_ :+ methods) *> wait) >> {
+            val objs = req.body.toList.map { wr =>
+              s"""{"jsonrpc":"2.0","result":"${wr.method.value}:$payload","id":${wr.id.show}}"""
+            }
+            val raw = if objs.size == 1 then objs.head else objs.mkString("[", ",", "]")
+            Stream
+              .emits(raw.getBytes(UTF_8).grouped(256).map(Chunk.array).toVector)
+              .flatMap(Stream.chunk)
+              .through(streams.decode)
+          }
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test-sol-batch")
+      batch1 = RPCRequest(
+        RequestBody.multiple(
+          NonEmptyList.of(
+            mkJrpcRequest("mA", id = 1),
+            mkJrpcRequest("mB", id = 2),
+            mkJrpcRequest("mC", id = 3)
+          )
+        )
+      )
+      batch2 = RPCRequest(
+        RequestBody.multiple(
+          NonEmptyList.of(
+            mkJrpcRequest("mA", id = 10),
+            mkJrpcRequest("mD", id = 20)
+          )
+        )
+      )
+      f1          <- collectBody(coalesce(batch1), Shape.Multiple).start
+      _           <- started.get
+      f2          <- collectBody(coalesce(batch2), Shape.Multiple).start
+      fSingle     <- collectBody(coalesce(rpcReq(RequestID.Txt("single-b"), "mB")), Shape.Single).start
+      _           <- IO.sleep(30.millis)
+      _           <- release.complete(())
+      r1          <- f1.joinWithNever
+      r2          <- f2.joinWithNever
+      rSingle     <- fSingle.joinWithNever
+      sentBatches <- batches.get
+    yield
+      // Batch 1 stayed intact as [mA, mB, mC]; Batch 2 sent only [mD]; single mB joined Batch 1 (0 calls).
+      assertEquals(sentBatches, List(List("mA", "mB", "mC"), List("mD")))
+      val arr1 = io.circe.parser.parse(r1).toOption.flatMap(_.asArray).get
+      val by1  =
+        arr1.map(j => j.hcursor.get[Int]("id").toOption.get -> j.hcursor.get[String]("result").toOption.get).toMap
+      assertEquals(by1, Map(1 -> s"mA:$payload", 2 -> s"mB:$payload", 3 -> s"mC:$payload"))
+      val arr2 = io.circe.parser.parse(r2).toOption.flatMap(_.asArray).get
+      val by2  =
+        arr2.map(j => j.hcursor.get[Int]("id").toOption.get -> j.hcursor.get[String]("result").toOption.get).toMap
+      assertEquals(by2, Map(10 -> s"mA:$payload", 20 -> s"mD:$payload"))
+      val jSingle = io.circe.parser.parse(rSingle).toOption.get
+      assertEquals(jSingle.hcursor.get[String]("id"), Right("single-b"))
+      assertEquals(jSingle.hcursor.get[String]("result"), Right(s"mB:$payload"))
+  }
+
+  test("duplicate batch items joining a >64-frame streaming leader fall back cleanly on semaphore contention") {
+    val payload = "x" * (80 * 128) // > 64 chunks when split in 128-byte chunks
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val wr    = req.body.values.head
+          val json  = s"""{"jsonrpc":"2.0","id":${wr.id.show},"result":"$payload"}"""
+          val bytes = json.getBytes(UTF_8)
+          Stream.eval(calls.getAndUpdate(_ + 1)).flatMap { n =>
+            val gate = if n == 0 then Stream.exec(started.complete(()) *> release.get) else Stream.empty
+            gate ++ Stream
+              .emits(bytes.grouped(128).map(Chunk.array).toVector)
+              .flatMap(Stream.chunk)
+              .through(streams.decode)
+          }
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test-overflow")
+      fLeader  <- collectBody(coalesce(rpcReq(RequestID.Num(1), "big")), Shape.Single).start
+      _        <- started.get
+      batch = RPCRequest(
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("big", id = 10), mkJrpcRequest("big", id = 11)))
+      )
+      fBatch  <- collectBody(coalesce(batch), Shape.Multiple).start
+      _       <- IO.sleep(30.millis)
+      _       <- release.complete(())
+      rLeader <- fLeader.joinWithNever
+      rBatch  <- fBatch.joinWithNever
+    yield
+      val jLeader = io.circe.parser.parse(rLeader).toOption.get
+      assertEquals(jLeader.hcursor.get[Int]("id"), Right(1))
+      assertEquals(jLeader.hcursor.get[String]("result"), Right(payload))
+      val arr =
+        io.circe.parser.parse(rBatch).fold(e => fail(s"invalid rBatch ($e): ${rBatch.take(200)}"), _.asArray.get)
+      assertEquals(arr.size, 2, s"rBatch len=${rBatch.length}, ids=${arr.map(_.hcursor.downField("id").focus)}")
+      assertEquals(arr.map(_.hcursor.get[Int]("id").toOption.get).toSet, Set(10, 11))
+      assert(arr.forall(_.hcursor.get[String]("result") == Right(payload)))
+  }
+
+  test("oversized Solana batch object exceeds batchObjectMaxBytes and falls back cleanly for followers") {
+    val bigPayload = "z" * 4096
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(calls.getAndUpdate(_ + 1)).flatMap { n =>
+            val gate = if n == 0 then Stream.exec(started.complete(()) *> release.get) else Stream.empty
+            val objs = req.body.toList.map { wr =>
+              s"""{"jsonrpc":"2.0","result":"$bigPayload","id":${wr.id.show}}"""
+            }
+            val raw = if objs.size == 1 then objs.head else objs.mkString("[", ",", "]")
+            gate ++ Stream
+              .emits(raw.getBytes(UTF_8).grouped(256).map(Chunk.array).toVector)
+              .flatMap(Stream.chunk)
+              .through(streams.decode)
+          }
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test-cap", batchObjectMaxBytes = 1024)
+      batch = RPCRequest(
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("bigA", id = 1), mkJrpcRequest("bigB", id = 2)))
+      )
+      fBatch    <- collectBody(coalesce(batch), Shape.Multiple).start
+      _         <- started.get
+      fFollower <- collectBody(coalesce(rpcReq(RequestID.Num(99), "bigA")), Shape.Single).start
+      _         <- IO.sleep(30.millis)
+      _         <- release.complete(())
+      rBatch    <- fBatch.joinWithNever
+      rFollower <- fFollower.joinWithNever
+      count     <- calls.get
+    yield
+      assertEquals(count, 2) // follower fell back to inner cleanly
+      val arr =
+        io.circe.parser.parse(rBatch).fold(e => fail(s"invalid rBatch ($e): ${rBatch.take(200)}"), _.asArray.get)
+      assertEquals(arr.size, 2)
+      val jF =
+        io.circe.parser.parse(rFollower).fold(e => fail(s"invalid rFollower ($e): ${rFollower.take(200)}"), identity)
+      assertEquals(jF.hcursor.get[Int]("id"), Right(99))
+      assertEquals(jF.hcursor.get[String]("result"), Right(bigPayload))
+  }
+
+  test("intra-batch duplicate multi-chunk id-first items never deadlock on the batch semaphore") {
+    val payload = "d" * 16384
+    for
+      calls <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val objs = req.body.toList.map { wr =>
+            if wr.method.value == "big" then s"""{"jsonrpc":"2.0","id":${wr.id.show},"result":"$payload"}"""
+            else s"""{"jsonrpc":"2.0","id":${wr.id.show},"result":"small"}"""
+          }
+          val raw = if objs.size == 1 then objs.head else objs.mkString("[", ",", "]")
+          Stream.exec(calls.update(_ + 1)) ++
+            Stream
+              .emits(raw.getBytes(UTF_8).grouped(256).map(Chunk.array).toVector)
+              .flatMap(Stream.chunk)
+              .through(streams.decode)
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test-no-deadlock")
+      batch = RPCRequest(
+        RequestBody.multiple(
+          NonEmptyList.of(
+            mkJrpcRequest("small", id = 1),
+            mkJrpcRequest("big", id = 2),
+            mkJrpcRequest("big", id = 3),
+            mkJrpcRequest("big", id = 4)
+          )
+        )
+      )
+      out   <- collectBody(coalesce(batch), Shape.Multiple)
+      count <- calls.get
+    yield
+      assertEquals(count, 1)
+      val arr = io.circe.parser.parse(out).fold(e => fail(s"invalid out ($e)"), _.asArray.get)
+      assertEquals(arr.size, 4)
+      val byId =
+        arr.map(j => j.hcursor.get[Int]("id").toOption.get -> j.hcursor.get[String]("result").toOption.get).toMap
+      assertEquals(byId, Map(1 -> "small", 2 -> payload, 3 -> payload, 4 -> payload))
+  }
+
+  test("incomplete upstream batch releases leader flights so intra-batch followers fall back without hanging") {
+    for
+      calls <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(calls.getAndUpdate(_ + 1)).flatMap {
+            case 0 => Stream.empty // upstream returns empty response for the batch leader
+            case _ => Stream.emits(req.body.toList).flatMap(wr => okFrames(wr.id, "\"fallback\""))
+          }
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test-incomplete-batch")
+      batch = RPCRequest(
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2)))
+      )
+      out   <- collectBody(coalesce(batch), Shape.Multiple)
+      count <- calls.get
+    yield
+      assertEquals(count, 2)
+      val arr = io.circe.parser.parse(out).fold(e => fail(s"invalid out ($e)"), _.asArray.get)
+      assertEquals(arr.size, 1)
+      assertEquals(arr.head.hcursor.get[Int]("id"), Right(2))
+      assertEquals(arr.head.hcursor.get[String]("result"), Right("fallback"))
+  }
+
+  test("batch with duplicate request IDs bypasses coalescing to avoid cross-request response misrouting") {
+    for
+      started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
+      calls   <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(calls.getAndUpdate(_ + 1)).flatMap { n =>
+            val gate = if n == 0 then Stream.exec(started.complete(()) *> release.get) else Stream.empty
+            // Return B's response first even though A was requested first (both share id=1).
+            val items = if req.body.toList.size > 1 then req.body.toList.reverse else req.body.toList
+            gate ++ Stream.emits(items).flatMap(wr => okFrames(wr.id, s""""${wr.method.value}""""))
+          }
+        override def healthCheck: Check = Check.always
+
+      coalesce <- Coalesce.make(inner, "test-dup-id")
+      dupBatch = RPCRequest(
+        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 1)))
+      )
+      fBatch  <- collectBody(coalesce(dupBatch), Shape.Multiple).start
+      _       <- started.get
+      fSingle <- collectBody(coalesce(rpcReq(RequestID.Num(99), "mA")), Shape.Single).start
+      _       <- IO.sleep(20.millis)
+      _       <- release.complete(())
+      _       <- fBatch.joinWithNever
+      rSingle <- fSingle.joinWithNever
+      count   <- calls.get
+    yield
+      assertEquals(count, 2) // dup-id batch did not publish flights; single mA ran independently
+      val jSingle = io.circe.parser.parse(rSingle).fold(e => fail(s"invalid rSingle ($e)"), identity)
+      assertEquals(jSingle.hcursor.get[Int]("id"), Right(99))
+      assertEquals(jSingle.hcursor.get[String]("result"), Right("mA"))
   }
 
   test("TOML config parses Coalesce") {
