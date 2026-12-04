@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // @what: Cogen invariants verified against L1 remote facts extracted by LobsterKbExportSpec.
-// @ref: @/polaris/components/lobster/remotes.export.cue
+// @ref: @/polaris/kb/remotes/remotes.gen.cue
 // @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
-package lobster
+package remotes
 
 import "list"
 

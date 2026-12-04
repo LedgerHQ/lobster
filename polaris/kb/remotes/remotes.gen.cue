@@ -4,8 +4,8 @@
 
 // @generated: L1 remote facts extracted from compiled RemoteDesc types and live tests.
 // @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
-// @ref: $> mise run gen:lobster-kb
-package lobster
+// @ref: $> mise run docs:gen
+package remotes
 
 remotesCatalog: remotes: {
 	Backpressure: {

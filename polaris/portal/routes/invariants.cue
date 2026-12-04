@@ -7,14 +7,15 @@ package routes
 
 import (
 	pportal "ledger.com/polaris/portal"
-	lobster "ledger.com/lobster/polaris/components/lobster"
+	"ledger.com/lobster/polaris/kb/remotes"
+	"ledger.com/lobster/polaris/kb/server"
 	"ledger.com/lobster/polaris/portal/components"
 	"ledger.com/lobster/polaris/portal/content"
 )
 
 _invariantSuites: [
-	{suite: "remotes", source: "polaris/components/lobster/remotes.rules.cue", checks: lobster.remoteChecks},
-	{suite: "server", source: "polaris/components/lobster/server.rules.cue", checks: lobster.serverChecks},
+	{suite: "remotes", source: "polaris/kb/remotes/remotes.rules.cue", checks: remotes.remoteChecks},
+	{suite: "server", source: "polaris/kb/server/server.rules.cue", checks: server.serverChecks},
 ]
 
 #Invariants: {
@@ -22,8 +23,8 @@ _invariantSuites: [
 		e:    content.prose.invariants
 		#key: "inv-intro"
 		#refs: [
-			"cue://ledger.com/lobster/polaris/components/lobster/remoteChecks",
-			"cue://ledger.com/lobster/polaris/components/lobster/serverChecks",
+			"cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks",
+			"cue://ledger.com/lobster/polaris/kb/server/serverChecks",
 		]
 	}
 
@@ -37,13 +38,13 @@ _invariantSuites: [
 			{
 				key: "inv-stats"
 				refs: [
-					"cue://ledger.com/lobster/polaris/components/lobster/remoteChecks",
-					"cue://ledger.com/lobster/polaris/components/lobster/serverChecks",
+					"cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks",
+					"cue://ledger.com/lobster/polaris/kb/server/serverChecks",
 				]
 				stats: [
 					{label: "Rule suites", value: len(_invariantSuites), tone: "info"},
-					{label: "Remote invariants", value: len(lobster.remoteChecks), tone: "accepted"},
-					{label: "Server invariants", value: len(lobster.serverChecks), tone: "accepted"},
+					{label: "Remote invariants", value: len(remotes.remoteChecks), tone: "accepted"},
+					{label: "Server invariants", value: len(server.serverChecks), tone: "accepted"},
 				]
 			},
 			{
@@ -63,8 +64,8 @@ _invariantSuites: [
 			{
 				key: "inv-table"
 				refs: [
-					"cue://ledger.com/lobster/polaris/components/lobster/remoteChecks",
-					"cue://ledger.com/lobster/polaris/components/lobster/serverChecks",
+					"cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks",
+					"cue://ledger.com/lobster/polaris/kb/server/serverChecks",
 				]
 				table: {
 					columns: ["Suite", "Invariant", "Status", "Source"]

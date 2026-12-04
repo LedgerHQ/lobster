@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // @what: Cogen invariants verified against L1 server, error, metric, and admin facts extracted by LobsterKbExportSpec.
-// @ref: @/polaris/components/lobster/server.export.cue
+// @ref: @/polaris/kb/server/server.gen.cue
 // @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
-package lobster
+package server
 
 import "list"
 

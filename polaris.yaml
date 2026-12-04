@@ -20,4 +20,10 @@ search:
   scoring: pcst
   pcst-algorithm: gw
 
-portal: cue://ledger.com/lobster/polaris/portal/site
+portal: cue://ledger.com/lobster/polaris/portal/portal
+
+# @what: Repo-local KB fact generators (invoked via `polaris gen` / `polaris gen --check`).
+generators:
+  lobster-kb:
+    description: "Extract L1 remote, server, metric, error, admin, and use-case facts from Scala types and tests"
+    run: "LOBSTER_KB_REGEN=1 sbt 'testOnly lobster.polaris.LobsterKbExportSpec'"

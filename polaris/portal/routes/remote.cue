@@ -8,17 +8,17 @@ package routes
 import (
 	"strings"
 	pportal "ledger.com/polaris/portal"
-	lobster "ledger.com/lobster/polaris/components/lobster"
+	"ledger.com/lobster/polaris/kb/remotes"
 	"ledger.com/lobster/polaris/portal/components"
 )
 
 #RemotePage: {
 	#name!: string
-	let R = lobster.remotesCatalog.remotes[#name]
-	let G = lobster.remoteGuides[#name]
+	let R = remotes.remotesCatalog.remotes[#name]
+	let G = remotes.remoteGuides[#name]
 
-	let RefUri = "cue://ledger.com/lobster/polaris/components/lobster/remotesCatalog.remotes.\(#name)"
-	let GuideUri = "cue://ledger.com/lobster/polaris/components/lobster/remoteGuides.\(#name)"
+	let RefUri = "cue://ledger.com/lobster/polaris/kb/remotes/remotesCatalog.remotes.\(#name)"
+	let GuideUri = "cue://ledger.com/lobster/polaris/kb/remotes/remoteGuides.\(#name)"
 
 	let WsBadge = [if R.supportsWs {"Yes"}, "HTTP only"][0]
 	let BatchBadge = [if R.supportsBatch {"Yes"}, "Single only"][0]

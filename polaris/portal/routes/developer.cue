@@ -16,8 +16,8 @@ import (
 		e:    content.prose.developer
 		#key: "dev-intro"
 		#refs: [
-			"cue://ledger.com/lobster/polaris/components/lobster/remotesCatalog",
-			"cue://ledger.com/lobster/polaris/components/lobster/remoteChecks",
+			"cue://ledger.com/lobster/polaris/kb/remotes/remotesCatalog",
+			"cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks",
 		]
 	}
 
@@ -74,8 +74,8 @@ import (
 								# Run Polaris L1 KB drift test
 								sbt "testOnly lobster.polaris.LobsterKbExportSpec"
 
-								# Regenerate remotes.export.cue and server.export.cue
-								mise run gen:lobster-kb
+								# Regenerate polaris/kb/*/*.gen.cue
+								mise run docs:gen
 
 								# Validate CUE schemas, rules, and examples
 								mise run vet
@@ -90,13 +90,13 @@ import (
 			},
 			{
 				key:  "dev-add-remote-group"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/remoteChecks"]
+				refs: ["cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks"]
 				group: {
 					title: "Add a new remote"
 					blocks: [
 						{
 							key:  "dev-add-remote-hint"
-							refs: ["cue://ledger.com/lobster/polaris/components/lobster/remoteChecks"]
+							refs: ["cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks"]
 							hint: {
 								style: "warning"
 								title: "CI gate"
@@ -128,7 +128,7 @@ import (
 									blocks: [{
 										key:  "dev-step-3"
 										refs: []
-										md:   "Add the type in `remote.cue`, add its name to `_knownRemoteTypes` in `remotes.rules.cue`, and write its guide in `remotes.guides.cue`."
+										md:   "Add the type in `polaris/components/lobster/remote.cue`, add its name to `_knownRemoteTypes` in `polaris/kb/remotes/remotes.rules.cue`, and write its guide in `polaris/kb/remotes/remotes.cue`."
 									}]
 								},
 								{
@@ -139,8 +139,8 @@ import (
 										code: {
 											lang: "bash"
 											text: """
-												mise run gen:lobster-kb
-												sbt "testOnly lobster.polaris.LobsterKbExportSpec"
+												mise run docs:gen
+												mise run docs:check
 												mise run vet
 												mise run portal:build
 												"""

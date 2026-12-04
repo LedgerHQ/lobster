@@ -25,11 +25,11 @@ import scala.jdk.CollectionConverters.*
 import scala.sys.process.*
 
 // @what: Extracts L1 KB facts from compiled Lobster Scala types, codecs, OTel registrations, and live Remote checks,
-//        regenerates remotes.export.cue and server.export.cue, and asserts the checked-in files match.
-// @ref: @/polaris/components/lobster/remotes.export.cue
-// @ref: @/polaris/components/lobster/remotes.rules.cue
-// @ref: @/polaris/components/lobster/server.export.cue
-// @ref: @/polaris/components/lobster/server.rules.cue
+//        regenerates polaris/kb/remotes/remotes.gen.cue and polaris/kb/server/server.gen.cue, and asserts the checked-in files match.
+// @ref: @/polaris/kb/remotes/remotes.gen.cue
+// @ref: @/polaris/kb/remotes/remotes.rules.cue
+// @ref: @/polaris/kb/server/server.gen.cue
+// @ref: @/polaris/kb/server/server.rules.cue
 final class LobsterKbExportSpec extends CatsEffectSuite:
 
   private val repoRoot: Path =
@@ -39,10 +39,11 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       .find(path => Files.exists(path.resolve("build.sbt")))
       .getOrElse(throw new IllegalStateException("could not locate repo root (no build.sbt found upward)"))
 
-  private val remotesRelDir     = "polaris/components/lobster"
-  private val remotesExportPath = s"$remotesRelDir/remotes.export.cue"
-  private val serverExportPath  = s"$remotesRelDir/server.export.cue"
-  private val regenCommand      = "mise run gen:lobster-kb"
+  private val remotesPkgDir     = "polaris/kb/remotes"
+  private val serverPkgDir      = "polaris/kb/server"
+  private val remotesExportPath = s"$remotesPkgDir/remotes.gen.cue"
+  private val serverExportPath  = s"$serverPkgDir/server.gen.cue"
+  private val regenCommand      = "mise run docs:gen"
 
   private case class FieldFact(name: String, scalaType: String, required: Boolean)
 
@@ -697,7 +698,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |// @generated: L1 remote facts extracted from compiled RemoteDesc types and live tests.
        |// @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
        |// @ref: $$> $regenCommand
-       |package lobster
+       |package remotes
        |
        |remotesCatalog: remotes: {
        |${entries.mkString("\n")}
@@ -816,7 +817,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |// @generated: L1 server, error, metric, admin-endpoint, and example facts extracted from Scala.
        |// @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
        |// @ref: $$> $regenCommand
-       |package lobster
+       |package server
        |
        |serverCatalog: {
        |\tdefaults: {
@@ -848,16 +849,16 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |}
        |""".stripMargin
 
-  private def exportCheckedIn(expr: String): Json =
+  private def exportCheckedIn(pkgDir: String, expr: String): Json =
     val out =
-      Process(Seq("cue", "export", "./polaris/components/lobster", "-e", expr, "--out", "json"), repoRoot.toFile).!!
+      Process(Seq("cue", "export", s"./$pkgDir", "-e", expr, "--out", "json"), repoRoot.toFile).!!
     parseJson(out).getOrElse(throw new IllegalStateException(s"cue export produced invalid JSON: $out"))
 
   test("live Remote implementations satisfy declared health semantics") {
     verifyHealthSemantics()
   }
 
-  test("remotes.export.cue and server.export.cue match compiled Scala facts and pass CUE cogen rules") {
+  test("remotes.gen.cue and server.gen.cue match compiled Scala facts and pass CUE cogen rules") {
     val defaults = LobsterDesc(TopologyDesc(Map.empty, Map.empty))
     val remotes  = extractedRemotes
     val metrics  = extractMetrics()
@@ -879,16 +880,16 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         IO.blocking {
           assertEquals(
             remotesToJson(remotes),
-            exportCheckedIn("remotesCatalog"),
+            exportCheckedIn(remotesPkgDir, "remotesCatalog"),
             s"$remotesExportPath is stale -- regenerate with: $regenCommand"
           )
           assertEquals(
             serverToJson(defaults, errors, metrics, adminEndpoints, examples, useCases),
-            exportCheckedIn("serverCatalog"),
+            exportCheckedIn(serverPkgDir, "serverCatalog"),
             s"$serverExportPath is stale -- regenerate with: $regenCommand"
           )
-          val vetExit = Process(Seq("cue", "vet", "./polaris/components/lobster", "-c"), repoRoot.toFile).!
-          assertEquals(vetExit, 0, "cue vet ./polaris/components/lobster -c failed")
+          val vetExit = Process(Seq("cue", "vet", "./polaris/kb/...", "-c"), repoRoot.toFile).!
+          assertEquals(vetExit, 0, "cue vet ./polaris/kb/... -c failed")
         }
     }
   }

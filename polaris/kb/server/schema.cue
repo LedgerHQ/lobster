@@ -3,18 +3,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // @what: Schema for L1 server, error-code, metric, admin-endpoint, and example facts extracted from Scala.
-// @ref: @/polaris/components/lobster/server.export.cue
+// @ref: @/polaris/kb/server/server.gen.cue
 // @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
-package lobster
+package server
+
+import lobster "ledger.com/lobster/polaris/components/lobster"
 
 #ServerDefaults: {
 	host!:                 string & !=""
 	port!:                 int & >0 & <=65535
 	adminHost!:            string & !=""
 	adminPort!:            int & >0 & <=65535
-	log!:                  #LogLevel
-	telemetry!:            #Telemetry
-	parsing!:              #ParserMode
+	log!:                  lobster.#LogLevel
+	telemetry!:            lobster.#Telemetry
+	parsing!:              lobster.#ParserMode
 	cacheMaxBytes!:        int & >0
 	maxIncomingBatchSize!: int & >0
 }
@@ -68,5 +70,5 @@ package lobster
 	useCases!:       [...#UseCaseFact] & [_, ...]
 }
 
-// @what: Populated by LobsterKbExportSpec into server.export.cue.
+// @what: Populated by LobsterKbExportSpec into server.gen.cue.
 serverCatalog: #ServerCatalog

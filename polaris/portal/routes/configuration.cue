@@ -7,7 +7,7 @@ package routes
 
 import (
 	pportal "ledger.com/polaris/portal"
-	lobster "ledger.com/lobster/polaris/components/lobster"
+	"ledger.com/lobster/polaris/kb/server"
 	"ledger.com/lobster/polaris/portal/components"
 	"ledger.com/lobster/polaris/portal/content"
 )
@@ -17,11 +17,11 @@ import (
 		e:    content.prose.configuration
 		#key: "cfg-intro"
 		#refs: [
-			"cue://ledger.com/lobster/polaris/components/lobster/serverCatalog",
+			"cue://ledger.com/lobster/polaris/kb/server/serverCatalog",
 		]
 	}
 
-	let D = lobster.serverCatalog.defaults
+	let D = server.serverCatalog.defaults
 
 	page: pportal.#DocPage & {
 		slug:        "configuration"
@@ -32,12 +32,12 @@ import (
 			for b in Intro.blocks {b},
 			{
 				key:  "cfg-defaults-group"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.defaults"]
+				refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.defaults"]
 				group: {
 					title: "Server defaults (`LobsterDesc`)"
 					blocks: [{
 						key:  "cfg-defaults-table"
-						refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.defaults"]
+						refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.defaults"]
 						table: {
 							columns: ["Key", "Default", "Role"]
 							rows: [
@@ -57,15 +57,15 @@ import (
 			},
 			{
 				key:  "cfg-admin-group"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.adminEndpoints"]
+				refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.adminEndpoints"]
 				group: {
 					title: "Admin endpoints"
 					blocks: [{
 						key:  "cfg-admin-table"
-						refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.adminEndpoints"]
+						refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.adminEndpoints"]
 						table: {
 							columns: ["Method", "Path", "Scope", "Description", "Source"]
-							rows: [for a in lobster.serverCatalog.adminEndpoints {
+							rows: [for a in server.serverCatalog.adminEndpoints {
 								cells: [
 									{badge: a.method, tone: "info"},
 									"`\(a.path)`",
@@ -80,15 +80,15 @@ import (
 			},
 			{
 				key:  "cfg-errors-group"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.errorCodes"]
+				refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.errorCodes"]
 				group: {
 					title: "JSON-RPC error codes (`JrpcErrors`)"
 					blocks: [{
 						key:  "cfg-errors-table"
-						refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.errorCodes"]
+						refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.errorCodes"]
 						table: {
 							columns: ["Name", "Code", "Origin", "Source"]
-							rows: [for e in lobster.serverCatalog.errorCodes {
+							rows: [for e in server.serverCatalog.errorCodes {
 								let Tone = [if e.origin == "lobster" {"high"}, "info"][0]
 								cells: [
 									"`\(e.name)`",
@@ -103,7 +103,7 @@ import (
 			},
 			{
 				key:  "cfg-metrics-group"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.metrics"]
+				refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.metrics"]
 				group: {
 					title: "OpenTelemetry metrics"
 					blocks: [
@@ -123,10 +123,10 @@ import (
 						},
 						{
 							key:  "cfg-metrics-table"
-							refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.metrics"]
+							refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.metrics"]
 							table: {
 								columns: ["Metric", "Kind", "Unit", "Description", "Source"]
-								rows: [for m in lobster.serverCatalog.metrics {
+								rows: [for m in server.serverCatalog.metrics {
 									cells: [
 										"`\(m.name)`",
 										{badge: m.kind, tone: components.#MetricKindTone[m.kind]},
