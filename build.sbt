@@ -168,12 +168,3 @@ lazy val root = (project in file("."))
       "com.github.ben-manes.caffeine" % "caffeine"                   % caffeineVersion
     )
   )
-
-lazy val tomlVerif = (project in file("toml-verif"))
-  .dependsOn(root)
-  .settings(
-    name                := "toml-verif",
-    run / fork          := true,
-    run / baseDirectory := (ThisBuild / baseDirectory).value,
-    run / javaOptions += "--sun-misc-unsafe-memory-access=allow"
-  )

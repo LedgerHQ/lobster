@@ -32,7 +32,7 @@ SPDX-FileCopyrightText = "2024 Ledger SAS"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = ["docs/**", "AGENTS.md", "agents/**", "conventional-types.json"]
+path = ["polaris/design/**", "AGENTS.md", "agents/**", "conventional-types.json"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2025 Ledger SAS"
 SPDX-License-Identifier = "Apache-2.0"

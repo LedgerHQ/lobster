@@ -186,7 +186,7 @@ import (
 					<div class="ld-flow-step">
 					<span class="ld-flow-num">2 · Validate</span>
 					<h3>Catch errors early</h3>
-					<p>Run <code>sbt "tomlVerif/run"</code> before startup to verify syntax, regexes, and references.</p>
+					<p>Run <code>mise run vet</code> and <code>sbt Test/compile</code> before startup to check schemas, regexes, and references.</p>
 					</div>
 					<div class="ld-flow-step">
 					<span class="ld-flow-num">3 · Operate</span>

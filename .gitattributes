@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Ledger SAS
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Restrict GitHub Linguist language statistics to Scala and CUE.
+* linguist-detectable=false
+*.scala linguist-detectable=true
+*.sbt linguist-detectable=true
+*.cue linguist-detectable=true
