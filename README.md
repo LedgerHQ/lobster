@@ -6,63 +6,71 @@ SPDX-License-Identifier: Apache-2.0
 
 # 🦞 Lobster
 
-**Lobster** is a high-performance, highly configurable JSON-RPC proxy server written in Scala 3. It provides intelligent routing, load balancing, health checking, failover mechanisms, and method rewriting for JSON-RPC requests, making it ideal for blockchain node management, API aggregation, and service reliability.
+*(Internal doc: https://polaris.aws.stg.ldg-tech.com/portals/lobster)*
+
+**Lobster** is a JSON-RPC proxy server written in Scala 3. It proxies HTTP and WebSocket requests for blockchain nodes and JSON-RPC APIs. It provides routing, load balancing, failover, caching, backpressure, in-flight deduplication, and method rewriting.
 
 ## 🌟 Key Features
 
-- **🎯 Intelligent Routing**: Route requests based on JSON-RPC method names with flexible switching logic
-- **⚖️ Load Balancing**: Weighted round-robin load balancing across multiple backend services
-- **🔄 Failover Strategies**: Multiple failover mechanisms including basic fallback and JRPC-aware failover
-- **📝 Method Rewriting**: Transform method names on-the-fly for API compatibility
-- **🏥 Health Checking**: Configurable health checks with HTTP and JSON-RPC probes
-- **📊 Observability**: OpenTelemetry metrics integration for monitoring and alerting
-- **🐳 Container Ready**: Docker support with script-based configuration
-- **🎨 Visual Configuration**: Generate Mermaid flowcharts of your proxy configuration
-- **JSON-RPC Version Compatibility**: translate from jsonrpc 2.0 to 1.0 for legacy endpoints 
-- **⚡ High Performance**: Built on Cats Effect 3, fs2-data-json and HTTP4s
+- **🎯 Routing**: Route requests by JSON-RPC method name (exact or regex) or by query parameter.
+- **⚖️ Load Balancing**: Balance load across multiple backends with weighted round-robin.
+- **🔄 Failover**: Switch backends on health failures (`FallBack`) or JSON-RPC errors (`JrpcFailover`).
+- **📝 Method Rewriting and Filtering**: Rewrite method names and allow or deny methods with regex patterns.
+- **⚡ Caching, Coalescing, and Backpressure**: Cache responses in Caffeine, deduplicate identical in-flight HTTP calls, and enforce token-bucket rate limits.
+- **🔌 HTTP and WebSocket**: Proxy HTTP single or batch requests and WebSocket subscriptions.
+- **🏥 Health Checks**: Probe backends periodically over HTTP, JSON-RPC, or WebSocket.
+- **📊 Observability**: Export OpenTelemetry metrics and structured JSON logs.
+- **🐳 Container Ready**: Deploy in Docker with declarative TOML configuration.
+- **🎨 Visual Topology**: Show a Mermaid flowchart of each frontend topology.
+- **🔁 JSON-RPC Version Translation**: Translate JSON-RPC 2.0 client requests to JSON-RPC 1.0 backends.
+- **🚀 Scala 3 Stack**: Built on Cats Effect 3, fs2, and HTTP4s.
 
 ## 🏗️ Architecture
 
-Lobster uses a composable architecture where you build proxy configurations by combining different remote types. 
+Lobster uses a composable architecture. You build a proxy configuration by combining remote types.
 
 ### Remote Types
 
-| Type             | Description                                    | Use Case                       |
-| ---------------- | ---------------------------------------------- | ------------------------------ |
-| **Endpoint**     | Single backend service                         | Basic proxy target             |
-| **LoadBalancer** | Weighted round-robin across multiple endpoints | High availability, performance |
-| **Fallback**     | Primary/secondary with health-based switching  | Simple failover                |
-| **Failover**     | Retry on specific JSON-RPC response conditions | Error recovery                 |
-| **Switch**       | Route by method name                           | API aggregation                |
-| **Rewrite**      | Transform method names                         | API compatibility              |
-| **Cache**        | TTL-bounded response cache (Caffeine-backed)   | Cut upstream cost / latency    |
-| **Backpressure** | Rate-limit a guarded remote with a pluggable strategy (Token Bucket) | Respect a provider's quota |
-| **Deny**         | Answer every method with `-32601 Method not found` | Allow only the branches of a Switch |
-| **MethodFilter** | Allow only, or deny, the methods that match regex patterns (`-32601` otherwise) | Block `debug_.*`, or expose only `eth_.*` |
+| Type                 | Description                                                                   | Use Case                                   |
+| -------------------- | ----------------------------------------------------------------------------- | ------------------------------------------ |
+| **HttpEndpoint**     | Single HTTP JSON-RPC backend                                                  | Basic HTTP proxy target                    |
+| **WsEndpoint**       | Single WebSocket JSON-RPC backend                                             | Subscriptions and WebSocket backends       |
+| **LoadBalancer**     | Weighted round-robin across multiple remotes                                  | High availability and throughput           |
+| **FallBack**         | Primary and secondary with health-based switching                             | Simple failover                            |
+| **JrpcFailover**     | Replay requests on specific JSON-RPC error responses                          | Error recovery                             |
+| **Switch**           | Route by method name (exact or regex)                                         | API aggregation                            |
+| **QueryParamSwitch** | Route by HTTP or WebSocket query parameter value                              | Parameter-based routing                    |
+| **Rewrite**          | Transform method names                                                        | API compatibility                          |
+| **Instrumented**     | Emit OpenTelemetry metrics for a wrapped remote                               | Per-remote observability                   |
+| **Cache**            | TTL-bounded response cache (Caffeine-backed)                                  | Reduce upstream cost and latency           |
+| **Coalesce**         | Deduplicate identical in-flight HTTP calls (singleflight)                     | Absorb concurrent bursts without caching   |
+| **Backpressure**     | Rate-limit a guarded remote with a pluggable strategy (Token Bucket)          | Respect a provider quota                   |
+| **Deny**             | Answer every method with `-32601 Method not found`                            | Allow only the branches of a `Switch`      |
+| **MethodFilter**     | Allow or deny methods that match regex patterns (`-32601` otherwise)          | Block `debug_.*` or expose only `eth_.*`   |
 
 ## 🚀 Quick Start
 
-### Standalone with TOML Configuration (Recommended)
+### Standalone with TOML Configuration
 
-1. **Build the application:**
+1. **Build the JAR:**
    ```bash
    sbt assembly
    ```
 
-2. **Create a configuration file** (e.g., `proxy.toml`):
+2. **Create a configuration file (`proxy.toml`):**
    ```toml
    # Server configuration
    host = "0.0.0.0"
    port = 8082
-   adminHost = "0.0.0.0" 
+   adminHost = "0.0.0.0"
    adminPort = 18082
    log = "INFO"
    telemetry = "Yes"
 
    # Backend nodes
    [remote.backends]
-   node1 = { type = "Endpoint", name = "node1", uri = "http://node1:8545" }
-   node2 = { type = "Endpoint", name = "node2", uri = "http://node2:8545" }
+   node1 = { type = "HttpEndpoint", name = "node1", uri = "http://node1:8545" }
+   node2 = { type = "HttpEndpoint", name = "node2", uri = "http://node2:8545" }
 
    [remote.backends.lb]
    type = "LoadBalancer"
@@ -73,7 +81,7 @@ Lobster uses a composable architecture where you build proxy configurations by c
 
    # Frontend entrypoints
    [remote.frontends]
-   "/" = { path = "/", remote = "lb" }
+   "/" = { httpPath = "/", remote = "lb" }
    ```
 
 3. **Run the proxy:**
@@ -83,95 +91,96 @@ Lobster uses a composable architecture where you build proxy configurations by c
 
 ## JSON-RPC Version Compatibility
 
-Lobster is designed to work seamlessly with different JSON-RPC versions:
+Lobster supports different JSON-RPC versions:
 
-- **Client Interface**: Accepts only **JSON-RPC 2.0** requests from clients
-- **Backend Support**: Can proxy to backends using either **JSON-RPC 1.0** or **JSON-RPC 2.0**
-- **Automatic Translation**: When configured with `version: Version.V1`, Lobster automatically adds the required `"jsonrpc": "2.0"` field to responses from JSON-RPC 1.0 backends
-
-This allows you to modernize your infrastructure gradually while maintaining compatibility with legacy JSON-RPC 1.0 services.
+- **Clients**: Lobster accepts only **JSON-RPC 2.0** requests.
+- **Backends**: Lobster proxies to HTTP backends that use **JSON-RPC 1.0** or **JSON-RPC 2.0**.
+- **Translation**: When an `HttpEndpoint` sets `version = "V1"`, Lobster adds `"jsonrpc": "2.0"` to backend responses.
 
 ## 📝 TOML Configuration Examples
 
-For production deployments, TOML configuration provides a declarative approach to define your proxy setup. See the `docs/topology-examples/` folder for complete configuration files:
+### Method-Based Routing
 
-### Simple Load Balancer (`docs/topology-examples/load-balancer.toml`)
-Load balance requests across multiple nodes with equal weights.
+Route specific JSON-RPC methods to a dedicated archive node:
 
-### Method-Based Routing (`docs/topology-examples/method-routing.toml`) 
-Route specific JSON-RPC methods to different backend services (e.g., archive node for historical queries).
+```toml
+[remote.backends]
+full_node    = { type = "HttpEndpoint", name = "full",    uri = "http://full-node:8545" }
+archive_node = { type = "HttpEndpoint", name = "archive", uri = "http://archive-node:8545" }
 
-### Complex Configuration with Health Checks (`docs/topology-examples/health-checks.toml`)
-Advanced setup with periodic health checks and fallback mechanisms.
+[remote.backends.router]
+type = "Switch"
+default = "full_node"
+remotes = [
+  { name = "debug_traceTransaction", remote = "archive_node" },
+  { name = "trace_block",            remote = "archive_node" }
+]
 
-### Production Examples
-
-- **Bitcoin Node Load Balancer**: `docs/topology-examples/bitcoin-nodes.toml`
-- **MEV Protection Proxy**: `docs/topology-examples/mev-protection.toml` 
-- **Solana Archive Router**: `docs/topology-examples/solana-routing.toml`
-
-## 🔧 Built-in Configurations
-
-Lobster comes with several pre-built configurations available in both TOML and Scala script formats:
-
-### Bitcoin Node Load Balancer
-
-**TOML Configuration**: See `docs/topology-examples/bitcoin-nodes.toml`
-
-**Scala Script (`node-proxy.sc`):**
-```bash
-# Environment variables
-export NODES_LIST="node1,node2,node3"
-export REGULAR_NODE_PORT="8332"
-export NODE_AUTH="user:password"
-
-# Run
-docker run --network=host \
-  -e NODES_LIST -e REGULAR_NODE_PORT -e NODE_AUTH \
-  -v $(pwd)/bin/node-proxy.sc:/app/proxy.sc \
-  lobster /app/proxy.sc
+[remote.frontends]
+"/" = { httpPath = "/", remote = "router" }
 ```
 
-### MEV Protection Proxy
+### Health Checks and Fallback
 
-**TOML Configuration**: See `docs/topology-examples/mev-protection.toml`
+When periodic health checks fail, switch to a backup endpoint:
 
-**Scala Script (`mev-proxy.sc`):**
-```bash
-# Environment variables
-export REGULAR_NODE_HOST="localhost"
-export REGULAR_NODE_PORT="8545"
-export MEV_BLINK_NODE_URI="http://mev-blink:8545"
-export MEV_MERKLE_NODE_URI="http://mev-merkle:8545"
-export MEV_MERKLE_NODE_PATH="/v1/jsonrpc"
+```toml
+[remote.backends.primary]
+type = "HttpEndpoint"
+name = "primary"
+uri  = "http://primary:8545"
+healthDesc = {
+  type = "Periodic",
+  period = "5s",
+  action = { type = "CheckJrpc", request = { id = 1, method = "eth_blockNumber" } }
+}
 
-# Run
-docker run --network=host \
-  -e REGULAR_NODE_HOST -e REGULAR_NODE_PORT \
-  -e MEV_BLINK_NODE_URI -e MEV_MERKLE_NODE_URI -e MEV_MERKLE_NODE_PATH \
-  -v $(pwd)/bin/mev-proxy.sc:/app/proxy.sc \
-  lobster /app/proxy.sc
+[remote.backends.backup]
+type = "HttpEndpoint"
+name = "backup"
+uri  = "http://backup:8545"
+
+[remote.backends.resilient]
+type     = "FallBack"
+primary  = "primary"
+fallback = "backup"
+
+[remote.frontends]
+"/" = { httpPath = "/", remote = "resilient" }
 ```
 
-### Solana Archive Node Router
+### HTTP and WebSocket Frontend
 
-**TOML Configuration**: See `docs/topology-examples/solana-routing.toml`
+Serve HTTP requests and WebSocket subscriptions from one frontend topology:
+
+```toml
+[remote.backends]
+eth_http = { type = "HttpEndpoint", name = "eth-http", uri = "https://eth-mainnet.example.com/rpc" }
+eth_ws   = { type = "WsEndpoint",   name = "eth-ws",   uri = "wss://eth-mainnet.example.com/rpc" }
+
+[remote.backends.router]
+type = "Switch"
+default = "eth_http"
+remotes = [
+  { name = "eth_subscribe",   remote = "eth_ws" },
+  { name = "eth_unsubscribe", remote = "eth_ws" }
+]
+
+[remote.frontends]
+"/" = { httpPath = "/", wsPath = "/ws", remote = "router" }
+```
 
 ## 🚀 Production Deployment
 
 ### Standalone Application
 
-1. **Build the application:**
+1. **Build the JAR:**
    ```bash
    sbt assembly
    ```
 
-2. **Create your configuration file:**
+2. **Create `config.toml`:**
    ```bash
-   # Use one of the provided examples as a starting point
-   cp docs/topology-examples/load-balancer.toml config.toml
-   
-   # Or create your own configuration
    cat > config.toml << 'EOF'
    host = "0.0.0.0"
    port = 8082
@@ -179,149 +188,150 @@ docker run --network=host \
    telemetry = "Yes"
 
    [remote.backends]
-   backend = { type = "Endpoint", name = "backend", uri = "http://backend:8545" }
+   backend = { type = "HttpEndpoint", name = "backend", uri = "http://backend:8545" }
 
    [remote.frontends]
-   "/" = { path = "/", remote = "backend" }
+   "/" = { httpPath = "/", remote = "backend" }
    EOF
    ```
 
 3. **Run the proxy:**
    ```bash
    java -jar target/lobster-uber.jar config.toml
-   
-   # Or use one of the provided examples:
-   java -jar target/lobster-uber.jar docs/topology-examples/load-balancer.toml
    ```
 
 ### Docker Deployment
 
-1. **Create a Dockerfile:**
+1. **Create a `Dockerfile`:**
    ```dockerfile
    FROM eclipse-temurin:25-jre
    COPY target/lobster-uber.jar /app/lobster.jar
-   COPY docs/topology-examples/load-balancer.toml /app/config.toml
+   COPY config.toml /app/config.toml
    EXPOSE 8082 18082
    CMD ["java", "-jar", "/app/lobster.jar", "/app/config.toml"]
    ```
 
-2. **Build and run:**
+2. **Build and run the container:**
    ```bash
    docker build -t my-lobster-proxy .
    docker run -p 8082:8082 -p 18082:18082 my-lobster-proxy
    ```
 
-### Environment-based Configuration
+### Environment Variables
 
-You can use environment variables in your TOML configuration by processing them before starting Lobster:
+Lobster resolves `${ENV_VAR}` placeholders from the process environment at startup. If a referenced variable is unset, Lobster fails to start.
 
-```bash
-# Use envsubst to substitute environment variables
-envsubst < docs/topology-examples/config.template.toml > config.toml
-java -jar target/lobster-uber.jar config.toml
-```
-
-Or create a custom template - example `config.template.toml`:
 ```toml
 host = "0.0.0.0"
 port = 8082
-log = "${LOG_LEVEL:-INFO}"
+log = "${LOG_LEVEL}"
 
 [remote.backends]
-backend = { type = "Endpoint", name = "backend", uri = "${BACKEND_URI}" }
+backend = { type = "HttpEndpoint", name = "backend", uri = "${BACKEND_URI}" }
 
 [remote.frontends]
-"/" = { path = "/", remote = "backend" }
+"/" = { httpPath = "/", remote = "backend" }
+```
+
+```bash
+LOG_LEVEL=INFO BACKEND_URI=http://backend:8545 java -jar target/lobster-uber.jar config.toml
 ```
 
 ## 🌐 API Reference
 
-### HTTP Endpoints
+### HTTP and WebSocket Endpoints
 
-| Endpoint                | Method | Description                                        |
-| ----------------------- | ------ | -------------------------------------------------- |
-| `/`                     | POST   | Main JSON-RPC proxy endpoint                       |
-| `/admin/probes/health`  | GET    | Health check (returns 200 if all backends healthy) |
-| `/admin/probes/healthz` | GET    | Liveness probe (always returns 200)                |
+| Endpoint                      | Method | Port  | Description                                                           |
+| ----------------------------- | ------ | ----- | --------------------------------------------------------------------- |
+| `<httpPath>` (for example `/`) | POST  | Main  | JSON-RPC HTTP proxy endpoint (single and batch requests)              |
+| `<wsPath>` (for example `/ws`) | GET   | Main  | JSON-RPC WebSocket upgrade endpoint (single requests and subscriptions) |
+| `/admin/probes/health`        | GET    | Admin | Global health probe (200 if at least one frontend is healthy)         |
+| `/admin/probes/healthz`       | GET    | Admin | Global liveness probe (always 200)                                    |
+| `<path>/admin/probes/health`  | GET    | Admin | Per-frontend health probe (200 if healthy, 503 otherwise)             |
+| `<path>/admin/probes/healthz` | GET    | Admin | Per-frontend liveness probe (always 200)                              |
+| `<path>/admin/flowchart`      | GET    | Admin | Interactive Mermaid flowchart of the frontend topology                |
 
 ### TOML Configuration Reference
 
 #### Server Configuration
 
 ```toml
-host = "0.0.0.0"        # Main server host (default: 0.0.0.0)
-port = 8082             # Main server port (default: 8082)
-adminHost = "0.0.0.0"   # Admin server host (default: 0.0.0.0)
-adminPort = 18082       # Admin server port (default: 18082)
-log = "INFO"            # Log level: TRACE, DEBUG, INFO, WARN, ERROR (default: INFO)
-telemetry = "Yes"       # Enable telemetry: Yes, No (default: Yes)
+host = "0.0.0.0"           # Main server host (default: 0.0.0.0)
+port = 8082                # Main server port (default: 8082)
+adminHost = "0.0.0.0"      # Admin server host (default: 0.0.0.0)
+adminPort = 18082          # Admin server port (default: 18082)
+log = "INFO"               # Log level: TRACE, DEBUG, INFO, WARN, ERROR (default: INFO)
+telemetry = "Yes"          # Enable telemetry: Yes, No, LoadTest (default: Yes)
+parsing = "Strict"         # Request parser mode: Strict, Lenient (default: Strict)
+maxIncomingBatchSize = 100 # Maximum JSON-RPC calls per incoming HTTP batch (default: 100)
 ```
 
 #### Remote Configuration Structure
 
 ```toml
 [remote.backends]
-# Define reusable backend remotes
-my_endpoint = { type = "Endpoint", name = "backend", uri = "http://backend:8545" }
+my_endpoint = { type = "HttpEndpoint", name = "backend", uri = "http://backend:8545" }
 
 [remote.backends.lb]
-# Complex remotes can also be defined as sub-tables
 type = "LoadBalancer"
 remotes = [
   { remote = "my_endpoint", weight = 1 }
 ]
 
 [remote.frontends]
-# Map URL paths to backend remotes
-"/" = { path = "/", remote = "lb" }
+"/" = { httpPath = "/", remote = "lb" }
 ```
 
 #### Frontend Configuration
 
-Each entry in `[remote.frontends]` has the following fields:
+Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`, or `wsPath`, or both.
 
 | Field | Type | Default | Description |
 | ----- | ---- | ------- | ----------- |
-| `path` | string | *(required)* | URL path this frontend listens on |
-| `remote` | RemoteDesc | *(required)* | Backend remote to proxy to |
-| `logRpcError` | table | *(absent)* | When present, its `method` field is a regex matched against the RPC method name. When a backend response carries a JSON-RPC `error` field and the method matches, a structured **WARN** log is emitted (see [RPC error logging](#rpc-error-logging)). Multiple methods can be OR'd: `"^eth_call$\|^eth_sendRawTransaction$"`. |
+| `httpPath` | string | *(optional)* | HTTP URL path for this frontend |
+| `wsPath` | string | *(optional)* | WebSocket upgrade URL path for this frontend |
+| `remote` | RemoteDesc | *(required)* | Backend remote for this frontend |
+| `logRpcError` | table | *(absent)* | Contains a `method` regex. When a node error matches, Lobster emits a `WARN` log (see [RPC Error Logging](#rpc-error-logging)). Example: `"^eth_call$\|^eth_sendRawTransaction$"`. |
+| `exposeMetadata` | boolean | `false` | When `true`, Lobster adds `"__metadata": {"__lobster_origin": "<endpoint>"}` to responses |
 
 #### Remote Types
 
-- **Endpoint**: `{ type = "Endpoint", name = "...", uri = "...", [path = "..."], [authToken = "..."], [version = "V1"|"V2"], [healthDesc = {...}] }`
+- **HttpEndpoint**: `{ type = "HttpEndpoint", name = "...", uri = "...", [path = "..."], [authToken = "..."], [version = "V1"|"V2"], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
+- **WsEndpoint**: `{ type = "WsEndpoint", name = "...", uri = "...", [authToken = "..."], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
 - **LoadBalancer**: `{ type = "LoadBalancer", remotes = [{ remote = "...", weight = N }] }`
-- **Switch**: `{ type = "Switch", remotes = [{ name = "method", remote = "..." }], default = "..." }`
+- **Switch**: `{ type = "Switch", remotes = [{ name = "method", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"], [routing = "Exact"|"Regexp"] }`
+- **QueryParamSwitch**: `{ type = "QueryParamSwitch", key = "...", remotes = [{ value = "...", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"] }`
 - **FallBack**: `{ type = "FallBack", primary = "...", fallback = "..." }`
-- **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — JSON-RPC error responses are replayed on `fallback`, except those whose `error.code` is in `nonFailoverErrorCodes` (returned as-is; empty by default, so every error fails over)
+- **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — replays JSON-RPC error responses on `fallback`, except codes in `nonFailoverErrorCodes` (empty by default).
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
-- **Cache**: `{ type = "Cache", remote = "...", ttl = "60s" }`
-- **Backpressure**: `{ type = "Backpressure", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
-- **Deny**: `{ type = "Deny" }` — as the `default` of a Switch, only the switch branches are allowed
-- **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — a pattern is a regex that matches the whole method name
-- **Ref**: `{ type = "Ref", name = "reference_name" }` or just `"reference_name"`
+- **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
+- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s" }`
+- **Coalesce**: `{ type = "Coalesce", name = "...", remote = "..." }`
+- **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
+- **Deny**: `{ type = "Deny" }` — as the `default` of a `Switch`, only the switch branches are allowed.
+- **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — each pattern is a regex that matches the full method name.
+- **Ref**: `{ type = "Ref", name = "reference_name" }` or `"reference_name"`
 
 #### RPC Error Logging
 
-When `logRpcError` is configured on a frontend, Lobster emits a `WARN` log for every JSON-RPC response that carries an `error` field and whose request method matches the `method` regex. This is designed to feed Datadog widgets aggregating error categories.
+When a frontend sets `logRpcError`, Lobster emits a `WARN` log for matching backend errors. The error must come from a backend node, and the method must match the `method` regex.
 
-The emitted log entry includes these flat fields (suitable as Datadog facets):
+The JSON log entry contains these flat fields:
 
 | Field | Value |
 | ----- | ----- |
-| `message` | `"RPC error from node"` |
-| `rpc.method` | JSON-RPC method name (e.g. `"eth_sendRawTransaction"`) |
-| `rpc.id` | Stringified request ID |
-| `error.kind` | JSON-RPC `error.code` (e.g. `-32000`) |
-| `error.message` | JSON-RPC `error.message` string |
-| `fingerprint` | Request fingerprint for correlation |
-| `uri` | Frontend URI |
+| `message` | `"[<fingerprint>] <-x <uri> <method> id=<id> RPC error from node: <errorMessage>"` |
+| `rpc.method` | JSON-RPC method name (for example `"eth_sendRawTransaction"`) |
+| `rpc.errorCode` | JSON-RPC `error.code` (for example `-32000`) |
+| `rpc.errorMessage` | JSON-RPC `error.message` string |
+| `user_agent.name` | Matched caller name from `userAgents` (or `"other"`, or `"unknown"`) |
 
-Example TOML configuration:
+Example:
 
 ```toml
 [remote.frontends]
 "/eth" = {
-  path = "/eth",
+  httpPath = "/eth",
   remote = "mainnet",
   logRpcError = { method = "^eth_sendRawTransaction$|^eth_call$" }
 }
@@ -329,43 +339,39 @@ Example TOML configuration:
 
 #### Response Cache
 
-A single Caffeine-backed cache is shared by every `Cache` remote in the topology. The cache is
-always built (default budget: **64 MiB**); override it with a top-level `[cache]` block:
+Each `Cache` remote creates a Caffeine cache bounded by `[cache].maxBytes` (default: 64 MiB).
 
 ```toml
 [cache]
-maxBytes = 1073741824  # global byte budget for cached responses (default: 64 MiB)
+maxBytes = 1073741824  # per-cache byte budget for cached responses (default: 64 MiB)
 ```
 
-Each `Cache` remote sets its own TTL via the `ttl` field. The cache key is `(method, params)`,
-namespaced per `Cache` node, so the same backend can sit behind multiple `Cache` remotes with
-different TTLs without entry collisions. Errored responses (`error` set, or `result` null/missing)
-are never cached.
+Each `Cache` remote sets its own `name` and `ttl`. The cache key is `(method, params, metadata)`, where `metadata` holds the query parameters. Each `Cache` node namespaces its own entries. Lobster does not cache error responses or responses larger than `maxBytes`. It also skips calls with duplicate JSON-RPC IDs in a batch.
+
+#### In-Flight Deduplication (`Coalesce`)
+
+A `Coalesce` remote deduplicates identical concurrent HTTP calls across single requests and batches. The deduplication key is `(method, params, metadata)`. While the first call waits for the first upstream chunk, concurrent callers join the same flight. Lobster streams the upstream response to each caller with its own JSON-RPC `id` spliced in.
+
+When upstream starts streaming, the flight closes and later calls hit upstream normally. If no caller joins, `Coalesce` passes the stream through with zero copy. WebSocket requests pass through untouched.
 
 #### Backpressure
 
-A `Backpressure` remote guards a single inner remote with a **pluggable admission strategy**.
-Each incoming request debits one token per JSON-RPC call, **all-or-nothing** (a batch of N calls
-needs N tokens; if fewer remain the whole batch is rejected). When the strategy admits, the
-request is forwarded to the guarded remote. When it refuses, Lobster replies
-**`429 Too Many Requests`** with a JSON-RPC error body (`code -32005`,
-`"Backpressure: rate limit exhausted"`) — it does **not** forward upstream. The 429 also carries
-the standard rate-limit headers:
+A `Backpressure` remote guards one inner remote with a pluggable admission strategy. Each incoming request debits one token per JSON-RPC call, all-or-nothing. A batch of N calls needs N tokens. If fewer tokens remain, Lobster rejects the whole batch.
 
-| Header | Meaning |
-| ------ | ------- |
-| `Retry-After` | Seconds until the quota refills |
-| `X-RateLimit-Limit` | Total quota for the window (bucket `capacity`) |
-| `X-RateLimit-Remaining` | Tokens still available in the current window |
-| `X-RateLimit-Reset` | UNIX timestamp (seconds) when the quota next refills |
+When the strategy admits a request, Lobster forwards it to the guarded remote. When the strategy refuses a request, Lobster does not call upstream. Instead, Lobster returns a JSON-RPC error (`code -32005`, `"Lobster rate limit exhausted"`) for each call. The error `data` object contains these fields:
 
-The baseline strategy is **`TokenBucket`**: a shared token count, reset to `capacity` by a
-background fiber on a recurring schedule. The strategy is pluggable (`type` discriminator), so
-new algorithms can be added without changing the node.
+| `data` field | Meaning |
+| ------------ | ------- |
+| `limit`      | Total quota for the window (bucket `capacity`) |
+| `resetAt`    | UNIX timestamp (seconds) of the next quota refill |
+| `retryAfter` | Seconds until the next quota refill |
+
+The baseline strategy is `TokenBucket`. A background fiber resets the token count to `capacity` on a schedule. The `type` discriminator supports new strategies without changing the `Backpressure` node.
 
 ```toml
 [remote.backends.guarded]
 type   = "Backpressure"
+name   = "guarded"
 remote = "paid_node"
 
 [remote.backends.guarded.strategy]
@@ -378,32 +384,23 @@ time     = "00:00:00"      # optional wall-clock anchor (default: phased to proc
 zone     = "Europe/Paris"  # optional named zone for `time` (default: UTC)
 ```
 
-**Refill schedule — modulo phase-aligned grid.** The bucket refills on a wall-clock grid spaced
-`interval` apart. `time` (interpreted in `zone`) sets the grid's **phase**: the global offset of
-the whole grid. Only `time mod interval` is significant, and the first refill is always at most
-one interval away — there is never a long dead period. When `time` is omitted the grid is phased
-to process startup. `interval` is validated to be **≤ 1 day** (rejected at parse time otherwise),
-which keeps the anchor unambiguous.
+**Refill schedule.** The bucket refills on a wall-clock grid spaced `interval` apart. The `time` field (in `zone`) sets the phase of the grid. Only `time mod interval` is significant. The first refill is always at most one `interval` away. If `time` is absent, the grid aligns to process startup. Lobster rejects `interval` values greater than 1 day at parse time.
 
-| `interval` | `time`   | refills at                          | first refill        |
-| ---------- | -------- | ----------------------------------- | ------------------- |
-| `24h`      | `00:00`  | once daily at midnight              | next midnight (≤24h)|
-| `1h`       | `00:30`  | `:30` past every hour               | next `:30` (≤1h)    |
-| `5m`       | `00:00`  | clock 5-min marks (`:00,:05,:10…`)  | next mark (≤5m)     |
-| `5m`       | `00:02`  | phase-shifted (`:02,:07,:12…`)      | next mark (≤5m)     |
-| `5m`       | *absent* | every 5m from process start         | startup + 5m        |
+| `interval` | `time`   | Refills at                         | First refill         |
+| ---------- | -------- | ---------------------------------- | -------------------- |
+| `24h`      | `00:00`  | Once daily at midnight             | Next midnight (≤24h) |
+| `1h`       | `00:30`  | `:30` past every hour              | Next `:30` (≤1h)     |
+| `5m`       | `00:00`  | Clock 5-min marks (`:00,:05,:10…`) | Next mark (≤5m)      |
+| `5m`       | `00:02`  | Phase-shifted (`:02,:07,:12…`)     | Next mark (≤5m)      |
+| `5m`       | *absent* | Every 5m from process start        | Startup + 5m         |
 
-Because only `time mod interval` matters, `00:00` and `00:05` describe the **same** schedule for a
-5-minute interval. This is what lets you sync the refill marks to a provider that resets its quota
-on clock boundaries (e.g. daily at midnight in a given timezone) rather than at whatever moment
-your process happened to start.
+Because only `time mod interval` matters, `00:00` and `00:05` define the same schedule for a 5-minute interval. You can align refills to a provider quota reset at midnight in a given timezone.
 
-> **Tip:** place a `Cache` **outside** a `Backpressure` (`Cache → Backpressure → Endpoint`) so
-> cache hits are served before tokens are spent, and only true upstream misses consume the quota.
+> **Note:** A `Cache` outside a `Backpressure` (`Cache → Backpressure → HttpEndpoint`) serves cache hits before spending tokens. Only upstream misses consume quota.
 
-## ✅ Config Validation
+## ✅ Configuration Validation
 
-The `toml-verif` tool validates Lobster TOML configuration files without starting the server. Config files live in `toml-verif/deposit/`.
+The `toml-verif` tool validates TOML configuration files without starting the server. Put configuration files in `toml-verif/deposit/`.
 
 ```bash
 # Validate all .toml files in toml-verif/deposit/
@@ -413,59 +410,50 @@ sbt "tomlVerif/run"
 sbt "tomlVerif/run example.toml"
 ```
 
-Environment variables referenced in the config (e.g. `${NODE_PORT}`) are automatically substituted with a placeholder so structural validation always runs without needing a real environment set up.
+The tool replaces `${ENV_VAR}` placeholders with a dummy value before validation. If a file is invalid, the tool prints `[FAIL]` with the error location and exits with a non-zero code.
 
-If a file is malformed, `[FAIL]` is printed with the parse error location and the process exits with a non-zero code.
-
-## 📊 Monitoring & Observability
-
-Lobster provides comprehensive OpenTelemetry metrics:
+## 📊 Monitoring and Observability
 
 ### Metrics
 
-Every instrument below carries a `remote.name` attribute. The `Instrumented` node adds a `layer`
-attribute (`frontend` or `backend`).
+Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also add a `layer` attribute (`frontend` or `backend`). Server instruments (`lobster_incoming_*` and `lobster_ws_*`) carry `user_agent.name` instead.
 
 | Metric | Type | Extra attributes | Meaning |
 |--------|------|------------------|---------|
 | `lobster_remote_health` | gauge | — | Health of the remote (0 or 1) |
 | `lobster_remote_batch_number` | counter | `status`, `error.class` | Network round trips |
 | `lobster_remote_batch_duration` | histogram | — | Round trip time in milliseconds |
-| `lobster_remote_request_number` | counter | `method`, `success` | JSON-RPC calls a remote answered |
-| `lobster_incoming_request_number` | counter | `user_agent.name` | HTTP requests received before routing |
+| `lobster_remote_request_number` | counter | `method`, `success` | JSON-RPC calls that a remote answered |
+| `lobster_incoming_request_number` | counter | `user_agent.name` | Requests received before routing |
 | `lobster_incoming_batch_rejected_number` | counter | `method`, `user_agent.name` | JSON-RPC calls in batches over `maxIncomingBatchSize` |
-| `lobster_remote_response_bytes_total` | counter | `method` | Bytes of the JSON-RPC responses, `frontend` layer only |
+| `lobster_remote_response_bytes_total` | counter | `method` | Bytes of JSON-RPC responses (`frontend` layer only) |
 | `lobster_remote_cache_hit_number` | counter | `method`, `hit` | `Cache` lookups, split by hit and miss |
-| `lobster_cache_evictions` | gauge | — | Entries evicted from a `Cache` since start |
-| `lobster_cache_eviction_weight` | gauge | — | Bytes evicted from a `Cache` since start |
+| `lobster_cache_evictions` | gauge | — | Entries evicted from a `Cache` since startup |
+| `lobster_cache_eviction_weight` | gauge | — | Bytes evicted from a `Cache` since startup |
+| `lobster_remote_coalesce_joined_number` | counter | `method` | Calls deduplicated by joining an in-flight call |
 | `lobster_backpressure_tokens_available` | gauge | — | Tokens left in a `Backpressure` bucket |
 | `lobster_backpressure_rejected_number` | counter | `method` | JSON-RPC calls rejected by `Backpressure` |
 | `lobster_remote_http_ttfb` | histogram | — | Time to first byte from the remote |
 | `lobster_remote_http_pool_connections` | gauge | — | Connections in the HTTP pool |
 | `lobster_remote_http_inflight` | gauge | — | Connections checked out of the pool |
+| `lobster_ws_clients` | gauge | `user_agent.name` | Connected WebSocket clients |
+| `lobster_ws_connection_duration` | histogram | `user_agent.name`, `close_reason` | WebSocket connection duration in seconds, recorded on close |
+| `lobster_ws_connection_notifications` | histogram | `user_agent.name`, `close_reason` | Notifications sent to a WebSocket client, recorded on close |
 
-Each metric counts one thing only, so per-method traffic is a sum of disjoint parts:
+Each metric counts one thing only. Per-method traffic is a sum of disjoint parts:
 
-- `lobster_remote_request_number` counts the calls a remote answered.
-- `lobster_remote_cache_hit_number{hit="true"}` counts the calls a `Cache` answered. A `Cache` never
-  reports to `lobster_remote_request_number`.
-- `lobster_backpressure_rejected_number` counts the calls `Backpressure` dropped before any remote
-  saw them.
+- `lobster_remote_request_number` counts calls that a remote answered.
+- `lobster_remote_cache_hit_number{hit="true"}` counts calls that a `Cache` answered. A `Cache` does not report to `lobster_remote_request_number`.
+- `lobster_remote_coalesce_joined_number` counts follower calls that `Coalesce` served without an extra upstream call.
+- `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
 
-Add the three to get the true inbound count per method.
+### Caller Identification
 
-### Caller identification
+Lobster reads the `User-Agent` header on each frontend HTTP request and WebSocket upgrade. The `userAgents` list in the configuration maps headers to client names. Lobster tests patterns in order and uses the first match. Put specific patterns before generic ones.
 
-Lobster reads the `User-Agent` header on each frontend request (HTTP and WebSocket upgrade). It has
-no built-in list of clients: the `userAgents` list of the config names them. Lobster tests the list
-in order, and the first match gives the name. Put the specific patterns before the generic ones. An
-unlisted client gives `other`, and a missing header gives `unknown`. Without `userAgents`, each
-client with a header gives `other`.
+An unlisted client gets `other`. A missing header gets `unknown`. Without `userAgents`, every client with a header gets `other`.
 
-A `pattern` is a regex searched in the raw header: anchor it with `^`, and use `(?i)` to ignore case.
-A `name` uses lowercase letters, digits, `.`, `_` or `-`, and cannot be `unknown` or `other`. Lobster
-validates both when it loads the config. At `DEBUG` level, Lobster logs the raw header of each
-`other` client, to help complete the list.
+A `pattern` is a regex searched in the raw header. Anchor it with `^`, and use `(?i)` to ignore case. A `name` uses lowercase letters, digits, `.`, `_`, or `-`, and cannot be `unknown` or `other`. Lobster validates both fields at startup. At `DEBUG` level, Lobster logs the raw header of each `other` client.
 
 ```toml
 userAgents = [
@@ -475,9 +463,8 @@ userAgents = [
 ]
 ```
 
-The names come from the config, never from a request, so the attribute stays bounded.
+Names come from the configuration, never from requests, so metric cardinality stays bounded. Lobster adds `user_agent.name` to request logs and to `lobster_incoming_request_number`, `lobster_incoming_batch_rejected_number`, and `lobster_ws_*`. Lobster omits it from `lobster_remote_request_number` to avoid multiplying per-method series. Lobster does not store raw `User-Agent` values.
 
-The client name is the `user_agent.name` field on the request logs, and the `user_agent.name`
-attribute on `lobster_incoming_request_number` and `lobster_incoming_batch_rejected_number`. It is
-not on `lobster_remote_request_number`, because it would multiply the `method` series of each remote.
-Lobster does not keep the raw `User-Agent`.
+## 🙏 Acknowledgments
+
+Special thanks to **Valentin Bergeron** ([@vbergeron-ledger](https://github.com/vbergeron-ledger)) for his major contributions to the architecture and open-sourcing of Lobster.
