@@ -100,8 +100,8 @@ import (
 							code: {
 								lang: "bash"
 								text: """
-									cp proxy.toml toml-verif/deposit/proxy.toml
-									sbt "tomlVerif/run proxy.toml"
+									mise run vet
+									sbt "testOnly lobster.config.ExamplesParsingTest"
 									"""
 							}
 						}]

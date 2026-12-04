@@ -28,8 +28,6 @@ loadtest-results/
 test-script/.env
 config/gen/
 test-script/results/*
-toml-verif/deposit/*
-!toml-verif/deposit/example.toml
 investigation/
 .polaris-index/
 .polaris/portal/
