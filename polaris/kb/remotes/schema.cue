@@ -4,9 +4,9 @@
 
 // @what: Schema for L1 remote facts extracted from compiled Scala RemoteDesc types and runtime tests.
 // @why: Keeps the Polaris KB and portal 100% synchronized with RemoteDesc, toml.scala, and live Remote behavior.
-// @ref: @/polaris/components/lobster/remotes.export.cue
+// @ref: @/polaris/kb/remotes/remotes.gen.cue
 // @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
-package lobster
+package remotes
 
 import "strings"
 
@@ -51,7 +51,7 @@ import "strings"
 	remotes!: {[string]~(TomlType,_): #RemoteFact & {tomlType: TomlType}}
 }
 
-// @what: Populated by LobsterKbExportSpec into remotes.export.cue.
+// @what: Populated by LobsterKbExportSpec into remotes.gen.cue.
 remotesCatalog: #RemotesCatalog
 
 // @what: Hand-written operational guide for one remote, anchored to verified source/test paths.

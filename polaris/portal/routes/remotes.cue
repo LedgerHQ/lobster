@@ -7,7 +7,7 @@ package routes
 
 import (
 	pportal "ledger.com/polaris/portal"
-	lobster "ledger.com/lobster/polaris/components/lobster"
+	"ledger.com/lobster/polaris/kb/remotes"
 	"ledger.com/lobster/polaris/portal/components"
 	"ledger.com/lobster/polaris/portal/content"
 )
@@ -17,12 +17,12 @@ import (
 		e:    content.prose.remotes
 		#key: "remotes-intro"
 		#refs: [
-			"cue://ledger.com/lobster/polaris/components/lobster/remotesCatalog",
-			"cue://ledger.com/lobster/polaris/components/lobster/remoteGuides",
+			"cue://ledger.com/lobster/polaris/kb/remotes/remotesCatalog",
+			"cue://ledger.com/lobster/polaris/kb/remotes/remoteGuides",
 		]
 	}
 
-	let AllRemotes = [for _, r in lobster.remotesCatalog.remotes {r}]
+	let AllRemotes = [for _, r in remotes.remotesCatalog.remotes {r}]
 
 	page: pportal.#DocPage & {
 		slug:        "remotes"
@@ -33,7 +33,7 @@ import (
 			for b in Intro.blocks {b},
 			{
 				key:  "remotes-stats"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/remotesCatalog"]
+				refs: ["cue://ledger.com/lobster/polaris/kb/remotes/remotesCatalog"]
 				stats: [
 					{label: "Remotes", value: len(AllRemotes), tone: "info"},
 					{label: "Leaf transports", value: len([for r in AllRemotes if r.category == "leaf" {r}]), tone: "accepted"},
@@ -57,17 +57,17 @@ import (
 			{
 				key: "remotes-table"
 				refs: [
-					"cue://ledger.com/lobster/polaris/components/lobster/remotesCatalog",
-					"cue://ledger.com/lobster/polaris/components/lobster/remoteGuides",
+					"cue://ledger.com/lobster/polaris/kb/remotes/remotesCatalog",
+					"cue://ledger.com/lobster/polaris/kb/remotes/remoteGuides",
 				]
 				table: {
 					columns: ["Remote", "Category", "Health", "Summary", "Source"]
-					rows: [for name, r in lobster.remotesCatalog.remotes {
+					rows: [for name, r in remotes.remotesCatalog.remotes {
 						cells: [
 							"[`\(r.tomlType)`](/remotes/\(r.slug)/)",
 							{badge: r.category, tone: components.#CategoryTone[r.category]},
 							{badge: r.healthSemantics, tone: components.#HealthTone[r.healthSemantics]},
-							lobster.remoteGuides[name].summary,
+							remotes.remoteGuides[name].summary,
 							(components.#SrcLink & {#src: r.source}).out,
 						]
 						facets: category: r.category
@@ -75,6 +75,6 @@ import (
 				}
 			},
 		]
-		pages: [for name, _ in lobster.remotesCatalog.remotes {(#RemotePage & {#name: name}).page}]
+		pages: [for name, _ in remotes.remotesCatalog.remotes {(#RemotePage & {#name: name}).page}]
 	}
 }

@@ -14,7 +14,7 @@ import (
 	"ledger.com/lobster/polaris/portal/routes"
 )
 
-site: pportal.#Portal & {
+portal: pportal.#Portal & {
 	title:     "Lobster"
 	assets:    "assets"
 	logo:      "favicon.svg"

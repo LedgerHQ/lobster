@@ -7,7 +7,7 @@ package routes
 
 import (
 	pportal "ledger.com/polaris/portal"
-	lobster "ledger.com/lobster/polaris/components/lobster"
+	"ledger.com/lobster/polaris/kb/server"
 	"ledger.com/lobster/polaris/portal/components"
 	"ledger.com/lobster/polaris/portal/content"
 )
@@ -17,7 +17,7 @@ import (
 		e:    content.prose.quickstart
 		#key: "qs-intro"
 		#refs: [
-			"cue://ledger.com/lobster/polaris/components/lobster/serverCatalog",
+			"cue://ledger.com/lobster/polaris/kb/server/serverCatalog",
 		]
 	}
 
@@ -39,7 +39,7 @@ import (
 			},
 			{
 				key:  "qs-steps"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog"]
+				refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog"]
 				steps: [
 					{
 						title: "Build the JAR"
@@ -62,16 +62,16 @@ import (
 							},
 							{
 								key:  "qs-step-config-toml"
-								refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog"]
+								refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog"]
 								code: {
 									lang:  "toml"
 									title: "proxy.toml"
 									text: """
-										host = "\(lobster.serverCatalog.defaults.host)"
-										port = \(lobster.serverCatalog.defaults.port)
-										adminHost = "\(lobster.serverCatalog.defaults.adminHost)"
-										adminPort = \(lobster.serverCatalog.defaults.adminPort)
-										log = "\(lobster.serverCatalog.defaults.log)"
+										host = "\(server.serverCatalog.defaults.host)"
+										port = \(server.serverCatalog.defaults.port)
+										adminHost = "\(server.serverCatalog.defaults.adminHost)"
+										adminPort = \(server.serverCatalog.defaults.adminPort)
+										log = "\(server.serverCatalog.defaults.log)"
 										telemetry = "No"
 
 										[remote.backends]
@@ -121,21 +121,21 @@ import (
 						title: "Send a request and inspect probes"
 						blocks: [{
 							key:  "qs-step-curl"
-							refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog"]
+							refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog"]
 							code: {
 								lang: "bash"
 								text: """
-									# JSON-RPC 2.0 call on port \(lobster.serverCatalog.defaults.port)
-									curl -s http://127.0.0.1:\(lobster.serverCatalog.defaults.port)/ \\
+									# JSON-RPC 2.0 call on port \(server.serverCatalog.defaults.port)
+									curl -s http://127.0.0.1:\(server.serverCatalog.defaults.port)/ \\
 									  -H 'Content-Type: application/json' \\
 									  -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
 
-									# Health probes on adminPort \(lobster.serverCatalog.defaults.adminPort)
-									curl -i http://127.0.0.1:\(lobster.serverCatalog.defaults.adminPort)/admin/probes/healthz
-									curl -i http://127.0.0.1:\(lobster.serverCatalog.defaults.adminPort)/admin/probes/health
+									# Health probes on adminPort \(server.serverCatalog.defaults.adminPort)
+									curl -i http://127.0.0.1:\(server.serverCatalog.defaults.adminPort)/admin/probes/healthz
+									curl -i http://127.0.0.1:\(server.serverCatalog.defaults.adminPort)/admin/probes/health
 
 									# Mermaid flowchart of the topology
-									open http://127.0.0.1:\(lobster.serverCatalog.defaults.adminPort)/admin/flowchart
+									open http://127.0.0.1:\(server.serverCatalog.defaults.adminPort)/admin/flowchart
 									"""
 							}
 						}]
@@ -144,7 +144,7 @@ import (
 			},
 			{
 				key:  "qs-examples-group"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog"]
+				refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog"]
 				group: {
 					title: "Typed examples"
 					blocks: [
@@ -155,10 +155,10 @@ import (
 						},
 						{
 							key:  "qs-examples-table"
-							refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog"]
+							refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog"]
 							table: {
 								columns: ["Example", "Summary", "Source"]
-								rows: [for ex in lobster.serverCatalog.examples {
+								rows: [for ex in server.serverCatalog.examples {
 									cells: [
 										"`\(ex.name)`",
 										ex.summary,

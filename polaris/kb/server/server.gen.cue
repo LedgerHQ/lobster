@@ -4,8 +4,8 @@
 
 // @generated: L1 server, error, metric, admin-endpoint, and example facts extracted from Scala.
 // @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
-// @ref: $> mise run gen:lobster-kb
-package lobster
+// @ref: $> mise run docs:gen
+package server
 
 serverCatalog: {
 	defaults: {

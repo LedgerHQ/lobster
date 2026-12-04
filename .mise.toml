@@ -41,9 +41,17 @@ run = "cue fmt ./polaris/... ./config"
 description = "Build polaris search index under .polaris-index."
 run = "polaris index --refresh ./polaris/..."
 
+[tasks."docs:gen"]
+description = "Regenerate polaris/kb/*/*.gen.cue from compiled Scala types and tests via polaris gen."
+run = "polaris gen"
+
+[tasks."docs:check"]
+description = "Verify polaris/kb/*/*.gen.cue match compiled Scala types and tests via polaris gen --check."
+run = "polaris gen --check"
+
 [tasks."gen:lobster-kb"]
-description = "Regenerate Polaris L1 KB facts from compiled Scala types and tests."
-run = "sbt '; set Test / javaOptions += \"-Dlobster.kb.regen=true\" ; testOnly lobster.polaris.LobsterKbExportSpec ; reload'"
+description = "Alias for docs:gen (regenerate Polaris L1 KB facts)."
+run = "polaris gen lobster-kb"
 
 [tasks."portal:export"]
 description = "Export the Polaris documentation portal views to JSON (no Hugo needed)."

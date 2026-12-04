@@ -16,7 +16,10 @@ Writing or reading CUE files in `polaris/`, querying the Polaris index, validati
 
 | Package | Directory | Top-level expressions |
 |---------|-----------|----------------------|
-| `lobster` | `polaris/components/lobster/` | `schemeTransport`, `leafCapabilities`, `combinatorRules`, `frameRouting`, `slowConsumerPolicy`, `reconnectContract`, `connectionTopologies`, `protocolMatrix`, `wsMetrics`, `implementationSteps`, `_examples` |
+| `lobster` | `polaris/components/lobster/` | `#LobsterConfig`, `#Remote`, `#Topology`, `#TopologyMermaid`, core config schemas |
+| `remotes` | `polaris/kb/remotes/` | `remotesCatalog` (`remotes.gen.cue`), `remoteGuides` (`remotes.cue`), `remoteChecks` (`remotes.rules.cue`) |
+| `server` | `polaris/kb/server/` | `serverCatalog` (`server.gen.cue`), `serverChecks` (`server.rules.cue`) |
+| `portal` | `polaris/portal/` | `portal` (`portal.cue`), routes, components, reviewed prose |
 
 CUE module: `ledger.com/lobster` (defined in `cue.mod/module.cue`).
 
@@ -25,8 +28,10 @@ CUE module: `ledger.com/lobster` (defined in `cue.mod/module.cue`).
 Always run after editing:
 
 ```bash
-mise run vet          # cue vet ./polaris/... -c
-mise run cue:fmt      # cue fmt ./polaris/...
+mise run vet          # cue vet ./polaris/... -c && cue vet -c ./config
+mise run cue:fmt      # cue fmt ./polaris/... ./config
+mise run docs:gen     # polaris gen (regenerates polaris/kb/*/*.gen.cue)
+mise run docs:check   # polaris gen --check
 ```
 
 ## Query patterns

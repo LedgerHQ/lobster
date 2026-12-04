@@ -94,8 +94,8 @@ prose: {
 			If the code and documentation do not match, CI fails.
 			"""
 		about: [
-			"polaris/components/lobster/remotes.rules.cue",
-			"polaris/components/lobster/server.rules.cue",
+			"polaris/kb/remotes/remotes.rules.cue",
+			"polaris/kb/server/server.rules.cue",
 			"src/test/scala/lobster/polaris/LobsterKbExportSpec.scala",
 		]
 		reviewedAt: "2026-12-03"

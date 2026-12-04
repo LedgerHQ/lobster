@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // @what: Short Simple English guides for every Lobster remote, anchored to verified source and test files.
-// @ref: @/polaris/components/lobster/remotes.schema.cue
-// @ref: @/polaris/components/lobster/remotes.rules.cue
-package lobster
+// @ref: @/polaris/kb/remotes/schema.cue
+// @ref: @/polaris/kb/remotes/remotes.rules.cue
+package remotes
 
 remoteGuides: {
 	Ref: {

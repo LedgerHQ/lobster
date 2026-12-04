@@ -9,15 +9,17 @@ import (
 	pportal "ledger.com/polaris/portal"
 	cfg "ledger.com/lobster/config"
 	lobster "ledger.com/lobster/polaris/components/lobster"
+	"ledger.com/lobster/polaris/kb/remotes"
+	"ledger.com/lobster/polaris/kb/server"
 )
 
 #Overview: {
-	let RemoteCount = len(lobster.remotesCatalog.remotes)
-	let MetricCount = len(lobster.serverCatalog.metrics)
-	let ExampleCount = len(lobster.serverCatalog.examples)
-	let RuleCount = len(lobster.remoteChecks) + len(lobster.serverChecks)
-	let DefaultPort = lobster.serverCatalog.defaults.port
-	let AdminPort = lobster.serverCatalog.defaults.adminPort
+	let RemoteCount = len(remotes.remotesCatalog.remotes)
+	let MetricCount = len(server.serverCatalog.metrics)
+	let ExampleCount = len(server.serverCatalog.examples)
+	let RuleCount = len(remotes.remoteChecks) + len(server.serverChecks)
+	let DefaultPort = server.serverCatalog.defaults.port
+	let AdminPort = server.serverCatalog.defaults.adminPort
 
 	page: pportal.#DocPage & {
 		slug:        "overview"
@@ -27,7 +29,7 @@ import (
 			{
 				key: "ld-hero"
 				refs: [
-					"cue://ledger.com/lobster/polaris/components/lobster/remotesCatalog",
+					"cue://ledger.com/lobster/polaris/kb/remotes/remotesCatalog",
 				]
 				md: """
 					<section class="ld-hero-banner">
@@ -44,7 +46,7 @@ import (
 			{
 				key: "ld-problem"
 				refs: [
-					"cue://ledger.com/lobster/polaris/components/lobster/serverCatalog",
+					"cue://ledger.com/lobster/polaris/kb/server/serverCatalog",
 				]
 				md: """
 					<section class="ld-problem-split">
@@ -72,7 +74,7 @@ import (
 			},
 			{
 				key:  "ld-usecases-head"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.useCases"]
+				refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.useCases"]
 				md: """
 					<section class="ld-section ld-section--tight">
 					<div class="ld-sec-head">
@@ -85,24 +87,24 @@ import (
 			},
 			{
 				key:  "ld-usecases-tabs"
-				refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.useCases"]
-				tabs: [for uc in lobster.serverCatalog.useCases {
+				refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.useCases"]
+				tabs: [for uc in server.serverCatalog.useCases {
 					let Diagram = (lobster.#TopologyMermaid & {#topology: cfg.examples[uc.name].remote}).out
 					title: uc.title
 					blocks: [
 						{
 							key:  "uc-\(uc.name)-summary"
-							refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.useCases"]
+							refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.useCases"]
 							md:   uc.summary
 						},
 						{
 							key:  "uc-\(uc.name)-mermaid"
-							refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.useCases"]
+							refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.useCases"]
 							md:   "```mermaid\n\(Diagram)\n```"
 						},
 						{
 							key:  "uc-\(uc.name)-toml"
-							refs: ["cue://ledger.com/lobster/polaris/components/lobster/serverCatalog.useCases"]
+							refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.useCases"]
 							code: {
 								lang:  "toml"
 								title: "config/gen/\(uc.name).toml"
@@ -115,9 +117,9 @@ import (
 			{
 				key: "ld-remotes-overview"
 				refs: [
-					"cue://ledger.com/lobster/polaris/components/lobster/remotesCatalog",
-					"cue://ledger.com/lobster/polaris/components/lobster/remoteChecks",
-					"cue://ledger.com/lobster/polaris/components/lobster/serverChecks",
+					"cue://ledger.com/lobster/polaris/kb/remotes/remotesCatalog",
+					"cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks",
+					"cue://ledger.com/lobster/polaris/kb/server/serverChecks",
 				]
 				md: """
 					<section class="ld-section">
@@ -156,7 +158,7 @@ import (
 					<h3>Docs locked to Scala tests</h3>
 					<p><code>LobsterKbExportSpec</code> extracts fields, defaults, errors, diagrams, and metrics directly from compiled Scala.</p>
 					<div class="ld-trace-chain">
-					<span>Scala types &amp; live tests &rarr; *.export.cue</span>
+					<span>Scala types &amp; live tests &rarr; polaris/kb/*/*.gen.cue</span>
 					<span class="ld-trace-arrow">&darr; verified by cue vet</span>
 					<span class="ld-trace-src">\(RuleCount) invariants · <a href="/invariants/">View rules</a></span>
 					</div>
