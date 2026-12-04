@@ -465,6 +465,6 @@ userAgents = [
 
 Names come from the configuration, never from requests, so metric cardinality stays bounded. Lobster adds `user_agent.name` to request logs and to `lobster_incoming_request_number`, `lobster_incoming_batch_rejected_number`, and `lobster_ws_*`. Lobster omits it from `lobster_remote_request_number` to avoid multiplying per-method series. Lobster does not store raw `User-Agent` values.
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
-Special thanks to **Valentin Bergeron** ([@vbergeron-ledger](https://github.com/vbergeron-ledger)) for his major contributions to the architecture and open-sourcing of Lobster.
+Special thanks to [@vbergeron](https://github.com/vbergeron) for his major contributions to the architecture of Lobster.
