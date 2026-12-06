@@ -233,7 +233,7 @@ object LobsterServer {
         given ParserMode = parserMode
         val userAgent    = userAgents.fromHeaders(req.headers)
         logUnlistedUserAgent(req.headers, userAgent) *> req.body.compile
-          .to(Chunk)
+          .to(scodec.bits.ByteVector)
           .flatMap { raw =>
             IO.fromEither(
               io.circe.jawn

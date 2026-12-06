@@ -89,7 +89,7 @@ class HttpRemote(
 
   private def acquire(req: HttpRequest, retries: Int): Resource[IO, Response[IO]] =
     val request = req.body.rawBytes match
-      case Some(raw) => base.withEntity(raw.toByteVector).putHeaders(jsonContentType)
+      case Some(raw) => base.withEntity(raw).putHeaders(jsonContentType)
       case None      => base.withEntity(req.body.asJson)
     val nameAttr   = Attribute("remote.name", name)
     val methodAttr = Attribute(
