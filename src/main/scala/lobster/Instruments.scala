@@ -9,6 +9,7 @@ import cats.effect.Resource.ExitCase
 import cats.syntax.all.*
 import java.util.concurrent.TimeUnit
 import org.typelevel.otel4s.Attribute
+import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Gauge
 import org.typelevel.otel4s.metrics.Histogram
@@ -33,15 +34,16 @@ case class Instruments(
     Instruments.addByMethod(cacheHitCount, reqs, attributes :+ Attribute("hit", hit))
 
   def recordBatch(attributes: Attribute[?]*): Resource[IO, Unit] =
+    val base      = Attributes.fromSpecific(attributes)
+    val success   = base + Attribute("status", "success")
+    val canceled  = base + Attribute("status", "canceled")
+    val errorBase = base + Attribute("status", "error")
     batchDuration
-      .recordDuration(TimeUnit.MILLISECONDS, attributes)
+      .recordDuration(TimeUnit.MILLISECONDS, base)
       .onFinalizeCase:
-        case ExitCase.Succeeded =>
-          batchCount.inc(attributes :+ Attribute("status", "success"))
-        case ExitCase.Errored(e) =>
-          batchCount.inc(attributes :+ Attribute("status", "error") :+ Attribute("error.class", e.getClass.getName))
-        case ExitCase.Canceled =>
-          batchCount.inc(attributes :+ Attribute("status", "canceled"))
+        case ExitCase.Succeeded  => batchCount.inc(success)
+        case ExitCase.Errored(e) => batchCount.inc(errorBase + Attribute("error.class", e.getClass.getName))
+        case ExitCase.Canceled   => batchCount.inc(canceled)
 
 object Instruments {
 

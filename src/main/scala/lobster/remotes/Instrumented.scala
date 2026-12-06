@@ -24,24 +24,19 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
   private val nameAttribute  = Attribute("remote.name", name)
   private val layerAttribute = Attribute("layer", layer.value)
   private val isFrontend     = layer == Layer.Frontend
+  private val batchResource  = instruments.recordBatch(nameAttribute, layerAttribute)
 
   private def methodAttribute(req: RPCRequest, id: RequestID): Attribute[String] =
     Attribute("method", req.byID.get(id).fold("unknown")(_.method.value))
 
-  private def updateMetrics(req: RPCRequest, id: RequestID, errored: Boolean): IO[Unit] =
-    val successAttr = if errored then Instrumented.successFalse else Instrumented.successTrue
-    instruments.requestCount.inc(nameAttribute, layerAttribute, methodAttribute(req, id), successAttr)
+  private def recordSuccess(req: RPCRequest, id: RequestID, bytes: Long): IO[Unit] =
+    val methodAttr = methodAttribute(req, id)
+    val count      = instruments.requestCount.inc(nameAttribute, layerAttribute, methodAttr, Instrumented.successTrue)
+    if isFrontend then count *> instruments.recordResponseBytes(bytes, nameAttribute, layerAttribute, methodAttr)
+    else count
 
-  private def recordEnd(req: RPCRequest, frame: ResponseFrame, bytes: Long): IO[Unit] =
-    frame match
-      case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
-        val methodAttr = methodAttribute(req, ctx.value)
-        val count = instruments.requestCount.inc(nameAttribute, layerAttribute, methodAttr, Instrumented.successTrue)
-        if isFrontend then count *> instruments.recordResponseBytes(bytes, nameAttribute, layerAttribute, methodAttr)
-        else count
-      case ResponseFrame.ErrorBodyEnd(_, ctx, _) =>
-        updateMetrics(req, ctx.map(_.value).getOrElse(RequestID.Num(0)), errored = true)
-      case _ => IO.unit
+  private def recordError(req: RPCRequest, id: RequestID): IO[Unit] =
+    instruments.requestCount.inc(nameAttribute, layerAttribute, methodAttribute(req, id), Instrumented.successFalse)
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream.eval(
@@ -51,10 +46,11 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
         req.userAgent.attribute
       )
     ) >>
-      Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute)) >>
+      Stream.resource(batchResource) >>
       Stream.suspend {
-        // Sequential per-stream accumulator: avoids Ref[IO, Long] allocation and per-frame IO
-        // on Header/Body frames, and skips byte counting entirely on Layer.Backend.
+        // Sequential per-stream accumulator: safe because Stream.suspend isolates each run and
+        // fs2 evaluates chunks sequentially on one fiber at a time. Avoids Ref[IO, Long] and
+        // per-frame IO on Header/Body frames, and skips byte counting on Layer.Backend.
         var pendingBytes = 0L
         downstream(req).chunks.evalTap { (chunk: Chunk[ResponseFrame]) =>
           var idx                     = 0
@@ -64,10 +60,15 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
             val frame = chunk(idx)
             if isFrontend then pendingBytes += frame.byteSize
             frame match
-              case _: ResponseFrame.BodyEnd | _: ResponseFrame.ErrorBodyEnd =>
+              case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
                 val bytes = pendingBytes
                 pendingBytes = 0L
-                actions = recordEnd(req, frame, bytes) :: actions
+                actions = recordSuccess(req, ctx.value, bytes) :: actions
+              case ResponseFrame.BodyEnd(_, None, _) =>
+                pendingBytes = 0L
+              case ResponseFrame.ErrorBodyEnd(_, ctx, _) =>
+                pendingBytes = 0L
+                actions = recordError(req, ctx.map(_.value).getOrElse(RequestID.Num(0))) :: actions
               case _ => ()
             idx += 1
           actions match
