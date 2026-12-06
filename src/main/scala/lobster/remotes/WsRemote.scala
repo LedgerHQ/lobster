@@ -19,6 +19,7 @@ import lobster.scanner.JsonTokenReader
 import lobster.scanner.NonBlockingJsonScanner
 import lobster.scanner.NonBlockingJsonScanner.Acc
 import lobster.scanner.NonBlockingJsonScanner.CutResult
+import lobster.scanner.NonBlockingJsonScanner.ResultState
 import lobster.streams.decode
 import org.http4s.client.websocket.WSClient
 import org.http4s.client.websocket.WSConnection
@@ -66,10 +67,7 @@ private[lobster] object WsInbound:
   // A response needs its id and its outcome, because `method` can come after the id.
   private def kind(acc: Acc): Option[WsInbound] =
     if acc.method then Some(Notification)
-    else
-      acc.id.collect {
-        case ctx if acc.resultState != NonBlockingJsonScanner.ResultState.Absent || acc.errorNonNull => Response(ctx)
-      }
+    else acc.id.collect { case ctx if acc.resultState != ResultState.Absent || acc.errorNonNull => Response(ctx) }
 
   // The parser emits a string value only at its end. A response is thus routed as soon as its
   // `result` or `error` starts, so that a large string result is streamed instead of held.

@@ -17,6 +17,7 @@ import lobster.scanner.JsonTokenReader
 import lobster.scanner.NonBlockingJsonScanner
 import lobster.scanner.NonBlockingJsonScanner.Acc
 import lobster.scanner.NonBlockingJsonScanner.CutResult
+import lobster.scanner.NonBlockingJsonScanner.ResultState
 import scala.annotation.tailrec
 import scala.util.control.NonFatal
 import tools.jackson.core.JsonToken
@@ -48,9 +49,9 @@ private[lobster] def responseMember(
         case VALUE_STRING     => acc.copy(id = Some(IDContext(RequestID.Txt(valueReader.readString), from, to)))
         case _                => acc
     case "result" =>
-      if acc.resultState != NonBlockingJsonScanner.ResultState.Absent then acc
-      else if valueType == VALUE_NULL then acc.copy(resultState = NonBlockingJsonScanner.ResultState.Null)
-      else acc.copy(resultState = NonBlockingJsonScanner.ResultState.NonNull)
+      if acc.resultState != ResultState.Absent then acc
+      else if valueType == VALUE_NULL then acc.copy(resultState = ResultState.Null)
+      else acc.copy(resultState = ResultState.NonNull)
     case "error" =>
       if valueType != VALUE_NULL then acc.copy(errorNonNull = true)
       else acc
@@ -61,7 +62,7 @@ private[lobster] def responseMember(
  */
 def decode: Pipe[IO, Byte, ResponseFrame] =
 
-  def isHeaderPassed(acc: Acc): Boolean = acc.resultState == NonBlockingJsonScanner.ResultState.NonNull
+  def isHeaderPassed(acc: Acc): Boolean = acc.resultState == ResultState.NonNull
 
   def isErrorHeaderPassed(acc: Acc): Boolean = acc.errorNonNull && acc.errorCode.isDefined
 
@@ -70,26 +71,21 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
   // a large string result (contract code, base64 account data) is streamed, not held.
   def isStringResultStarted(cont: CutResult.Continue, obj: Chunk[Byte]): Boolean =
     val keyAt = (cont.previousKeyStartOffset - cont.objectStartParserOffset).toInt
-    if cont.acc.resultState != NonBlockingJsonScanner.ResultState.Absent ||
+    if cont.acc.resultState != ResultState.Absent ||
       !cont.previousKey.isDefined || cont.previousKey.get != "result" || keyAt < 0
     then false
     else
-      val slice      = obj.toArraySlice
-      val arr        = slice.values
-      val end        = slice.offset + slice.length
-      var i          = slice.offset + keyAt
-      var afterColon = false
-      var foundQuote = false
-      var done       = false
-      while i < end && !done do
-        val b = arr(i)
-        if !afterColon then
-          if b == ':' then afterColon = true
-        else if b != ' ' && b != '\n' && b != '\r' && b != '\t' then
-          foundQuote = b == '"'
-          done = true
-        i += 1
-      foundQuote
+      val slice                                               = obj.toArraySlice
+      val arr                                                 = slice.values
+      val end                                                 = slice.offset + slice.length
+      @tailrec def scan(i: Int, afterColon: Boolean): Boolean =
+        if i >= end then false
+        else
+          val b = arr(i)
+          if !afterColon then scan(i + 1, b == ':')
+          else if b == ' ' || b == '\n' || b == '\r' || b == '\t' then scan(i + 1, afterColon = true)
+          else b == '"'
+      scan(slice.offset + keyAt, afterColon = false)
 
   val session      = NonBlockingJsonScanner.ScanSession(responseMember)
   val initialState = session.initialState
@@ -226,7 +222,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                   out :+ ResponseFrame.Header(headerChunk, acc.id.filter(_.to <= headerChunk.size)) :+
                     ResponseFrame.BodyEnd(bodyEndChunk, acc.id)
                 )
-              else if acc.resultState == NonBlockingJsonScanner.ResultState.Null || acc.errorNonNull then
+              else if acc.resultState == ResultState.Null || acc.errorNonNull then
                 val err                         = ErrorContext(ErrorSource.Node, acc.errorCode, acc.errorMessage)
                 val (headerChunk, bodyEndChunk) =
                   if pending.isEmpty then (slice.dropRight(1), slice.takeRight(1)) else (pending, slice)

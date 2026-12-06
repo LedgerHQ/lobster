@@ -75,4 +75,10 @@ class WsInboundTest extends munit.FunSuite {
     assertEquals(idOf(kind), Some(RequestID.Num(7)))
     assertEquals(read, 1)
   }
+
+  test("a response with a null result is classified as a response") {
+    val (kind, read) = classify("""{"jsonrpc":"2.0","id":8,"result":null}""")
+    assertEquals(idOf(kind), Some(RequestID.Num(8)))
+    assertEquals(read, 1)
+  }
 }
