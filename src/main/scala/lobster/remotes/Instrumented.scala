@@ -6,6 +6,8 @@ package lobster
 package remotes
 
 import cats.effect.*
+import cats.syntax.all.*
+import fs2.Chunk
 import fs2.Stream
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
@@ -21,50 +23,58 @@ enum Layer:
 case class Instrumented(name: String, layer: Layer, instruments: Instruments, downstream: Remote) extends Remote {
   private val nameAttribute  = Attribute("remote.name", name)
   private val layerAttribute = Attribute("layer", layer.value)
+  private val isFrontend     = layer == Layer.Frontend
 
   private def methodAttribute(req: RPCRequest, id: RequestID): Attribute[String] =
     Attribute("method", req.byID.get(id).fold("unknown")(_.method.value))
 
   private def updateMetrics(req: RPCRequest, id: RequestID, errored: Boolean): IO[Unit] =
-    val attributes = Vector(
-      nameAttribute,
-      layerAttribute,
-      methodAttribute(req, id),
-      Attribute("success", !errored)
-    )
-    instruments.requestCount.inc(attributes*)
+    val successAttr = if errored then Instrumented.successFalse else Instrumented.successTrue
+    instruments.requestCount.inc(nameAttribute, layerAttribute, methodAttribute(req, id), successAttr)
 
-  // `pending` holds the bytes of the response object being read. Frames of one object always
-  // arrive together, and `BodyEnd`/`Error` close the object, so the counter resets on both.
-  private def onFrame(req: RPCRequest, pending: Ref[IO, Long])(frame: ResponseFrame): IO[Unit] =
+  private def recordEnd(req: RPCRequest, frame: ResponseFrame, bytes: Long): IO[Unit] =
     frame match
       case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
-        updateMetrics(req, ctx.value, errored = false) *>
-          pending
-            .getAndSet(0L)
-            .flatMap(bytes =>
-              IO.whenA(layer == Layer.Frontend)(
-                instruments.recordResponseBytes(bytes, nameAttribute, layerAttribute, methodAttribute(req, ctx.value))
-              )
-            )
-      case ResponseFrame.BodyEnd(_, None, _)     => pending.set(0L)
+        val methodAttr = methodAttribute(req, ctx.value)
+        val count = instruments.requestCount.inc(nameAttribute, layerAttribute, methodAttr, Instrumented.successTrue)
+        if isFrontend then count *> instruments.recordResponseBytes(bytes, nameAttribute, layerAttribute, methodAttr)
+        else count
       case ResponseFrame.ErrorBodyEnd(_, ctx, _) =>
-        updateMetrics(req, ctx.map(_.value).getOrElse(RequestID.Num(0)), errored = true) *> pending.set(0L)
+        updateMetrics(req, ctx.map(_.value).getOrElse(RequestID.Num(0)), errored = true)
       case _ => IO.unit
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    Stream
-      .eval(
-        instruments.incomingRequestCount.inc(
-          nameAttribute,
-          layerAttribute,
-          req.userAgent.attribute
-        ) *> IO.ref(0L)
+    Stream.eval(
+      instruments.incomingRequestCount.inc(
+        nameAttribute,
+        layerAttribute,
+        req.userAgent.attribute
       )
-      .flatMap { responseBytes =>
-        Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute)) >>
-          downstream(req)
-            .evalTapChunk(frame => responseBytes.update(_ + frame.byteSize) *> onFrame(req, responseBytes)(frame))
+    ) >>
+      Stream.resource(instruments.recordBatch(nameAttribute, layerAttribute)) >>
+      Stream.suspend {
+        // Sequential per-stream accumulator: avoids Ref[IO, Long] allocation and per-frame IO
+        // on Header/Body frames, and skips byte counting entirely on Layer.Backend.
+        var pendingBytes = 0L
+        downstream(req).chunks.evalTap { (chunk: Chunk[ResponseFrame]) =>
+          var idx                     = 0
+          val len                     = chunk.size
+          var actions: List[IO[Unit]] = Nil
+          while idx < len do
+            val frame = chunk(idx)
+            if isFrontend then pendingBytes += frame.byteSize
+            frame match
+              case _: ResponseFrame.BodyEnd | _: ResponseFrame.ErrorBodyEnd =>
+                val bytes = pendingBytes
+                pendingBytes = 0L
+                actions = recordEnd(req, frame, bytes) :: actions
+              case _ => ()
+            idx += 1
+          actions match
+            case Nil         => IO.unit
+            case only :: Nil => only
+            case many        => many.reverse.sequence_
+        }.unchunks
       }
 
   override def healthCheck: Check = downstream.healthCheck
@@ -73,6 +83,8 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
 }
 
 object Instrumented {
+  private val successTrue  = Attribute("success", true)
+  private val successFalse = Attribute("success", false)
 
   def init(meter: Meter[IO], name: String, layer: Layer, remote: Remote): Resource[IO, Remote] =
     for
