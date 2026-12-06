@@ -24,7 +24,6 @@ import lobster.*
 import lobster.circe.given
 import lobster.mermaid.Flowchart
 import org.http4s.*
-import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
@@ -233,8 +232,16 @@ object LobsterServer {
       case req if !isWsUpgrade(req) =>
         given ParserMode = parserMode
         val userAgent    = userAgents.fromHeaders(req.headers)
-        logUnlistedUserAgent(req.headers, userAgent) *> req
-          .as[RequestBody]
+        logUnlistedUserAgent(req.headers, userAgent) *> req.body.compile
+          .to(Chunk)
+          .flatMap { raw =>
+            IO.fromEither(
+              io.circe.jawn
+                .parseByteBuffer(raw.toByteBuffer)
+                .flatMap(_.as[RequestBody])
+                .map(_.copy(rawBytes = Some(raw)))
+            )
+          }
           .flatMap { request =>
             val uri = req.uri.renderString
 

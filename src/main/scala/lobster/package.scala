@@ -63,7 +63,11 @@ enum Shape:
   case Single
   case Multiple
 
-final case class RequestBody(shape: Shape, values: NonEmptyList[WireRequest]):
+final case class RequestBody(
+    shape: Shape,
+    values: NonEmptyList[WireRequest],
+    rawBytes: Option[fs2.Chunk[Byte]] = None
+):
   def fingerprint: String = hashCode.toHexString
 
   def toList: List[WireRequest] = values.toList
