@@ -1,0 +1,31 @@
+[package]
+name = "lobster-rs"
+version = "0.1.0"
+edition = "2024"
+description = "Functional Rust POC of Lobster JSON-RPC streaming proxy"
+
+[dependencies]
+bytes = "1.10"
+compact_str = { version = "0.9", features = ["serde"] }
+dashmap = "6.1"
+futures-core = "0.3"
+futures-util = "0.3"
+http = "1.3"
+http-body-util = "0.1"
+hyper = { version = "1.6", features = ["http1", "server", "client"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "webpki-roots", "tls12"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1", "server-auto"] }
+mimalloc = "0.1"
+moka = { version = "0.12", features = ["future"] }
+regex = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+simd-json-scanner = { path = "simd-json-scanner" }
+thiserror = "2.0"
+tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+toml = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
