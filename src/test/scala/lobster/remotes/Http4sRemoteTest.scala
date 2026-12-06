@@ -8,6 +8,7 @@ package remotes
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.effect.kernel.Resource
+import cats.syntax.all.*
 import fs2.Stream
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.*
@@ -125,6 +126,46 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
           assertEquals(json.hcursor.get[Int]("result"), Right(99))
         }
       }
+  }
+
+  test("forwards rawBytes verbatim with application/json Content-Type and Rewrite clears rawBytes only on match") {
+    val rawPayload = """{  "jsonrpc": "2.0", "id": 1, "method": "old_method"  }"""
+    val rawBytes   = scodec.bits.ByteVector.encodeUtf8(rawPayload).toOption.get
+    val port       = portNumber.getAndIncrement()
+
+    for
+      seen <- IO.ref(List.empty[(Option[org.http4s.MediaType], String)])
+      routes = HttpRoutes.of[IO] { case req =>
+        req.bodyText.compile.string.flatTap(body => seen.update(_ :+ (req.contentType.map(_.mediaType), body))) *>
+          IO.pure(Http4sResponse[IO](status = Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":42}"""))
+      }
+      _ <- (Fixtures.serve(routes, port), EmberClientBuilder.default[IO].build).tupled.use { case (_, client) =>
+        val remote =
+          HttpRemote(client, Uri.unsafeFromString(s"http://localhost:$port"), Check.always, Version.V2, "test")
+        val rewrite         = new Rewrite(remote, Map(RpcMethod("old_method") -> RpcMethod("new_method")))
+        val wire            = WireRequest(RequestID.Num(1), RpcMethod("old_method"), None)
+        val reqRaw          = RPCRequest(RequestBody.single(wire).copy(rawBytes = Some(rawBytes)))
+        val unmappedPayload = """{  "jsonrpc": "2.0", "id": 2, "method": "other_method"  }"""
+        val reqUnmapped     = RPCRequest(
+          RequestBody
+            .single(WireRequest(RequestID.Num(2), RpcMethod("other_method"), None))
+            .copy(rawBytes = Some(scodec.bits.ByteVector.encodeUtf8(unmappedPayload).toOption.get))
+        )
+        remote(reqRaw).compile.drain *> rewrite(reqRaw).compile.drain *> rewrite(reqUnmapped).compile.drain
+      }
+      recorded <- seen.get
+    yield
+      assertEquals(recorded.size, 3)
+      // Direct HttpRemote forwards exact raw bytes with application/json
+      assertEquals(recorded(0), (Some(org.http4s.MediaType.application.json), rawPayload))
+      // Rewrite clears rawBytes on matched method and sends rewritten method
+      assertEquals(recorded(1)._1, Some(org.http4s.MediaType.application.json))
+      assert(recorded(1)._2.contains("new_method"), s"expected rewritten method, got: ${recorded(1)._2}")
+      // Rewrite preserves rawBytes when no method matches
+      assertEquals(
+        recorded(2),
+        (Some(org.http4s.MediaType.application.json), """{  "jsonrpc": "2.0", "id": 2, "method": "other_method"  }""")
+      )
   }
 
 }

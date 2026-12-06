@@ -221,6 +221,19 @@ object LobsterServer {
       .get[org.http4s.headers.Upgrade]
       .exists(_.values.exists(_.name.toString.equalsIgnoreCase("websocket")))
 
+  private def rawRequestBodyDecoder(using ParserMode): EntityDecoder[IO, RequestBody] =
+    EntityDecoder.decodeBy(MediaType.application.json) { msg =>
+      DecodeResult(
+        msg.body.compile.to(scodec.bits.ByteVector).map { raw =>
+          io.circe.jawn
+            .parseByteBuffer(raw.toByteBuffer)
+            .flatMap(_.as[RequestBody])
+            .map(_.copy(rawBytes = Some(raw)))
+            .leftMap(e => InvalidMessageBodyFailure(e.getMessage, Some(e)))
+        }
+      )
+    }
+
   def branch(
       frontend: Frontend,
       parserMode: ParserMode,
@@ -228,20 +241,13 @@ object LobsterServer {
       oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty
   ): HttpRoutes[IO] =
+    given ParserMode                                     = parserMode
+    given requestDecoder: EntityDecoder[IO, RequestBody] = rawRequestBodyDecoder
     HttpRoutes.of[IO] {
       case req if !isWsUpgrade(req) =>
-        given ParserMode = parserMode
-        val userAgent    = userAgents.fromHeaders(req.headers)
-        logUnlistedUserAgent(req.headers, userAgent) *> req.body.compile
-          .to(scodec.bits.ByteVector)
-          .flatMap { raw =>
-            IO.fromEither(
-              io.circe.jawn
-                .parseByteBuffer(raw.toByteBuffer)
-                .flatMap(_.as[RequestBody])
-                .map(_.copy(rawBytes = Some(raw)))
-            )
-          }
+        val userAgent = userAgents.fromHeaders(req.headers)
+        logUnlistedUserAgent(req.headers, userAgent) *> req
+          .as[RequestBody]
           .flatMap { request =>
             val uri = req.uri.renderString
 

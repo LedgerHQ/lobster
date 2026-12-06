@@ -85,12 +85,11 @@ class HttpRemote(
   // every exit incl. cancellation — unlike `client.run(_).allocated`, whose release was lost on a
   // mid-stream client disconnect, leaking the pool permit until the keypool exhausted (:8082 wedge).
   // Bounded retry on connection failures (`handleErrorWith`); a failed acquire holds no connection.
-  private val jsonContentType = org.http4s.headers.`Content-Type`(MediaType.application.json)
+  private val rawJsonEncoder: EntityEncoder[IO, scodec.bits.ByteVector] =
+    EntityEncoder.byteVectorEncoder[IO].withContentType(org.http4s.headers.`Content-Type`(MediaType.application.json))
 
   private def acquire(req: HttpRequest, retries: Int): Resource[IO, Response[IO]] =
-    val request = req.body.rawBytes match
-      case Some(raw) => base.withEntity(raw).putHeaders(jsonContentType)
-      case None      => base.withEntity(req.body.asJson)
+    val request    = req.body.rawBytes.fold(base.withEntity(req.body.asJson))(base.withEntity(_)(using rawJsonEncoder))
     val nameAttr   = Attribute("remote.name", name)
     val methodAttr = Attribute(
       "method",

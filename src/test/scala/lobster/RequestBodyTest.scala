@@ -28,4 +28,14 @@ class RequestBodyTest extends FunSuite {
     assertEquals(newBody.values.head, req1)
     assertEquals(newBody.values.tail, List(req2, req3))
   }
+
+  test("equals, hashCode, fingerprint, and toString ignore rawBytes") {
+    val req     = WireRequest(RequestID.Num(1), RpcMethod("eth_blockNumber"), None)
+    val without = RequestBody.single(req)
+    val withRaw = without.copy(rawBytes = Some(scodec.bits.ByteVector.encodeUtf8("""{"id":1}""").toOption.get))
+    assertEquals(withRaw, without)
+    assertEquals(withRaw.hashCode(), without.hashCode())
+    assertEquals(withRaw.fingerprint, without.fingerprint)
+    assertEquals(withRaw.toString, without.toString)
+  }
 }

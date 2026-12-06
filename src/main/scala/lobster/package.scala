@@ -70,6 +70,15 @@ final case class RequestBody(
 ):
   def fingerprint: String = hashCode.toHexString
 
+  override def equals(that: Any): Boolean = that match
+    case other: RequestBody => shape == other.shape && values == other.values
+    case _                  => false
+
+  override def hashCode(): Int =
+    31 * shape.hashCode() + values.hashCode()
+
+  override def toString: String = s"RequestBody($shape, $values)"
+
   def toList: List[WireRequest] = values.toList
 
   def prepend(req: WireRequest): RequestBody =
