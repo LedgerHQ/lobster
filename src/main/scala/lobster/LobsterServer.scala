@@ -120,6 +120,8 @@ object LobsterServer {
         )
       )
 
+  // Invariant: when DEBUG is off, only `ResponseFrame.ErrorBodyEnd` can log (WARN).
+  // `tapLogResponseChunk` relies on this to skip per-frame IO allocation on the happy path.
   private def logResponse(
       uri: String,
       rpcReq: RPCRequest,
@@ -155,25 +157,20 @@ object LobsterServer {
       case _ => IO.unit
     }
 
+  private val isErrorBodyEnd: ResponseFrame => Boolean =
+    _.isInstanceOf[ResponseFrame.ErrorBodyEnd]
+
   private def tapLogResponseChunk(
       uri: String,
       rpcReq: RPCRequest,
       logMethodPattern: Option[Regex],
       userAgent: UserAgent
   ): Pipe[IO, ResponseFrame, ResponseFrame] =
-    val logFrame = logResponse(uri, rpcReq, logMethodPattern, userAgent)
     _.chunks
       .evalTap { chunk =>
-        if isDebugEnabled then chunk.traverse_(logFrame)
-        else
-          // Fast-path when DEBUG is off: only allocate/run IO if a chunk actually contains an ErrorBodyEnd.
-          var idx       = 0
-          var hasErrEnd = false
-          val len       = chunk.size
-          while idx < len && !hasErrEnd do
-            if chunk(idx).isInstanceOf[ResponseFrame.ErrorBodyEnd] then hasErrEnd = true
-            idx += 1
-          if hasErrEnd then chunk.traverse_(logFrame) else IO.unit
+        if isDebugEnabled || chunk.exists(isErrorBodyEnd) then
+          chunk.traverse_(logResponse(uri, rpcReq, logMethodPattern, userAgent))
+        else IO.unit
       }
       .unchunks
 
@@ -381,7 +378,7 @@ object LobsterServer {
           val rpcReq   = RPCRequest(WireBody.Built(body), metadata, userAgent, Transport.Ws(session, written))
           val response = frontend
             .remote(rpcReq)
-            .evalTapChunk(logResponse(path, rpcReq, frontend.logMethodPattern, userAgent))
+            .through(tapLogResponseChunk(path, rpcReq, frontend.logMethodPattern, userAgent))
             .through(streams.encode(Shape.Single))
             .through(wsMessage)
           val failure = (e: Throwable) =>

@@ -81,13 +81,11 @@ object LobsterClient {
         )
         .withUnit("{connection}")
         .createWithCallback(m => IO.delay(inflight.sum()).flatMap(v => m.record(v, nameAttr)))
-    yield GZip()(Client[IO] { req =>
-      client.run(req).flatMap { resp =>
-        Resource
-          .make(IO.delay(inflight.increment()))(_ => IO.delay(inflight.decrement()))
-          .map(_ => resp)
-      }
-    })
+    yield
+      val trackInflight = Resource.make(IO.delay(inflight.increment()))(_ => IO.delay(inflight.decrement()))
+      GZip()(Client[IO] { req =>
+        client.run(req).flatMap(resp => trackInflight.map(_ => resp))
+      })
   }
 }
 
