@@ -23,9 +23,16 @@ object NonBlockingJsonScanner:
     )
     .build()
 
+  private[lobster] enum ResultState:
+    case Absent, Null, NonNull
+
+  @FunctionalInterface
+  private[lobster] trait MemberHandler:
+    def apply(acc: Acc, key: String, token: JsonToken, reader: JsonTokenReader, from: Int, to: Int): Acc
+
   private[lobster] case class Acc(
       id: Option[IDContext] = None,
-      resultNonNull: Option[Boolean] = None,
+      resultState: ResultState = ResultState.Absent,
       errorNonNull: Boolean = false,
       errorCode: Option[Int] = None,
       errorMessage: Option[String] = None,
@@ -63,7 +70,7 @@ object NonBlockingJsonScanner:
    * `[memberFrom, memberTo)` indexes into the concatenated bytes emitted for the response.
    */
   private[lobster] class ScanSession(
-      handleJsonMember: (Acc, String, JsonToken, JsonTokenReader, Int, Int) => Acc
+      handleJsonMember: MemberHandler
   ):
 
     private val parser          = jsonFactory.createNonBlockingByteArrayParser(ObjectReadContext.empty())
