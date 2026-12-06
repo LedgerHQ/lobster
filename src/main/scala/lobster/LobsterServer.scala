@@ -155,6 +155,28 @@ object LobsterServer {
       case _ => IO.unit
     }
 
+  private def tapLogResponseChunk(
+      uri: String,
+      rpcReq: RPCRequest,
+      logMethodPattern: Option[Regex],
+      userAgent: UserAgent
+  ): Pipe[IO, ResponseFrame, ResponseFrame] =
+    val logFrame = logResponse(uri, rpcReq, logMethodPattern, userAgent)
+    _.chunks
+      .evalTap { chunk =>
+        if isDebugEnabled then chunk.traverse_(logFrame)
+        else
+          // Fast-path when DEBUG is off: only allocate/run IO if a chunk actually contains an ErrorBodyEnd.
+          var idx       = 0
+          var hasErrEnd = false
+          val len       = chunk.size
+          while idx < len && !hasErrEnd do
+            if chunk(idx).isInstanceOf[ResponseFrame.ErrorBodyEnd] then hasErrEnd = true
+            idx += 1
+          if hasErrEnd then chunk.traverse_(logFrame) else IO.unit
+      }
+      .unchunks
+
   private def logBodyCompleted(uri: String, body: RequestBody, userAgent: UserAgent): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
       debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri Done: Succeeded"))
@@ -261,7 +283,7 @@ object LobsterServer {
               val rpcReq = RPCRequest(wireBody, req.params, userAgent)
               val body   = frontend
                 .remote(rpcReq)
-                .evalTapChunk(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
+                .through(tapLogResponseChunk(uri, rpcReq, frontend.logMethodPattern, userAgent))
                 .through(
                   streams
                     .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))

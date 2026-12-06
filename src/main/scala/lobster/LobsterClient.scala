@@ -65,7 +65,7 @@ object LobsterClient {
     // connections/permits for this backend (the data-plane-wedge precursor). Pure instrumentation.
     for
       client   <- rawClient
-      inflight <- Resource.eval(IO.ref(0L))
+      inflight <- Resource.eval(IO.delay(new java.util.concurrent.atomic.LongAdder()))
       _        <- meter
         .observableGauge[Long]("lobster_remote_http_pool_connections")
         .withDescription("Total number of connections currently held in the ember pool per remote")
@@ -80,11 +80,11 @@ object LobsterClient {
             "A floor ratcheting up at low traffic = leaked connections/permits."
         )
         .withUnit("{connection}")
-        .createWithCallback(m => inflight.get.flatMap(v => m.record(v, nameAttr)))
+        .createWithCallback(m => IO.delay(inflight.sum()).flatMap(v => m.record(v, nameAttr)))
     yield GZip()(Client[IO] { req =>
       client.run(req).flatMap { resp =>
         Resource
-          .make(inflight.update(_ + 1L))(_ => inflight.update(_ - 1L))
+          .make(IO.delay(inflight.increment()))(_ => IO.delay(inflight.decrement()))
           .map(_ => resp)
       }
     })
