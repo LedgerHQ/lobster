@@ -27,7 +27,7 @@ import lobster "ledger.com/lobster/polaris/kb/config"
 	origin!: "jsonrpc-2.0" | "lobster"
 }
 
-#MetricKind: "counter" | "gauge" | "observableGauge" | "histogram"
+#MetricKind: "counter" | "upDownCounter" | "gauge" | "observableGauge" | "histogram"
 
 #MetricFact: {
 	name!:        string & =~"^lobster_[a-z0-9_]+$"

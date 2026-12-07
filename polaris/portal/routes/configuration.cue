@@ -111,7 +111,7 @@ import (
 							filter: {
 								facet:   "kind"
 								label:   "Instrument"
-								options: ["counter", "gauge", "observableGauge", "histogram"]
+								options: ["counter", "upDownCounter", "gauge", "observableGauge", "histogram"]
 							}
 						},
 						{

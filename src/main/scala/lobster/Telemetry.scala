@@ -88,6 +88,7 @@ def initializeLogging(minimumLogLevel: scribe.Level): IO[Unit] =
     scribe.Logger.root
       .clearHandlers()
       .clearModifiers()
+      .withMinimumLevel(minimumLogLevel)
       .withHandler(
         formatter = scribe.format.Formatter.compact,
         writer = JsonLogTransformer.writer(ConsoleWriter),

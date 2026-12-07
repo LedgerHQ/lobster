@@ -67,7 +67,11 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
     }
   }
 
-  private def setup(logPattern: Option[String], remote: RemoteDesc = RemoteDesc.Ref("node")) = {
+  private def setup(
+      logPattern: Option[String],
+      remote: RemoteDesc = RemoteDesc.Ref("node"),
+      logLevel: scribe.Level = scribe.Level.Debug
+  ) = {
     val fakeNodePort = portNumber.getAndIncrement()
     val adminPort    = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort  = Port.fromInt(portNumber.getAndIncrement()).get
@@ -93,7 +97,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
       port = lobsterPort,
       adminPort = adminPort,
       telemetry = Telemetry.Enabled.No,
-      log = scribe.Level.Debug
+      log = logLevel
     )
 
     // Accumulates the structured JSON of every WARN record emitted.
@@ -260,6 +264,30 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
         warns = warnJsons.get().filter(j => j.hcursor.get[String]("message").exists(_.contains("RPC error from node")))
         _ <- IO(assert(warns.isEmpty, s"expected no WARN with empty pattern list, got: $warns"))
       } yield ()
+    }
+  }
+
+  test("matched method still emits WARN when DEBUG logging is disabled (fast-path chunk scan)") {
+    setup(logPattern = Some("^eth_sendRawTransaction$"), logLevel = scribe.Level.Info).use {
+      case (client, lobsterPort, warnJsons) =>
+        for {
+          _ <- IO(
+            assert(!scribe.Logger.root.includes(scribe.Level.Debug), "expected DEBUG to be disabled at Info level")
+          )
+          _ <- warnJsons.set(Vector.empty).pure[IO]
+          request = Json.obj(
+            "jsonrpc" -> "2.0".asJson,
+            "id"      -> 1.asJson,
+            "method"  -> "eth_sendRawTransaction".asJson,
+            "params"  -> Json.arr()
+          )
+          _ <- post(client, lobsterPort, request)
+          _ <- IO.sleep(100.millis)
+          errorWarns = warnJsons
+            .get()
+            .filter(j => j.hcursor.get[String]("message").exists(_.contains("RPC error from node")))
+          _ <- IO(assertEquals(errorWarns.length, 1, s"expected 1 RPC error WARN at Info level, got: $errorWarns"))
+        } yield ()
     }
   }
 }

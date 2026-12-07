@@ -120,6 +120,8 @@ object LobsterServer {
         )
       )
 
+  // Invariant: when DEBUG is off, only `ResponseFrame.ErrorBodyEnd` can log (WARN).
+  // `tapLogResponseChunk` relies on this to skip per-frame IO allocation on the happy path.
   private def logResponse(
       uri: String,
       rpcReq: RPCRequest,
@@ -154,6 +156,20 @@ object LobsterServer {
         )
       case _ => IO.unit
     }
+
+  private def tapLogResponseChunk(
+      uri: String,
+      rpcReq: RPCRequest,
+      logMethodPattern: Option[Regex],
+      userAgent: UserAgent
+  ): Pipe[IO, ResponseFrame, ResponseFrame] =
+    _.chunks
+      .evalTap { chunk =>
+        if isDebugEnabled || chunk.exists(_.isInstanceOf[ResponseFrame.ErrorBodyEnd]) then
+          chunk.traverse_(logResponse(uri, rpcReq, logMethodPattern, userAgent))
+        else IO.unit
+      }
+      .unchunks
 
   private def logBodyCompleted(uri: String, body: RequestBody, userAgent: UserAgent): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
@@ -261,7 +277,7 @@ object LobsterServer {
               val rpcReq = RPCRequest(wireBody, req.params, userAgent)
               val body   = frontend
                 .remote(rpcReq)
-                .evalTapChunk(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
+                .through(tapLogResponseChunk(uri, rpcReq, frontend.logMethodPattern, userAgent))
                 .through(
                   streams
                     .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))
@@ -359,7 +375,7 @@ object LobsterServer {
           val rpcReq   = RPCRequest(WireBody.Built(body), metadata, userAgent, Transport.Ws(session, written))
           val response = frontend
             .remote(rpcReq)
-            .evalTapChunk(logResponse(path, rpcReq, frontend.logMethodPattern, userAgent))
+            .through(tapLogResponseChunk(path, rpcReq, frontend.logMethodPattern, userAgent))
             .through(streams.encode(Shape.Single))
             .through(wsMessage)
           val failure = (e: Throwable) =>

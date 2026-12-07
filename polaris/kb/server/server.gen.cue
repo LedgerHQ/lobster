@@ -38,7 +38,7 @@ serverCatalog: {
 		{name: "lobster_remote_cache_hit_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls looked up in the response cache, split by hit and miss"},
 		{name: "lobster_remote_coalesce_joined_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC requests deduplicated by joining an identical in-flight upstream call"},
 		{name: "lobster_remote_health", kind: "gauge", unit: "{health}", description: "Health of the remote service"},
-		{name: "lobster_remote_http_inflight", kind: "observableGauge", unit: "{connection}", description: "client.run connections checked out (acquired but not released) per remote. A floor ratcheting up at low traffic = leaked connections/permits."},
+		{name: "lobster_remote_http_inflight", kind: "upDownCounter", unit: "{connection}", description: "client.run connections checked out (acquired but not released) per remote. A floor ratcheting up at low traffic = leaked connections/permits."},
 		{name: "lobster_remote_http_pool_connections", kind: "observableGauge", unit: "{connection}", description: "Total number of connections currently held in the ember pool per remote"},
 		{name: "lobster_remote_http_ttfb", kind: "histogram", unit: "ms", description: "Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)"},
 		{name: "lobster_remote_request_number", kind: "counter", unit: "{request}", description: "Number of requests made by the http remote across all batches"},

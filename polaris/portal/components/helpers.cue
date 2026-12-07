@@ -61,6 +61,7 @@ import (
 
 #MetricKindTone: {
 	counter:         "accepted"
+	upDownCounter:   "accepted"
 	gauge:           "info"
 	observableGauge: "medium"
 	histogram:       "high"
