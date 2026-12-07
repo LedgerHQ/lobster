@@ -55,9 +55,9 @@ package config
 	type:     "JrpcFailover"
 	primary:  #Remote
 	fallback: #Remote
-	mode:     #FailoverHealthMode | *"All"
+	mode?:    #FailoverHealthMode
 	// JSON-RPC error codes returned as-is instead of replayed on fallback.
-	nonFailoverErrorCodes: [...int] | *[]
+	nonFailoverErrorCodes?: [...int]
 }
 
 #SwitchBranch: {

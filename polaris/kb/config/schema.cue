@@ -2,9 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// @what: Schema for L1 config descriptor and enum facts extracted from compiled Scala types.
-// @why: Keeps polaris/kb/config/*.cue synchronized with LobsterDesc, RemoteDesc, and toml.scala.
+// @what: Schema for L1 config descriptor, union, and enum facts extracted from compiled Scala types.
+// @why: Keeps polaris/kb/config/*.cue synchronized with LobsterDesc, RemoteDesc, and toml.scala via config.rules.cue.
 // @ref: @/polaris/kb/config/schema.gen.cue
+// @ref: @/polaris/kb/config/config.rules.cue
 // @ref: @/polaris/generator/ConfigSchemaExportSpec.scala
 package config
 
@@ -24,6 +25,7 @@ package config
 #ConfigSchemaCatalog: {
 	structs!: {[string]~(CueDef,_): #ConfigStructFact & {cueDef: CueDef}}
 	enums!:   {[string]: [...string] & [_, ...]}
+	unions!:  {[string]: [...string] & [_, ...]}
 }
 
 // @what: Populated by ConfigSchemaExportSpec into schema.gen.cue.

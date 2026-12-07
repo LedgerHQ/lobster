@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// @generated: L1 config struct and enum facts extracted from compiled Scala descriptors.
+// @generated: L1 config struct, union, and enum facts extracted from compiled Scala descriptors.
 // @ref: @/polaris/generator/ConfigSchemaExportSpec.scala
 // @ref: $> mise run docs:gen
 package config
@@ -260,5 +260,11 @@ configSchemaCatalog: {
 		"#SwitchHealthMode":   ["AnyHealthy", "AllHealthy", "AlwaysEnabled"]
 		"#Telemetry":          ["Yes", "No", "LoadTest"]
 		"#Version":            ["V1", "V2"]
+	}
+	unions: {
+		BackpressureStrategy: ["TokenBucket"]
+		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
+		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
+		Remote:               ["Backpressure", "Cache", "Coalesce", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
 	}
 }

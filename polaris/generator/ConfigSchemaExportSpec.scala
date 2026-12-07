@@ -13,10 +13,12 @@ import java.nio.file.Paths
 import lobster.*
 import lobster.desc.*
 import munit.CatsEffectSuite
+import scala.compiletime.constValueTuple
+import scala.deriving.Mirror
 import scala.sys.process.*
 
-// @what: Extracts L1 config descriptor and enum facts from compiled Scala types, verifies exact
-//        field & optionality parity against polaris/kb/config/*.cue, and regenerates schema.gen.cue.
+// @what: Extracts L1 config descriptor, union, and enum facts from compiled Scala types into
+//        polaris/kb/config/schema.gen.cue. Verification against CUE schemas lives in config.rules.cue.
 // @ref: @/polaris/kb/config/schema.cue
 // @ref: @/polaris/kb/config/schema.gen.cue
 // @ref: @/polaris/kb/config/config.rules.cue
@@ -40,6 +42,14 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       discriminator: Option[String],
       fields: List[ConfigFieldFact]
   )
+
+  private inline def sealedSubtypeNames[A](using m: Mirror.SumOf[A]): List[String] =
+    constValueTuple[m.MirroredElemLabels].toList.map(_.toString)
+
+  private lazy val scalaRemoteValueSubtypes: List[String]       = sealedSubtypeNames[RemoteDesc.Value]
+  private lazy val scalaBackpressureSubtypes: List[String]      = sealedSubtypeNames[BackpressureStrategyDesc]
+  private lazy val scalaHealthCheckSubtypes: List[String]       = sealedSubtypeNames[HealthCheckDesc]
+  private lazy val scalaHealthCheckActionSubtypes: List[String] = sealedSubtypeNames[HealthCheckActionDesc]
 
   private def simplifyType(raw: String): String =
     val cleaned = raw
@@ -151,60 +161,26 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
     "#MethodFilterMode"   -> MethodFilterMode.values.map(_.toString).toList
   )
 
-  // Parses `cue def ./polaris/kb/config` into:
-  //   - struct fields: Map[#DefName -> Map[fieldName -> isOptional]] (excluding `type` discriminator and `_` hidden fields)
-  //   - enum values:   Map[#DefName -> Set[stringLiteral]]
-  private def parseCueDefinitions(cueDefOutput: String): (Map[String, Map[String, Boolean]], Map[String, Set[String]]) =
-    val multiLineStart  = """^(#[A-Za-z0-9]+):\s*\{$""".r
-    val singleLineField = """^(#[A-Za-z0-9]+):\s+([a-zA-Z0-9_]+)(\?)?:\s*(.+)$""".r
-    val enumLine        = """^(#[A-Za-z0-9]+):\s*("[^"]*"(?:\s*\|\s*"[^"]*")*)$""".r
-    val topLevelField   = """^\t([a-zA-Z0-9_]+)(\?)?:\s*(.+)$""".r
-    val quotedLiteral   = """"([^"]*)"""".r
-
-    val structs = scala.collection.mutable.Map.empty[String, Map[String, Boolean]]
-    val enums   = scala.collection.mutable.Map.empty[String, Set[String]]
-
-    var currentStruct: Option[String]                                = None
-    var currentFields: scala.collection.mutable.Map[String, Boolean] = scala.collection.mutable.Map.empty
-    var braceDepth                                                   = 0
-
-    for line <- cueDefOutput.linesIterator do
-      currentStruct match
-        case Some(name) =>
-          if braceDepth == 1 then
-            line match
-              case topLevelField(fieldName, opt, rhs) if !fieldName.startsWith("_") && fieldName != "type" =>
-                val isOptional = opt != null || rhs.contains("| *")
-                currentFields += (fieldName -> isOptional)
-              case _ => ()
-          braceDepth += line.count(_ == '{') - line.count(_ == '}')
-          if braceDepth == 0 then
-            structs += (name -> currentFields.toMap)
-            currentStruct = None
-            currentFields = scala.collection.mutable.Map.empty
-        case None =>
-          line match
-            case multiLineStart(name) =>
-              currentStruct = Some(name)
-              currentFields = scala.collection.mutable.Map.empty
-              braceDepth = 1
-            case enumLine(name, literals) =>
-              enums += (name -> quotedLiteral.findAllMatchIn(literals).map(_.group(1)).toSet)
-            case singleLineField(name, fieldName, opt, rhs) if !fieldName.startsWith("_") =>
-              if fieldName == "type" then structs += (name -> Map.empty)
-              else
-                val isOptional = opt != null || rhs.contains("| *")
-                structs += (name -> Map(fieldName -> isOptional))
-            case _ => ()
-
-    (structs.toMap, enums.toMap)
+  private lazy val extractedUnions: List[(String, List[String])] = List(
+    "Remote" -> extractedStructs
+      .filter(_.scalaClass.startsWith("RemoteDesc."))
+      .flatMap(_.discriminator)
+      .sorted,
+    "BackpressureStrategy" -> extractedStructs
+      .filter(_.scalaClass.startsWith("BackpressureStrategyDesc."))
+      .flatMap(_.discriminator)
+      .sorted,
+    "HealthCheck"       -> scalaHealthCheckSubtypes.sorted,
+    "HealthCheckAction" -> scalaHealthCheckActionSubtypes.sorted
+  )
 
   private def q(value: String): String =
     "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
 
   private def catalogToJson(
       structs: List[ConfigStructFact],
-      enums: List[(String, List[String])]
+      enums: List[(String, List[String])],
+      unions: List[(String, List[String])]
   ): Json =
     Json.obj(
       "structs" -> Json.obj(structs.sortBy(_.cueDef).map { s =>
@@ -226,12 +202,16 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       }*),
       "enums" -> Json.obj(enums.sortBy(_._1).map { case (k, vs) =>
         k -> Json.fromValues(vs.map(Json.fromString))
+      }*),
+      "unions" -> Json.obj(unions.sortBy(_._1).map { case (k, vs) =>
+        k -> Json.fromValues(vs.map(Json.fromString))
       }*)
     )
 
   private def renderConfigSchemaCue(
       structs: List[ConfigStructFact],
-      enums: List[(String, List[String])]
+      enums: List[(String, List[String])],
+      unions: List[(String, List[String])]
   ): String =
     val structEntries = structs.sortBy(_.cueDef).map { s =>
       val fieldsStr =
@@ -252,11 +232,15 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       s"\t\t${q(name)}: [${values.map(q).mkString(", ")}]"
     }
 
+    val unionEntries = unions.sortBy(_._1).map { case (name, values) =>
+      s"\t\t$name: [${values.map(q).mkString(", ")}]"
+    }
+
     s"""// SPDX-FileCopyrightText: 2026 Ledger SAS
        |//
        |// SPDX-License-Identifier: Apache-2.0
        |
-       |// @generated: L1 config struct and enum facts extracted from compiled Scala descriptors.
+       |// @generated: L1 config struct, union, and enum facts extracted from compiled Scala descriptors.
        |// @ref: @/polaris/generator/ConfigSchemaExportSpec.scala
        |// @ref: $$> $regenCommand
        |package config
@@ -267,6 +251,9 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
        |\t}
        |\tenums: {
        |${enumEntries.mkString("\n")}
+       |\t}
+       |\tunions: {
+       |${unionEntries.mkString("\n")}
        |\t}
        |}
        |""".stripMargin
@@ -279,55 +266,34 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ).!!
     parseJson(out).getOrElse(throw new IllegalStateException(s"cue export produced invalid JSON: $out"))
 
-  test("polaris/kb/config/*.cue definitions match compiled Scala config structs and enums") {
-    IO.blocking {
-      val cueDefOut              = Process(Seq("cue", "def", s"./$configPkgDir"), repoRoot.toFile).!!
-      val (cueStructs, cueEnums) = parseCueDefinitions(cueDefOut)
+  test("exporter covers every Scala RemoteDesc and BackpressureStrategyDesc subtype") {
+    val coveredRemoteValues = extractedStructs
+      .filter(_.scalaClass.startsWith("RemoteDesc."))
+      .map(_.scalaClass.stripPrefix("RemoteDesc."))
+      .toSet
+    assertEquals(coveredRemoteValues, scalaRemoteValueSubtypes.toSet)
 
-      for s <- extractedStructs do
-        val cueFields = cueStructs.getOrElse(
-          s.cueDef,
-          fail(s"Missing CUE definition ${s.cueDef} in $configPkgDir for Scala class ${s.scalaClass}")
-        )
-        val scalaFields = s.fields.map(f => f.name -> !f.required).toMap
-        assertEquals(
-          cueFields.keySet,
-          scalaFields.keySet,
-          s"Field mismatch between CUE ${s.cueDef} and Scala ${s.scalaClass}"
-        )
-        for (fieldName, scalaOptional) <- scalaFields do
-          assertEquals(
-            cueFields(fieldName),
-            scalaOptional,
-            s"Optionality mismatch on ${s.cueDef}.$fieldName (Scala optional=$scalaOptional, CUE optional=${cueFields(fieldName)})"
-          )
-
-      for (enumDef, scalaValues) <- extractedEnums do
-        val cueValues = cueEnums.getOrElse(
-          enumDef,
-          fail(s"Missing CUE enum $enumDef in $configPkgDir")
-        )
-        assertEquals(
-          cueValues,
-          scalaValues.toSet,
-          s"Enum values mismatch for $enumDef"
-        )
-    }
+    val coveredBackpressure = extractedStructs
+      .filter(_.scalaClass.startsWith("BackpressureStrategyDesc."))
+      .map(_.scalaClass.stripPrefix("BackpressureStrategyDesc."))
+      .toSet
+    assertEquals(coveredBackpressure, scalaBackpressureSubtypes.toSet)
   }
 
-  test("schema.gen.cue matches compiled Scala config descriptors and passes cue vet") {
+  test("schema.gen.cue matches compiled Scala config descriptors and passes CUE rules") {
     val structs = extractedStructs
     val enums   = extractedEnums
+    val unions  = extractedUnions
 
     if sys.props.contains("lobster.kb.regen") || sys.env.contains("LOBSTER_KB_REGEN") then
       IO.blocking {
-        Files.writeString(repoRoot.resolve(configExportPath), renderConfigSchemaCue(structs, enums))
+        Files.writeString(repoRoot.resolve(configExportPath), renderConfigSchemaCue(structs, enums, unions))
         val _ = Process(Seq("cue", "fmt", configExportPath), repoRoot.toFile).!!
       }
     else
       IO.blocking {
         assertEquals(
-          catalogToJson(structs, enums),
+          catalogToJson(structs, enums, unions),
           exportCheckedIn(),
           s"$configExportPath is stale -- regenerate with: $regenCommand"
         )
