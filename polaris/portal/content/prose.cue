@@ -22,7 +22,7 @@ prose: {
 		about: [
 			"src/main/scala/lobster/Lobster.scala",
 			"src/main/scala/lobster/desc/RemoteDesc.scala",
-			"src/test/scala/lobster/polaris/LobsterKbExportSpec.scala",
+			"polaris/generator/LobsterKbExportSpec.scala",
 		]
 		reviewedAt: "2026-12-03"
 	}
@@ -50,7 +50,7 @@ prose: {
 		about: [
 			"src/main/scala/lobster/desc/RemoteDesc.scala",
 			"src/main/scala/lobster/SimpleInterpreter.scala",
-			"polaris/components/lobster/remote.cue",
+			"polaris/kb/config/remote.cue",
 		]
 		reviewedAt: "2026-12-03"
 	}
@@ -82,7 +82,7 @@ prose: {
 			"src/main/scala/lobster/desc/LobsterDesc.scala",
 			"src/main/scala/lobster/desc/TopologyDesc.scala",
 			"src/main/scala/lobster/config/toml.scala",
-			"polaris/components/lobster/lobster.cue",
+			"polaris/kb/config/lobster.cue",
 		]
 		reviewedAt: "2026-12-03"
 	}
@@ -96,7 +96,7 @@ prose: {
 		about: [
 			"polaris/kb/remotes/remotes.rules.cue",
 			"polaris/kb/server/server.rules.cue",
-			"src/test/scala/lobster/polaris/LobsterKbExportSpec.scala",
+			"polaris/generator/LobsterKbExportSpec.scala",
 		]
 		reviewedAt: "2026-12-03"
 	}

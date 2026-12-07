@@ -74,7 +74,7 @@ If the change affects the topology examples, regenerate and parse them
 
 ### Markdown / design doc tasks
 
-When a markdown file under `polaris/design/` is changed, run:
+When a markdown file under `polaris/docs/` is changed, run:
 
 ```bash
 cue-extended lint <file.md>       # validate fenced CUE blocks

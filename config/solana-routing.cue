@@ -5,7 +5,7 @@
 // Route specific Solana methods to an archive node.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "solana-routing": lobster.#LobsterConfig & {
 	remote: {

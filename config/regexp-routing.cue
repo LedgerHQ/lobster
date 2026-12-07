@@ -5,7 +5,7 @@
 // Regexp method routing — specific patterns must precede broader ones.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "regexp-routing": lobster.#LobsterConfig & {
 	remote: {

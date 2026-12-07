@@ -5,7 +5,7 @@
 // Minimal single-backend template to copy and adapt.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "template": lobster.#LobsterConfig & {
 	host:      "0.0.0.0"

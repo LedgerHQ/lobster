@@ -16,10 +16,10 @@ Writing or reading CUE files in `polaris/`, querying the Polaris index, validati
 
 | Package | Directory | Top-level expressions |
 |---------|-----------|----------------------|
-| `lobster` | `polaris/components/lobster/` | `#LobsterConfig`, `#Remote`, `#Topology`, `#TopologyMermaid`, core config schemas |
+| `config` | `polaris/kb/config/` | `#LobsterConfig`, `#Remote`, `#Topology`, core config schemas |
 | `remotes` | `polaris/kb/remotes/` | `remotesCatalog` (`remotes.gen.cue`), `remoteGuides` (`remotes.cue`), `remoteChecks` (`remotes.rules.cue`) |
 | `server` | `polaris/kb/server/` | `serverCatalog` (`server.gen.cue`), `serverChecks` (`server.rules.cue`) |
-| `portal` | `polaris/portal/` | `portal` (`portal.cue`), routes, components, reviewed prose |
+| `portal` | `polaris/portal/` | `portal` (`portal.cue`), routes, components (`#TopologyMermaid`), reviewed prose |
 
 CUE module: `ledger.com/lobster` (defined in `cue.mod/module.cue`).
 
@@ -39,7 +39,7 @@ mise run docs:check   # polaris gen --check
 ### Inspect a value
 
 ```bash
-cd polaris/components/lobster
+cd polaris/kb/config
 cue export . -e protocolMatrix --out json | jq '.'
 cue export . -e wsMetrics --out json | jq '[.[].name]'
 cue export . -e implementationSteps --out json | jq '[.[] | {n, title}]'

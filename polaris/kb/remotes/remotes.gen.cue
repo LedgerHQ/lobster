@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // @generated: L1 remote facts extracted from compiled RemoteDesc types and live tests.
-// @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
+// @ref: @/polaris/generator/LobsterKbExportSpec.scala
 // @ref: $> mise run docs:gen
 package remotes
 
@@ -21,8 +21,6 @@ remotesCatalog: remotes: {
 			{name: "strategy", scalaType: "BackpressureStrategyDesc", required: true},
 			{name: "name", scalaType: "String", required: true},
 		]
-		source:         "src/main/scala/lobster/remotes/Backpressure.scala"
-		testSource:     "src/test/scala/lobster/remotes/BackpressureTest.scala"
 		exampleConfigs: ["config/backpressure.cue"]
 	}
 	Cache: {
@@ -38,8 +36,6 @@ remotesCatalog: remotes: {
 			{name: "ttl", scalaType: "FiniteDuration", required: true},
 			{name: "name", scalaType: "String", required: true},
 		]
-		source:         "src/main/scala/lobster/remotes/Cached.scala"
-		testSource:     "src/test/scala/lobster/remotes/CachedTest.scala"
 		exampleConfigs: ["config/cached.cue"]
 	}
 	Coalesce: {
@@ -54,8 +50,6 @@ remotesCatalog: remotes: {
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "name", scalaType: "String", required: true},
 		]
-		source:         "src/main/scala/lobster/remotes/Coalesce.scala"
-		testSource:     "src/test/scala/lobster/remotes/CoalesceTest.scala"
 		exampleConfigs: []
 	}
 	Deny: {
@@ -67,8 +61,6 @@ remotesCatalog: remotes: {
 		supportsWs:      true
 		supportsBatch:   true
 		fields:          []
-		source:          "src/main/scala/lobster/remotes/Deny.scala"
-		testSource:      "src/test/scala/lobster/remotes/DenyTest.scala"
 		exampleConfigs:  ["config/websocket-allowlist.cue"]
 	}
 	FallBack: {
@@ -83,8 +75,6 @@ remotesCatalog: remotes: {
 			{name: "primary", scalaType: "RemoteDesc", required: true},
 			{name: "fallback", scalaType: "RemoteDesc", required: true},
 		]
-		source:         "src/main/scala/lobster/remotes/Fallback.scala"
-		testSource:     "src/test/scala/lobster/remotes/FallbackTest.scala"
 		exampleConfigs: ["config/health-checks.cue", "config/mev-protection.cue"]
 	}
 	HttpEndpoint: {
@@ -105,8 +95,6 @@ remotesCatalog: remotes: {
 			{name: "ignoreInvalidCert", scalaType: "Boolean", required: false},
 			{name: "timeout", scalaType: "Option<FiniteDuration>", required: false},
 		]
-		source:         "src/main/scala/lobster/remotes/HttpRemote.scala"
-		testSource:     "src/test/scala/lobster/remotes/Http4sRemoteTest.scala"
 		exampleConfigs: ["config/backpressure.cue", "config/bitcoin-nodes.cue", "config/cached.cue", "config/health-checks.cue", "config/load-balancer.cue", "config/method-filter.cue", "config/method-routing.cue", "config/mev-protection.cue", "config/mev-query-param.cue", "config/multiple-endpoints.cue", "config/query-param-routing.cue", "config/regexp-routing.cue", "config/rpc-error-logging.cue", "config/simple.cue", "config/solana-routing.cue", "config/template.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
 	}
 	Instrumented: {
@@ -121,8 +109,6 @@ remotesCatalog: remotes: {
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "name", scalaType: "String", required: true},
 		]
-		source:         "src/main/scala/lobster/remotes/Instrumented.scala"
-		testSource:     "src/test/scala/lobster/remotes/PerMethodMetricsTest.scala"
 		exampleConfigs: []
 	}
 	JrpcFailover: {
@@ -139,8 +125,6 @@ remotesCatalog: remotes: {
 			{name: "mode", scalaType: "FailoverHealthMode", required: false},
 			{name: "nonFailoverErrorCodes", scalaType: "List<Int>", required: false},
 		]
-		source:         "src/main/scala/lobster/remotes/Failover.scala"
-		testSource:     "src/test/scala/lobster/remotes/FailoverTest.scala"
 		exampleConfigs: []
 	}
 	LoadBalancer: {
@@ -154,8 +138,6 @@ remotesCatalog: remotes: {
 		fields: [
 			{name: "remotes", scalaType: "List<WeightedRemote>", required: true},
 		]
-		source:         "src/main/scala/lobster/remotes/LoadBalancer.scala"
-		testSource:     "src/test/scala/lobster/remotes/LoadBalancerTest.scala"
 		exampleConfigs: ["config/bitcoin-nodes.cue", "config/load-balancer.cue", "config/mev-protection.cue", "config/multiple-endpoints.cue"]
 	}
 	MethodFilter: {
@@ -171,8 +153,6 @@ remotesCatalog: remotes: {
 			{name: "mode", scalaType: "MethodFilterMode", required: true},
 			{name: "methods", scalaType: "List<String>", required: true},
 		]
-		source:         "src/main/scala/lobster/remotes/MethodFilter.scala"
-		testSource:     "src/test/scala/lobster/remotes/MethodFilterTest.scala"
 		exampleConfigs: ["config/method-filter.cue"]
 	}
 	QueryParamSwitch: {
@@ -189,8 +169,6 @@ remotesCatalog: remotes: {
 			{name: "default", scalaType: "RemoteDesc", required: true},
 			{name: "healthMode", scalaType: "SwitchHealthMode", required: false},
 		]
-		source:         "src/main/scala/lobster/remotes/Switch.scala"
-		testSource:     "src/test/scala/lobster/remotes/SwitchOnQueryParamTest.scala"
 		exampleConfigs: ["config/mev-query-param.cue", "config/query-param-routing.cue"]
 	}
 	Ref: {
@@ -204,8 +182,6 @@ remotesCatalog: remotes: {
 		fields: [
 			{name: "name", scalaType: "String", required: true},
 		]
-		source:         "src/main/scala/lobster/SimpleInterpreter.scala"
-		testSource:     "src/test/scala/lobster/config/LobsterDescMultiParsingTest.scala"
 		exampleConfigs: ["config/backpressure.cue", "config/bitcoin-nodes.cue", "config/cached.cue", "config/health-checks.cue", "config/load-balancer.cue", "config/method-filter.cue", "config/method-routing.cue", "config/mev-protection.cue", "config/mev-query-param.cue", "config/multiple-endpoints.cue", "config/query-param-routing.cue", "config/regexp-routing.cue", "config/rpc-error-logging.cue", "config/simple.cue", "config/solana-routing.cue", "config/template.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
 	}
 	Rewrite: {
@@ -220,8 +196,6 @@ remotesCatalog: remotes: {
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "mapping", scalaType: "Map<String, String>", required: true},
 		]
-		source:         "src/main/scala/lobster/remotes/Rewrite.scala"
-		testSource:     "src/test/scala/lobster/config/LobsterDescMultiParsingTest.scala"
 		exampleConfigs: ["config/mev-protection.cue", "config/mev-query-param.cue"]
 	}
 	Switch: {
@@ -238,8 +212,6 @@ remotesCatalog: remotes: {
 			{name: "healthMode", scalaType: "SwitchHealthMode", required: false},
 			{name: "routing", scalaType: "RoutingMode", required: false},
 		]
-		source:         "src/main/scala/lobster/remotes/Switch.scala"
-		testSource:     "src/test/scala/lobster/remotes/SwitchOnJrpcMethodTest.scala"
 		exampleConfigs: ["config/method-routing.cue", "config/mev-protection.cue", "config/regexp-routing.cue", "config/solana-routing.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
 	}
 	WsEndpoint: {
@@ -258,8 +230,6 @@ remotesCatalog: remotes: {
 			{name: "ignoreInvalidCert", scalaType: "Boolean", required: false},
 			{name: "timeout", scalaType: "Option<FiniteDuration>", required: false},
 		]
-		source:         "src/main/scala/lobster/remotes/WsRemote.scala"
-		testSource:     "src/test/scala/lobster/proxy/WsIntegrationTest.scala"
 		exampleConfigs: ["config/method-filter.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
 	}
 }

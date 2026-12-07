@@ -56,14 +56,12 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       supportsWs: Boolean,
       supportsBatch: Boolean,
       fields: List[FieldFact],
-      source: String,
-      testSource: String,
       exampleConfigs: List[String]
   )
 
-  private case class ErrorCodeFact(name: String, code: Int, origin: String, source: String)
-  private case class MetricFact(name: String, kind: String, unit: String, description: String, source: String)
-  private case class AdminEndpointFact(method: String, path: String, scope: String, description: String, source: String)
+  private case class ErrorCodeFact(name: String, code: Int, origin: String)
+  private case class MetricFact(name: String, kind: String, unit: String, description: String)
+  private case class AdminEndpointFact(method: String, path: String, scope: String, description: String)
   private case class ExampleConfigFact(name: String, cuePath: String, summary: String)
   private case class UseCaseFact(
       name: String,
@@ -229,8 +227,8 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     assert(parsed.isRight, s"TOML round-trip failed for $tomlType: $parsed")
 
   private lazy val extractedRemotes: List[RemoteFact] =
-    val examplesByType = scanConfigExamples()
-    val specs: List[(String, String, Class[?], String, String, Boolean, Boolean, String, String, String)] = List(
+    val examplesByType                                                                    = scanConfigExamples()
+    val specs: List[(String, String, Class[?], String, String, Boolean, Boolean, String)] = List(
       (
         "Ref",
         "ref",
@@ -239,8 +237,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "ResolvedAtBuildTime",
         true,
         true,
-        "src/main/scala/lobster/SimpleInterpreter.scala",
-        "src/test/scala/lobster/config/LobsterDescMultiParsingTest.scala",
         """{ type = "Ref", name = "leaf" }"""
       ),
       (
@@ -251,8 +247,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Configurable",
         true,
         true,
-        "src/main/scala/lobster/remotes/HttpRemote.scala",
-        "src/test/scala/lobster/remotes/Http4sRemoteTest.scala",
         """{ type = "HttpEndpoint", name = "n", uri = "http://localhost:8545" }"""
       ),
       (
@@ -263,8 +257,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Configurable",
         true,
         true,
-        "src/main/scala/lobster/remotes/WsRemote.scala",
-        "src/test/scala/lobster/proxy/WsIntegrationTest.scala",
         """{ type = "WsEndpoint", name = "w", uri = "ws://localhost:8546" }"""
       ),
       (
@@ -275,8 +267,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "AnyOfChildren",
         true,
         true,
-        "src/main/scala/lobster/remotes/LoadBalancer.scala",
-        "src/test/scala/lobster/remotes/LoadBalancerTest.scala",
         """{ type = "LoadBalancer", remotes = [{ remote = "leaf", weight = 1 }] }"""
       ),
       (
@@ -287,8 +277,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "AnyOfChildren",
         true,
         true,
-        "src/main/scala/lobster/remotes/Fallback.scala",
-        "src/test/scala/lobster/remotes/FallbackTest.scala",
         """{ type = "FallBack", primary = "leaf", fallback = "leaf" }"""
       ),
       (
@@ -299,8 +287,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Configurable",
         true,
         true,
-        "src/main/scala/lobster/remotes/Failover.scala",
-        "src/test/scala/lobster/remotes/FailoverTest.scala",
         """{ type = "JrpcFailover", primary = "leaf", fallback = "leaf" }"""
       ),
       (
@@ -311,8 +297,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Configurable",
         true,
         true,
-        "src/main/scala/lobster/remotes/Switch.scala",
-        "src/test/scala/lobster/remotes/SwitchOnJrpcMethodTest.scala",
         """{ type = "Switch", default = "leaf", remotes = [{ name = "eth_call", remote = "leaf" }] }"""
       ),
       (
@@ -323,8 +307,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Configurable",
         true,
         true,
-        "src/main/scala/lobster/remotes/Switch.scala",
-        "src/test/scala/lobster/remotes/SwitchOnQueryParamTest.scala",
         """{ type = "QueryParamSwitch", key = "tier", default = "leaf", remotes = [{ value = "pro", remote = "leaf" }] }"""
       ),
       (
@@ -335,8 +317,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        "src/main/scala/lobster/remotes/Rewrite.scala",
-        "src/test/scala/lobster/config/LobsterDescMultiParsingTest.scala",
         """{ type = "Rewrite", remote = "leaf", mapping = { "a" = "b" } }"""
       ),
       (
@@ -347,8 +327,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        "src/main/scala/lobster/remotes/Instrumented.scala",
-        "src/test/scala/lobster/remotes/PerMethodMetricsTest.scala",
         """{ type = "Instrumented", name = "obs", remote = "leaf" }"""
       ),
       (
@@ -359,8 +337,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        "src/main/scala/lobster/remotes/Cached.scala",
-        "src/test/scala/lobster/remotes/CachedTest.scala",
         """{ type = "Cache", name = "c", ttl = "10s", remote = "leaf" }"""
       ),
       (
@@ -371,8 +347,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         false,
         true,
-        "src/main/scala/lobster/remotes/Coalesce.scala",
-        "src/test/scala/lobster/remotes/CoalesceTest.scala",
         """{ type = "Coalesce", name = "co", remote = "leaf" }"""
       ),
       (
@@ -383,8 +357,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        "src/main/scala/lobster/remotes/Backpressure.scala",
-        "src/test/scala/lobster/remotes/BackpressureTest.scala",
         """{ type = "Backpressure", name = "bp", remote = "leaf", strategy = { type = "TokenBucket", capacity = 10, refresh = { interval = "1m" } } }"""
       ),
       (
@@ -395,8 +367,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "AlwaysEnabled",
         true,
         true,
-        "src/main/scala/lobster/remotes/Deny.scala",
-        "src/test/scala/lobster/remotes/DenyTest.scala",
         """{ type = "Deny" }"""
       ),
       (
@@ -407,15 +377,11 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        "src/main/scala/lobster/remotes/MethodFilter.scala",
-        "src/test/scala/lobster/remotes/MethodFilterTest.scala",
         """{ type = "MethodFilter", mode = "Allow", methods = ["eth_.*"], remote = "leaf" }"""
       )
     )
 
-    specs.map { case (tomlType, slug, cls, category, health, ws, batch, src, testSrc, sampleToml) =>
-      assert(Files.exists(repoRoot.resolve(src)), s"Missing source file for $tomlType: $src")
-      assert(Files.exists(repoRoot.resolve(testSrc)), s"Missing test file for $tomlType: $testSrc")
+    specs.map { case (tomlType, slug, cls, category, health, ws, batch, sampleToml) =>
       verifyTomlRoundTrip(tomlType, sampleToml)
       RemoteFact(
         tomlType = tomlType,
@@ -426,8 +392,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         supportsWs = ws,
         supportsBatch = batch,
         fields = extractFields(cls),
-        source = src,
-        testSource = testSrc,
         exampleConfigs = examplesByType.getOrElse(tomlType, Nil)
       )
     }
@@ -449,16 +413,13 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     files
       .flatMap { path =>
         val content = Files.readString(path)
-        val relPath = repoRoot.relativize(path).toString
         metricRegex.findAllMatchIn(content).toList.map { m =>
-          val lineNum = content.substring(0, m.start).count(_ == '\n') + 1
-          val desc    = stringLiteral.findAllMatchIn(m.group(3)).map(_.group(1)).mkString
+          val desc = stringLiteral.findAllMatchIn(m.group(3)).map(_.group(1)).mkString
           MetricFact(
             name = m.group(2),
             kind = m.group(1),
             unit = m.group(4),
-            description = desc,
-            source = s"$relPath:$lineNum"
+            description = desc
           )
         }
       }
@@ -580,60 +541,40 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         method = "GET",
         path = "/admin/probes/healthz",
         scope = "root",
-        description = "Liveness probe; always returns HTTP 200 OK.",
-        source = "src/main/scala/lobster/LobsterServer.scala"
+        description = "Liveness probe; always returns HTTP 200 OK."
       ),
       AdminEndpointFact(
         method = "GET",
         path = "/admin/probes/health",
         scope = "root",
-        description = "Readiness probe across all frontends (any healthy -> 200, none healthy -> 503).",
-        source = "src/main/scala/lobster/LobsterServer.scala"
+        description = "Readiness probe across all frontends (any healthy -> 200, none healthy -> 503)."
       ),
       AdminEndpointFact(
         method = "GET",
         path = "/<frontend>/admin/probes/healthz",
         scope = "frontend",
-        description = "Per-frontend liveness probe; always returns HTTP 200 OK.",
-        source = "src/main/scala/lobster/LobsterServer.scala"
+        description = "Per-frontend liveness probe; always returns HTTP 200 OK."
       ),
       AdminEndpointFact(
         method = "GET",
         path = "/<frontend>/admin/probes/health",
         scope = "frontend",
-        description = "Per-frontend readiness probe evaluating that frontend's remote health check.",
-        source = "src/main/scala/lobster/LobsterServer.scala"
+        description = "Per-frontend readiness probe evaluating that frontend's remote health check."
       ),
       AdminEndpointFact(
         method = "GET",
         path = "/<frontend>/admin/flowchart",
         scope = "frontend",
-        description = "Renders an HTML page with a Mermaid flowchart of that frontend's resolved remote topology.",
-        source = "src/main/scala/lobster/LobsterServer.scala"
+        description = "Renders an HTML page with a Mermaid flowchart of that frontend's resolved remote topology."
       )
     )
 
   private def errorCodeFacts: List[ErrorCodeFact] = List(
-    ErrorCodeFact("ParseError", JrpcErrors.ParseError, "jsonrpc-2.0", "src/main/scala/lobster/JrpcErrors.scala"),
-    ErrorCodeFact(
-      "InvalidRequest",
-      JrpcErrors.InvalidRequest,
-      "jsonrpc-2.0",
-      "src/main/scala/lobster/JrpcErrors.scala"
-    ),
-    ErrorCodeFact(
-      "MethodNotFound",
-      JrpcErrors.MethodNotFound,
-      "jsonrpc-2.0",
-      "src/main/scala/lobster/JrpcErrors.scala"
-    ),
-    ErrorCodeFact("InternalError", JrpcErrors.InternalError, "jsonrpc-2.0", "src/main/scala/lobster/JrpcErrors.scala"),
-    ErrorCodeFact(
-      "RateLimitExhausted",
-      JrpcErrors.RateLimitExhausted,
-      "lobster",
-      "src/main/scala/lobster/JrpcErrors.scala"
-    )
+    ErrorCodeFact("ParseError", JrpcErrors.ParseError, "jsonrpc-2.0"),
+    ErrorCodeFact("InvalidRequest", JrpcErrors.InvalidRequest, "jsonrpc-2.0"),
+    ErrorCodeFact("MethodNotFound", JrpcErrors.MethodNotFound, "jsonrpc-2.0"),
+    ErrorCodeFact("InternalError", JrpcErrors.InternalError, "jsonrpc-2.0"),
+    ErrorCodeFact("RateLimitExhausted", JrpcErrors.RateLimitExhausted, "lobster")
   )
 
   private def q(value: String): String =
@@ -659,8 +600,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
               )
             )
           ),
-          "source"         -> Json.fromString(r.source),
-          "testSource"     -> Json.fromString(r.testSource),
           "exampleConfigs" -> Json.fromValues(r.exampleConfigs.map(Json.fromString))
         )
       }*)
@@ -686,8 +625,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
          |\t\tsupportsWs:      ${r.supportsWs}
          |\t\tsupportsBatch:   ${r.supportsBatch}
          |\t\tfields:          $fieldsStr
-         |\t\tsource:          ${q(r.source)}
-         |\t\ttestSource:      ${q(r.testSource)}
          |\t\texampleConfigs:  $examplesStr
          |\t}""".stripMargin
     }
@@ -696,7 +633,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |// SPDX-License-Identifier: Apache-2.0
        |
        |// @generated: L1 remote facts extracted from compiled RemoteDesc types and live tests.
-       |// @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
+       |// @ref: @/polaris/generator/LobsterKbExportSpec.scala
        |// @ref: $$> $regenCommand
        |package remotes
        |
@@ -730,8 +667,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
           Json.obj(
             "name"   -> Json.fromString(e.name),
             "code"   -> Json.fromInt(e.code),
-            "origin" -> Json.fromString(e.origin),
-            "source" -> Json.fromString(e.source)
+            "origin" -> Json.fromString(e.origin)
           )
         )
       ),
@@ -741,8 +677,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
             "name"        -> Json.fromString(m.name),
             "kind"        -> Json.fromString(m.kind),
             "unit"        -> Json.fromString(m.unit),
-            "description" -> Json.fromString(m.description),
-            "source"      -> Json.fromString(m.source)
+            "description" -> Json.fromString(m.description)
           )
         )
       ),
@@ -752,8 +687,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
             "method"      -> Json.fromString(a.method),
             "path"        -> Json.fromString(a.path),
             "scope"       -> Json.fromString(a.scope),
-            "description" -> Json.fromString(a.description),
-            "source"      -> Json.fromString(a.source)
+            "description" -> Json.fromString(a.description)
           )
         )
       ),
@@ -789,16 +723,14 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       useCases: List[UseCaseFact]
   ): String =
     val errorsBlock = errors
-      .map(e => s"\t\t{name: ${q(e.name)}, code: ${e.code}, origin: ${q(e.origin)}, source: ${q(e.source)}},")
+      .map(e => s"\t\t{name: ${q(e.name)}, code: ${e.code}, origin: ${q(e.origin)}},")
       .mkString("\n")
     val metricsBlock = metrics
-      .map(m =>
-        s"\t\t{name: ${q(m.name)}, kind: ${q(m.kind)}, unit: ${q(m.unit)}, description: ${q(m.description)}, source: ${q(m.source)}},"
-      )
+      .map(m => s"\t\t{name: ${q(m.name)}, kind: ${q(m.kind)}, unit: ${q(m.unit)}, description: ${q(m.description)}},")
       .mkString("\n")
     val adminBlock = adminEndpoints
       .map(a =>
-        s"\t\t{method: ${q(a.method)}, path: ${q(a.path)}, scope: ${q(a.scope)}, description: ${q(a.description)}, source: ${q(a.source)}},"
+        s"\t\t{method: ${q(a.method)}, path: ${q(a.path)}, scope: ${q(a.scope)}, description: ${q(a.description)}},"
       )
       .mkString("\n")
     val examplesBlock = examples
@@ -815,7 +747,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |// SPDX-License-Identifier: Apache-2.0
        |
        |// @generated: L1 server, error, metric, admin-endpoint, and example facts extracted from Scala.
-       |// @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
+       |// @ref: @/polaris/generator/LobsterKbExportSpec.scala
        |// @ref: $$> $regenCommand
        |package server
        |

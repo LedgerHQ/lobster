@@ -5,7 +5,7 @@
 // Several chains, each on its own frontend path, plus a multi-chain LB.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "multiple-endpoints": lobster.#LobsterConfig & {
 	remote: {

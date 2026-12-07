@@ -8,7 +8,7 @@
 // the connection that holds the subscription. Regular queries go to the https:// endpoint.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "websocket": lobster.#LobsterConfig & {
 	remote: {

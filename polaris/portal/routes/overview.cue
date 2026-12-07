@@ -8,9 +8,9 @@ package routes
 import (
 	pportal "ledger.com/polaris/portal"
 	cfg "ledger.com/lobster/config"
-	lobster "ledger.com/lobster/polaris/components/lobster"
 	"ledger.com/lobster/polaris/kb/remotes"
 	"ledger.com/lobster/polaris/kb/server"
+	"ledger.com/lobster/polaris/portal/components"
 )
 
 #Overview: {
@@ -89,7 +89,7 @@ import (
 				key:  "ld-usecases-tabs"
 				refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.useCases"]
 				tabs: [for uc in server.serverCatalog.useCases {
-					let Diagram = (lobster.#TopologyMermaid & {#topology: cfg.examples[uc.name].remote}).out
+					let Diagram = (components.#TopologyMermaid & {#topology: cfg.examples[uc.name].remote}).out
 					title: uc.title
 					blocks: [
 						{

@@ -4,7 +4,7 @@
 
 // @what: Cogen invariants verified against L1 remote facts extracted by LobsterKbExportSpec.
 // @ref: @/polaris/kb/remotes/remotes.gen.cue
-// @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
+// @ref: @/polaris/generator/LobsterKbExportSpec.scala
 package remotes
 
 import "list"

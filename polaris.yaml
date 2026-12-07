@@ -16,7 +16,7 @@ dir: "."
 index: .polaris/index
 indexing:
   exclude:
-    - "polaris/design/**"
+    - "polaris/docs/**"
 
 search:
   limit: 10

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster
+package config
 
 // The basic value types: host, port, log level, durations and the text choices.
 

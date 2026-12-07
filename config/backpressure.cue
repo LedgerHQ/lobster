@@ -7,7 +7,7 @@
 // bucket cannot cover a request Lobster replies 429 (with Retry-After + X-RateLimit-* headers).
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "backpressure": lobster.#LobsterConfig & {
 	host:      "0.0.0.0"

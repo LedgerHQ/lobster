@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster
+package config
 
 // The whole config: the nodes you talk to, the URL paths that expose them,
 // and the server settings (ports, log level, telemetry...).

@@ -9,7 +9,7 @@
 ## Phase
 
 <!-- Pick ONE. Delete the other two rows. -->
-- [ ] 💬 **Design** — spec under `polaris/design/` or Typst exploration
+- [ ] 💬 **Design** — spec under `polaris/docs/` or Typst exploration
 - [ ] 🚢 **Declare** — CUE-only edits under `polaris/**` or `config/**`
 - [ ] 📽️ **Develop** — code change against frozen Design + Declare contract
 

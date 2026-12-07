@@ -8,7 +8,7 @@
 // -32601 Method not found.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "method-filter": lobster.#LobsterConfig & {
 	remote: {

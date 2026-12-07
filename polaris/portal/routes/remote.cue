@@ -110,7 +110,7 @@ import (
 				key:  "remote-\(R.slug)-sources"
 				refs: [RefUri]
 				group: {
-					title: "Code, tests & examples"
+					title: "Schema & examples"
 					blocks: [
 						{
 							key:  "remote-\(R.slug)-sources-table"
@@ -118,9 +118,7 @@ import (
 							table: {
 								columns: ["Artifact", "Location"]
 								rows: [
-									["Implementation", (components.#SrcLink & {#src: R.source}).out],
-									["Unit / Integration tests", (components.#SrcLink & {#src: R.testSource}).out],
-									["CUE schema", (components.#SrcLink & {#src: "polaris/components/lobster/remote.cue"}).out],
+									["CUE schema", (components.#SrcLink & {#src: "polaris/kb/config/remote.cue"}).out],
 								]
 							}
 						},

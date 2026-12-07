@@ -5,7 +5,7 @@
 // @what: Schema for L1 remote facts extracted from compiled Scala RemoteDesc types and runtime tests.
 // @why: Keeps the Polaris KB and portal 100% synchronized with RemoteDesc, toml.scala, and live Remote behavior.
 // @ref: @/polaris/kb/remotes/remotes.gen.cue
-// @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
+// @ref: @/polaris/generator/LobsterKbExportSpec.scala
 package remotes
 
 import "strings"
@@ -42,8 +42,6 @@ import "strings"
 	supportsWs!:      bool
 	supportsBatch!:   bool
 	fields!:          [...#RemoteField]
-	source!:          string & !=""
-	testSource!:      string & !=""
 	exampleConfigs!:  [...string]
 }
 

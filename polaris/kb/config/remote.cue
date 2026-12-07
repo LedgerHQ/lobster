@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster
+package config
 
 // Where a request can go: either a single node, or a building block that
 // chooses, retries, or rewrites before passing it on. These nest to form a tree.

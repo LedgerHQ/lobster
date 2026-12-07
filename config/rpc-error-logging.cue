@@ -5,7 +5,7 @@
 // Emit structured WARN logs for selected JSON-RPC error responses.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "rpc-error-logging": lobster.#LobsterConfig & {
 	remote: {

@@ -61,14 +61,13 @@ import (
 					"cue://ledger.com/lobster/polaris/kb/remotes/remoteGuides",
 				]
 				table: {
-					columns: ["Remote", "Category", "Health", "Summary", "Source"]
+					columns: ["Remote", "Category", "Health", "Summary"]
 					rows: [for name, r in remotes.remotesCatalog.remotes {
 						cells: [
 							"[`\(r.tomlType)`](/remotes/\(r.slug)/)",
 							{badge: r.category, tone: components.#CategoryTone[r.category]},
 							{badge: r.healthSemantics, tone: components.#HealthTone[r.healthSemantics]},
 							remotes.remoteGuides[name].summary,
-							(components.#SrcLink & {#src: r.source}).out,
 						]
 						facets: category: r.category
 					}]

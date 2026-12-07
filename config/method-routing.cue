@@ -5,7 +5,7 @@
 // Route specific methods to an archive node, everything else to a regular node.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "method-routing": lobster.#LobsterConfig & {
 	remote: {
