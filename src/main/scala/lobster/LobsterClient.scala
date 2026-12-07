@@ -64,25 +64,26 @@ object LobsterClient {
     // released). Healthy pools return this to ~0 at low traffic; a floor that ratchets up = leaked
     // connections/permits for this backend (the data-plane-wedge precursor). Pure instrumentation.
     for
-      client   <- rawClient
-      inflight <- Resource.eval(IO.delay(new java.util.concurrent.atomic.LongAdder()))
-      _        <- meter
+      client <- rawClient
+      _      <- meter
         .observableGauge[Long]("lobster_remote_http_pool_connections")
         .withDescription("Total number of connections currently held in the ember pool per remote")
         .withUnit("{connection}")
         .createWithCallback(m =>
           client.asInstanceOf[EmberClient[IO]].state.flatMap { (total, _) => m.record(total.toLong, nameAttr) }
         )
-      _ <- meter
-        .observableGauge[Long]("lobster_remote_http_inflight")
-        .withDescription(
-          "client.run connections checked out (acquired but not released) per remote. " +
-            "A floor ratcheting up at low traffic = leaked connections/permits."
-        )
-        .withUnit("{connection}")
-        .createWithCallback(m => IO.delay(inflight.sum()).flatMap(v => m.record(v, nameAttr)))
+      inflight <- Resource.eval(
+        meter
+          .upDownCounter[Long]("lobster_remote_http_inflight")
+          .withDescription(
+            "client.run connections checked out (acquired but not released) per remote. " +
+              "A floor ratcheting up at low traffic = leaked connections/permits."
+          )
+          .withUnit("{connection}")
+          .create
+      )
     yield
-      val trackInflight = Resource.make(IO.delay(inflight.increment()))(_ => IO.delay(inflight.decrement()))
+      val trackInflight = Resource.make(inflight.inc(nameAttr))(_ => inflight.dec(nameAttr))
       GZip()(Client[IO] { req =>
         client.run(req).flatMap(resp => trackInflight.map(_ => resp))
       })

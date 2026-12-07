@@ -157,9 +157,6 @@ object LobsterServer {
       case _ => IO.unit
     }
 
-  private val isErrorBodyEnd: ResponseFrame => Boolean =
-    _.isInstanceOf[ResponseFrame.ErrorBodyEnd]
-
   private def tapLogResponseChunk(
       uri: String,
       rpcReq: RPCRequest,
@@ -168,7 +165,7 @@ object LobsterServer {
   ): Pipe[IO, ResponseFrame, ResponseFrame] =
     _.chunks
       .evalTap { chunk =>
-        if isDebugEnabled || chunk.exists(isErrorBodyEnd) then
+        if isDebugEnabled || chunk.exists(_.isInstanceOf[ResponseFrame.ErrorBodyEnd]) then
           chunk.traverse_(logResponse(uri, rpcReq, logMethodPattern, userAgent))
         else IO.unit
       }

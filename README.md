@@ -435,7 +435,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 | `lobster_backpressure_rejected_number` | counter | `method` | JSON-RPC calls rejected by `Backpressure` |
 | `lobster_remote_http_ttfb` | histogram | — | Time to first byte from the remote |
 | `lobster_remote_http_pool_connections` | gauge | — | Connections in the HTTP pool |
-| `lobster_remote_http_inflight` | gauge | — | Connections checked out of the pool |
+| `lobster_remote_http_inflight` | upDownCounter | — | Connections checked out of the pool |
 | `lobster_ws_clients` | gauge | `user_agent.name` | Connected WebSocket clients |
 | `lobster_ws_connection_duration` | histogram | `user_agent.name`, `close_reason` | WebSocket connection duration in seconds, recorded on close |
 | `lobster_ws_connection_notifications` | histogram | `user_agent.name`, `close_reason` | Notifications sent to a WebSocket client, recorded on close |

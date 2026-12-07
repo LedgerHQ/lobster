@@ -407,7 +407,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       .sortBy(_.toString)
 
     val metricRegex =
-      """(?s)\.(counter|gauge|observableGauge|histogram)\[[^\]]+\]\(\s*s?"(lobster_[a-z0-9_]+)"\s*\)\s*\.withDescription\(\s*((?:"[^"]*"\s*\+?\s*)+)\)\s*\.withUnit\(\s*"([^"]+)"\s*\)""".r
+      """(?s)\.(counter|upDownCounter|gauge|observableGauge|histogram)\[[^\]]+\]\(\s*s?"(lobster_[a-z0-9_]+)"\s*\)\s*\.withDescription\(\s*((?:"[^"]*"\s*\+?\s*)+)\)\s*\.withUnit\(\s*"([^"]+)"\s*\)""".r
     val stringLiteral = """"([^"]*)"""".r
 
     files
