@@ -40,6 +40,7 @@ val http4sVersion          = "0.23.39"
 val http4sJdkClientVersion = "0.10.0"
 val circeVersion           = "0.14.17"
 val munitVersion           = "1.3.6"
+val munitScalacheckVersion = "1.1.0"
 val fs2Version             = "3.16.0"
 val otel4sVersion          = "0.19.5"
 val scribeVersion          = "3.19.1"
@@ -58,7 +59,27 @@ val caffeineVersion        = "3.3.1"
 // @transient + Def.uncached: opt out of sbt 2.x caching (Seq[File] isn't a cacheable output; always regenerate).
 @transient val generateConfigToml = taskKey[Seq[File]]("Generate config/gen/*.toml from the CUE examples in config/")
 
+lazy val braid = (project in file("modules/braid"))
+  .settings(
+    name := "braid",
+    libraryDependencies ++= Seq(
+      "org.scalameta" %% "munit" % munitVersion % Test
+    )
+  )
+
+lazy val braidForest = (project in file("modules/braid-forest"))
+  .dependsOn(braid % "compile->compile;test->test")
+  .settings(
+    name := "braid-forest",
+    libraryDependencies ++= Seq(
+      "org.scalameta" %% "munit"            % munitVersion           % Test,
+      "org.scalameta" %% "munit-scalacheck" % munitScalacheckVersion % Test
+    )
+  )
+
 lazy val root = (project in file("."))
+  .dependsOn(braid, braidForest)
+  .aggregate(braid, braidForest)
   .enablePlugins(BuildInfoPlugin)
   .enablePlugins(JavaServerAppPackaging, DockerPlugin)
   .settings(
