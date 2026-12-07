@@ -5,7 +5,7 @@
 // Simplest possible setup: a single endpoint behind "/".
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "simple": lobster.#LobsterConfig & {
 	log:       "DEBUG"

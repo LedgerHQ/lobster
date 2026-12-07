@@ -64,14 +64,13 @@ import (
 						key:  "cfg-admin-table"
 						refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.adminEndpoints"]
 						table: {
-							columns: ["Method", "Path", "Scope", "Description", "Source"]
+							columns: ["Method", "Path", "Scope", "Description"]
 							rows: [for a in server.serverCatalog.adminEndpoints {
 								cells: [
 									{badge: a.method, tone: "info"},
 									"`\(a.path)`",
 									{badge: a.scope, tone: "muted"},
 									a.description,
-									(components.#SrcLink & {#src: a.source}).out,
 								]
 							}]
 						}
@@ -87,14 +86,13 @@ import (
 						key:  "cfg-errors-table"
 						refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.errorCodes"]
 						table: {
-							columns: ["Name", "Code", "Origin", "Source"]
+							columns: ["Name", "Code", "Origin"]
 							rows: [for e in server.serverCatalog.errorCodes {
 								let Tone = [if e.origin == "lobster" {"high"}, "info"][0]
 								cells: [
 									"`\(e.name)`",
 									"`\(e.code)`",
 									{badge: e.origin, tone: Tone},
-									(components.#SrcLink & {#src: e.source}).out,
 								]
 							}]
 						}
@@ -125,14 +123,13 @@ import (
 							key:  "cfg-metrics-table"
 							refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.metrics"]
 							table: {
-								columns: ["Metric", "Kind", "Unit", "Description", "Source"]
+								columns: ["Metric", "Kind", "Unit", "Description"]
 								rows: [for m in server.serverCatalog.metrics {
 									cells: [
 										"`\(m.name)`",
 										{badge: m.kind, tone: components.#MetricKindTone[m.kind]},
 										"`\(m.unit)`",
 										m.description,
-										(components.#SrcLink & {#src: m.source}).out,
 									]
 									facets: kind: m.kind
 								}]

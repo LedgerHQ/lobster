@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster
+package config
 
 // Where a request can go: either a single node, or a building block that
 // chooses, retries, or rewrites before passing it on. These nest to form a tree.
@@ -52,12 +52,12 @@ package lobster
 #FailoverHealthMode: "All" | "Any"
 
 #JrpcFailover: {
-	type:       "JrpcFailover"
-	primary:    #Remote
-	fallback:   #Remote
-	healthMode: #FailoverHealthMode | *"All"
+	type:     "JrpcFailover"
+	primary:  #Remote
+	fallback: #Remote
+	mode?:    #FailoverHealthMode
 	// JSON-RPC error codes returned as-is instead of replayed on fallback.
-	nonFailoverErrorCodes: [...int] | *[]
+	nonFailoverErrorCodes?: [...int]
 }
 
 #SwitchBranch: {
@@ -150,7 +150,7 @@ package lobster
 // A method that does not go through gets -32601 Method not found.
 #MethodFilter: {
 	type:    "MethodFilter"
-	mode:    "Allow" | "Deny"
+	mode:    #MethodFilterMode
 	methods: [...string]
 	remote:  #Remote
 }

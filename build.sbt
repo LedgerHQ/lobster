@@ -53,7 +53,7 @@ val caffeineVersion        = "3.3.1"
 // Regenerate config/gen/<name>.toml from the typed CUE examples in config/.
 // There is one `<name>.cue` per example, each holding a `examples.<name>`
 // value type-checked against the #LobsterConfig schema in
-// polaris/components/lobster. config/gen is generated (git-ignored); the CUE
+// polaris/kb/config. config/gen is generated (git-ignored); the CUE
 // files are the single source of truth. Requires the `cue` CLI (via mise).
 // @transient + Def.uncached: opt out of sbt 2.x caching (Seq[File] isn't a cacheable output; always regenerate).
 @transient val generateConfigToml = taskKey[Seq[File]]("Generate config/gen/*.toml from the CUE examples in config/")
@@ -91,6 +91,7 @@ lazy val root = (project in file("."))
     },
     // Tests read the generated configs from config/gen, so make them present
     // before test sources are compiled (and thus before any test runs).
+    Test / unmanagedSourceDirectories += (ThisBuild / baseDirectory).value / "polaris" / "generator",
     Test / compile                := Def.uncached((Test / compile).dependsOn(generateConfigToml).value),
     assembly / assemblyOutputPath := Def.uncached((ThisBuild / baseDirectory).value / "target" / "lobster-uber.jar"),
     Docker / com.typesafe.sbt.packager.universal.UniversalPlugin.autoImport.stagingDirectory := (ThisBuild / baseDirectory).value / "target" / "docker" / "stage",

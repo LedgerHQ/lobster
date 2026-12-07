@@ -5,7 +5,7 @@
 // Load balance across three equally-weighted Ethereum nodes.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "load-balancer": lobster.#LobsterConfig & {
 	remote: {

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster
+package config
 
 // How Lobster decides if a node is up: always on/off, or a repeated check.
 

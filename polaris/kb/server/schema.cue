@@ -4,10 +4,10 @@
 
 // @what: Schema for L1 server, error-code, metric, admin-endpoint, and example facts extracted from Scala.
 // @ref: @/polaris/kb/server/server.gen.cue
-// @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
+// @ref: @/polaris/generator/LobsterKbExportSpec.scala
 package server
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 #ServerDefaults: {
 	host!:                 string & !=""
@@ -25,7 +25,6 @@ import lobster "ledger.com/lobster/polaris/components/lobster"
 	name!:   string & !=""
 	code!:   int
 	origin!: "jsonrpc-2.0" | "lobster"
-	source!: string & !=""
 }
 
 #MetricKind: "counter" | "gauge" | "observableGauge" | "histogram"
@@ -35,7 +34,6 @@ import lobster "ledger.com/lobster/polaris/components/lobster"
 	kind!:        #MetricKind
 	unit!:        string & !=""
 	description!: string & !=""
-	source!:      string & !=""
 }
 
 #AdminEndpointFact: {
@@ -43,7 +41,6 @@ import lobster "ledger.com/lobster/polaris/components/lobster"
 	path!:        string & !=""
 	scope!:       "root" | "frontend"
 	description!: string & !=""
-	source!:      string & !=""
 }
 
 #ExampleConfigFact: {

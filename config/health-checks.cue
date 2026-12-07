@@ -5,7 +5,7 @@
 // Periodic JSON-RPC health probe on the primary, FallBack to a secondary.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "health-checks": lobster.#LobsterConfig & {
 	host:      "0.0.0.0"

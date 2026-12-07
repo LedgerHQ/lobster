@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster
+package config
 
 // The whole config: the nodes you talk to, the URL paths that expose them,
 // and the server settings (ports, log level, telemetry...).
@@ -14,10 +14,11 @@ package lobster
 // At least one of `httpPath` / `wsPath` must be set — enforced by the interpreter;
 // a structural CUE disjunction would not survive `cue export`.
 #Frontend: {
-	httpPath?:    string
-	wsPath?:      string
-	remote:       #Remote
-	logRpcError?: #RpcErrorLog
+	httpPath?:       string
+	wsPath?:         string
+	remote:          #Remote
+	logRpcError?:    #RpcErrorLog
+	exposeMetadata?: bool
 }
 
 #Topology: {

@@ -7,6 +7,7 @@ package routes
 
 import (
 	pportal "ledger.com/polaris/portal"
+	cfgchecks "ledger.com/lobster/polaris/kb/config/checks"
 	"ledger.com/lobster/polaris/kb/remotes"
 	"ledger.com/lobster/polaris/kb/server"
 	"ledger.com/lobster/polaris/portal/components"
@@ -14,6 +15,7 @@ import (
 )
 
 _invariantSuites: [
+	{suite: "config", source: "polaris/kb/config/checks/config.rules.cue", checks: cfgchecks.configChecks},
 	{suite: "remotes", source: "polaris/kb/remotes/remotes.rules.cue", checks: remotes.remoteChecks},
 	{suite: "server", source: "polaris/kb/server/server.rules.cue", checks: server.serverChecks},
 ]
@@ -23,6 +25,7 @@ _invariantSuites: [
 		e:    content.prose.invariants
 		#key: "inv-intro"
 		#refs: [
+			"cue://ledger.com/lobster/polaris/kb/config/checks/configChecks",
 			"cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks",
 			"cue://ledger.com/lobster/polaris/kb/server/serverChecks",
 		]
@@ -38,11 +41,13 @@ _invariantSuites: [
 			{
 				key: "inv-stats"
 				refs: [
+					"cue://ledger.com/lobster/polaris/kb/config/checks/configChecks",
 					"cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks",
 					"cue://ledger.com/lobster/polaris/kb/server/serverChecks",
 				]
 				stats: [
 					{label: "Rule suites", value: len(_invariantSuites), tone: "info"},
+					{label: "Config invariants", value: len(cfgchecks.configChecks), tone: "accepted"},
 					{label: "Remote invariants", value: len(remotes.remoteChecks), tone: "accepted"},
 					{label: "Server invariants", value: len(server.serverChecks), tone: "accepted"},
 				]
@@ -53,7 +58,7 @@ _invariantSuites: [
 				filter: {
 					facet:   "suite"
 					label:   "Suite"
-					options: ["remotes", "server"]
+					options: ["config", "remotes", "server"]
 				}
 			},
 			{
@@ -64,6 +69,7 @@ _invariantSuites: [
 			{
 				key: "inv-table"
 				refs: [
+					"cue://ledger.com/lobster/polaris/kb/config/checks/configChecks",
 					"cue://ledger.com/lobster/polaris/kb/remotes/remoteChecks",
 					"cue://ledger.com/lobster/polaris/kb/server/serverChecks",
 				]

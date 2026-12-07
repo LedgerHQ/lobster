@@ -5,7 +5,7 @@
 // Route by the ?mevProvider query parameter.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "query-param-routing": lobster.#LobsterConfig & {
 	remote: {

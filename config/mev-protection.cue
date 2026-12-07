@@ -5,7 +5,7 @@
 // Route MEV methods to a load-balanced, method-rewriting pool with FallBack.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "mev-protection": lobster.#LobsterConfig & {
 	remote: {

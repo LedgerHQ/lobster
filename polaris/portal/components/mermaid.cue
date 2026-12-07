@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // @what: Pure CUE renderer converting any #Topology into valid Mermaid v11 flowchart LR syntax.
-// @ref: @/polaris/components/lobster/lobster.cue
-// @ref: @/polaris/components/lobster/remote.cue
+// @ref: @/polaris/kb/config/lobster.cue
+// @ref: @/polaris/kb/config/remote.cue
 @experiment(try)
 
-package lobster
+package components
 
 import "strings"
 

@@ -313,14 +313,14 @@ Porting to another chain = supply a different `subscriptionMethods` value. The s
 A `Remote` has **one** job: take a JSON-RPC request (single or batched) and return a stream of JSON-RPC responses. Nothing more — no transport, no capability, no per-method classification on the trait.
 
 ```cue
-import "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 // #RPCRequest — the two arities accepted by every Remote.
 // Single carries one JSON object; Batch a non-empty list of objects.
 // Returns Stream[IO, lobster.#ResponseFrame].
 // lobster.#RequestID / lobster.#IDContext / lobster.#ResponseFrame are
-// stable types — defined in polaris/components/lobster/scalars.cue
-// and polaris/components/lobster/response.cue.
+// stable types — defined in polaris/kb/config/scalars.cue
+// and polaris/kb/config/response.cue.
 #RPCRequest:
 	{type: "Single", body: _} |
 		{type: "Batch", bodies: [_, ...]}
@@ -342,13 +342,13 @@ The Scala side stays dumb-simple. A misconfiguration that escapes the CUE check 
 
 ### CUE model — `#Remote` evolution and topology invariants
 
-The import and the two types below live in `polaris/components/lobster/` (see delta
+The import and the two types below live in `polaris/kb/config/` (see delta
 files for destination details). All ```` ```cue ```` blocks in this document form one
 check-group validated by `cue-extended lint`.
 
 ```cue
 // Evolved #Remote union — adds #WsEndpoint to the existing disjunction.
-// In polaris/components/lobster/remote.cue: add | #WsEndpoint.
+// In polaris/kb/config/remote.cue: add | #WsEndpoint.
 #Remote:
 	lobster.#Remote |
 		#WsEndpoint
@@ -449,7 +449,7 @@ The `Switch` branches route the configured WS-only methods to the WS endpoint; `
 
 ### CUE type definitions
 
-**URI scheme scalars and `#WsEndpoint`** — delta for `polaris/components/lobster/remote.cue`:
+**URI scheme scalars and `#WsEndpoint`** — delta for `polaris/kb/config/remote.cue`:
 
 The existing `#Endpoint` is renamed `#HttpEndpoint` with discriminator `type: "HttpEndpoint"`;
 `#WsEndpoint` is a sibling kind with its own `type: "WsEndpoint"`.
@@ -604,7 +604,7 @@ WS-specific counters and gauges (produced by the multiplexer):
 
 ```cue
 // #HealthCheckAction evolution — adds CheckJrpcWs for WS backends (connect-only,
-// no request field). Delta for polaris/components/lobster/health.cue.
+// no request field). Delta for polaris/kb/config/health.cue.
 #HealthCheckAction:
 	lobster.#HealthCheckAction |
 		{type: "CheckJrpcWs"}

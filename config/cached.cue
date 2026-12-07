@@ -5,7 +5,7 @@
 // Cache successful responses with a TTL and an explicit global byte budget.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "cached": lobster.#LobsterConfig & {
 	host:      "0.0.0.0"

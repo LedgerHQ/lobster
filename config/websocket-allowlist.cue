@@ -7,7 +7,7 @@
 // every method.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "websocket-allowlist": lobster.#LobsterConfig & {
 	remote: {

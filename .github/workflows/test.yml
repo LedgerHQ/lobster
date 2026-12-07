@@ -45,6 +45,8 @@ jobs:
             build.sbt
             project/**
             config/**
+            polaris/generator/**
+            polaris/kb/**
 
       - name: Run tests
         if: |

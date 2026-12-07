@@ -128,7 +128,7 @@ import (
 									blocks: [{
 										key:  "dev-step-3"
 										refs: []
-										md:   "Add the type in `polaris/components/lobster/remote.cue`, add its name to `_knownRemoteTypes` in `polaris/kb/remotes/remotes.rules.cue`, and write its guide in `polaris/kb/remotes/remotes.cue`."
+										md:   "Add the type in `polaris/kb/config/remote.cue`, add its name to `_knownRemoteTypes` in `polaris/kb/remotes/remotes.rules.cue`, and write its guide in `polaris/kb/remotes/remotes.cue`."
 									}]
 								},
 								{

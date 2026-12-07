@@ -5,7 +5,7 @@
 // Bitcoin nodes load-balanced, with HTTP Basic auth tokens.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "bitcoin-nodes": lobster.#LobsterConfig & {
 	remote: {

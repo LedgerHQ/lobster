@@ -16,7 +16,7 @@ dir: "."
 index: .polaris/index
 indexing:
   exclude:
-    - "polaris/design/**"
+    - "polaris/docs/**"
 
 search:
   limit: 10
@@ -30,3 +30,6 @@ generators:
   lobster-kb:
     description: "Extract L1 remote, server, metric, error, admin, and use-case facts from Scala types and tests"
     run: "LOBSTER_KB_REGEN=1 sbt 'testOnly lobster.polaris.LobsterKbExportSpec'"
+  config-schema:
+    description: "Extract and verify CUE config schemas against compiled Scala descriptor types and enums"
+    run: "LOBSTER_KB_REGEN=1 sbt 'testOnly lobster.polaris.ConfigSchemaExportSpec'"

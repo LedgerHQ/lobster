@@ -5,7 +5,7 @@
 // MEV protection across four query-param-selected, method-rewriting providers.
 package config
 
-import lobster "ledger.com/lobster/polaris/components/lobster"
+import lobster "ledger.com/lobster/polaris/kb/config"
 
 examples: "mev-query-param": lobster.#LobsterConfig & {
 	remote: {

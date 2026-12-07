@@ -1,0 +1,270 @@
+// SPDX-FileCopyrightText: 2026 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// @generated: L1 config struct, union, and enum facts extracted from compiled Scala descriptors.
+// @ref: @/polaris/generator/ConfigSchemaExportSpec.scala
+// @ref: $> mise run docs:gen
+package checks
+
+configSchemaCatalog: {
+	structs: {
+		"#Backpressure": {
+			cueDef:        "#Backpressure"
+			scalaClass:    "RemoteDesc.Backpressure"
+			discriminator: "Backpressure"
+			fields: [
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "strategy", scalaType: "BackpressureStrategyDesc", required: true},
+				{name: "name", scalaType: "String", required: true},
+			]
+		}
+		"#Cache": {
+			cueDef:        "#Cache"
+			scalaClass:    "RemoteDesc.Cache"
+			discriminator: "Cache"
+			fields: [
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "ttl", scalaType: "FiniteDuration", required: true},
+				{name: "name", scalaType: "String", required: true},
+			]
+		}
+		"#CacheBudget": {
+			cueDef:     "#CacheBudget"
+			scalaClass: "CacheDesc"
+			fields: [
+				{name: "maxBytes", scalaType: "Long", required: true},
+			]
+		}
+		"#Coalesce": {
+			cueDef:        "#Coalesce"
+			scalaClass:    "RemoteDesc.Coalesce"
+			discriminator: "Coalesce"
+			fields: [
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "name", scalaType: "String", required: true},
+			]
+		}
+		"#Deny": {
+			cueDef:        "#Deny"
+			scalaClass:    "RemoteDesc.Deny"
+			discriminator: "Deny"
+			fields:        []
+		}
+		"#FallBack": {
+			cueDef:        "#FallBack"
+			scalaClass:    "RemoteDesc.FallBack"
+			discriminator: "FallBack"
+			fields: [
+				{name: "primary", scalaType: "RemoteDesc", required: true},
+				{name: "fallback", scalaType: "RemoteDesc", required: true},
+			]
+		}
+		"#Frontend": {
+			cueDef:     "#Frontend"
+			scalaClass: "FrontendDesc"
+			fields: [
+				{name: "httpPath", scalaType: "Option<Uri$Path>", required: false},
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "logRpcError", scalaType: "Option<FrontendRpcErrorLogDesc>", required: false},
+				{name: "wsPath", scalaType: "Option<Uri$Path>", required: false},
+				{name: "exposeMetadata", scalaType: "Boolean", required: false},
+			]
+		}
+		"#HttpEndpoint": {
+			cueDef:        "#HttpEndpoint"
+			scalaClass:    "RemoteDesc.HttpEndpoint"
+			discriminator: "HttpEndpoint"
+			fields: [
+				{name: "name", scalaType: "String", required: true},
+				{name: "uri", scalaType: "String", required: true},
+				{name: "path", scalaType: "String", required: false},
+				{name: "authToken", scalaType: "String", required: false},
+				{name: "healthDesc", scalaType: "HealthCheckDesc", required: false},
+				{name: "version", scalaType: "Version", required: false},
+				{name: "ignoreInvalidCert", scalaType: "Boolean", required: false},
+				{name: "timeout", scalaType: "Option<FiniteDuration>", required: false},
+			]
+		}
+		"#Instrumented": {
+			cueDef:        "#Instrumented"
+			scalaClass:    "RemoteDesc.Instrumented"
+			discriminator: "Instrumented"
+			fields: [
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "name", scalaType: "String", required: true},
+			]
+		}
+		"#JrpcFailover": {
+			cueDef:        "#JrpcFailover"
+			scalaClass:    "RemoteDesc.Failover"
+			discriminator: "JrpcFailover"
+			fields: [
+				{name: "primary", scalaType: "RemoteDesc", required: true},
+				{name: "fallback", scalaType: "RemoteDesc", required: true},
+				{name: "mode", scalaType: "FailoverHealthMode", required: false},
+				{name: "nonFailoverErrorCodes", scalaType: "List<Int>", required: false},
+			]
+		}
+		"#LoadBalancer": {
+			cueDef:        "#LoadBalancer"
+			scalaClass:    "RemoteDesc.LoadBalancer"
+			discriminator: "LoadBalancer"
+			fields: [
+				{name: "remotes", scalaType: "List<WeightedRemote>", required: true},
+			]
+		}
+		"#LobsterConfig": {
+			cueDef:     "#LobsterConfig"
+			scalaClass: "LobsterDesc"
+			fields: [
+				{name: "remote", scalaType: "TopologyDesc", required: true},
+				{name: "host", scalaType: "Host", required: false},
+				{name: "port", scalaType: "Port", required: false},
+				{name: "adminHost", scalaType: "Host", required: false},
+				{name: "adminPort", scalaType: "Port", required: false},
+				{name: "log", scalaType: "scribe.Level", required: false},
+				{name: "telemetry", scalaType: "Telemetry$Enabled", required: false},
+				{name: "telemetryServiceName", scalaType: "Option<String>", required: false},
+				{name: "parsing", scalaType: "ParserMode", required: false},
+				{name: "cache", scalaType: "CacheDesc", required: false},
+				{name: "maxIncomingBatchSize", scalaType: "Int", required: false},
+				{name: "userAgents", scalaType: "List<UserAgentDesc>", required: false},
+			]
+		}
+		"#MethodFilter": {
+			cueDef:        "#MethodFilter"
+			scalaClass:    "RemoteDesc.MethodFilter"
+			discriminator: "MethodFilter"
+			fields: [
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "mode", scalaType: "MethodFilterMode", required: true},
+				{name: "methods", scalaType: "List<String>", required: true},
+			]
+		}
+		"#QueryParamBranch": {
+			cueDef:     "#QueryParamBranch"
+			scalaClass: "QueryParamBranch"
+			fields: [
+				{name: "value", scalaType: "String", required: true},
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+			]
+		}
+		"#QueryParamSwitch": {
+			cueDef:        "#QueryParamSwitch"
+			scalaClass:    "RemoteDesc.QueryParamSwitch"
+			discriminator: "QueryParamSwitch"
+			fields: [
+				{name: "key", scalaType: "String", required: true},
+				{name: "remotes", scalaType: "List<QueryParamBranch>", required: true},
+				{name: "default", scalaType: "RemoteDesc", required: true},
+				{name: "healthMode", scalaType: "SwitchHealthMode", required: false},
+			]
+		}
+		"#RefreshConfig": {
+			cueDef:     "#RefreshConfig"
+			scalaClass: "RefreshConfig"
+			fields: [
+				{name: "interval", scalaType: "FiniteDuration", required: true},
+				{name: "time", scalaType: "Option<LocalTime>", required: false},
+				{name: "zone", scalaType: "ZoneId", required: false},
+			]
+		}
+		"#Rewrite": {
+			cueDef:        "#Rewrite"
+			scalaClass:    "RemoteDesc.Rewrite"
+			discriminator: "Rewrite"
+			fields: [
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "mapping", scalaType: "Map<String, String>", required: true},
+			]
+		}
+		"#RpcErrorLog": {
+			cueDef:     "#RpcErrorLog"
+			scalaClass: "FrontendRpcErrorLogDesc"
+			fields: [
+				{name: "method", scalaType: "String", required: true},
+			]
+		}
+		"#Switch": {
+			cueDef:        "#Switch"
+			scalaClass:    "RemoteDesc.Switch"
+			discriminator: "Switch"
+			fields: [
+				{name: "remotes", scalaType: "List<SwitchBranch>", required: true},
+				{name: "default", scalaType: "RemoteDesc", required: true},
+				{name: "healthMode", scalaType: "SwitchHealthMode", required: false},
+				{name: "routing", scalaType: "RoutingMode", required: false},
+			]
+		}
+		"#SwitchBranch": {
+			cueDef:     "#SwitchBranch"
+			scalaClass: "SwitchBranch"
+			fields: [
+				{name: "name", scalaType: "String", required: true},
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+			]
+		}
+		"#TokenBucket": {
+			cueDef:        "#TokenBucket"
+			scalaClass:    "BackpressureStrategyDesc.TokenBucket"
+			discriminator: "TokenBucket"
+			fields: [
+				{name: "capacity", scalaType: "Long", required: true},
+				{name: "refresh", scalaType: "RefreshConfig", required: true},
+			]
+		}
+		"#Topology": {
+			cueDef:     "#Topology"
+			scalaClass: "TopologyDesc"
+			fields: [
+				{name: "backends", scalaType: "Map<String, RemoteDesc>", required: true},
+				{name: "frontends", scalaType: "Map<String, FrontendDesc>", required: true},
+			]
+		}
+		"#UserAgent": {
+			cueDef:     "#UserAgent"
+			scalaClass: "UserAgentDesc"
+			fields: [
+				{name: "name", scalaType: "String", required: true},
+				{name: "pattern", scalaType: "String", required: true},
+			]
+		}
+		"#WeightedRemote": {
+			cueDef:     "#WeightedRemote"
+			scalaClass: "WeightedRemote"
+			fields: [
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "weight", scalaType: "Int", required: true},
+			]
+		}
+		"#WsEndpoint": {
+			cueDef:        "#WsEndpoint"
+			scalaClass:    "RemoteDesc.WsEndpoint"
+			discriminator: "WsEndpoint"
+			fields: [
+				{name: "name", scalaType: "String", required: true},
+				{name: "uri", scalaType: "String", required: true},
+				{name: "authToken", scalaType: "String", required: false},
+				{name: "healthDesc", scalaType: "HealthCheckDesc", required: false},
+				{name: "ignoreInvalidCert", scalaType: "Boolean", required: false},
+				{name: "timeout", scalaType: "Option<FiniteDuration>", required: false},
+			]
+		}
+	}
+	enums: {
+		"#FailoverHealthMode": ["All", "Any"]
+		"#MethodFilterMode":   ["Allow", "Deny"]
+		"#ParserMode":         ["Lenient", "Strict"]
+		"#RoutingMode":        ["Exact", "Regexp"]
+		"#SwitchHealthMode":   ["AnyHealthy", "AllHealthy", "AlwaysEnabled"]
+		"#Telemetry":          ["Yes", "No", "LoadTest"]
+		"#Version":            ["V1", "V2"]
+	}
+	unions: {
+		BackpressureStrategy: ["TokenBucket"]
+		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
+		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
+		Remote:               ["Backpressure", "Cache", "Coalesce", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
+	}
+}

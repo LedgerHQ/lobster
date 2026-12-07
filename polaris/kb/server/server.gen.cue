@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // @generated: L1 server, error, metric, admin-endpoint, and example facts extracted from Scala.
-// @ref: @/src/test/scala/lobster/polaris/LobsterKbExportSpec.scala
+// @ref: @/polaris/generator/LobsterKbExportSpec.scala
 // @ref: $> mise run docs:gen
 package server
 
@@ -20,39 +20,39 @@ serverCatalog: {
 		maxIncomingBatchSize: 100
 	}
 	errorCodes: [
-		{name: "ParseError", code: -32700, origin: "jsonrpc-2.0", source: "src/main/scala/lobster/JrpcErrors.scala"},
-		{name: "InvalidRequest", code: -32600, origin: "jsonrpc-2.0", source: "src/main/scala/lobster/JrpcErrors.scala"},
-		{name: "MethodNotFound", code: -32601, origin: "jsonrpc-2.0", source: "src/main/scala/lobster/JrpcErrors.scala"},
-		{name: "InternalError", code: -32603, origin: "jsonrpc-2.0", source: "src/main/scala/lobster/JrpcErrors.scala"},
-		{name: "RateLimitExhausted", code: -32005, origin: "lobster", source: "src/main/scala/lobster/JrpcErrors.scala"},
+		{name: "ParseError", code: -32700, origin: "jsonrpc-2.0"},
+		{name: "InvalidRequest", code: -32600, origin: "jsonrpc-2.0"},
+		{name: "MethodNotFound", code: -32601, origin: "jsonrpc-2.0"},
+		{name: "InternalError", code: -32603, origin: "jsonrpc-2.0"},
+		{name: "RateLimitExhausted", code: -32005, origin: "lobster"},
 	]
 	metrics: [
-		{name: "lobster_backpressure_rejected_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls rejected by backpressure", source: "src/main/scala/lobster/remotes/Backpressure.scala:60"},
-		{name: "lobster_backpressure_tokens_available", kind: "observableGauge", unit: "{token}", description: "Tokens currently available in the backpressure bucket", source: "src/main/scala/lobster/remotes/TokenBucket.scala:86"},
-		{name: "lobster_cache_eviction_weight", kind: "observableGauge", unit: "B", description: "Cumulative evicted weight in bytes since process start", source: "src/main/scala/lobster/cache/ResponseCache.scala:138"},
-		{name: "lobster_cache_evictions", kind: "observableGauge", unit: "{entry}", description: "Cumulative evicted entries since process start", source: "src/main/scala/lobster/cache/ResponseCache.scala:130"},
-		{name: "lobster_incoming_batch_rejected_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls in incoming batches rejected for exceeding the maximum batch size", source: "src/main/scala/lobster/LobsterServer.scala:47"},
-		{name: "lobster_incoming_request_number", kind: "counter", unit: "{request}", description: "Number of HTTP requests received by the server before routing", source: "src/main/scala/lobster/Instruments.scala:85"},
-		{name: "lobster_remote_batch_duration", kind: "histogram", unit: "ms", description: "Histogram of network round trips", source: "src/main/scala/lobster/Instruments.scala:73"},
-		{name: "lobster_remote_batch_number", kind: "counter", unit: "{batch}", description: "Number of network round trips (batches made by the http remote)", source: "src/main/scala/lobster/Instruments.scala:67"},
-		{name: "lobster_remote_cache_hit_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls looked up in the response cache, split by hit and miss", source: "src/main/scala/lobster/Instruments.scala:97"},
-		{name: "lobster_remote_coalesce_joined_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC requests deduplicated by joining an identical in-flight upstream call", source: "src/main/scala/lobster/remotes/Coalesce.scala:32"},
-		{name: "lobster_remote_health", kind: "gauge", unit: "{health}", description: "Health of the remote service", source: "src/main/scala/lobster/Instruments.scala:61"},
-		{name: "lobster_remote_http_inflight", kind: "observableGauge", unit: "{connection}", description: "client.run connections checked out (acquired but not released) per remote. A floor ratcheting up at low traffic = leaked connections/permits.", source: "src/main/scala/lobster/LobsterClient.scala:77"},
-		{name: "lobster_remote_http_pool_connections", kind: "observableGauge", unit: "{connection}", description: "Total number of connections currently held in the ember pool per remote", source: "src/main/scala/lobster/LobsterClient.scala:70"},
-		{name: "lobster_remote_http_ttfb", kind: "histogram", unit: "ms", description: "Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)", source: "src/main/scala/lobster/remotes/HttpRemote.scala:198"},
-		{name: "lobster_remote_request_number", kind: "counter", unit: "{request}", description: "Number of requests made by the http remote across all batches", source: "src/main/scala/lobster/Instruments.scala:79"},
-		{name: "lobster_remote_response_bytes_total", kind: "counter", unit: "By", description: "Total size in bytes of the JSON-RPC response objects", source: "src/main/scala/lobster/Instruments.scala:91"},
-		{name: "lobster_ws_clients", kind: "observableGauge", unit: "{client}", description: "Number of connected WebSocket clients", source: "src/main/scala/lobster/WsClients.scala:92"},
-		{name: "lobster_ws_connection_duration", kind: "histogram", unit: "s", description: "Duration of a WebSocket client connection, recorded when it closes", source: "src/main/scala/lobster/WsClients.scala:97"},
-		{name: "lobster_ws_connection_notifications", kind: "histogram", unit: "{notification}", description: "Number of notifications sent to a WebSocket client, recorded when its connection closes", source: "src/main/scala/lobster/WsClients.scala:106"},
+		{name: "lobster_backpressure_rejected_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls rejected by backpressure"},
+		{name: "lobster_backpressure_tokens_available", kind: "observableGauge", unit: "{token}", description: "Tokens currently available in the backpressure bucket"},
+		{name: "lobster_cache_eviction_weight", kind: "observableGauge", unit: "B", description: "Cumulative evicted weight in bytes since process start"},
+		{name: "lobster_cache_evictions", kind: "observableGauge", unit: "{entry}", description: "Cumulative evicted entries since process start"},
+		{name: "lobster_incoming_batch_rejected_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls in incoming batches rejected for exceeding the maximum batch size"},
+		{name: "lobster_incoming_request_number", kind: "counter", unit: "{request}", description: "Number of HTTP requests received by the server before routing"},
+		{name: "lobster_remote_batch_duration", kind: "histogram", unit: "ms", description: "Histogram of network round trips"},
+		{name: "lobster_remote_batch_number", kind: "counter", unit: "{batch}", description: "Number of network round trips (batches made by the http remote)"},
+		{name: "lobster_remote_cache_hit_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls looked up in the response cache, split by hit and miss"},
+		{name: "lobster_remote_coalesce_joined_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC requests deduplicated by joining an identical in-flight upstream call"},
+		{name: "lobster_remote_health", kind: "gauge", unit: "{health}", description: "Health of the remote service"},
+		{name: "lobster_remote_http_inflight", kind: "observableGauge", unit: "{connection}", description: "client.run connections checked out (acquired but not released) per remote. A floor ratcheting up at low traffic = leaked connections/permits."},
+		{name: "lobster_remote_http_pool_connections", kind: "observableGauge", unit: "{connection}", description: "Total number of connections currently held in the ember pool per remote"},
+		{name: "lobster_remote_http_ttfb", kind: "histogram", unit: "ms", description: "Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)"},
+		{name: "lobster_remote_request_number", kind: "counter", unit: "{request}", description: "Number of requests made by the http remote across all batches"},
+		{name: "lobster_remote_response_bytes_total", kind: "counter", unit: "By", description: "Total size in bytes of the JSON-RPC response objects"},
+		{name: "lobster_ws_clients", kind: "observableGauge", unit: "{client}", description: "Number of connected WebSocket clients"},
+		{name: "lobster_ws_connection_duration", kind: "histogram", unit: "s", description: "Duration of a WebSocket client connection, recorded when it closes"},
+		{name: "lobster_ws_connection_notifications", kind: "histogram", unit: "{notification}", description: "Number of notifications sent to a WebSocket client, recorded when its connection closes"},
 	]
 	adminEndpoints: [
-		{method: "GET", path: "/admin/probes/healthz", scope: "root", description: "Liveness probe; always returns HTTP 200 OK.", source: "src/main/scala/lobster/LobsterServer.scala"},
-		{method: "GET", path: "/admin/probes/health", scope: "root", description: "Readiness probe across all frontends (any healthy -> 200, none healthy -> 503).", source: "src/main/scala/lobster/LobsterServer.scala"},
-		{method: "GET", path: "/<frontend>/admin/probes/healthz", scope: "frontend", description: "Per-frontend liveness probe; always returns HTTP 200 OK.", source: "src/main/scala/lobster/LobsterServer.scala"},
-		{method: "GET", path: "/<frontend>/admin/probes/health", scope: "frontend", description: "Per-frontend readiness probe evaluating that frontend's remote health check.", source: "src/main/scala/lobster/LobsterServer.scala"},
-		{method: "GET", path: "/<frontend>/admin/flowchart", scope: "frontend", description: "Renders an HTML page with a Mermaid flowchart of that frontend's resolved remote topology.", source: "src/main/scala/lobster/LobsterServer.scala"},
+		{method: "GET", path: "/admin/probes/healthz", scope: "root", description: "Liveness probe; always returns HTTP 200 OK."},
+		{method: "GET", path: "/admin/probes/health", scope: "root", description: "Readiness probe across all frontends (any healthy -> 200, none healthy -> 503)."},
+		{method: "GET", path: "/<frontend>/admin/probes/healthz", scope: "frontend", description: "Per-frontend liveness probe; always returns HTTP 200 OK."},
+		{method: "GET", path: "/<frontend>/admin/probes/health", scope: "frontend", description: "Per-frontend readiness probe evaluating that frontend's remote health check."},
+		{method: "GET", path: "/<frontend>/admin/flowchart", scope: "frontend", description: "Renders an HTML page with a Mermaid flowchart of that frontend's resolved remote topology."},
 	]
 	examples: [
 		{name: "backpressure", cuePath: "config/backpressure.cue", summary: "Guard a paid upstream with a token-bucket quota that refills once a day at midnight Paris time, mirroring the provider's own daily quota reset. Each JSON-RPC call debits one token; when the bucket cannot cover a request Lobster replies 429 (with Retry-After + X-RateLimit-* headers)."},
