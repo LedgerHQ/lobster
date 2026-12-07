@@ -23,79 +23,84 @@ enum Layer:
     case Backend  => "backend"
 
 case class Instrumented(name: String, layer: Layer, instruments: Instruments, downstream: Remote) extends Remote {
-  private val run: RPCRequest => Stream[IO, ResponseFrame] =
-    val nameAttr      = Attribute("remote.name", name)
-    val layerAttr     = Attribute("layer", layer.value)
-    val baseAttrs     = Attributes(nameAttr, layerAttr)
-    val successAttrs  = baseAttrs + Instrumented.successTrue
-    val errorAttrs    = baseAttrs + Instrumented.successFalse
-    val batchResource = instruments.recordBatch(nameAttr, layerAttr)
+  private def methodAttribute(req: RPCRequest, id: RequestID): Attribute[String] =
+    Attribute("method", req.byID.get(id).fold("unknown")(_.method.value))
 
-    def methodAttribute(req: RPCRequest, id: RequestID): Attribute[String] =
-      Attribute("method", req.byID.get(id).fold("unknown")(_.method.value))
+  private val recordIncoming: RPCRequest => IO[Unit] =
+    val attrs = Attributes(Attribute("remote.name", name), Attribute("layer", layer.value))
+    req => instruments.incomingRequestCount.inc(attrs + req.userAgent.attribute)
 
-    def recordError(req: RPCRequest, id: RequestID): IO[Unit] =
-      instruments.requestCount.inc(errorAttrs + methodAttribute(req, id))
+  private val recordBatch: Resource[IO, Unit] =
+    instruments.recordBatch(Attribute("remote.name", name), Attribute("layer", layer.value))
 
-    val trackFrames: (RPCRequest, Stream[IO, ResponseFrame]) => Stream[IO, ResponseFrame] =
-      layer match
-        case Layer.Frontend =>
-          (req, stream) =>
-            def go(s: Stream[IO, ResponseFrame], pendingBytes: Long): Pull[IO, ResponseFrame, Unit] =
-              s.pull.uncons.flatMap:
-                case None                => Pull.done
-                case Some((chunk, tail)) =>
-                  val len = chunk.size
-                  @tailrec
-                  def loop(idx: Int, pending: Long, actions: List[IO[Unit]]): Pull[IO, ResponseFrame, Unit] =
-                    if idx == len then Instrumented.evalActions(actions, Pull.output(chunk) >> go(tail, pending))
-                    else
-                      val frame = chunk(idx)
-                      val next  = pending + frame.byteSize
-                      frame match
-                        case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
-                          val methodAttr = methodAttribute(req, ctx.value)
-                          val action     =
-                            instruments.requestCount.inc(successAttrs + methodAttr) *>
-                              instruments.responseBytes.add(next, baseAttrs + methodAttr)
-                          loop(idx + 1, 0L, action :: actions)
-                        case ResponseFrame.BodyEnd(_, None, _) =>
-                          loop(idx + 1, 0L, actions)
-                        case ResponseFrame.ErrorBodyEnd(_, ctx, _) =>
-                          loop(idx + 1, 0L, recordError(req, ctx.map(_.value).getOrElse(RequestID.Num(0))) :: actions)
-                        case _ =>
-                          loop(idx + 1, next, actions)
-                  loop(0, pendingBytes, Nil)
-            go(stream, 0L).stream
+  private val recordSuccess: (RPCRequest, RequestID, Long) => IO[Unit] =
+    val base    = Attributes(Attribute("remote.name", name), Attribute("layer", layer.value))
+    val success = base + Instrumented.successTrue
+    layer match
+      case Layer.Frontend =>
+        (req, id, bytes) =>
+          val methodAttr = methodAttribute(req, id)
+          instruments.requestCount.inc(success + methodAttr) *>
+            instruments.responseBytes.add(bytes, base + methodAttr)
+      case Layer.Backend =>
+        (req, id, _) => instruments.requestCount.inc(success + methodAttribute(req, id))
 
-        case Layer.Backend =>
-          (req, stream) =>
-            def go(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
-              s.pull.uncons.flatMap:
-                case None                => Pull.done
-                case Some((chunk, tail)) =>
-                  val len = chunk.size
-                  @tailrec
-                  def loop(idx: Int, actions: List[IO[Unit]]): Pull[IO, ResponseFrame, Unit] =
-                    if idx == len then Instrumented.evalActions(actions, Pull.output(chunk) >> go(tail))
-                    else
-                      chunk(idx) match
-                        case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
-                          val action = instruments.requestCount.inc(successAttrs + methodAttribute(req, ctx.value))
-                          loop(idx + 1, action :: actions)
-                        case ResponseFrame.ErrorBodyEnd(_, ctx, _) =>
-                          loop(idx + 1, recordError(req, ctx.map(_.value).getOrElse(RequestID.Num(0))) :: actions)
-                        case _ =>
-                          loop(idx + 1, actions)
-                  loop(0, Nil)
-            go(stream).stream
+  private val recordError: (RPCRequest, RequestID) => IO[Unit] =
+    val attrs = Attributes(Attribute("remote.name", name), Attribute("layer", layer.value), Instrumented.successFalse)
+    (req, id) => instruments.requestCount.inc(attrs + methodAttribute(req, id))
 
-    req =>
-      Stream.eval(instruments.incomingRequestCount.inc(baseAttrs + req.userAgent.attribute)) >>
-        Stream.resource(batchResource) >>
-        trackFrames(req, downstream(req))
+  private val trackFrames: (RPCRequest, Stream[IO, ResponseFrame]) => Stream[IO, ResponseFrame] =
+    layer match
+      case Layer.Frontend =>
+        (req, stream) =>
+          def go(s: Stream[IO, ResponseFrame], pendingBytes: Long): Pull[IO, ResponseFrame, Unit] =
+            s.pull.uncons.flatMap:
+              case None                => Pull.done
+              case Some((chunk, tail)) =>
+                val len = chunk.size
+                @tailrec
+                def loop(idx: Int, pending: Long, actions: List[IO[Unit]]): Pull[IO, ResponseFrame, Unit] =
+                  if idx == len then Instrumented.evalActions(actions, Pull.output(chunk) >> go(tail, pending))
+                  else
+                    val frame = chunk(idx)
+                    val next  = pending + frame.byteSize
+                    frame match
+                      case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
+                        loop(idx + 1, 0L, recordSuccess(req, ctx.value, next) :: actions)
+                      case ResponseFrame.BodyEnd(_, None, _) =>
+                        loop(idx + 1, 0L, actions)
+                      case ResponseFrame.ErrorBodyEnd(_, ctx, _) =>
+                        loop(idx + 1, 0L, recordError(req, ctx.map(_.value).getOrElse(RequestID.Num(0))) :: actions)
+                      case _ =>
+                        loop(idx + 1, next, actions)
+                loop(0, pendingBytes, Nil)
+          go(stream, 0L).stream
 
-  def apply(req: RPCRequest): Stream[IO, ResponseFrame] = run(req)
+      case Layer.Backend =>
+        (req, stream) =>
+          def go(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
+            s.pull.uncons.flatMap:
+              case None                => Pull.done
+              case Some((chunk, tail)) =>
+                val len = chunk.size
+                @tailrec
+                def loop(idx: Int, actions: List[IO[Unit]]): Pull[IO, ResponseFrame, Unit] =
+                  if idx == len then Instrumented.evalActions(actions, Pull.output(chunk) >> go(tail))
+                  else
+                    chunk(idx) match
+                      case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
+                        loop(idx + 1, recordSuccess(req, ctx.value, 0L) :: actions)
+                      case ResponseFrame.ErrorBodyEnd(_, ctx, _) =>
+                        loop(idx + 1, recordError(req, ctx.map(_.value).getOrElse(RequestID.Num(0))) :: actions)
+                      case _ =>
+                        loop(idx + 1, actions)
+                loop(0, Nil)
+          go(stream).stream
+
+  def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    Stream.eval(recordIncoming(req)) >>
+      Stream.resource(recordBatch) >>
+      trackFrames(req, downstream(req))
 
   override def healthCheck: Check = downstream.healthCheck
 
