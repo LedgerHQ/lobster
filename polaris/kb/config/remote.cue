@@ -52,10 +52,10 @@ package config
 #FailoverHealthMode: "All" | "Any"
 
 #JrpcFailover: {
-	type:       "JrpcFailover"
-	primary:    #Remote
-	fallback:   #Remote
-	healthMode: #FailoverHealthMode | *"All"
+	type:     "JrpcFailover"
+	primary:  #Remote
+	fallback: #Remote
+	mode:     #FailoverHealthMode | *"All"
 	// JSON-RPC error codes returned as-is instead of replayed on fallback.
 	nonFailoverErrorCodes: [...int] | *[]
 }
@@ -150,7 +150,7 @@ package config
 // A method that does not go through gets -32601 Method not found.
 #MethodFilter: {
 	type:    "MethodFilter"
-	mode:    "Allow" | "Deny"
+	mode:    #MethodFilterMode
 	methods: [...string]
 	remote:  #Remote
 }

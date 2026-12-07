@@ -18,10 +18,9 @@ package config
 #Version:          "V1" | "V2"
 #RoutingMode:      "Exact" | "Regexp"
 #SwitchHealthMode: "AnyHealthy" | "AllHealthy" | "AlwaysEnabled"
+#MethodFilterMode: "Allow" | "Deny"
 
 #Duration:  string
 #RpcMethod: string
 
 #RequestID: int | string
-
-#Shape: "Single" | "Multiple"
