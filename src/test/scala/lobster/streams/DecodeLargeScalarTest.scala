@@ -49,4 +49,33 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
       )
     }
   }
+
+  test("a string result with whitespace before the quote streams from a non-zero ArraySlice offset") {
+    val first  = """{"jsonrpc":"2.0","id":1,"result":1}"""
+    val second = """{"jsonrpc":"2.0","id":2,"result": \n\t "0xab"""
+    val part1  = s"[$first,$second".replace("\\n", "\n").replace("\\t", "\t")
+    val part2  = "cd"
+    val part3  = """ef"}]"""
+    val padded = ("XXXX" + part1).getBytes("UTF-8")
+    val chunk1 = Chunk.ArraySlice(padded, 4, padded.length - 4)
+    val chunk2 = Chunk.array(part2.getBytes("UTF-8"))
+    val chunk3 = Chunk.array(part3.getBytes("UTF-8"))
+
+    Stream
+      .emits(List(chunk1, chunk2, chunk3))
+      .flatMap(Stream.chunk)
+      .covary[IO]
+      .through(decode)
+      .compile
+      .toList
+      .map { out =>
+        // First object completes in chunk1 (Header + BodyEnd), second object streams Header (chunk1), Body (chunk2), BodyEnd (chunk3)
+        out match
+          case ResponseFrame.Header(_, _) :: ResponseFrame.BodyEnd(_, Some(ctx1), _) ::
+              ResponseFrame.Header(_, _) :: ResponseFrame.Body(_) :: ResponseFrame.BodyEnd(_, Some(ctx2), _) :: Nil =>
+            assertEquals(ctx1.value, RequestID.Num(1))
+            assertEquals(ctx2.value, RequestID.Num(2))
+          case other => fail(s"expected Header, BodyEnd, Header, Body, BodyEnd; got $other")
+      }
+  }
 }
