@@ -9,6 +9,53 @@ package config
 
 import "list"
 
+// Closes any CUE #Def to the exact set of required and optional fields extracted from Scala.
+// Even if an extra optional field (e.g. `extra?: string`) were added by mistake in CUE,
+// unifying with `_#CloseToScala` ensures no config can ever pass a field absent from Scala.
+_#CloseToScala: {
+	#spec: #ConfigStructFact
+	out: close({
+		if #spec.discriminator != _|_ {type: #spec.discriminator}
+		for f in #spec.fields if f.required {(f.name): _}
+		for f in #spec.fields if !f.required {(f.name)?: _}
+	})
+}
+
+#LobsterConfig:    (_#CloseToScala & {#spec: configSchemaCatalog.structs["#LobsterConfig"]}).out
+#Topology:         (_#CloseToScala & {#spec: configSchemaCatalog.structs["#Topology"]}).out
+#Frontend:         (_#CloseToScala & {#spec: configSchemaCatalog.structs["#Frontend"]}).out
+#RpcErrorLog:      (_#CloseToScala & {#spec: configSchemaCatalog.structs["#RpcErrorLog"]}).out
+#CacheBudget:      (_#CloseToScala & {#spec: configSchemaCatalog.structs["#CacheBudget"]}).out
+#UserAgent:        (_#CloseToScala & {#spec: configSchemaCatalog.structs["#UserAgent"]}).out
+#WeightedRemote:   (_#CloseToScala & {#spec: configSchemaCatalog.structs["#WeightedRemote"]}).out
+#SwitchBranch:     (_#CloseToScala & {#spec: configSchemaCatalog.structs["#SwitchBranch"]}).out
+#QueryParamBranch: (_#CloseToScala & {#spec: configSchemaCatalog.structs["#QueryParamBranch"]}).out
+#HttpEndpoint:     (_#CloseToScala & {#spec: configSchemaCatalog.structs["#HttpEndpoint"]}).out
+#WsEndpoint:       (_#CloseToScala & {#spec: configSchemaCatalog.structs["#WsEndpoint"]}).out
+#LoadBalancer:     (_#CloseToScala & {#spec: configSchemaCatalog.structs["#LoadBalancer"]}).out
+#FallBack:         (_#CloseToScala & {#spec: configSchemaCatalog.structs["#FallBack"]}).out
+#JrpcFailover:     (_#CloseToScala & {#spec: configSchemaCatalog.structs["#JrpcFailover"]}).out
+#Switch:           (_#CloseToScala & {#spec: configSchemaCatalog.structs["#Switch"]}).out
+#QueryParamSwitch: (_#CloseToScala & {#spec: configSchemaCatalog.structs["#QueryParamSwitch"]}).out
+#Rewrite:          (_#CloseToScala & {#spec: configSchemaCatalog.structs["#Rewrite"]}).out
+#Instrumented:     (_#CloseToScala & {#spec: configSchemaCatalog.structs["#Instrumented"]}).out
+#Cache:            (_#CloseToScala & {#spec: configSchemaCatalog.structs["#Cache"]}).out
+#Coalesce:         (_#CloseToScala & {#spec: configSchemaCatalog.structs["#Coalesce"]}).out
+#Backpressure:     (_#CloseToScala & {#spec: configSchemaCatalog.structs["#Backpressure"]}).out
+#Deny:             (_#CloseToScala & {#spec: configSchemaCatalog.structs["#Deny"]}).out
+#MethodFilter:     (_#CloseToScala & {#spec: configSchemaCatalog.structs["#MethodFilter"]}).out
+#RefreshConfig:    (_#CloseToScala & {#spec: configSchemaCatalog.structs["#RefreshConfig"]}).out
+#TokenBucket:      (_#CloseToScala & {#spec: configSchemaCatalog.structs["#TokenBucket"]}).out
+
+// Narrow every CUE enum definition to the exact Scala enum values (prevents extra values in CUE).
+#Telemetry:          or(configSchemaCatalog.enums["#Telemetry"])
+#ParserMode:         or(configSchemaCatalog.enums["#ParserMode"])
+#Version:            or(configSchemaCatalog.enums["#Version"])
+#RoutingMode:        or(configSchemaCatalog.enums["#RoutingMode"])
+#SwitchHealthMode:   or(configSchemaCatalog.enums["#SwitchHealthMode"])
+#FailoverHealthMode: or(configSchemaCatalog.enums["#FailoverHealthMode"])
+#MethodFilterMode:   or(configSchemaCatalog.enums["#MethodFilterMode"])
+
 // Every CUE config struct definition under polaris/kb/config/.
 _cueConfigDefs: {
 	"#LobsterConfig":    #LobsterConfig
