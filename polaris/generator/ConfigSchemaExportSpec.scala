@@ -18,10 +18,10 @@ import scala.deriving.Mirror
 import scala.sys.process.*
 
 // @what: Extracts L1 config descriptor, union, and enum facts from compiled Scala types into
-//        polaris/kb/config/schema.gen.cue. Verification against CUE schemas lives in config.rules.cue.
-// @ref: @/polaris/kb/config/schema.cue
-// @ref: @/polaris/kb/config/schema.gen.cue
-// @ref: @/polaris/kb/config/config.rules.cue
+//        polaris/kb/config/checks/schema.gen.cue. Verification against CUE schemas lives in config.rules.cue.
+// @ref: @/polaris/kb/config/checks/schema.cue
+// @ref: @/polaris/kb/config/checks/schema.gen.cue
+// @ref: @/polaris/kb/config/checks/config.rules.cue
 final class ConfigSchemaExportSpec extends CatsEffectSuite:
 
   private val repoRoot: Path =
@@ -31,7 +31,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       .find(path => Files.exists(path.resolve("build.sbt")))
       .getOrElse(throw new IllegalStateException("could not locate repo root (no build.sbt found upward)"))
 
-  private val configPkgDir     = "polaris/kb/config"
+  private val configPkgDir     = "polaris/kb/config/checks"
   private val configExportPath = s"$configPkgDir/schema.gen.cue"
   private val regenCommand     = "mise run docs:gen"
 
@@ -243,7 +243,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
        |// @generated: L1 config struct, union, and enum facts extracted from compiled Scala descriptors.
        |// @ref: @/polaris/generator/ConfigSchemaExportSpec.scala
        |// @ref: $$> $regenCommand
-       |package config
+       |package checks
        |
        |configSchemaCatalog: {
        |\tstructs: {
@@ -288,7 +288,9 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
     if sys.props.contains("lobster.kb.regen") || sys.env.contains("LOBSTER_KB_REGEN") then
       IO.blocking {
         Files.writeString(repoRoot.resolve(configExportPath), renderConfigSchemaCue(structs, enums, unions))
-        val _ = Process(Seq("cue", "fmt", configExportPath), repoRoot.toFile).!!
+        val _       = Process(Seq("cue", "fmt", configExportPath), repoRoot.toFile).!!
+        val vetExit = Process(Seq("cue", "vet", s"./$configPkgDir", "-c"), repoRoot.toFile).!
+        assertEquals(vetExit, 0, s"cue vet ./$configPkgDir -c failed after regeneration")
       }
     else
       IO.blocking {

@@ -4,10 +4,10 @@
 
 // @what: Schema for L1 config descriptor, union, and enum facts extracted from compiled Scala types.
 // @why: Keeps polaris/kb/config/*.cue synchronized with LobsterDesc, RemoteDesc, and toml.scala via config.rules.cue.
-// @ref: @/polaris/kb/config/schema.gen.cue
-// @ref: @/polaris/kb/config/config.rules.cue
+// @ref: @/polaris/kb/config/checks/schema.gen.cue
+// @ref: @/polaris/kb/config/checks/config.rules.cue
 // @ref: @/polaris/generator/ConfigSchemaExportSpec.scala
-package config
+package checks
 
 #ConfigFieldFact: {
 	name!:      string & !=""

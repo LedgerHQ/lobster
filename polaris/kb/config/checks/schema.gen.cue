@@ -5,7 +5,7 @@
 // @generated: L1 config struct, union, and enum facts extracted from compiled Scala descriptors.
 // @ref: @/polaris/generator/ConfigSchemaExportSpec.scala
 // @ref: $> mise run docs:gen
-package config
+package checks
 
 configSchemaCatalog: {
 	structs: {

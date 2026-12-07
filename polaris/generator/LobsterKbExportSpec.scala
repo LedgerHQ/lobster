@@ -806,7 +806,9 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
             repoRoot.resolve(serverExportPath),
             renderServerCue(defaults, errors, metrics, adminEndpoints, examples, useCases)
           )
-          val _ = Process(Seq("cue", "fmt", remotesExportPath, serverExportPath), repoRoot.toFile).!!
+          val _       = Process(Seq("cue", "fmt", remotesExportPath, serverExportPath), repoRoot.toFile).!!
+          val vetExit = Process(Seq("cue", "vet", "./polaris/kb/...", "-c"), repoRoot.toFile).!
+          assertEquals(vetExit, 0, "cue vet ./polaris/kb/... -c failed after regeneration")
         }
       else
         IO.blocking {
