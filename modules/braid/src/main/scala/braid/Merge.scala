@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
 package braid
 
 // @what: the merge of two values for one key.

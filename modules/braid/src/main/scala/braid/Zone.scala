@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
 package braid
 
 // @what: one zone of a Braid. A set of keys, each with its parent link, its height and its value.

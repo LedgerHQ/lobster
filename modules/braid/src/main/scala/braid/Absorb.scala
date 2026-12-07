@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
 package braid
 
 // @what: the sealed value of an open value, when its key leaves the open zone for the sealed zone.

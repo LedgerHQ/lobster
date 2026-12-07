@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
 package braid
 
 // @what: one row of `sealed_block` as Fresnel reads it from ClickHouse, with hex hashes.
