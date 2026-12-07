@@ -20,7 +20,7 @@ class DenyTest extends munit.CatsEffectSuite {
     val body = RequestBody.multiple(
       NonEmptyList.of(Fixtures.mkJrpcRequest("eth_call", id = 1), Fixtures.mkJrpcRequest("eth_chainId", id = 2))
     )
-    Deny(RPCRequest(body)).compile.toList.map { frames =>
+    Deny(RPCRequest(WireBody.Built(body))).compile.toList.map { frames =>
       assertEquals(
         frames.map(errorOf),
         List(
@@ -33,7 +33,9 @@ class DenyTest extends munit.CatsEffectSuite {
 
   test("the error message names the method") {
     Deny(
-      RPCRequest(RequestBody.single(Fixtures.mkJrpcRequest("debug_traceCall", params = Some(Json.arr()))))
+      RPCRequest(
+        WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("debug_traceCall", params = Some(Json.arr()))))
+      )
     ).compile.lastOrError
       .map(frame => assert(new String(frame.bytes.toArray, "UTF-8").contains("debug_traceCall"), frame))
   }
@@ -42,8 +44,10 @@ class DenyTest extends munit.CatsEffectSuite {
     val allowed = Fixtures.RemoteMock(1, healthy = true)
     val switch  = Switch.method(Vector(RpcMethod("eth_chainId") -> allowed), Deny, SwitchHealthMode.AlwaysEnabled)
     for
-      ok     <- switch(RPCRequest(RequestBody.single(Fixtures.mkJrpcRequest("eth_chainId")))).compile.toList
-      denied <- switch(RPCRequest(RequestBody.single(Fixtures.mkJrpcRequest("eth_call")))).compile.toList
+      ok <- switch(RPCRequest(WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("eth_chainId"))))).compile.toList
+      denied <- switch(
+        RPCRequest(WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("eth_call"))))
+      ).compile.toList
     yield
       assert(ok.nonEmpty && ok.forall(errorOf(_).isEmpty), ok)
       assertEquals(denied.flatMap(errorOf).map(_._2), List(JrpcErrors.MethodNotFound))

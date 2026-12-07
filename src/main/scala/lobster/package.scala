@@ -79,9 +79,20 @@ object RequestBody:
     val values = NonEmptyList.fromListUnsafe(chunk.toList)
     RequestBody(Shape.Multiple, values)
 
+enum WireBody:
+  case Raw(parsed: RequestBody, bytes: scodec.bits.ByteVector)
+  case Built(parsed: RequestBody)
+
+  def parsed: RequestBody
+  def shape: Shape                                 = parsed.shape
+  def values: NonEmptyList[WireRequest]            = parsed.values
+  def fingerprint: String                          = parsed.fingerprint
+  def toList: List[WireRequest]                    = parsed.toList
+  def map(f: RequestBody => RequestBody): WireBody = WireBody.Built(f(parsed))
+
 final case class HttpRequest(
     uri: String,
-    body: RequestBody,
+    body: WireBody,
     queryParams: Map[String, String],
     userAgent: UserAgent = UserAgent.Unknown
 ):
@@ -95,12 +106,14 @@ enum Transport:
   case Ws(session: WsSession, written: Deferred[IO, Unit])
 
 final case class RPCRequest(
-    body: RequestBody,
+    body: WireBody,
     metadata: Map[String, String] = Map.empty,
     userAgent: UserAgent = UserAgent.Unknown,
     transport: Transport = Transport.Http
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
+
+  def withBody(body: RequestBody): RPCRequest = copy(body = WireBody.Built(body))
 
 final case class HttpResponse(
     status: Status,

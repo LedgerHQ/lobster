@@ -21,7 +21,7 @@ class Fallback(primary: Remote, secondary: Remote) extends Remote:
             .eval(secondary.healthCheck.get)
             .flatMap:
               case true  => secondary(req)
-              case false => Remote.unavailable(req.body)
+              case false => Remote.unavailable(req.body.parsed)
 
   override val healthCheck: Check =
     primary.healthCheck || secondary.healthCheck

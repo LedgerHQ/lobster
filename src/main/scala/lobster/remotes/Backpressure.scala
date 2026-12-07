@@ -37,7 +37,7 @@ class Backpressure(
           "resetAt"    -> Json.fromLong(rl.resetAt.getEpochSecond),
           "retryAfter" -> Json.fromLong(rl.retryAfter.toSeconds)
         )
-        Stream.exec(instruments.recordRejected(req.body)) ++
+        Stream.exec(instruments.recordRejected(req.body.parsed)) ++
           Stream
             .emits(req.body.toList)
             .map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data)))

@@ -38,7 +38,7 @@ class CoalesceTest extends munit.CatsEffectSuite:
       .map(chunks => new String(Chunk.concat(chunks).toArray, UTF_8))
 
   private def rpcReq(id: RequestID, method: String, params: Option[Json] = None): RPCRequest =
-    RPCRequest(RequestBody.single(WireRequest(id, RpcMethod(method), params)))
+    RPCRequest(WireBody.Built(RequestBody.single(WireRequest(id, RpcMethod(method), params))))
 
   test("concurrent identical requests share a single upstream call and preserve each caller's id") {
     for
@@ -237,7 +237,9 @@ class CoalesceTest extends munit.CatsEffectSuite:
 
       coalesce <- Coalesce.make(inner, "test")
       batch = RPCRequest(
-        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2)))
+        WireBody.Built(
+          RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2)))
+        )
       )
       out   <- collectBody(coalesce(batch), Shape.Multiple)
       count <- calls.get
@@ -277,19 +279,23 @@ class CoalesceTest extends munit.CatsEffectSuite:
 
       coalesce <- Coalesce.make(inner, "test-sol-batch")
       batch1 = RPCRequest(
-        RequestBody.multiple(
-          NonEmptyList.of(
-            mkJrpcRequest("mA", id = 1),
-            mkJrpcRequest("mB", id = 2),
-            mkJrpcRequest("mC", id = 3)
+        WireBody.Built(
+          RequestBody.multiple(
+            NonEmptyList.of(
+              mkJrpcRequest("mA", id = 1),
+              mkJrpcRequest("mB", id = 2),
+              mkJrpcRequest("mC", id = 3)
+            )
           )
         )
       )
       batch2 = RPCRequest(
-        RequestBody.multiple(
-          NonEmptyList.of(
-            mkJrpcRequest("mA", id = 10),
-            mkJrpcRequest("mD", id = 20)
+        WireBody.Built(
+          RequestBody.multiple(
+            NonEmptyList.of(
+              mkJrpcRequest("mA", id = 10),
+              mkJrpcRequest("mD", id = 20)
+            )
           )
         )
       )
@@ -343,7 +349,9 @@ class CoalesceTest extends munit.CatsEffectSuite:
       fLeader  <- collectBody(coalesce(rpcReq(RequestID.Num(1), "big")), Shape.Single).start
       _        <- started.get
       batch = RPCRequest(
-        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("big", id = 10), mkJrpcRequest("big", id = 11)))
+        WireBody.Built(
+          RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("big", id = 10), mkJrpcRequest("big", id = 11)))
+        )
       )
       fBatch  <- collectBody(coalesce(batch), Shape.Multiple).start
       _       <- IO.sleep(30.millis)
@@ -384,7 +392,9 @@ class CoalesceTest extends munit.CatsEffectSuite:
 
       coalesce <- Coalesce.make(inner, "test-cap", batchObjectMaxBytes = 1024)
       batch = RPCRequest(
-        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("bigA", id = 1), mkJrpcRequest("bigB", id = 2)))
+        WireBody.Built(
+          RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("bigA", id = 1), mkJrpcRequest("bigB", id = 2)))
+        )
       )
       fBatch    <- collectBody(coalesce(batch), Shape.Multiple).start
       _         <- started.get
@@ -425,12 +435,14 @@ class CoalesceTest extends munit.CatsEffectSuite:
 
       coalesce <- Coalesce.make(inner, "test-no-deadlock")
       batch = RPCRequest(
-        RequestBody.multiple(
-          NonEmptyList.of(
-            mkJrpcRequest("small", id = 1),
-            mkJrpcRequest("big", id = 2),
-            mkJrpcRequest("big", id = 3),
-            mkJrpcRequest("big", id = 4)
+        WireBody.Built(
+          RequestBody.multiple(
+            NonEmptyList.of(
+              mkJrpcRequest("small", id = 1),
+              mkJrpcRequest("big", id = 2),
+              mkJrpcRequest("big", id = 3),
+              mkJrpcRequest("big", id = 4)
+            )
           )
         )
       )
@@ -458,7 +470,9 @@ class CoalesceTest extends munit.CatsEffectSuite:
 
       coalesce <- Coalesce.make(inner, "test-incomplete-batch")
       batch = RPCRequest(
-        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2)))
+        WireBody.Built(
+          RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2)))
+        )
       )
       out   <- collectBody(coalesce(batch), Shape.Multiple)
       count <- calls.get
@@ -487,7 +501,9 @@ class CoalesceTest extends munit.CatsEffectSuite:
 
       coalesce <- Coalesce.make(inner, "test-dup-id")
       dupBatch = RPCRequest(
-        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 1)))
+        WireBody.Built(
+          RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 1)))
+        )
       )
       fBatch  <- collectBody(coalesce(dupBatch), Shape.Multiple).start
       _       <- started.get
@@ -546,11 +562,11 @@ class CoalesceTest extends munit.CatsEffectSuite:
 
       coalesce <- Coalesce.make(inner, "test")
       reqA = RPCRequest(
-        RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getSlot"), None)),
+        WireBody.Built(RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getSlot"), None))),
         Map("route" -> "a")
       )
       reqB = RPCRequest(
-        RequestBody.single(WireRequest(RequestID.Num(2), RpcMethod("getSlot"), None)),
+        WireBody.Built(RequestBody.single(WireRequest(RequestID.Num(2), RpcMethod("getSlot"), None))),
         Map("route" -> "b")
       )
       f1    <- collectBody(coalesce(reqA)).start

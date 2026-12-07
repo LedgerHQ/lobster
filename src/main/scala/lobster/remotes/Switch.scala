@@ -84,7 +84,7 @@ private def dispatchBatch(req: RPCRequest)(resolve: RpcMethod => Remote): Stream
       Stream
         .emits(groups.toList)
         .map { (remote, batch) =>
-          remote(req.copy(body = batch)).through(rpcObjectSyncPipe(sem))
+          remote(req.withBody(batch)).through(rpcObjectSyncPipe(sem))
         }
         .parJoinUnbounded
     }

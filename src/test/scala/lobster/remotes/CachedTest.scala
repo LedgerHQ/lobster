@@ -427,9 +427,12 @@ class CachedTest extends munit.CatsEffectSuite {
         override def healthCheck: Check = Check.always
 
       val client = RemoteClient(new Cached(inner, cache, ttl, "test"))
-      val reqA   = RPCRequest(RequestBody.single(mkJrpcRequest("getSlot", id = 1)), metadata = Map("env" -> "a"))
-      val reqB   = RPCRequest(RequestBody.single(mkJrpcRequest("getSlot", id = 2)), metadata = Map("env" -> "b"))
-      val reqA2  = RPCRequest(RequestBody.single(mkJrpcRequest("getSlot", id = 3)), metadata = Map("env" -> "a"))
+      val reqA   =
+        RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("getSlot", id = 1))), metadata = Map("env" -> "a"))
+      val reqB =
+        RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("getSlot", id = 2))), metadata = Map("env" -> "b"))
+      val reqA2 =
+        RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("getSlot", id = 3))), metadata = Map("env" -> "a"))
 
       for
         rA  <- client.process(reqA)
@@ -482,10 +485,10 @@ class CachedTest extends munit.CatsEffectSuite {
 object CachedTest:
 
   private def httpRequestOf(req: WireRequest): RPCRequest =
-    RPCRequest(body = RequestBody.single(req))
+    RPCRequest(body = WireBody.Built(RequestBody.single(req)))
 
   private def httpRequestOf(body: RequestBody): RPCRequest =
-    RPCRequest(body = body)
+    RPCRequest(body = WireBody.Built(body))
 
   private def jsonResp(id: RequestID, result: Json): Json =
     val idJson = id match

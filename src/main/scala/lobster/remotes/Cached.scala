@@ -73,7 +73,7 @@ class Cached(
             // Exclude ambiguous duplicate JSON-RPC IDs from caching so one item's response cannot
             // be stored under another item's cache key.
             val missByID    = missList.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
-            val intercepted = inner(req.copy(body = missBody)).through(intercept(missByID, req.metadata))
+            val intercepted = inner(req.withBody(missBody)).through(intercept(missByID, req.metadata))
             hitStream ++ intercepted
 
         recordOutcome ++ responses

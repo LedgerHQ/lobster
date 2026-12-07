@@ -18,7 +18,7 @@ class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends 
       .eval(select)
       .flatMap:
         case Some(remote) => remote(req)
-        case None         => Remote.unavailable(req.body)
+        case None         => Remote.unavailable(req.body.parsed)
 
   override val healthCheck: Check = Check.anyOf(remotes.map(_.healthCheck))
 

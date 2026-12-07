@@ -24,7 +24,7 @@ given Decoder[RequestID] =
   val txt = Decoder[String].map(RequestID.Txt.apply)
   num or txt
 
-given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.deepDropNullValues)
+given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.dropNullValues)
 
 val lenientDecoderWireRequest: Decoder[WireRequest] = deriveDecoder[WireRequest]
 val strictDecoderWireRequest: Decoder[WireRequest]  = deriveDecoder[WireRequest]
@@ -48,4 +48,6 @@ given Encoder[RequestBody] = Encoder.instance: body =>
 given (using parserMode: ParserMode): Decoder[RequestBody] =
   val single   = Decoder[WireRequest].map(RequestBody.single)
   val multiple = Decoder[NonEmptyList[WireRequest]].map(RequestBody.multiple)
-  multiple or single
+  Decoder.instance { c =>
+    if c.value.isArray then multiple(c) else single(c)
+  }

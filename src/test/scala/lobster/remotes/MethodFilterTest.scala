@@ -40,8 +40,8 @@ class MethodFilterTest extends munit.CatsEffectSuite {
   private def run(mode: MethodFilterMode, patterns: List[String], methods: String*) =
     for
       received <- IO.ref(List.empty[String])
-      frames   <- MethodFilter(node(received), mode, patterns)(RPCRequest(body(methods*))).compile.toList
-      sent     <- received.get
+      frames <- MethodFilter(node(received), mode, patterns)(RPCRequest(WireBody.Built(body(methods*)))).compile.toList
+      sent   <- received.get
     yield (frames, sent)
 
   test("Deny mode refuses the matching methods and sends the others to the node") {

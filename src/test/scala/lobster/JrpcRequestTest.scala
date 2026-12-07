@@ -67,4 +67,16 @@ class JrpcRequestTest extends munit.FunSuite {
     val expected = RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockchaininfo"), None))
     assertEquals(decode[RequestBody](json), Right(expected))
   }
+
+  test("empty array fails RequestBody decoding") {
+    assert(decode[RequestBody]("[]").isLeft)
+  }
+
+  test("Encoder[WireRequest] drops top-level null fields while preserving nested nulls in params") {
+    import io.circe.syntax.*
+    val wire = WireRequest(RequestID.Num(1), RpcMethod("eth_call"), Some(Json.obj("to" -> Json.Null)), jsonrpc = None)
+    val encoded = wire.asJson
+    assertEquals(encoded.hcursor.downField("jsonrpc").focus, None)
+    assertEquals(encoded.hcursor.downField("params").downField("to").focus, Some(Json.Null))
+  }
 }

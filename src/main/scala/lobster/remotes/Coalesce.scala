@@ -587,7 +587,7 @@ class Coalesce(
               val reqBody =
                 if nel.tail.isEmpty then RequestBody.single(nel.head)
                 else RequestBody.multiple(nel)
-              val upstreamReq = req.copy(body = reqBody)
+              val upstreamReq = req.withBody(reqBody)
               val raw         =
                 if plan.leaders.isEmpty then inner(upstreamReq)
                 else if nel.tail.isEmpty && plan.leaders.size == 1 then
@@ -606,7 +606,7 @@ class Coalesce(
             Stream.eval(Semaphore[IO](1)).flatMap { sem =>
               val leaderPart   = upstreamStream.map(_.through(rpcObjectSyncPipe(sem))).toList
               val followerPart = plan.joined.map { (wr, f) =>
-                followBatchItem(f, req.copy(body = RequestBody.single(wr)), sem)
+                followBatchItem(f, req.withBody(RequestBody.single(wr)), sem)
               }
               Stream.emits(leaderPart ++ followerPart).parJoinUnbounded
             }

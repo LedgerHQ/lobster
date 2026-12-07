@@ -24,7 +24,6 @@ import lobster.*
 import lobster.circe.given
 import lobster.mermaid.Flowchart
 import org.http4s.*
-import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.io.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
@@ -127,7 +126,7 @@ object LobsterServer {
       logMethodPattern: Option[Regex],
       userAgent: UserAgent
   ): ResponseFrame => IO[Unit] =
-    val body = rpcReq.body
+    val body = rpcReq.body.parsed
     {
       case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
         debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
@@ -222,6 +221,19 @@ object LobsterServer {
       .get[org.http4s.headers.Upgrade]
       .exists(_.values.exists(_.name.toString.equalsIgnoreCase("websocket")))
 
+  private def rawRequestBodyDecoder(using ParserMode): EntityDecoder[IO, WireBody] =
+    EntityDecoder.decodeBy(MediaType.application.json) { msg =>
+      DecodeResult(
+        msg.body.compile.to(scodec.bits.ByteVector).map { raw =>
+          io.circe.jawn
+            .parseByteBuffer(raw.toByteBuffer)
+            .flatMap(_.as[RequestBody])
+            .map(WireBody.Raw(_, raw))
+            .leftMap(e => InvalidMessageBodyFailure(e.getMessage, Some(e)))
+        }
+      )
+    }
+
   def branch(
       frontend: Frontend,
       parserMode: ParserMode,
@@ -229,14 +241,16 @@ object LobsterServer {
       oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty
   ): HttpRoutes[IO] =
+    given ParserMode                                  = parserMode
+    given requestDecoder: EntityDecoder[IO, WireBody] = rawRequestBodyDecoder
     HttpRoutes.of[IO] {
       case req if !isWsUpgrade(req) =>
-        given ParserMode = parserMode
-        val userAgent    = userAgents.fromHeaders(req.headers)
+        val userAgent = userAgents.fromHeaders(req.headers)
         logUnlistedUserAgent(req.headers, userAgent) *> req
-          .as[RequestBody]
-          .flatMap { request =>
-            val uri = req.uri.renderString
+          .as[WireBody]
+          .flatMap { wireBody =>
+            val request = wireBody.parsed
+            val uri     = req.uri.renderString
 
             if request.values.size > maxBatchSize then
               (logOversizedBatchWarn(uri, request, maxBatchSize, userAgent) *>
@@ -244,7 +258,7 @@ object LobsterServer {
                 Response[IO](Status.PayloadTooLarge).withEmptyBody
               )
             else
-              val rpcReq = RPCRequest(request, req.params, userAgent)
+              val rpcReq = RPCRequest(wireBody, req.params, userAgent)
               val body   = frontend
                 .remote(rpcReq)
                 .evalTapChunk(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
@@ -342,7 +356,7 @@ object LobsterServer {
 
       case ClientMessage.Request(body) =>
         Deferred[IO, Unit].flatMap { written =>
-          val rpcReq   = RPCRequest(body, metadata, userAgent, Transport.Ws(session, written))
+          val rpcReq   = RPCRequest(WireBody.Built(body), metadata, userAgent, Transport.Ws(session, written))
           val response = frontend
             .remote(rpcReq)
             .evalTapChunk(logResponse(path, rpcReq, frontend.logMethodPattern, userAgent))
