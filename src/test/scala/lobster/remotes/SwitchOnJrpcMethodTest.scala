@@ -40,7 +40,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
   private def mkRequest(method: String) = {
     RPCRequest(
-      body = RequestBody.single(mkJrpcRequest(method))
+      body = WireBody.Built(RequestBody.single(mkJrpcRequest(method)))
     )
   }
 
@@ -64,7 +64,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
 
     val request =
       RPCRequest(
-        body = RequestBody.multiple(NonEmptyList.of(r1, r2))
+        body = WireBody.Built(RequestBody.multiple(NonEmptyList.of(r1, r2)))
       )
 
     val expected =
@@ -124,7 +124,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     val r2 = mkJrpcRequest("net_version", id = 2)
 
     val request = RPCRequest(
-      body = RequestBody.multiple(NonEmptyList.of(r1, r2))
+      body = WireBody.Built(RequestBody.multiple(NonEmptyList.of(r1, r2)))
     )
 
     val expected =

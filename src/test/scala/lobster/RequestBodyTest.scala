@@ -29,13 +29,20 @@ class RequestBodyTest extends FunSuite {
     assertEquals(newBody.values.tail, List(req2, req3))
   }
 
-  test("equals, hashCode, fingerprint, and toString ignore rawBytes") {
-    val req     = WireRequest(RequestID.Num(1), RpcMethod("eth_blockNumber"), None)
-    val without = RequestBody.single(req)
-    val withRaw = without.copy(rawBytes = Some(scodec.bits.ByteVector.encodeUtf8("""{"id":1}""").toOption.get))
-    assertEquals(withRaw, without)
-    assertEquals(withRaw.hashCode(), without.hashCode())
-    assertEquals(withRaw.fingerprint, without.fingerprint)
-    assertEquals(withRaw.toString, without.toString)
+  test("WireBody.Raw delegates RequestBody fields and WireBody.map invalidates raw bytes") {
+    val req    = WireRequest(RequestID.Num(1), RpcMethod("eth_blockNumber"), None)
+    val parsed = RequestBody.single(req)
+    val bytes  = scodec.bits.ByteVector.encodeUtf8("""{"id":1}""").toOption.get
+    val raw    = WireBody.Raw(parsed, bytes)
+    val built  = WireBody.Built(parsed)
+
+    assertEquals(raw.parsed, built.parsed)
+    assertEquals(raw.fingerprint, built.fingerprint)
+    assertEquals(raw.shape, parsed.shape)
+    assertEquals(raw.values, parsed.values)
+    assertEquals(raw.toList, parsed.toList)
+
+    val mapped = raw.map(b => b.copy(values = b.values.map(_.copy(method = RpcMethod("eth_chainId")))))
+    assertEquals(mapped, WireBody.Built(RequestBody.single(req.copy(method = RpcMethod("eth_chainId")))))
   }
 }

@@ -30,8 +30,8 @@ final class MethodFilter private (remote: Remote, mode: MethodFilterMode, patter
     Deny.refuse(refused) ++ (NonEmptyList.fromList(passed) match
       case None                              => Stream.empty
       case Some(_) if refused.isEmpty        => remote(req)
-      case Some(wires) if wires.tail.isEmpty => remote(req.copy(body = RequestBody.single(wires.head)))
-      case Some(wires)                       => remote(req.copy(body = RequestBody.multiple(wires))))
+      case Some(wires) if wires.tail.isEmpty => remote(req.withBody(RequestBody.single(wires.head)))
+      case Some(wires)                       => remote(req.withBody(RequestBody.multiple(wires))))
 
   override def healthCheck: Check = remote.healthCheck
 

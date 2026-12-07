@@ -62,7 +62,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
   }
 
   test("a response object split across frames counts all its bytes") {
-    val req  = RPCRequest(RequestBody.single(mkJrpcRequest("eth_call", id = 1)))
+    val req  = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("eth_call", id = 1))))
     val mock = CachedTest.MultiFrameMock(AtomicInteger(0), result = 42)
 
     MetricsProbe
@@ -127,7 +127,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
     MetricsProbe
       .collect { meter =>
-        OversizedBatchInstruments.init(meter).flatMap(_.recordRejected(req.body))
+        OversizedBatchInstruments.init(meter).flatMap(_.recordRejected(req.body.parsed))
       }
       .map { metrics =>
         val points = MetricsProbe.counterPoints(metrics, "lobster_incoming_batch_rejected_number")
@@ -173,7 +173,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
   test("a cache hit is counted once, not twice") {
     val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
-    val req       = RPCRequest(RequestBody.single(mkJrpcRequest("method_a", id = 1)))
+    val req       = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("method_a", id = 1))))
 
     MetricsProbe
       .collect { meter =>
@@ -199,7 +199,7 @@ object PerMethodMetricsTest:
 
   def batchOf(methods: List[String]): RPCRequest =
     val reqs = methods.zipWithIndex.map((method, i) => mkJrpcRequest(method, id = i + 1))
-    RPCRequest(RequestBody.multiple(NonEmptyList.fromListUnsafe(reqs)))
+    RPCRequest(WireBody.Built(RequestBody.multiple(NonEmptyList.fromListUnsafe(reqs))))
 
   def attr(point: Point, key: String): String = point.attributes(key)
 

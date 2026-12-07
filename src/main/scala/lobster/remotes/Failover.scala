@@ -53,7 +53,7 @@ class Failover(
             .eval(secondary.healthCheck.get)
             .flatMap:
               case true  => secondary(req)
-              case false => Remote.unavailable(req.body)
+              case false => Remote.unavailable(req.body.parsed)
         case true =>
           Stream
             .eval(secondary.healthCheck.get)
@@ -90,7 +90,7 @@ class Failover(
                   val failoverBody =
                     if retries.size == 1 then RequestBody.single(retries(0))
                     else RequestBody.fromChunk(retries)
-                  Stream.exec(info(errorLog(retries.size))) ++ fallback(req.copy(body = failoverBody))
+                  Stream.exec(info(errorLog(retries.size))) ++ fallback(req.withBody(failoverBody))
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,

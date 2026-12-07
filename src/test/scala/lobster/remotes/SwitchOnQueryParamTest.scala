@@ -50,5 +50,5 @@ object SwitchOnQueryParamTest {
   private val jrpcRequest = WireRequest(id = RequestID.Num(1), method = RpcMethod("metheod"), params = None)
 
   private def mkRequest(params: (String, String)*) =
-    RPCRequest(body = RequestBody.single(jrpcRequest), metadata = Map(params*))
+    RPCRequest(body = WireBody.Built(RequestBody.single(jrpcRequest)), metadata = Map(params*))
 }

@@ -61,7 +61,7 @@ class FailoverTest extends munit.CatsEffectSuite {
   test("batch: only errors without a configured non-failover code reach the fallback, each response once") {
     val remote =
       RemoteClient(Failover(MixedErrorRemoteMock(healthy = true), secondaryRemote, nonFailoverErrorCodes = Set(32015)))
-    val request = someRequest.copy(body =
+    val request = someRequest.withBody(
       RequestBody.multiple(
         NonEmptyList.of(
           mkJrpcRequest("method1", id = 1),
@@ -131,7 +131,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       )
     )
 
-    val request = someRequest.copy(body =
+    val request = someRequest.withBody(
       RequestBody.multiple(
         NonEmptyList.of(
           mkJrpcRequest("method1", id = 1),
@@ -196,7 +196,7 @@ class FailoverTest extends munit.CatsEffectSuite {
           secondary = countingSecondary
         )
       )
-      request = someRequest.copy(body =
+      request = someRequest.withBody(
         RequestBody.multiple(
           NonEmptyList.of(
             mkJrpcRequest("method1", id = 1),

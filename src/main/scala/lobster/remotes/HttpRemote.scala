@@ -89,7 +89,9 @@ class HttpRemote(
     EntityEncoder.byteVectorEncoder[IO].withContentType(org.http4s.headers.`Content-Type`(MediaType.application.json))
 
   private def acquire(req: HttpRequest, retries: Int): Resource[IO, Response[IO]] =
-    val request    = req.body.rawBytes.fold(base.withEntity(req.body.asJson))(base.withEntity(_)(using rawJsonEncoder))
+    val request = req.body match
+      case WireBody.Raw(_, bytes) => base.withEntity(bytes)(using rawJsonEncoder)
+      case WireBody.Built(parsed) => base.withEntity(parsed.asJson)
     val nameAttr   = Attribute("remote.name", name)
     val methodAttr = Attribute(
       "method",

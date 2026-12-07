@@ -112,7 +112,7 @@ class UserAgentTest extends CatsEffectSuite {
 
   test("only the incoming request counter carries the normalized client") {
     val req = RPCRequest(
-      RequestBody.single(mkJrpcRequest("eth_call")),
+      WireBody.Built(RequestBody.single(mkJrpcRequest("eth_call"))),
       userAgent = configured.client(Some("MyWallet/4.22.0"))
     )
 

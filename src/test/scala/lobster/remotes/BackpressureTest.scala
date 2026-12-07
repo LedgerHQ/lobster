@@ -41,7 +41,7 @@ class BackpressureTest extends munit.CatsEffectSuite {
 
   private def batchOf(n: Int): RPCRequest =
     val reqs = NonEmptyList.fromListUnsafe((1 to n).toList.map(i => mkJrpcRequest("m", id = i)))
-    RPCRequest(RequestBody.multiple(reqs))
+    RPCRequest(WireBody.Built(RequestBody.multiple(reqs)))
 
   private def hasOnlyErrors(frames: List[ResponseFrame]): Boolean =
     frames.nonEmpty && frames.forall(_.isError)

@@ -41,7 +41,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
         exposeMetadata = exposeMetadata
       )
       request = RPCRequest(
-        body = RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None))
+        body = WireBody.Built(RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None)))
       )
       frames <- Resource.eval(remote(request).compile.toList)
     } yield frames
@@ -144,12 +144,13 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
           HttpRemote(client, Uri.unsafeFromString(s"http://localhost:$port"), Check.always, Version.V2, "test")
         val rewrite         = new Rewrite(remote, Map(RpcMethod("old_method") -> RpcMethod("new_method")))
         val wire            = WireRequest(RequestID.Num(1), RpcMethod("old_method"), None)
-        val reqRaw          = RPCRequest(RequestBody.single(wire).copy(rawBytes = Some(rawBytes)))
+        val reqRaw          = RPCRequest(WireBody.Raw(RequestBody.single(wire), rawBytes))
         val unmappedPayload = """{  "jsonrpc": "2.0", "id": 2, "method": "other_method"  }"""
         val reqUnmapped     = RPCRequest(
-          RequestBody
-            .single(WireRequest(RequestID.Num(2), RpcMethod("other_method"), None))
-            .copy(rawBytes = Some(scodec.bits.ByteVector.encodeUtf8(unmappedPayload).toOption.get))
+          WireBody.Raw(
+            RequestBody.single(WireRequest(RequestID.Num(2), RpcMethod("other_method"), None)),
+            scodec.bits.ByteVector.encodeUtf8(unmappedPayload).toOption.get
+          )
         )
         remote(reqRaw).compile.drain *> rewrite(reqRaw).compile.drain *> rewrite(reqUnmapped).compile.drain
       }

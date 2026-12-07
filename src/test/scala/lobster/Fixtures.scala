@@ -82,7 +82,7 @@ object Fixtures {
 
   val someJrpcRequest: WireRequest = WireRequest(id = RequestID.Num(1), method = RpcMethod("method"), params = None)
   val someRequest: RPCRequest      = RPCRequest(
-    body = RequestBody.single(someJrpcRequest)
+    body = WireBody.Built(RequestBody.single(someJrpcRequest))
   )
 
   def serve(routes: HttpRoutes[IO], port: Int): ResourceIO[Server] = {
