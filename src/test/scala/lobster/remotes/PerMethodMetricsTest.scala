@@ -118,13 +118,21 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
       }
   }
 
-  test("reusing the same Instrumented stream isolates pendingBytes and records batch status") {
-    val req = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("eth_call", id = 1))))
+  test("reusing the same Instrumented stream isolates pendingBytes across interrupted runs and records batch status") {
+    val req       = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("eth_call", id = 1))))
+    val fullBytes = jsonRespBytes(RequestID.Num(1), 42)
+    val split     = fullBytes.length / 2
+    val ctx       = Fixtures.idContextOf(fullBytes, RequestID.Num(1))
+    val chunked   = new Remote:
+      override def apply(r: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.chunk(fs2.Chunk.singleton(ResponseFrame.Header(fs2.Chunk.array(fullBytes.take(split))))) ++
+          Stream.chunk(fs2.Chunk.singleton(ResponseFrame.BodyEnd(fs2.Chunk.array(fullBytes.drop(split)), Some(ctx))))
+      override def healthCheck: Check = Check.always
 
     MetricsProbe
       .collect { meter =>
         Instruments.init(meter).flatMap { instruments =>
-          val instr   = Instrumented("/", Layer.Frontend, instruments, RemoteMock(42, healthy = true))
+          val instr   = Instrumented("/", Layer.Frontend, instruments, chunked)
           val stream  = instr(req)
           val failing = Instrumented(
             "/",
@@ -135,15 +143,13 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
                 Stream.raiseError[IO](new IllegalStateException("boom"))
               override def healthCheck: Check = Check.always
           )
-          stream.compile.drain *> stream.compile.drain *> failing(req).compile.drain.attempt.void
+          // First run stops after Header (before BodyEnd); its bytes must not leak into the second run.
+          stream.take(1).compile.drain *> stream.compile.drain *> failing(req).compile.drain.attempt.void
         }
       }
       .map { metrics =>
         val bytePoints = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
-        assertEquals(
-          countByMethod(bytePoints),
-          Map("eth_call" -> 2L * jsonRespBytes(RequestID.Num(1), 42).length.toLong)
-        )
+        assertEquals(countByMethod(bytePoints), Map("eth_call" -> fullBytes.length.toLong))
         val batchPoints = MetricsProbe.counterPoints(metrics, "lobster_remote_batch_number")
         val byStatus    = batchPoints.map(p => attr(p, "status") -> p.value).toMap
         assertEquals(byStatus, Map("success" -> 2L, "error" -> 1L))
