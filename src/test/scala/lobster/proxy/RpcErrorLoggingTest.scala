@@ -271,6 +271,9 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
     setup(logPattern = Some("^eth_sendRawTransaction$"), logLevel = scribe.Level.Info).use {
       case (client, lobsterPort, warnJsons) =>
         for {
+          _ <- IO(
+            assert(!scribe.Logger.root.includes(scribe.Level.Debug), "expected DEBUG to be disabled at Info level")
+          )
           _ <- warnJsons.set(Vector.empty).pure[IO]
           request = Json.obj(
             "jsonrpc" -> "2.0".asJson,

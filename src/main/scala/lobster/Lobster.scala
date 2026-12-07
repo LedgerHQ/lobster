@@ -20,6 +20,7 @@ object Lobster extends IOApp:
       scribe.Logger.root
         .clearHandlers()
         .clearModifiers()
+        .withMinimumLevel(minimumLogLevel)
         .withHandler(
           formatter = scribe.format.Formatter.compact,
           writer = JsonLogTransformer.writer(ConsoleWriter),
