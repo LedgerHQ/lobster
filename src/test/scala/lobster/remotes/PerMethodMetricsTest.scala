@@ -92,6 +92,72 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
       }
   }
 
+  test("BodyEnd without id resets the accumulator without recording bytes or requestCount") {
+    val req    = batchOf(List("unknown_id_method", "eth_blockNumber"))
+    val remote = new Remote:
+      override def apply(r: RPCRequest): Stream[IO, ResponseFrame] =
+        val unnamed = ResponseFrame.BodyEnd(fs2.Chunk.array("""{"jsonrpc":"2.0","result":1}""".getBytes("UTF-8")), None)
+        val ok      = Fixtures.bodyEnd(jsonRespBytes(RequestID.Num(2), 1), RequestID.Num(2))
+        Stream.emits(List(unnamed, ok))
+      override def healthCheck: Check = Check.always
+
+    MetricsProbe
+      .collect { meter =>
+        Instruments.init(meter).flatMap { instruments =>
+          Instrumented("/", Layer.Frontend, instruments, remote)(req).compile.drain
+        }
+      }
+      .map { metrics =>
+        val bytePoints = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
+        assertEquals(
+          countByMethod(bytePoints),
+          Map("eth_blockNumber" -> jsonRespBytes(RequestID.Num(2), 1).length.toLong)
+        )
+        val reqPoints = MetricsProbe.counterPoints(metrics, "lobster_remote_request_number")
+        assertEquals(countByMethod(reqPoints), Map("eth_blockNumber" -> 1L))
+      }
+  }
+
+  test("reusing the same Instrumented stream isolates pendingBytes across interrupted runs and records batch status") {
+    val req       = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("eth_call", id = 1))))
+    val fullBytes = jsonRespBytes(RequestID.Num(1), 42)
+    val split     = fullBytes.length / 2
+    val ctx       = Fixtures.idContextOf(fullBytes, RequestID.Num(1))
+    val chunked   = new Remote:
+      override def apply(r: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.chunk(fs2.Chunk.singleton(ResponseFrame.Header(fs2.Chunk.array(fullBytes.take(split))))) ++
+          Stream.chunk(fs2.Chunk.singleton(ResponseFrame.BodyEnd(fs2.Chunk.array(fullBytes.drop(split)), Some(ctx))))
+      override def healthCheck: Check = Check.always
+
+    MetricsProbe
+      .collect { meter =>
+        Instruments.init(meter).flatMap { instruments =>
+          val instr   = Instrumented("/", Layer.Frontend, instruments, chunked)
+          val stream  = instr(req)
+          val failing = Instrumented(
+            "/",
+            Layer.Frontend,
+            instruments,
+            new Remote:
+              override def apply(r: RPCRequest): Stream[IO, ResponseFrame] =
+                Stream.raiseError[IO](new IllegalStateException("boom"))
+              override def healthCheck: Check = Check.always
+          )
+          // First run stops after Header (before BodyEnd); its bytes must not leak into the second run.
+          stream.take(1).compile.drain *> stream.compile.drain *> failing(req).compile.drain.attempt.void
+        }
+      }
+      .map { metrics =>
+        val bytePoints = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
+        assertEquals(countByMethod(bytePoints), Map("eth_call" -> fullBytes.length.toLong))
+        val batchPoints = MetricsProbe.counterPoints(metrics, "lobster_remote_batch_number")
+        val byStatus    = batchPoints.map(p => attr(p, "status") -> p.value).toMap
+        assertEquals(byStatus, Map("success" -> 2L, "error" -> 1L))
+        val errPoint = batchPoints.find(attr(_, "status") == "error").get
+        assertEquals(attr(errPoint, "error.class"), "java.lang.IllegalStateException")
+      }
+  }
+
   test("rejected calls are counted per method") {
     val req = batchOf(List("eth_blockNumber", "eth_getBalance", "eth_blockNumber", "eth_blockNumber"))
 
