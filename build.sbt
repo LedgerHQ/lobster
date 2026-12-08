@@ -59,27 +59,7 @@ val caffeineVersion        = "3.3.1"
 // @transient + Def.uncached: opt out of sbt 2.x caching (Seq[File] isn't a cacheable output; always regenerate).
 @transient val generateConfigToml = taskKey[Seq[File]]("Generate config/gen/*.toml from the CUE examples in config/")
 
-lazy val braid = (project in file("modules/braid"))
-  .settings(
-    name := "braid",
-    libraryDependencies ++= Seq(
-      "org.scalameta" %% "munit" % munitVersion % Test
-    )
-  )
-
-lazy val braidForest = (project in file("modules/braid-forest"))
-  .dependsOn(braid % "compile->compile;test->test")
-  .settings(
-    name := "braid-forest",
-    libraryDependencies ++= Seq(
-      "org.scalameta" %% "munit"            % munitVersion           % Test,
-      "org.scalameta" %% "munit-scalacheck" % munitScalacheckVersion % Test
-    )
-  )
-
 lazy val root = (project in file("."))
-  .dependsOn(braid, braidForest)
-  .aggregate(braid, braidForest)
   .enablePlugins(BuildInfoPlugin)
   .enablePlugins(JavaServerAppPackaging, DockerPlugin)
   .settings(
@@ -174,6 +154,7 @@ lazy val root = (project in file("."))
       "io.circe"                     %% "circe-parser"               % circeVersion,
       "org.http4s"                   %% "http4s-circe"               % http4sVersion,
       "org.scalameta"                %% "munit"                      % munitVersion           % Test,
+      "org.scalameta"                %% "munit-scalacheck"           % munitScalacheckVersion % Test,
       "org.typelevel"                %% "munit-cats-effect"          % munitCatsEffectVersion % Test,
       "org.typelevel"                %% "cats-effect"                % catsEffectVersion,
       "org.typelevel"                %% "cats-effect-testkit"        % catsEffectVersion      % Test,
