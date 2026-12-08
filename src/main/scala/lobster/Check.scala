@@ -4,6 +4,7 @@
 
 package lobster
 
+import cats.effect.Clock
 import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.syntax.all.*
@@ -11,31 +12,47 @@ import fs2.concurrent.Signal
 import fs2.concurrent.SignallingRef
 import scala.concurrent.duration.FiniteDuration
 
-type Check = Signal[IO, Boolean]
+type Check = Signal[IO, Health]
 
 object Check:
-  val always: Check = Signal.constant[IO, Boolean](true)
-  val never: Check  = Signal.constant[IO, Boolean](false)
+  val always: Check = Signal.constant[IO, Health](Health.alwaysEnabled)
+  val never: Check  = Signal.constant[IO, Health](Health.alwaysDisabled)
 
-  def apply(value: Boolean): Check = Signal.constant[IO, Boolean](value)
+  def constant(health: Health): Check = Signal.constant[IO, Health](health)
 
-  def anyOf(checks: Iterable[Check]): Check = checks.foldLeft(never)(_ || _)
-  def allOf(checks: Iterable[Check]): Check = checks.foldLeft(always)(_ && _)
+  def apply(value: Boolean): Check =
+    if value then always else never
+
+  def anyOf(signals: Iterable[Check]): Check =
+    val list = signals.toList
+    if list.isEmpty then never
+    else list.sequence.map(Health.Any(_))
+
+  def allOf(signals: Iterable[Check]): Check =
+    val list = signals.toList
+    if list.isEmpty then always
+    else list.sequence.map(Health.All(_))
+
+  def named(name: String, signal: Check): Check =
+    signal.map(Health.Named(name, _))
 
   def periodic(period: FiniteDuration)(action: IO[Boolean]): ResourceIO[Check] =
     SignallingRef
-      .of[IO, Boolean](false)
+      .of[IO, Health](Health.probe(up = false))
       .toResource
       .flatTap: ref =>
-        action.attempt
-          .flatMap:
-            case Right(v) => ref.set(v)
-            case Left(_)  => ref.set(false)
+        (for
+          res <- action.attempt
+          now <- Clock[IO].realTimeInstant
+          up = res.getOrElse(false)
+          _ <- ref.set(Health.probe(up, Some(now)))
+        yield ())
           .andWait(period)
           .foreverM
           .background
           .void
 
-  extension (self: Check)
-    def ||(other: Check): Check = (self, other).mapN(_ || _)
-    def &&(other: Check): Check = (self, other).mapN(_ && _)
+extension (self: Check)
+  def ||(other: Check): Check  = (self, other).mapN((a, b) => Health.Any(List(a, b)))
+  def &&(other: Check): Check  = (self, other).mapN((a, b) => Health.All(List(a, b)))
+  def isAvailable: IO[Boolean] = self.get.map(HealthPolicy.isAvailable)

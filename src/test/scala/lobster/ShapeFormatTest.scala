@@ -5,7 +5,6 @@
 package lobster
 
 import cats.effect.IO
-import cats.syntax.all.*
 import io.circe.Json
 import io.circe.literal.*
 import lobster.ParserMode.Strict
@@ -36,7 +35,7 @@ class ShapeFormatTest extends CatsEffectSuite {
 
   val echoClient = Client.fromHttpApp(echoRoutes.orNotFound)
 
-  val echoRemote = HttpRemote(echoClient, uri = uri"http://zob.foo", true.pure, Version.V2, name = "echo")
+  val echoRemote = HttpRemote(echoClient, uri = uri"http://zob.foo", Check.always, Version.V2, name = "echo")
 
   val echoServerRoutes = LobsterServer.branch(Frontend(echoRemote, None), Strict)
 
@@ -83,8 +82,8 @@ class ShapeFormatTest extends CatsEffectSuite {
   }
 
   test("shape format: batch routed to two distinct remotes produces valid JSON array (BACK-11908)") {
-    val remoteA = HttpRemote(echoClient, uri = uri"http://remote-a.foo", true.pure, Version.V2, name = "remoteA")
-    val remoteB = HttpRemote(echoClient, uri = uri"http://remote-b.foo", true.pure, Version.V2, name = "remoteB")
+    val remoteA = HttpRemote(echoClient, uri = uri"http://remote-a.foo", Check.always, Version.V2, name = "remoteA")
+    val remoteB = HttpRemote(echoClient, uri = uri"http://remote-b.foo", Check.always, Version.V2, name = "remoteB")
 
     val switchRemote = Switch.method(
       IndexedSeq(RpcMethod("methodA") -> remoteA),

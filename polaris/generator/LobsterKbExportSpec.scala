@@ -154,63 +154,69 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     val up   = stubRemote(true)
     val down = stubRemote(false)
     for
-      denyH <- Deny.healthCheck.get
+      denyH <- Deny.healthCheck.isAvailable
       _     <- IO(assertEquals(denyH, true, "Deny must always be healthy"))
 
-      lbAny <- LoadBalancer(Map(up -> 1, down -> 1)).flatMap(_.healthCheck.get)
-      lbAll <- LoadBalancer(Map(down -> 1)).flatMap(_.healthCheck.get)
+      lbAny <- LoadBalancer(Map(up -> 1, down -> 1)).flatMap(_.healthCheck.isAvailable)
+      lbAll <- LoadBalancer(Map(down -> 1)).flatMap(_.healthCheck.isAvailable)
       _     <- IO(assertEquals(lbAny, true, "LoadBalancer must be healthy when any child is healthy"))
       _     <- IO(assertEquals(lbAll, false, "LoadBalancer must be unhealthy when all children are unhealthy"))
 
-      fbAny <- Fallback(down, up).healthCheck.get
-      fbOff <- Fallback(down, down).healthCheck.get
+      fbAny <- Fallback(down, up).healthCheck.isAvailable
+      fbOff <- Fallback(down, down).healthCheck.isAvailable
       _     <- IO(assertEquals(fbAny, true, "FallBack must be healthy when either child is healthy"))
       _     <- IO(assertEquals(fbOff, false, "FallBack must be unhealthy when both children are unhealthy"))
 
-      foAll <- Failover(up, down, FailoverHealthMode.All).healthCheck.get
-      foAny <- Failover(up, down, FailoverHealthMode.Any).healthCheck.get
+      foAll <- Failover(up, down, FailoverHealthMode.All).healthCheck.isAvailable
+      foAny <- Failover(up, down, FailoverHealthMode.Any).healthCheck.isAvailable
       _     <- IO(assertEquals(foAll, false, "Failover(All) must require both primary and secondary"))
       _     <- IO(assertEquals(foAny, true, "Failover(Any) must succeed when either is healthy"))
 
-      swAlways <- Switch.method(IndexedSeq.empty, down, SwitchHealthMode.AlwaysEnabled).healthCheck.get
-      swAny    <- Switch.method(IndexedSeq(RpcMethod("m") -> up), down, SwitchHealthMode.AnyHealthy).healthCheck.get
-      swAll    <- Switch.method(IndexedSeq(RpcMethod("m") -> up), down, SwitchHealthMode.AllHealthy).healthCheck.get
-      _        <- IO(assertEquals(swAlways, true))
-      _        <- IO(assertEquals(swAny, true))
-      _        <- IO(assertEquals(swAll, false))
+      swAlways <- Switch.method(IndexedSeq.empty, down, SwitchHealthMode.AlwaysEnabled).healthCheck.isAvailable
+      swAny    <- Switch
+        .method(IndexedSeq(RpcMethod("m") -> up), down, SwitchHealthMode.AnyHealthy)
+        .healthCheck
+        .isAvailable
+      swAll <- Switch
+        .method(IndexedSeq(RpcMethod("m") -> up), down, SwitchHealthMode.AllHealthy)
+        .healthCheck
+        .isAvailable
+      _ <- IO(assertEquals(swAlways, true))
+      _ <- IO(assertEquals(swAny, true))
+      _ <- IO(assertEquals(swAll, false))
 
-      qpAlways <- Switch.queryParam("k", Map.empty, down, SwitchHealthMode.AlwaysEnabled).healthCheck.get
-      qpAny    <- Switch.queryParam("k", Map("v" -> up), down, SwitchHealthMode.AnyHealthy).healthCheck.get
-      qpAll    <- Switch.queryParam("k", Map("v" -> up), down, SwitchHealthMode.AllHealthy).healthCheck.get
+      qpAlways <- Switch.queryParam("k", Map.empty, down, SwitchHealthMode.AlwaysEnabled).healthCheck.isAvailable
+      qpAny    <- Switch.queryParam("k", Map("v" -> up), down, SwitchHealthMode.AnyHealthy).healthCheck.isAvailable
+      qpAll    <- Switch.queryParam("k", Map("v" -> up), down, SwitchHealthMode.AllHealthy).healthCheck.isAvailable
       _        <- IO(assertEquals(qpAlways, true))
       _        <- IO(assertEquals(qpAny, true))
       _        <- IO(assertEquals(qpAll, false))
 
-      rwUp   <- Rewrite(up, Map.empty).healthCheck.get
-      rwDown <- Rewrite(down, Map.empty).healthCheck.get
+      rwUp   <- Rewrite(up, Map.empty).healthCheck.isAvailable
+      rwDown <- Rewrite(down, Map.empty).healthCheck.isAvailable
       _      <- IO(assertEquals((rwUp, rwDown), (true, false)))
 
-      mfUp   <- MethodFilter(up, MethodFilterMode.Allow, List("eth_.*")).healthCheck.get
-      mfDown <- MethodFilter(down, MethodFilterMode.Allow, List("eth_.*")).healthCheck.get
+      mfUp   <- MethodFilter(up, MethodFilterMode.Allow, List("eth_.*")).healthCheck.isAvailable
+      mfDown <- MethodFilter(down, MethodFilterMode.Allow, List("eth_.*")).healthCheck.isAvailable
       _      <- IO(assertEquals((mfUp, mfDown), (true, false)))
 
       cache = ResponseCache.make(CacheDesc(1024L))
-      caUp   <- new Cached(up, cache, 5.seconds, "c").healthCheck.get
-      caDown <- new Cached(down, cache, 5.seconds, "c").healthCheck.get
+      caUp   <- new Cached(up, cache, 5.seconds, "c").healthCheck.isAvailable
+      caDown <- new Cached(down, cache, 5.seconds, "c").healthCheck.isAvailable
       _      <- IO(assertEquals((caUp, caDown), (true, false)))
 
-      coUp   <- Coalesce.make(up, "co").flatMap(_.healthCheck.get)
-      coDown <- Coalesce.make(down, "co").flatMap(_.healthCheck.get)
+      coUp   <- Coalesce.make(up, "co").flatMap(_.healthCheck.isAvailable)
+      coDown <- Coalesce.make(down, "co").flatMap(_.healthCheck.isAvailable)
       _      <- IO(assertEquals((coUp, coDown), (true, false)))
 
       admitAll = new BackpressureStrategy:
         override def acquire(cost: Long): IO[Admission] = IO.pure(Admission.Admitted)
-      bpUp   <- new Backpressure(up, admitAll).healthCheck.get
-      bpDown <- new Backpressure(down, admitAll).healthCheck.get
+      bpUp   <- new Backpressure(up, admitAll).healthCheck.isAvailable
+      bpDown <- new Backpressure(down, admitAll).healthCheck.isAvailable
       _      <- IO(assertEquals((bpUp, bpDown), (true, false)))
 
-      inUp   <- Instrumented("i", Layer.Backend, Instruments.noop, up).healthCheck.get
-      inDown <- Instrumented("i", Layer.Backend, Instruments.noop, down).healthCheck.get
+      inUp   <- Instrumented("i", Layer.Backend, Instruments.noop, up).healthCheck.isAvailable
+      inDown <- Instrumented("i", Layer.Backend, Instruments.noop, down).healthCheck.isAvailable
       _      <- IO(assertEquals((inUp, inDown), (true, false)))
     yield ()
 

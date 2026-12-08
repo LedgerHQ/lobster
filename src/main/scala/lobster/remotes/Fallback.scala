@@ -7,21 +7,30 @@ package remotes
 
 import cats.effect.IO
 import fs2.Stream
-import lobster.Check.*
 
-class Fallback(primary: Remote, secondary: Remote) extends Remote:
+class Fallback(
+    primary: Remote,
+    secondary: Remote,
+    policy: RoutingHealthPolicy = RoutingHealthPolicy.default
+) extends Remote:
+
+  private enum Branch:
+    case Primary, Secondary
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
-      .eval(primary.healthCheck.get)
-      .flatMap:
-        case true  => primary(req)
-        case false =>
-          Stream
-            .eval(secondary.healthCheck.get)
-            .flatMap:
-              case true  => secondary(req)
-              case false => Remote.unavailable(req.body.parsed)
+      .eval(
+        for
+          hPrimary   <- primary.healthCheck.get
+          hSecondary <- secondary.healthCheck.get
+        yield HealthPolicy
+          .select(List((Branch.Primary, hPrimary), (Branch.Secondary, hSecondary)), policy)
+          .toSet
+      )
+      .flatMap: selected =>
+        if selected.contains(Branch.Primary) then primary(req)
+        else if selected.contains(Branch.Secondary) then secondary(req)
+        else Remote.unavailable(req.body.parsed)
 
   override val healthCheck: Check =
     primary.healthCheck || secondary.healthCheck
@@ -30,3 +39,14 @@ class Fallback(primary: Remote, secondary: Remote) extends Remote:
     "Primary 1️⃣" -> primary,
     "Fallback ⚠"  -> secondary
   )
+
+object Fallback:
+  def apply(primary: Remote, secondary: Remote): Fallback =
+    new Fallback(primary, secondary)
+
+  def apply(
+      primary: Remote,
+      secondary: Remote,
+      policy: RoutingHealthPolicy
+  ): Fallback =
+    new Fallback(primary, secondary, policy)

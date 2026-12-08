@@ -74,11 +74,18 @@ class HttpRemote(
           case frame => frame
       case Version.V2 => identity
 
-  private def makeError(status: Status, req: HttpRequest, message: String, data: Json) =
+  private def makeHttpError(status: Status, req: HttpRequest, message: String, data: Json) =
     val error = JrpcErrors.internalError(message, data.some)
     HttpResponse(
       status,
-      Stream.emits(req.body.toList).map(r => ResponseFrame.lobsterErrorResponse(r.id, error))
+      Stream.emits(req.body.toList).map(r => ResponseFrame.upstreamHttpErrorResponse(r.id, status.code, error))
+    )
+
+  private def makeTransportError(status: Status, req: HttpRequest, message: String, data: Json) =
+    val error = JrpcErrors.internalError(message, data.some)
+    HttpResponse(
+      status,
+      Stream.emits(req.body.toList).map(r => ResponseFrame.transportErrorResponse(r.id, error))
     )
 
   // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
@@ -137,7 +144,7 @@ class HttpRemote(
         val decoded = response.body.through(decode).through(applyJsonRPCVersionPatch).through(injectOriginMetadata)
         if response.status.isSuccess then decoded
         else
-          val fallback = makeError(
+          val fallback = makeHttpError(
             response.status,
             req,
             s"Upstream returned ${response.status.code}",
@@ -165,12 +172,12 @@ class HttpRemote(
                   req.userAgent.logFields
                 )
               ),
-              makeError(Status.InternalServerError, req, "Lobster upstream call failed", e.toString.asJson)
+              makeTransportError(Status.InternalServerError, req, "Lobster upstream call failed", e.toString.asJson)
             )
           case fatal =>
             (
               error(s"[remote $uri] Unrecoverable error", fatal),
-              makeError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson)
+              makeTransportError(Status.InternalServerError, req, "Lobster internal error", fatal.toString.asJson)
             )
         Stream.exec(log) ++ failed.body.filter(isPending(answered))
       })
