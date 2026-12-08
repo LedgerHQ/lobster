@@ -86,7 +86,7 @@ jobs:
 
   build-lobster-standalone-image:
     name: Build lobster-standalone container image
-    runs-on: ledgerhq-shared-medium
+    runs-on: public-ledgerhq-shared-medium
     needs: create-release-note
     steps:
       - uses: actions/checkout@v7
