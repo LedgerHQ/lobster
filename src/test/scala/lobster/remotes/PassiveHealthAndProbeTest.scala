@@ -7,8 +7,10 @@ package remotes
 
 import cats.effect.IO
 import cats.effect.Ref
+import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Stream
+import io.circe.Json
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
 
@@ -72,6 +74,113 @@ class PassiveHealthAndProbeTest extends CatsEffectSuite:
     yield ()
   }
 
+  test("ObservationProbeRemote polls generic Forest probes and LoadBalancer routes away from lagging node") {
+    val probe = ProbeSpec.Forest(
+      period = 50.millis,
+      openProbe = NodeProbe(
+        request = WireRequest(RequestID.Num(1), RpcMethod("eth_getBlockByNumber"), None),
+        keyPath = List("result", "hash"),
+        parentPath = List("result", "parentHash"),
+        heightPath = List("result", "number"),
+        heightDecoder = HeightDecoder.Hex
+      )
+    )
+
+    def nodeWithHeader(tag: String, hash: String, parent: String, hexNum: String): Remote =
+      stubRemote { req =>
+        val method  = req.body.parsed.values.head.method.value
+        val payload =
+          if method == "eth_getBlockByNumber" then
+            s"""{"jsonrpc":"2.0","id":1,"result":{"hash":"$hash","parentHash":"$parent","number":"$hexNum"}}"""
+          else s"""{"jsonrpc":"2.0","id":1,"result":"$tag"}"""
+        Stream.emit(okFrame(payload))
+      }
+
+    val rA = nodeWithHeader("A", "0xaaa", "0x099", "0x64") // height 100
+    val rB = nodeWithHeader("B", "0xaaa", "0x099", "0x64") // height 100
+    val rC = nodeWithHeader("C", "0xccc", "0x059", "0x3c") // height 60 (lag 40)
+
+    val policy = RoutingHealthPolicy(maxLag = Some(5L), minCorroboration = 2)
+
+    val resources = for
+      oA <- ObservationProbeRemote.resource(rA, List(probe))
+      oB <- ObservationProbeRemote.resource(rB, List(probe))
+      oC <- ObservationProbeRemote.resource(rC, List(probe))
+    yield (oA, oB, oC)
+
+    resources.use { case (oA, oB, oC) =>
+      for
+        _         <- IO.sleep(150.millis) // allow initial polls to populate Health AST
+        lb        <- LoadBalancer.roundRobin(List(oA, oB, oC), policy)
+        responses <- (1 to 6).toList.traverse { _ =>
+          lb(sampleReq).compile.toList.map(fs => new String(fs.flatMap(_.bytes.toArray).toArray, "UTF-8"))
+        }
+        _ <- IO(
+          assert(
+            responses.forall(r => r.contains("\"A\"") || r.contains("\"B\"")),
+            s"unexpected lagging node hit: $responses"
+          )
+        )
+        _ <- IO(assert(!responses.exists(_.contains("\"C\"")), s"lagging node C should be excluded: $responses"))
+      yield ()
+    }
+  }
+
+  test("ObservationProbeRemote supports scalar Height (e.g. Solana getSlot) and Readiness probes without labels") {
+    val slotProbe = ProbeSpec.Height(
+      period = 50.millis,
+      request = WireRequest(RequestID.Num(1), RpcMethod("getSlot"), None),
+      valuePath = List("result"),
+      decoder = HeightDecoder.IntNumber
+    )
+    val healthProbe = ProbeSpec.Readiness(
+      period = 50.millis,
+      request = WireRequest(RequestID.Num(1), RpcMethod("getHealth"), None),
+      valuePath = List("result"),
+      expected = Json.fromString("ok")
+    )
+
+    def solanaNode(tag: String, slot: Long, health: String): Remote =
+      stubRemote { req =>
+        val method  = req.body.parsed.values.head.method.value
+        val payload = method match
+          case "getSlot"   => s"""{"jsonrpc":"2.0","id":1,"result":$slot}"""
+          case "getHealth" => s"""{"jsonrpc":"2.0","id":1,"result":"$health"}"""
+          case _           => s"""{"jsonrpc":"2.0","id":1,"result":"$tag"}"""
+        Stream.emit(okFrame(payload))
+      }
+
+    val rA = solanaNode("A", 300_005L, "ok")
+    val rB = solanaNode("B", 300_002L, "ok")
+    val rC = solanaNode("C", 300_005L, "behind") // fails readiness probe
+    val rD = solanaNode("D", 299_000L, "ok")     // lags by 1002 slots
+
+    val policy = RoutingHealthPolicy(maxLag = Some(10L), minCorroboration = 2)
+
+    val resources = for
+      oA <- ObservationProbeRemote.resource(rA, List(slotProbe, healthProbe))
+      oB <- ObservationProbeRemote.resource(rB, List(slotProbe, healthProbe))
+      oC <- ObservationProbeRemote.resource(rC, List(slotProbe, healthProbe))
+      oD <- ObservationProbeRemote.resource(rD, List(slotProbe, healthProbe))
+    yield (oA, oB, oC, oD)
+
+    resources.use { case (oA, oB, oC, oD) =>
+      for
+        _         <- IO.sleep(150.millis)
+        lb        <- LoadBalancer.roundRobin(List(oA, oB, oC, oD), policy)
+        responses <- (1 to 8).toList.traverse { _ =>
+          lb(sampleReq).compile.toList.map(fs => new String(fs.flatMap(_.bytes.toArray).toArray, "UTF-8"))
+        }
+        _ <- IO(
+          assert(
+            responses.forall(r => r.contains("\"A\"") || r.contains("\"B\"")),
+            s"expected only healthy fresh nodes A/B, got: $responses"
+          )
+        )
+      yield ()
+    }
+  }
+
   test("Failover respects failoverOnEmptyResult declaratively") {
     val emptyPrimary = stubRemote(_ => Stream.emit(errorFrame(ErrorSource.EmptyResult, code = None)))
     val okSecondary  = stubRemote(_ => Stream.emit(okFrame("""{"jsonrpc":"2.0","id":1,"result":"from-secondary"}""")))
@@ -92,31 +201,35 @@ class PassiveHealthAndProbeTest extends CatsEffectSuite:
     yield ()
   }
 
-  test("Failover and Fallback skip degraded primary when RoutingHealthPolicy enforces maxErrorRate") {
-    val policy     = RoutingHealthPolicy(maxErrorRate = 0.2)
-    val highErrors = TrafficSnapshot(total = 10, errorCount = 8, throttleCount = 0, emptyCount = 0, 10, 20)
-    val okTraffic  = TrafficSnapshot(total = 10, errorCount = 0, throttleCount = 0, emptyCount = 0, 10, 20)
+  test("Failover and Fallback skip lagging primary when RoutingHealthPolicy enforces maxLag") {
+    val policy = RoutingHealthPolicy(maxLag = Some(2L), minCorroboration = 1)
+    val now    = java.time.Instant.parse("2026-12-07T12:00:00Z")
 
-    val degradedPrimary = new Remote:
+    val primaryId   = RemoteId("primary")
+    val secondaryId = RemoteId("secondary")
+
+    val laggingPrimary = new Remote:
       override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
         Stream.emit(okFrame("""{"jsonrpc":"2.0","id":1,"result":"from-primary"}"""))
-      override val healthCheck: Check =
-        Check.constant(Health.alwaysEnabled.withTraffic(highErrors))
+      override val healthCheck: Check = Check.constant(
+        Health.alwaysEnabled.withTip(TipObs.singleOpen(primaryId, "h90", "h89", 90L, now))
+      )
 
-    val healthySecondary = new Remote:
+    val freshSecondary = new Remote:
       override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
         Stream.emit(okFrame("""{"jsonrpc":"2.0","id":1,"result":"from-secondary"}"""))
-      override val healthCheck: Check =
-        Check.constant(Health.alwaysEnabled.withTraffic(okTraffic))
+      override val healthCheck: Check = Check.constant(
+        Health.alwaysEnabled.withTip(TipObs.singleOpen(secondaryId, "h100", "h99", 100L, now))
+      )
 
-    val fo = Failover(degradedPrimary, healthySecondary, policy = policy)
-    val fb = Fallback(degradedPrimary, healthySecondary, policy = policy)
+    val fo = Failover(laggingPrimary, freshSecondary, policy = policy)
+    val fb = Fallback(laggingPrimary, freshSecondary, policy = policy)
 
     for
       foRes <- fo(sampleReq).compile.toList.map(fs => new String(fs.flatMap(_.bytes.toArray).toArray, "UTF-8"))
       fbRes <- fb(sampleReq).compile.toList.map(fs => new String(fs.flatMap(_.bytes.toArray).toArray, "UTF-8"))
-      _     <- IO(assert(foRes.contains("from-secondary"), s"expected Failover to skip degraded primary: $foRes"))
-      _     <- IO(assert(fbRes.contains("from-secondary"), s"expected Fallback to skip degraded primary: $fbRes"))
+      _     <- IO(assert(foRes.contains("from-secondary"), s"expected Failover to skip lagging primary: $foRes"))
+      _     <- IO(assert(fbRes.contains("from-secondary"), s"expected Fallback to skip lagging primary: $fbRes"))
     yield ()
   }
 
@@ -138,5 +251,35 @@ class PassiveHealthAndProbeTest extends CatsEffectSuite:
       h2  <- obs.healthCheck.get
       _   <- IO(assertEquals(HealthPolicy.isAvailable(h2), true))
       _   <- IO(assertEquals(h2.trafficSnapshots.head.total, 0L))
+    yield ()
+  }
+
+  test("ObservationProbeRemote marks Readiness false when child stream raises an error") {
+    val probe = ProbeSpec.Readiness(
+      period = 40.millis,
+      request = WireRequest(RequestID.Num(1), RpcMethod("getHealth"), None),
+      valuePath = List("result"),
+      expected = Json.fromString("ok")
+    )
+
+    for
+      failRef <- Ref.of[IO, Boolean](false)
+      child = stubRemote { _ =>
+        Stream.eval(failRef.get).flatMap {
+          case false => Stream.emit(okFrame("""{"jsonrpc":"2.0","id":1,"result":"ok"}"""))
+          case true  => Stream.raiseError[IO](new RuntimeException("connection reset"))
+        }
+      }
+      _ <- ObservationProbeRemote.resource(child, List(probe)).use { obs =>
+        for
+          _  <- IO.sleep(80.millis)
+          h1 <- obs.healthCheck.get
+          _  <- IO(assertEquals(HealthPolicy.isAvailable(h1), true))
+          _  <- failRef.set(true)
+          _  <- IO.sleep(100.millis)
+          h2 <- obs.healthCheck.get
+          _  <- IO(assertEquals(HealthPolicy.isAvailable(h2), false))
+        yield ()
+      }
     yield ()
   }

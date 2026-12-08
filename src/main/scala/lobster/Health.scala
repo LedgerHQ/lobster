@@ -41,27 +41,42 @@ enum Health:
   case Leaf(
       liveness: Liveness,
       traffic: Option[TrafficSnapshot] = None,
-      breaker: Option[BreakerState] = None
+      breaker: Option[BreakerState] = None,
+      tip: Option[TipObs] = None
   )
   case Named(name: String, child: Health)
   case All(children: List[Health])
   case Any(children: List[Health])
 
   def withProbe(up: Boolean, checkedAt: Option[Instant] = None): Health = this match
-    case leaf @ Health.Leaf(Liveness.AlwaysEnabled, _, _) =>
+    case leaf @ Health.Leaf(Liveness.AlwaysEnabled, _, _, _) =>
       leaf.copy(liveness = Liveness.Probe(up, checkedAt))
     case Health.Named(n, c) => Health.Named(n, c.withProbe(up, checkedAt))
     case other              => Health.All(List(other, Health.probe(up, checkedAt)))
 
   def withTraffic(snapshot: TrafficSnapshot): Health = this match
-    case leaf @ Health.Leaf(_, None, _) => leaf.copy(traffic = Some(snapshot))
-    case Health.Named(n, c)             => Health.Named(n, c.withTraffic(snapshot))
+    case leaf @ Health.Leaf(_, None, _, _) => leaf.copy(traffic = Some(snapshot))
+    case Health.Named(n, c)                => Health.Named(n, c.withTraffic(snapshot))
     case other => Health.All(List(other, Health.Leaf(Liveness.AlwaysEnabled, traffic = Some(snapshot))))
 
   def withBreaker(state: BreakerState): Health = this match
-    case leaf @ Health.Leaf(_, _, None) => leaf.copy(breaker = Some(state))
-    case Health.Named(n, c)             => Health.Named(n, c.withBreaker(state))
+    case leaf @ Health.Leaf(_, _, None, _) => leaf.copy(breaker = Some(state))
+    case Health.Named(n, c)                => Health.Named(n, c.withBreaker(state))
     case other => Health.All(List(other, Health.Leaf(Liveness.AlwaysEnabled, breaker = Some(state))))
+
+  def withTip(obs: TipObs): Health = this match
+    case leaf: Health.Leaf =>
+      val next = leaf.tip.fold(obs)(TipObs.merge(_, obs))
+      leaf.copy(tip = Some(next))
+    case Health.Named(n, c) => Health.Named(n, c.withTip(obs))
+    case other              =>
+      Health.All(List(other, Health.Leaf(Liveness.AlwaysEnabled, tip = Some(obs))))
+
+  def mergedTip: Option[TipObs] = this match
+    case leaf: Health.Leaf  => leaf.tip
+    case Health.Named(_, c) => c.mergedTip
+    case Health.All(cs)     => TipObs.mergeAll(cs.flatMap(_.mergedTip))
+    case Health.Any(cs)     => TipObs.mergeAll(cs.flatMap(_.mergedTip))
 
   def trafficSnapshots: List[TrafficSnapshot] = this match
     case leaf: Health.Leaf  => leaf.traffic.toList

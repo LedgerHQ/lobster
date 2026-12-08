@@ -8,6 +8,8 @@ final case class RoutingHealthPolicy(
     maxErrorRate: Double = 0.5,
     maxThrottleRate: Double = 0.8,
     maxEmptyRate: Option[Double] = None,
+    maxLag: Option[Long] = None,
+    minCorroboration: Int = 2,
     gracefulFallback: Boolean = true
 )
 
@@ -33,7 +35,7 @@ object HealthPolicy:
    * `Fallback`, and `Flowchart`.
    */
   def isAvailable(health: Health): Boolean = health match
-    case Health.Leaf(liveness, _, breaker) =>
+    case Health.Leaf(liveness, _, breaker, _) =>
       val live = liveness match
         case Liveness.AlwaysEnabled  => true
         case Liveness.AlwaysDisabled => false
@@ -48,11 +50,12 @@ object HealthPolicy:
 
   /**
    * Evaluates a group of candidate remotes against their [[Health]] ASTs and a
-   * [[RoutingHealthPolicy]].
+   * [[RoutingHealthPolicy]], merging any [[TipObs]] across the group (via `braid.join` for
+   * [[TipObs.Forest]] or corroborated reference height for [[TipObs.Height]]).
    *
    * Returns candidates ordered best-first. If `policy.gracefulFallback` is true and every
-   * hard-healthy candidate breaches a soft threshold, the hard-healthy candidates are returned
-   * sorted by score rather than dropping all traffic.
+   * hard-healthy candidate breaches a soft threshold (e.g. widespread lag or chain halt), the
+   * hard-healthy candidates are returned sorted by score rather than dropping all traffic.
    */
   def select[A](
       candidates: List[(A, Health)],
@@ -60,25 +63,44 @@ object HealthPolicy:
   ): List[A] =
     if candidates.isEmpty then Nil
     else
+      val mergedTip                                   = TipObs.mergeAll(candidates.flatMap(_._2.mergedTip))
+      val tipStatuses: Map[RemoteId, RemoteTipStatus] =
+        mergedTip.map(_.statusByRemote(policy.minCorroboration)).getOrElse(Map.empty)
+      val tipConflicts: Set[RemoteId] =
+        mergedTip.map(_.conflictingRemotes(policy.minCorroboration)).getOrElse(Set.empty)
+
       val scored: List[CandidateScore[A]] = candidates.map: (item, health) =>
-        val hardOk       = isAvailable(health)
-        val traffic      = health.trafficSnapshots
-        val errorRate    = if traffic.isEmpty then 0.0 else traffic.map(_.errorRate).max
-        val throttleRate = if traffic.isEmpty then 0.0 else traffic.map(_.throttleRate).max
-        val emptyRate    = if traffic.isEmpty then 0.0 else traffic.map(_.emptyRate).max
-        val p90Latency   = if traffic.isEmpty then 0L else traffic.map(_.p90LatencyMs).max
+        val baseAvailable = isAvailable(health)
+        val traffic       = health.trafficSnapshots
+        val errorRate     = if traffic.isEmpty then 0.0 else traffic.map(_.errorRate).max
+        val throttleRate  = if traffic.isEmpty then 0.0 else traffic.map(_.throttleRate).max
+        val emptyRate     = if traffic.isEmpty then 0.0 else traffic.map(_.emptyRate).max
+        val p90Latency    = if traffic.isEmpty then 0L else traffic.map(_.p90LatencyMs).max
+        val rids          = health.mergedTip.map(_.remoteIds).getOrElse(Set.empty)
+        val validRids     =
+          rids.filter(rid => !tipConflicts.contains(rid) && tipStatuses.get(rid).forall(!_.isOnLostFork))
+        val bestLag =
+          validRids.toList.flatMap(tipStatuses.get).map(_.lag).minOption
+
+        val hardOk =
+          baseAvailable && (rids.isEmpty || validRids.nonEmpty)
+
+        val lagOk =
+          policy.maxLag.forall(max => bestLag.forall(_ <= max))
 
         val softOk =
           hardOk &&
             errorRate <= policy.maxErrorRate &&
             throttleRate <= policy.maxThrottleRate &&
-            policy.maxEmptyRate.forall(emptyRate <= _)
+            policy.maxEmptyRate.forall(emptyRate <= _) &&
+            lagOk
 
         val penalty =
           errorRate * 100.0 +
             throttleRate * 50.0 +
             emptyRate * 20.0 +
-            (p90Latency.toDouble / 1000.0)
+            (p90Latency.toDouble / 1000.0) +
+            bestLag.fold(0.0)(_.toDouble * 10.0)
 
         CandidateScore(item, hardHealthy = hardOk, softHealthy = softOk, score = penalty)
 
