@@ -11,27 +11,38 @@ import cats.effect.Ref
 import cats.effect.ResourceIO
 import cats.syntax.all.*
 import fs2.Stream
+import fs2.concurrent.SignallingRef
+import java.util.concurrent.atomic.LongAdder
+import org.HdrHistogram.Histogram
+import org.HdrHistogram.Recorder
+import scala.collection.immutable.Queue
 import scala.concurrent.duration.*
-
-private final case class RequestObservation(ttfbNanos: Option[Long], outcome: TrafficOutcome)
 
 /**
  * Purely passive [[Remote]] wrapper that observes traffic metrics (5xx/transport errors, HTTP 429s,
  * TTFB latency quantiles) over a sliding time window and monotonically enriches the wrapped child's
  * [[RemoteStatus]] AST. It never blocks, alters, or rejects requests.
  */
-class Observer private (child: Remote, window: TrafficWindow) extends Remote:
+class Observer private (
+    child: Remote,
+    counters: Observer.Counters,
+    snapshotRef: SignallingRef[IO, TrafficSnapshot],
+    refreshAction: IO[Unit]
+) extends Remote:
+
+  import Observer.Outcome
+  import Observer.RequestObservation
 
   /**
-   * Forces an immediate bucket fold into the snapshot (useful in deterministic tests).
+   * Forces an immediate aggregation of pending counters (useful in deterministic tests).
    */
-  def refreshSnapshot: IO[Unit] = window.refresh
+  def refreshSnapshot: IO[Unit] = refreshAction
 
   override val healthCheck: Check = new Check:
     override def isUp: IO[Boolean] = child.healthCheck.isUp
 
     override def status: IO[RemoteStatus] =
-      (child.healthCheck.status, window.snapshot).mapN((base, snap) => base.withTraffic(snap))
+      (child.healthCheck.status, snapshotRef.get).mapN((base, snap) => base.withTraffic(snap))
 
     override def discrete: Stream[IO, RemoteStatus] =
       Stream
@@ -40,7 +51,7 @@ class Observer private (child: Remote, window: TrafficWindow) extends Remote:
           val triggers: Stream[IO, Unit] =
             Stream(
               child.healthCheck.discrete.void,
-              window.discrete.drop(1).void
+              snapshotRef.discrete.drop(1).void
             ).parJoinUnbounded
           (Stream.emit(initial) ++ triggers.evalMap(_ => status)).changes
 
@@ -49,15 +60,14 @@ class Observer private (child: Remote, window: TrafficWindow) extends Remote:
       .eval(Clock[IO].monotonic)
       .flatMap: start =>
         Stream
-          .eval(Ref.of[IO, RequestObservation](RequestObservation(ttfbNanos = None, outcome = TrafficOutcome.Success)))
+          .eval(Ref.of[IO, RequestObservation](RequestObservation(ttfbNanos = None, outcome = Outcome.Success)))
           .flatMap: obsRef =>
             child(req)
               .evalTap(frame => observeFrame(obsRef, frame))
               .onFinalizeCase:
-                case cats.effect.Resource.ExitCase.Succeeded  => recordFinal(obsRef, start, TrafficOutcome.Success)
-                case cats.effect.Resource.ExitCase.Errored(_) =>
-                  recordFinal(obsRef, start, TrafficOutcome.UpstreamError)
-                case cats.effect.Resource.ExitCase.Canceled => IO.unit
+                case cats.effect.Resource.ExitCase.Succeeded  => recordFinal(obsRef, start, Outcome.Success)
+                case cats.effect.Resource.ExitCase.Errored(_) => recordFinal(obsRef, start, Outcome.UpstreamError)
+                case cats.effect.Resource.ExitCase.Canceled   => IO.unit
 
   private def observeFrame(obsRef: Ref[IO, RequestObservation], frame: ResponseFrame): IO[Unit] =
     val frameOutcome = classifyFrame(frame)
@@ -68,39 +78,118 @@ class Observer private (child: Remote, window: TrafficWindow) extends Remote:
         ttfbIO.flatMap: ttfb =>
           obsRef.update(o => RequestObservation(o.ttfbNanos.orElse(Some(ttfb)), o.outcome.merge(frameOutcome)))
 
-  private def recordFinal(
-      obsRef: Ref[IO, RequestObservation],
-      start: FiniteDuration,
-      exitOutcome: TrafficOutcome
-  ): IO[Unit] =
+  private def recordFinal(obsRef: Ref[IO, RequestObservation], start: FiniteDuration, exitOutcome: Outcome): IO[Unit] =
     for
       obs <- obsRef.get
       end <- Clock[IO].monotonic
       ttfbNs    = obs.ttfbNanos.getOrElse(end.toNanos)
       latencyMs = math.max(0L, (ttfbNs - start.toNanos) / 1_000_000L)
-      _ <- window.record(obs.outcome.merge(exitOutcome), latencyMs)
+      _ <- IO(counters.record(obs.outcome.merge(exitOutcome), latencyMs))
     yield ()
 
-  private def classifyFrame(frame: ResponseFrame): TrafficOutcome = frame match
+  private def classifyFrame(frame: ResponseFrame): Outcome = frame match
     case ResponseFrame.ErrorBodyEnd(_, _, err) =>
       err.source match
-        case ErrorSource.UpstreamHttp(429, _)                     => TrafficOutcome.Throttled
-        case ErrorSource.UpstreamHttp(status, _) if status >= 500 => TrafficOutcome.UpstreamError
-        case _: ErrorSource.Transport                             => TrafficOutcome.UpstreamError
+        case ErrorSource.UpstreamHttp(429, _)                     => Outcome.Throttled
+        case ErrorSource.UpstreamHttp(status, _) if status >= 500 => Outcome.UpstreamError
+        case _: ErrorSource.Transport                             => Outcome.UpstreamError
         case ErrorSource.Node | ErrorSource.EmptyResult | ErrorSource.Policy | _: ErrorSource.Lobster |
             _: ErrorSource.UpstreamHttp =>
-          TrafficOutcome.Success
-    case _ => TrafficOutcome.Success
+          Outcome.Success
+    case _ => Outcome.Success
 
   override def dependencies: Map[String, Remote] = Map("Observed" -> child)
 
 object Observer:
+
+  private val MaxTrackableLatencyMs = 60_000L
+  private val SignificantDigits     = 2
+
+  private enum Outcome:
+    case Success, Throttled, UpstreamError
+
+    def merge(other: Outcome): Outcome =
+      if other.ordinal > this.ordinal then other else this
+
+  private final case class RequestObservation(ttfbNanos: Option[Long], outcome: Outcome)
+
+  private final case class Slice(
+      recordedAtNanos: Long,
+      total: Long,
+      errors: Long,
+      throttles: Long,
+      histogram: Histogram
+  )
+
+  private final class Counters:
+    private val total     = new LongAdder
+    private val errors    = new LongAdder
+    private val throttles = new LongAdder
+    private val latency   = new Recorder(1L, MaxTrackableLatencyMs, SignificantDigits)
+
+    def record(outcome: Outcome, latencyMs: Long): Unit =
+      total.increment()
+      outcome match
+        case Outcome.UpstreamError => errors.increment()
+        case Outcome.Throttled     => throttles.increment()
+        case Outcome.Success       => ()
+      latency.recordValue(math.min(math.max(0L, latencyMs), MaxTrackableLatencyMs))
+
+    def drain(nowNanos: Long): Slice =
+      Slice(
+        recordedAtNanos = nowNanos,
+        total = total.sumThenReset(),
+        errors = errors.sumThenReset(),
+        throttles = throttles.sumThenReset(),
+        histogram = latency.getIntervalHistogram()
+      )
+
+  private def foldSlices(
+      slices: Queue[Slice],
+      nowNanos: Long,
+      ttlNanos: Long,
+      added: Slice
+  ): (Queue[Slice], TrafficSnapshot) =
+    val appended = if added.total > 0L then slices.enqueue(added) else slices
+    val active   = appended.dropWhile(s => (nowNanos - s.recordedAtNanos) > ttlNanos)
+
+    if active.isEmpty then (Queue.empty, TrafficSnapshot.empty)
+    else
+      val merged                     = new Histogram(1L, MaxTrackableLatencyMs, SignificantDigits)
+      val (total, errors, throttles) = active.foldLeft((0L, 0L, 0L)):
+        case ((t, e, th), s) =>
+          merged.add(s.histogram)
+          (t + s.total, e + s.errors, th + s.throttles)
+
+      val snap = TrafficSnapshot(
+        total = total,
+        errorCount = errors,
+        throttleCount = throttles,
+        p50LatencyMs = if merged.getTotalCount > 0L then merged.getValueAtPercentile(50.0) else 0L,
+        p90LatencyMs = if merged.getTotalCount > 0L then merged.getValueAtPercentile(90.0) else 0L
+      )
+      (active, snap)
 
   def make(
       child: Remote,
       windowTtl: FiniteDuration = 60.seconds,
       refreshInterval: FiniteDuration = 250.millis
   ): ResourceIO[Observer] =
-    TrafficWindow
-      .make(windowTtl, refreshInterval)
-      .map(new Observer(child, _))
+    val ttlNanos = windowTtl.toNanos
+    for
+      counters    <- IO(new Counters).toResource
+      slicesRef   <- Ref.of[IO, Queue[Slice]](Queue.empty).toResource
+      snapshotRef <- SignallingRef.of[IO, TrafficSnapshot](TrafficSnapshot.empty).toResource
+      refreshAction =
+        for
+          nowNs    <- Clock[IO].monotonic.map(_.toNanos)
+          slice    <- IO(counters.drain(nowNs))
+          nextSnap <- slicesRef.modify(foldSlices(_, nowNs, ttlNanos, slice))
+          _        <- snapshotRef.update(cur => if cur == nextSnap then cur else nextSnap)
+        yield ()
+      _ <- refreshAction
+        .andWait(refreshInterval)
+        .foreverM
+        .background
+        .void
+    yield new Observer(child, counters, snapshotRef, refreshAction)
