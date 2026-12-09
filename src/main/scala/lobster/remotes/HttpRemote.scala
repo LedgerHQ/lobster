@@ -65,11 +65,13 @@ class HttpRemote(
       case Version.V1 =>
         _.map:
           case ResponseFrame.Header(chunk, id) => ResponseFrame.Header(patchJsonRpcV1Prefix(chunk), shiftId(id))
-          case e @ ResponseFrame.ErrorHeader(chunk, err) if err.source == ErrorSource.Node =>
+          case e @ ResponseFrame.ErrorHeader(chunk, err)
+              if err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult =>
             e.copy(chunk = patchJsonRpcV1Prefix(chunk))
           case end: ResponseFrame.BodyEnd =>
             end.copy(id = shiftId(end.id))
-          case end @ ResponseFrame.ErrorBodyEnd(_, _, err) if err.source == ErrorSource.Node =>
+          case end @ ResponseFrame.ErrorBodyEnd(_, _, err)
+              if err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult =>
             end.copy(id = shiftId(end.id))
           case frame => frame
       case Version.V2 => identity
