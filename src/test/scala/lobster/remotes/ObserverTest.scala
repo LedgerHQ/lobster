@@ -36,13 +36,11 @@ class ObserverTest extends CatsEffectSuite:
       override val healthCheck: Check                                = check
 
   test("Observer passively classifies 429 and 5xx without blocking traffic") {
-    val config = ObserverConfig(windowTtl = 10.seconds, bucketCount = 10)
-
     for
       calls <- Ref.of[IO, Int](0)
       mode  <- Ref.of[IO, ResponseFrame](okFrame("""{"jsonrpc":"2.0","id":1,"result":"0x1"}"""))
       child = stubRemote(_ => Stream.eval(calls.update(_ + 1) *> mode.get))
-      _ <- Observer.make(child, config).use { obs =>
+      _ <- Observer.make(child, windowTtl = 10.seconds, bucketCount = 10).use { obs =>
         for
           // 1) HTTP 429 increments throttleCount
           _  <- mode.set(errorFrame(ErrorSource.UpstreamHttp(429, "Too Many Requests")))
@@ -69,14 +67,9 @@ class ObserverTest extends CatsEffectSuite:
   }
 
   test("Observer expires stale buckets after windowTtl") {
-    val config = ObserverConfig(
-      windowTtl = 80.millis,
-      bucketCount = 4,
-      refreshInterval = 20.millis
-    )
     val failingChild = stubRemote(_ => Stream.emit(errorFrame(ErrorSource.UpstreamHttp(503, "Service Unavailable"))))
 
-    Observer.make(failingChild, config).use { obs =>
+    Observer.make(failingChild, windowTtl = 80.millis, bucketCount = 4, refreshInterval = 20.millis).use { obs =>
       for
         _  <- obs(sampleReq).compile.drain
         _  <- obs.refreshSnapshot
@@ -92,13 +85,12 @@ class ObserverTest extends CatsEffectSuite:
   }
 
   test("Observer records once per stream with worst outcome (ErrorBodyEnd + stream error)") {
-    val config      = ObserverConfig(windowTtl = 10.seconds, bucketCount = 10)
     val brokenChild = stubRemote(_ =>
       Stream.emit(errorFrame(ErrorSource.UpstreamHttp(503, "Service Unavailable"))) ++
         Stream.raiseError[IO](new RuntimeException("boom"))
     )
 
-    Observer.make(brokenChild, config).use { obs =>
+    Observer.make(brokenChild, windowTtl = 10.seconds, bucketCount = 10).use { obs =>
       for
         _ <- obs(sampleReq).compile.drain.attempt
         _ <- obs.refreshSnapshot

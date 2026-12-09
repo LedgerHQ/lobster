@@ -13,12 +13,6 @@ import cats.syntax.all.*
 import fs2.Stream
 import scala.concurrent.duration.*
 
-final case class ObserverConfig(
-    windowTtl: FiniteDuration = 60.seconds,
-    bucketCount: Int = 60,
-    refreshInterval: FiniteDuration = 250.millis
-)
-
 private final case class RequestObservation(ttfbNanos: Option[Long], outcome: TrafficOutcome)
 
 /**
@@ -102,7 +96,12 @@ class Observer private (child: Remote, window: TrafficWindow) extends Remote:
 
 object Observer:
 
-  def make(child: Remote, config: ObserverConfig = ObserverConfig()): ResourceIO[Observer] =
+  def make(
+      child: Remote,
+      windowTtl: FiniteDuration = 60.seconds,
+      bucketCount: Int = 60,
+      refreshInterval: FiniteDuration = 250.millis
+  ): ResourceIO[Observer] =
     TrafficWindow
-      .make(config.windowTtl, config.bucketCount, config.refreshInterval)
+      .make(windowTtl, bucketCount, refreshInterval)
       .map(new Observer(child, _))

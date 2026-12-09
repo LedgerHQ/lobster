@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 package lobster
-package remotes
 
 import cats.effect.Clock
 import cats.effect.IO
