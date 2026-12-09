@@ -143,6 +143,9 @@ object LobsterServer {
             case _ =>
               debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
         else debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
+      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.EmptyResult, _, _)) =>
+        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} empty result from backend"))
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Lobster(msg), _, _)) =>
         val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
         warn(

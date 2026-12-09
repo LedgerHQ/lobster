@@ -52,7 +52,8 @@ object RemoteDesc:
       primary: RemoteDesc,
       fallback: RemoteDesc,
       mode: FailoverHealthMode = FailoverHealthMode.All,
-      nonFailoverErrorCodes: List[Int] = Nil
+      nonFailoverErrorCodes: List[Int] = Nil,
+      failoverOnEmptyResult: Boolean = true
   ) extends Value
 
   case class Switch(

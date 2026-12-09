@@ -14,6 +14,7 @@ final case class IDContext(value: RequestID, from: Int, to: Int)
 // Where an error response comes from. The logs depend on it.
 enum ErrorSource:
   case Node                     // the node answered with an error
+  case EmptyResult              // the node answered with result: null (and no error object)
   case Lobster(message: String) // Lobster failed: timeout, node unreachable, ...
   case Policy                   // Lobster refused the method on purpose: Deny, MethodFilter
 

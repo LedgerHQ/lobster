@@ -17,29 +17,34 @@ object Failover:
       primary: Remote,
       secondary: Remote,
       mode: FailoverHealthMode = FailoverHealthMode.All,
-      nonFailoverErrorCodes: Set[Int] = Set.empty
+      nonFailoverErrorCodes: Set[Int] = Set.empty,
+      failoverOnEmptyResult: Boolean = true
   ): Failover =
     val hc = mode match
       case FailoverHealthMode.All => primary.healthCheck && secondary.healthCheck
       case FailoverHealthMode.Any => primary.healthCheck || secondary.healthCheck
-    new Failover(primary, secondary, hc, nonFailoverErrorCodes)
+    new Failover(primary, secondary, hc, nonFailoverErrorCodes, failoverOnEmptyResult)
 
 class Failover(
     primary: Remote,
     secondary: Remote,
     override val healthCheck: Check,
-    nonFailoverErrorCodes: Set[Int] = Set.empty
+    nonFailoverErrorCodes: Set[Int] = Set.empty,
+    failoverOnEmptyResult: Boolean = true
 ) extends Remote:
 
   // An error whose JSON-RPC code is configured as non-failover is returned as-is.
-  // Chosen once: with no codes configured, every error fails over.
+  // Empty results (`result: null`) only fail over when `failoverOnEmptyResult` is enabled.
   private val shouldFailover: ErrorContext => Boolean =
-    if nonFailoverErrorCodes.isEmpty then _ => true
-    else
-      err =>
-        err.code match
-          case Some(code) => !nonFailoverErrorCodes.contains(code)
-          case None       => true
+    err =>
+      err.source match
+        case ErrorSource.EmptyResult => failoverOnEmptyResult
+        case _                       =>
+          if nonFailoverErrorCodes.isEmpty then true
+          else
+            err.code match
+              case Some(code) => !nonFailoverErrorCodes.contains(code)
+              case None       => true
 
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"

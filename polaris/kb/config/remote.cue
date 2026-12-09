@@ -58,6 +58,8 @@ package config
 	mode?:    #FailoverHealthMode
 	// JSON-RPC error codes returned as-is instead of replayed on fallback.
 	nonFailoverErrorCodes?: [...int]
+	// Whether `result: null` responses trigger failover to fallback (defaults to true).
+	failoverOnEmptyResult?: bool
 }
 
 #SwitchBranch: {
