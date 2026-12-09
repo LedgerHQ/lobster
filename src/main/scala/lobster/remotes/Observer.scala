@@ -20,13 +20,13 @@ import scala.concurrent.duration.*
 
 /**
  * Purely passive [[Remote]] wrapper that observes traffic metrics (5xx/transport errors, HTTP 429s,
- * TTFB latency quantiles) over a sliding time window and monotonically enriches the wrapped child's
- * [[RemoteStatus]] AST. It never blocks, alters, or rejects requests.
+ * TTFB latency quantiles) over a sliding time window and attaches [[TrafficStats]] to the wrapped
+ * child's [[Health]]. It never blocks, alters, or rejects requests.
  */
 class Observer private (
     child: Remote,
     counters: Observer.Counters,
-    snapshotRef: SignallingRef[IO, TrafficSnapshot],
+    statsRef: SignallingRef[IO, TrafficStats],
     refreshAction: IO[Unit]
 ) extends Remote:
 
@@ -41,19 +41,19 @@ class Observer private (
   override val healthCheck: Check = new Check:
     override def isUp: IO[Boolean] = child.healthCheck.isUp
 
-    override def status: IO[RemoteStatus] =
-      (child.healthCheck.status, snapshotRef.get).mapN((base, snap) => base.withTraffic(snap))
+    override def health: IO[Health] =
+      (child.healthCheck.health, statsRef.get).mapN((h, stats) => h.copy(traffic = Some(stats)))
 
-    override def discrete: Stream[IO, RemoteStatus] =
+    override def discrete: Stream[IO, Health] =
       Stream
-        .eval(status)
+        .eval(health)
         .flatMap: initial =>
           val triggers: Stream[IO, Unit] =
             Stream(
               child.healthCheck.discrete.void,
-              snapshotRef.discrete.drop(1).void
+              statsRef.discrete.drop(1).void
             ).parJoinUnbounded
-          (Stream.emit(initial) ++ triggers.evalMap(_ => status)).changes
+          (Stream.emit(initial) ++ triggers.evalMap(_ => health)).changes
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
@@ -115,32 +115,32 @@ object Observer:
 
   private final case class Slice(
       recordedAtNanos: Long,
-      total: Long,
+      requests: Long,
       errors: Long,
-      throttles: Long,
+      throttled: Long,
       histogram: Histogram
   )
 
   private final class Counters:
-    private val total     = new LongAdder
+    private val requests  = new LongAdder
     private val errors    = new LongAdder
-    private val throttles = new LongAdder
+    private val throttled = new LongAdder
     private val latency   = new Recorder(1L, MaxTrackableLatencyMs, SignificantDigits)
 
     def record(outcome: Outcome, latencyMs: Long): Unit =
-      total.increment()
+      requests.increment()
       outcome match
         case Outcome.UpstreamError => errors.increment()
-        case Outcome.Throttled     => throttles.increment()
+        case Outcome.Throttled     => throttled.increment()
         case Outcome.Success       => ()
       latency.recordValue(math.min(math.max(0L, latencyMs), MaxTrackableLatencyMs))
 
     def drain(nowNanos: Long): Slice =
       Slice(
         recordedAtNanos = nowNanos,
-        total = total.sumThenReset(),
+        requests = requests.sumThenReset(),
         errors = errors.sumThenReset(),
-        throttles = throttles.sumThenReset(),
+        throttled = throttled.sumThenReset(),
         histogram = latency.getIntervalHistogram()
       )
 
@@ -149,26 +149,26 @@ object Observer:
       nowNanos: Long,
       ttlNanos: Long,
       added: Slice
-  ): (Queue[Slice], TrafficSnapshot) =
-    val appended = if added.total > 0L then slices.enqueue(added) else slices
+  ): (Queue[Slice], TrafficStats) =
+    val appended = if added.requests > 0L then slices.enqueue(added) else slices
     val active   = appended.dropWhile(s => (nowNanos - s.recordedAtNanos) > ttlNanos)
 
-    if active.isEmpty then (Queue.empty, TrafficSnapshot.empty)
+    if active.isEmpty then (Queue.empty, TrafficStats.empty)
     else
-      val merged                     = new Histogram(1L, MaxTrackableLatencyMs, SignificantDigits)
-      val (total, errors, throttles) = active.foldLeft((0L, 0L, 0L)):
-        case ((t, e, th), s) =>
+      val merged                        = new Histogram(1L, MaxTrackableLatencyMs, SignificantDigits)
+      val (requests, errors, throttled) = active.foldLeft((0L, 0L, 0L)):
+        case ((r, e, th), s) =>
           merged.add(s.histogram)
-          (t + s.total, e + s.errors, th + s.throttles)
+          (r + s.requests, e + s.errors, th + s.throttled)
 
-      val snap = TrafficSnapshot(
-        total = total,
-        errorCount = errors,
-        throttleCount = throttles,
-        p50LatencyMs = if merged.getTotalCount > 0L then merged.getValueAtPercentile(50.0) else 0L,
-        p90LatencyMs = if merged.getTotalCount > 0L then merged.getValueAtPercentile(90.0) else 0L
+      val stats = TrafficStats(
+        requests = requests,
+        errors = errors,
+        throttled = throttled,
+        p50Ms = if merged.getTotalCount > 0L then merged.getValueAtPercentile(50.0) else 0L,
+        p90Ms = if merged.getTotalCount > 0L then merged.getValueAtPercentile(90.0) else 0L
       )
-      (active, snap)
+      (active, stats)
 
   def make(
       child: Remote,
@@ -177,19 +177,19 @@ object Observer:
   ): ResourceIO[Observer] =
     val ttlNanos = windowTtl.toNanos
     for
-      counters    <- IO(new Counters).toResource
-      slicesRef   <- Ref.of[IO, Queue[Slice]](Queue.empty).toResource
-      snapshotRef <- SignallingRef.of[IO, TrafficSnapshot](TrafficSnapshot.empty).toResource
+      counters  <- IO(new Counters).toResource
+      slicesRef <- Ref.of[IO, Queue[Slice]](Queue.empty).toResource
+      statsRef  <- SignallingRef.of[IO, TrafficStats](TrafficStats.empty).toResource
       refreshAction =
         for
-          nowNs    <- Clock[IO].monotonic.map(_.toNanos)
-          slice    <- IO(counters.drain(nowNs))
-          nextSnap <- slicesRef.modify(foldSlices(_, nowNs, ttlNanos, slice))
-          _        <- snapshotRef.update(cur => if cur == nextSnap then cur else nextSnap)
+          nowNs     <- Clock[IO].monotonic.map(_.toNanos)
+          slice     <- IO(counters.drain(nowNs))
+          nextStats <- slicesRef.modify(foldSlices(_, nowNs, ttlNanos, slice))
+          _         <- statsRef.update(cur => if cur == nextStats then cur else nextStats)
         yield ()
       _ <- refreshAction
         .andWait(refreshInterval)
         .foreverM
         .background
         .void
-    yield new Observer(child, counters, snapshotRef, refreshAction)
+    yield new Observer(child, counters, statsRef, refreshAction)

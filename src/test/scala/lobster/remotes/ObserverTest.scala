@@ -42,22 +42,22 @@ class ObserverTest extends CatsEffectSuite:
       child = stubRemote(_ => Stream.eval(calls.update(_ + 1) *> mode.get))
       _ <- Observer.make(child, windowTtl = 10.seconds).use { obs =>
         for
-          // 1) HTTP 429 increments throttleCount
+          // 1) HTTP 429 increments throttled
           _  <- mode.set(errorFrame(ErrorSource.UpstreamHttp(429, "Too Many Requests")))
           _  <- obs(sampleReq).compile.drain
           _  <- obs.refreshSnapshot
-          h1 <- obs.healthCheck.status
-          _  <- IO(assertEquals(h1.trafficSnapshots.head.throttleCount, 1L))
-          _  <- IO(assertEquals(h1.trafficSnapshots.head.errorCount, 0L))
+          h1 <- obs.healthCheck.health
+          _  <- IO(assertEquals(h1.traffic.map(_.throttled), Some(1L)))
+          _  <- IO(assertEquals(h1.traffic.map(_.errors), Some(0L)))
           _  <- obs.healthCheck.isUp.map(assertEquals(_, true))
 
-          // 2) Consecutive 503s increment errorCount and still pass through to child (purely passive)
+          // 2) Consecutive 503s increment errors and still pass through to child (purely passive)
           _     <- mode.set(errorFrame(ErrorSource.UpstreamHttp(503, "Service Unavailable")))
           _     <- obs(sampleReq).compile.drain
           _     <- obs(sampleReq).compile.drain
           _     <- obs.refreshSnapshot
-          h2    <- obs.healthCheck.status
-          _     <- IO(assertEquals(h2.trafficSnapshots.head.errorCount, 2L))
+          h2    <- obs.healthCheck.health
+          _     <- IO(assertEquals(h2.traffic.map(_.errors), Some(2L)))
           _     <- obs.healthCheck.isUp.map(assertEquals(_, true))
           total <- calls.get
           _     <- IO(assertEquals(total, 3))
@@ -66,20 +66,20 @@ class ObserverTest extends CatsEffectSuite:
     yield ()
   }
 
-  test("Observer expires stale buckets after windowTtl") {
+  test("Observer expires stale slices after windowTtl") {
     val failingChild = stubRemote(_ => Stream.emit(errorFrame(ErrorSource.UpstreamHttp(503, "Service Unavailable"))))
 
     Observer.make(failingChild, windowTtl = 80.millis, refreshInterval = 20.millis).use { obs =>
       for
         _  <- obs(sampleReq).compile.drain
         _  <- obs.refreshSnapshot
-        h1 <- obs.healthCheck.status
-        _  <- IO(assertEquals(h1.trafficSnapshots.head.errorCount, 1L))
+        h1 <- obs.healthCheck.health
+        _  <- IO(assertEquals(h1.traffic.map(_.errors), Some(1L)))
 
         _  <- IO.sleep(120.millis)
         _  <- obs.refreshSnapshot
-        h2 <- obs.healthCheck.status
-        _  <- IO(assertEquals(h2.trafficSnapshots.head.total, 0L))
+        h2 <- obs.healthCheck.health
+        _  <- IO(assertEquals(h2.traffic.map(_.requests), Some(0L)))
       yield ()
     }
   }
@@ -94,9 +94,9 @@ class ObserverTest extends CatsEffectSuite:
       for
         _ <- obs(sampleReq).compile.drain.attempt
         _ <- obs.refreshSnapshot
-        h <- obs.healthCheck.status
-        _ <- IO(assertEquals(h.trafficSnapshots.head.total, 1L))
-        _ <- IO(assertEquals(h.trafficSnapshots.head.errorCount, 1L))
+        h <- obs.healthCheck.health
+        _ <- IO(assertEquals(h.traffic.map(_.requests), Some(1L)))
+        _ <- IO(assertEquals(h.traffic.map(_.errors), Some(1L)))
       yield ()
     }
   }

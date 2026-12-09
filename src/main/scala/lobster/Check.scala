@@ -4,7 +4,6 @@
 
 package lobster
 
-import cats.effect.Clock
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.ResourceIO
@@ -13,51 +12,68 @@ import fs2.Stream
 import fs2.concurrent.SignallingRef
 import scala.concurrent.duration.FiniteDuration
 
+final case class TrafficStats(
+    requests: Long,
+    errors: Long,
+    throttled: Long,
+    p50Ms: Long,
+    p90Ms: Long
+):
+  def errorRate: Double    = if requests == 0L then 0.0 else errors.toDouble / requests.toDouble
+  def throttleRate: Double = if requests == 0L then 0.0 else throttled.toDouble / requests.toDouble
+
+object TrafficStats:
+  val empty: TrafficStats = TrafficStats(0L, 0L, 0L, 0L, 0L)
+
+final case class Health(
+    up: Boolean,
+    traffic: Option[TrafficStats] = None
+)
+
+object Health:
+  given cats.kernel.Eq[Health] = cats.kernel.Eq.fromUniversalEquals
+
+  val up: Health   = Health(up = true)
+  val down: Health = Health(up = false)
+
 /**
- * Health check algebra separating the hot path ([[isUp]], called on every routed request)
- * from the cold path ([[status]] and [[discrete]], used by admin endpoints, metrics, and
+ * Health check separating the hot path ([[isUp]], called on every routed request)
+ * from the cold path ([[health]] and [[discrete]], used by admin endpoints, metrics, and
  * background ranking).
  */
 trait Check:
   /**
-   * Hot path: O(1) or short-circuiting, zero AST allocations.
+   * Hot path: O(1) or short-circuiting.
    */
   def isUp: IO[Boolean]
 
   /**
-   * Cold path: full [[RemoteStatus]] AST snapshot.
+   * Cold path: current [[Health]] snapshot (availability + optional observed traffic stats).
    */
-  def status: IO[RemoteStatus]
+  def health: IO[Health]
 
   /**
-   * Coarse-grained stream of [[RemoteStatus]] changes.
+   * Stream of [[Health]] changes.
    */
-  def discrete: Stream[IO, RemoteStatus]
+  def discrete: Stream[IO, Health]
 
   final def ||(other: Check): Check = Check.anyOf(List(this, other))
   final def &&(other: Check): Check = Check.allOf(List(this, other))
 
 object Check:
-  private final case class ProbeState(up: Boolean, status: RemoteStatus)
+  val always: Check = constant(Health.up)
+  val never: Check  = constant(Health.down)
 
-  val always: Check = constant(RemoteStatus.alwaysEnabled)
-  val never: Check  = constant(RemoteStatus.alwaysDisabled)
+  def constant(h: Health): Check = new Check:
+    private val upIO: IO[Boolean]    = IO.pure(h.up)
+    private val healthIO: IO[Health] = IO.pure(h)
 
-  def constant(s: RemoteStatus): Check = new Check:
-    private val upIO: IO[Boolean]          = IO.pure(Check.isUp(s))
-    private val statusIO: IO[RemoteStatus] = IO.pure(s)
-
-    override def isUp: IO[Boolean]                  = upIO
-    override def status: IO[RemoteStatus]           = statusIO
-    override def discrete: Stream[IO, RemoteStatus] = Stream.emit(s)
+    override def isUp: IO[Boolean]            = upIO
+    override def health: IO[Health]           = healthIO
+    override def discrete: Stream[IO, Health] = Stream.emit(h)
 
   def apply(value: Boolean): Check =
     if value then always else never
-
-  def named(name: String, child: Check): Check = new Check:
-    override def isUp: IO[Boolean]                  = child.isUp
-    override def status: IO[RemoteStatus]           = child.status.map(RemoteStatus.Named(name, _))
-    override def discrete: Stream[IO, RemoteStatus] = child.discrete.map(RemoteStatus.Named(name, _))
 
   def anyOf(checks: Iterable[Check]): Check =
     val vec = checks.toVector
@@ -65,9 +81,9 @@ object Check:
     else if vec.size == 1 then vec.head
     else
       new Check:
-        override def isUp: IO[Boolean]                  = existsUp(vec, 0)
-        override def status: IO[RemoteStatus]           = vec.traverse(_.status).map(combineAny)
-        override def discrete: Stream[IO, RemoteStatus] = mergeDiscrete(vec, combineAny)
+        override def isUp: IO[Boolean]            = existsUp(vec, 0)
+        override def health: IO[Health]           = isUp.map(Health(_))
+        override def discrete: Stream[IO, Health] = mergeDiscrete(vec, _.exists(_.up))
 
   def allOf(checks: Iterable[Check]): Check =
     val vec = checks.toVector
@@ -75,48 +91,27 @@ object Check:
     else if vec.size == 1 then vec.head
     else
       new Check:
-        override def isUp: IO[Boolean]                  = forallUp(vec, 0)
-        override def status: IO[RemoteStatus]           = vec.traverse(_.status).map(combineAll)
-        override def discrete: Stream[IO, RemoteStatus] = mergeDiscrete(vec, combineAll)
+        override def isUp: IO[Boolean]            = forallUp(vec, 0)
+        override def health: IO[Health]           = isUp.map(Health(_))
+        override def discrete: Stream[IO, Health] = mergeDiscrete(vec, _.forall(_.up))
 
   def periodic(period: FiniteDuration)(action: IO[Boolean]): ResourceIO[Check] =
     SignallingRef
-      .of[IO, ProbeState](ProbeState(up = false, RemoteStatus.probe(up = false)))
+      .of[IO, Boolean](false)
       .toResource
       .flatTap: ref =>
-        (for
-          res <- action.attempt
-          now <- Clock[IO].realTimeInstant
-          up = res.getOrElse(false)
-          _ <- ref.set(ProbeState(up, RemoteStatus.probe(up, Some(now))))
-        yield ())
+        action.attempt
+          .map(_.getOrElse(false))
+          .flatMap(ref.set)
           .andWait(period)
           .foreverM
           .background
           .void
       .map: ref =>
         new Check:
-          override def isUp: IO[Boolean]                  = ref.get.map(_.up)
-          override def status: IO[RemoteStatus]           = ref.get.map(_.status)
-          override def discrete: Stream[IO, RemoteStatus] = ref.discrete.map(_.status)
-
-  /**
-   * Hard liveness & circuit-breaker decision used by `/admin/probes/health`, `LoadBalancer`,
-   * `Failover`, `Fallback`, `SmartRouter`, and `Flowchart`.
-   */
-  def isUp(status: RemoteStatus): Boolean = status match
-    case RemoteStatus.Leaf(liveness, _, breaker) =>
-      val live = liveness match
-        case Liveness.AlwaysEnabled  => true
-        case Liveness.AlwaysDisabled => false
-        case Liveness.Probe(up, _)   => up
-      val breakerAllows = breaker match
-        case Some(_: BreakerState.Open) => false
-        case _                          => true
-      live && breakerAllows
-    case RemoteStatus.Named(_, child) => isUp(child)
-    case RemoteStatus.All(children)   => children.forall(isUp)
-    case RemoteStatus.Any(children)   => children.exists(isUp)
+          override def isUp: IO[Boolean]            = ref.get
+          override def health: IO[Health]           = ref.get.map(Health(_))
+          override def discrete: Stream[IO, Health] = ref.discrete.map(Health(_))
 
   private def existsUp(checks: Vector[Check], idx: Int): IO[Boolean] =
     if idx >= checks.size then IO.pure(false)
@@ -126,40 +121,18 @@ object Check:
     if idx >= checks.size then IO.pure(true)
     else checks(idx).isUp.flatMap(up => if up then forallUp(checks, idx + 1) else IO.pure(false))
 
-  private def combineAny(statuses: Vector[RemoteStatus]): RemoteStatus =
-    val flat = List.newBuilder[RemoteStatus]
-    statuses.foreach:
-      case RemoteStatus.Leaf(Liveness.AlwaysDisabled, None, None) => ()
-      case RemoteStatus.Any(cs)                                   => flat ++= cs
-      case other                                                  => flat += other
-    flat.result() match
-      case Nil      => RemoteStatus.alwaysDisabled
-      case s :: Nil => s
-      case many     => RemoteStatus.Any(many)
-
-  private def combineAll(statuses: Vector[RemoteStatus]): RemoteStatus =
-    val flat = List.newBuilder[RemoteStatus]
-    statuses.foreach:
-      case RemoteStatus.Leaf(Liveness.AlwaysEnabled, None, None) => ()
-      case RemoteStatus.All(cs)                                  => flat ++= cs
-      case other                                                 => flat += other
-    flat.result() match
-      case Nil      => RemoteStatus.alwaysEnabled
-      case s :: Nil => s
-      case many     => RemoteStatus.All(many)
-
   private def mergeDiscrete(
       checks: Vector[Check],
-      combine: Vector[RemoteStatus] => RemoteStatus
-  ): Stream[IO, RemoteStatus] =
+      combine: Vector[Health] => Boolean
+  ): Stream[IO, Health] =
     Stream
-      .eval(checks.traverse(_.status))
+      .eval(checks.traverse(_.health))
       .flatMap: initial =>
         Stream
-          .eval(Ref.of[IO, Vector[RemoteStatus]](initial))
+          .eval(Ref.of[IO, Vector[Health]](initial))
           .flatMap: stateRef =>
             val updates = Stream
               .emits(checks.zipWithIndex.map { case (c, idx) => c.discrete.map(idx -> _) })
               .parJoinUnbounded
-              .evalMap { case (idx, s) => stateRef.updateAndGet(_.updated(idx, s)).map(combine) }
-            (Stream.emit(combine(initial)) ++ updates).changes
+              .evalMap { case (idx, h) => stateRef.updateAndGet(_.updated(idx, h)).map(hs => Health(combine(hs))) }
+            (Stream.emit(Health(combine(initial))) ++ updates).changes

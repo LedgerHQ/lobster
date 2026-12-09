@@ -127,7 +127,7 @@ object Instrumented {
       nameAttr  = Attribute("remote.name", name)
       layerAttr = Attribute("layer", layer.value)
       _ <- remote.healthCheck.discrete
-        .map(Check.isUp)
+        .map(_.up)
         .changes
         .evalMap(up => instruments.recordHealth(up, nameAttr, layerAttr))
         .compile
