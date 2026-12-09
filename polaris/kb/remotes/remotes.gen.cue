@@ -124,6 +124,7 @@ remotesCatalog: remotes: {
 			{name: "fallback", scalaType: "RemoteDesc", required: true},
 			{name: "mode", scalaType: "FailoverHealthMode", required: false},
 			{name: "nonFailoverErrorCodes", scalaType: "List<Int>", required: false},
+			{name: "failoverOnEmptyResult", scalaType: "Boolean", required: false},
 		]
 		exampleConfigs: []
 	}
