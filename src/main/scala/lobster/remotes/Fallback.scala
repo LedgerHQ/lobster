@@ -7,17 +7,18 @@ package remotes
 
 import cats.effect.IO
 import fs2.Stream
+import lobster.Check.*
 
 class Fallback(primary: Remote, secondary: Remote) extends Remote:
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
-      .eval(primary.healthCheck.isUp)
+      .eval(primary.healthCheck.get)
       .flatMap:
         case true  => primary(req)
         case false =>
           Stream
-            .eval(secondary.healthCheck.isUp)
+            .eval(secondary.healthCheck.get)
             .flatMap:
               case true  => secondary(req)
               case false => Remote.unavailable(req.body.parsed)

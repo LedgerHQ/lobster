@@ -127,9 +127,7 @@ object Instrumented {
       nameAttr  = Attribute("remote.name", name)
       layerAttr = Attribute("layer", layer.value)
       _ <- remote.healthCheck.discrete
-        .map(_.up)
-        .changes
-        .evalMap(up => instruments.recordHealth(up, nameAttr, layerAttr))
+        .evalMap(instruments.recordHealth(_, nameAttr, layerAttr))
         .compile
         .drain
         .handleErrorWith(err => error(s"[$name] health signal stream terminated unexpectedly: ${err.getMessage}", err))

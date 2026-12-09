@@ -496,7 +496,7 @@ object LobsterServer {
   def singleAdminRoutes(remote: Remote): HttpRoutes[IO] = {
     HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
-      case GET -> Root / "admin" / "probes" / "health"  => health(remote.healthCheck.isUp)
+      case GET -> Root / "admin" / "probes" / "health"  => health(remote.healthCheck.get)
       case GET -> Root / "admin" / "flowchart"          => flowchart(remote)
     }
   }
@@ -506,13 +506,13 @@ object LobsterServer {
 
     val rootAdmin = HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
-      case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck.isUp)
+      case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck.get)
     }
 
     def adminForFrontend(path: Uri.Path, frontend: Frontend): HttpRoutes[IO] =
       HttpRoutes.of[IO] {
         case GET -> `path` / "admin" / "probes" / "healthz" => Ok()
-        case GET -> `path` / "admin" / "probes" / "health"  => health(frontend.remote.healthCheck.isUp)
+        case GET -> `path` / "admin" / "probes" / "health"  => health(frontend.remote.healthCheck.get)
         case GET -> `path` / "admin" / "flowchart"          => flowchart(frontend.remote)
       }
 

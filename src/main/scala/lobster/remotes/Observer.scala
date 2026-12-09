@@ -9,8 +9,8 @@ import cats.effect.Clock
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.ResourceIO
-import cats.syntax.all.*
 import fs2.Stream
+import fs2.concurrent.Signal
 import fs2.concurrent.SignallingRef
 import java.util.concurrent.atomic.LongAdder
 import org.HdrHistogram.Histogram
@@ -19,14 +19,14 @@ import scala.collection.immutable.Queue
 import scala.concurrent.duration.*
 
 /**
- * Purely passive [[Remote]] wrapper that observes traffic metrics (5xx/transport errors, HTTP 429s,
- * TTFB latency quantiles) over a sliding time window and attaches [[TrafficStats]] to the wrapped
- * child's [[Health]]. It never blocks, alters, or rejects requests.
+ * Purely passive [[Remote]] wrapper that observes RPC traffic metrics (5xx/transport errors,
+ * HTTP 429s, TTFB latency quantiles) over a sliding time window and exposes them via [[stats]].
+ * It never blocks, alters, or rejects requests.
  */
 class Observer private (
     child: Remote,
     counters: Observer.Counters,
-    statsRef: SignallingRef[IO, TrafficStats],
+    statsRef: SignallingRef[IO, Observer.TrafficStats],
     refreshAction: IO[Unit]
 ) extends Remote:
 
@@ -34,26 +34,16 @@ class Observer private (
   import Observer.RequestObservation
 
   /**
+   * Sliding-window traffic statistics for this observed remote.
+   */
+  val stats: Signal[IO, Observer.TrafficStats] = statsRef
+
+  /**
    * Forces an immediate aggregation of pending counters (useful in deterministic tests).
    */
   def refreshSnapshot: IO[Unit] = refreshAction
 
-  override val healthCheck: Check = new Check:
-    override def isUp: IO[Boolean] = child.healthCheck.isUp
-
-    override def health: IO[Health] =
-      (child.healthCheck.health, statsRef.get).mapN((h, stats) => h.copy(traffic = Some(stats)))
-
-    override def discrete: Stream[IO, Health] =
-      Stream
-        .eval(health)
-        .flatMap: initial =>
-          val triggers: Stream[IO, Unit] =
-            Stream(
-              child.healthCheck.discrete.void,
-              statsRef.discrete.drop(1).void
-            ).parJoinUnbounded
-          (Stream.emit(initial) ++ triggers.evalMap(_ => health)).changes
+  override val healthCheck: Check = child.healthCheck
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
@@ -101,6 +91,19 @@ class Observer private (
   override def dependencies: Map[String, Remote] = Map("Observed" -> child)
 
 object Observer:
+
+  final case class TrafficStats(
+      requests: Long,
+      errors: Long,
+      throttled: Long,
+      p50Ms: Long,
+      p90Ms: Long
+  ):
+    def errorRate: Double    = if requests == 0L then 0.0 else errors.toDouble / requests.toDouble
+    def throttleRate: Double = if requests == 0L then 0.0 else throttled.toDouble / requests.toDouble
+
+  object TrafficStats:
+    val empty: TrafficStats = TrafficStats(0L, 0L, 0L, 0L, 0L)
 
   private val MaxTrackableLatencyMs = 60_000L
   private val SignificantDigits     = 2
@@ -191,5 +194,4 @@ object Observer:
         .andWait(refreshInterval)
         .foreverM
         .background
-        .void
     yield new Observer(child, counters, statsRef, refreshAction)

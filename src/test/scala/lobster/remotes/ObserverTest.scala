@@ -46,19 +46,19 @@ class ObserverTest extends CatsEffectSuite:
           _  <- mode.set(errorFrame(ErrorSource.UpstreamHttp(429, "Too Many Requests")))
           _  <- obs(sampleReq).compile.drain
           _  <- obs.refreshSnapshot
-          h1 <- obs.healthCheck.health
-          _  <- IO(assertEquals(h1.traffic.map(_.throttled), Some(1L)))
-          _  <- IO(assertEquals(h1.traffic.map(_.errors), Some(0L)))
-          _  <- obs.healthCheck.isUp.map(assertEquals(_, true))
+          s1 <- obs.stats.get
+          _  <- IO(assertEquals(s1.throttled, 1L))
+          _  <- IO(assertEquals(s1.errors, 0L))
+          _  <- obs.healthCheck.get.map(assertEquals(_, true))
 
           // 2) Consecutive 503s increment errors and still pass through to child (purely passive)
           _     <- mode.set(errorFrame(ErrorSource.UpstreamHttp(503, "Service Unavailable")))
           _     <- obs(sampleReq).compile.drain
           _     <- obs(sampleReq).compile.drain
           _     <- obs.refreshSnapshot
-          h2    <- obs.healthCheck.health
-          _     <- IO(assertEquals(h2.traffic.map(_.errors), Some(2L)))
-          _     <- obs.healthCheck.isUp.map(assertEquals(_, true))
+          s2    <- obs.stats.get
+          _     <- IO(assertEquals(s2.errors, 2L))
+          _     <- obs.healthCheck.get.map(assertEquals(_, true))
           total <- calls.get
           _     <- IO(assertEquals(total, 3))
         yield ()
@@ -73,13 +73,13 @@ class ObserverTest extends CatsEffectSuite:
       for
         _  <- obs(sampleReq).compile.drain
         _  <- obs.refreshSnapshot
-        h1 <- obs.healthCheck.health
-        _  <- IO(assertEquals(h1.traffic.map(_.errors), Some(1L)))
+        s1 <- obs.stats.get
+        _  <- IO(assertEquals(s1.errors, 1L))
 
         _  <- IO.sleep(120.millis)
         _  <- obs.refreshSnapshot
-        h2 <- obs.healthCheck.health
-        _  <- IO(assertEquals(h2.traffic.map(_.requests), Some(0L)))
+        s2 <- obs.stats.get
+        _  <- IO(assertEquals(s2.requests, 0L))
       yield ()
     }
   }
@@ -94,9 +94,9 @@ class ObserverTest extends CatsEffectSuite:
       for
         _ <- obs(sampleReq).compile.drain.attempt
         _ <- obs.refreshSnapshot
-        h <- obs.healthCheck.health
-        _ <- IO(assertEquals(h.traffic.map(_.requests), Some(1L)))
-        _ <- IO(assertEquals(h.traffic.map(_.errors), Some(1L)))
+        s <- obs.stats.get
+        _ <- IO(assertEquals(s.requests, 1L))
+        _ <- IO(assertEquals(s.errors, 1L))
       yield ()
     }
   }
