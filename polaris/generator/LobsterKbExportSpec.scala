@@ -154,63 +154,69 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     val up   = stubRemote(true)
     val down = stubRemote(false)
     for
-      denyH <- Deny.healthCheck.get
+      denyH <- Deny.healthCheck.isUp
       _     <- IO(assertEquals(denyH, true, "Deny must always be healthy"))
 
-      lbAny <- LoadBalancer(Map(up -> 1, down -> 1)).flatMap(_.healthCheck.get)
-      lbAll <- LoadBalancer(Map(down -> 1)).flatMap(_.healthCheck.get)
+      lbAny <- LoadBalancer(Map(up -> 1, down -> 1)).flatMap(_.healthCheck.isUp)
+      lbAll <- LoadBalancer(Map(down -> 1)).flatMap(_.healthCheck.isUp)
       _     <- IO(assertEquals(lbAny, true, "LoadBalancer must be healthy when any child is healthy"))
       _     <- IO(assertEquals(lbAll, false, "LoadBalancer must be unhealthy when all children are unhealthy"))
 
-      fbAny <- Fallback(down, up).healthCheck.get
-      fbOff <- Fallback(down, down).healthCheck.get
+      fbAny <- Fallback(down, up).healthCheck.isUp
+      fbOff <- Fallback(down, down).healthCheck.isUp
       _     <- IO(assertEquals(fbAny, true, "FallBack must be healthy when either child is healthy"))
       _     <- IO(assertEquals(fbOff, false, "FallBack must be unhealthy when both children are unhealthy"))
 
-      foAll <- Failover(up, down, FailoverHealthMode.All).healthCheck.get
-      foAny <- Failover(up, down, FailoverHealthMode.Any).healthCheck.get
+      foAll <- Failover(up, down, FailoverHealthMode.All).healthCheck.isUp
+      foAny <- Failover(up, down, FailoverHealthMode.Any).healthCheck.isUp
       _     <- IO(assertEquals(foAll, false, "Failover(All) must require both primary and secondary"))
       _     <- IO(assertEquals(foAny, true, "Failover(Any) must succeed when either is healthy"))
 
-      swAlways <- Switch.method(IndexedSeq.empty, down, SwitchHealthMode.AlwaysEnabled).healthCheck.get
-      swAny    <- Switch.method(IndexedSeq(RpcMethod("m") -> up), down, SwitchHealthMode.AnyHealthy).healthCheck.get
-      swAll    <- Switch.method(IndexedSeq(RpcMethod("m") -> up), down, SwitchHealthMode.AllHealthy).healthCheck.get
-      _        <- IO(assertEquals(swAlways, true))
-      _        <- IO(assertEquals(swAny, true))
-      _        <- IO(assertEquals(swAll, false))
+      swAlways <- Switch.method(IndexedSeq.empty, down, SwitchHealthMode.AlwaysEnabled).healthCheck.isUp
+      swAny    <- Switch
+        .method(IndexedSeq(RpcMethod("m") -> up), down, SwitchHealthMode.AnyHealthy)
+        .healthCheck
+        .isUp
+      swAll <- Switch
+        .method(IndexedSeq(RpcMethod("m") -> up), down, SwitchHealthMode.AllHealthy)
+        .healthCheck
+        .isUp
+      _ <- IO(assertEquals(swAlways, true))
+      _ <- IO(assertEquals(swAny, true))
+      _ <- IO(assertEquals(swAll, false))
 
-      qpAlways <- Switch.queryParam("k", Map.empty, down, SwitchHealthMode.AlwaysEnabled).healthCheck.get
-      qpAny    <- Switch.queryParam("k", Map("v" -> up), down, SwitchHealthMode.AnyHealthy).healthCheck.get
-      qpAll    <- Switch.queryParam("k", Map("v" -> up), down, SwitchHealthMode.AllHealthy).healthCheck.get
+      qpAlways <- Switch.queryParam("k", Map.empty, down, SwitchHealthMode.AlwaysEnabled).healthCheck.isUp
+      qpAny    <- Switch.queryParam("k", Map("v" -> up), down, SwitchHealthMode.AnyHealthy).healthCheck.isUp
+      qpAll    <- Switch.queryParam("k", Map("v" -> up), down, SwitchHealthMode.AllHealthy).healthCheck.isUp
       _        <- IO(assertEquals(qpAlways, true))
       _        <- IO(assertEquals(qpAny, true))
       _        <- IO(assertEquals(qpAll, false))
 
-      rwUp   <- Rewrite(up, Map.empty).healthCheck.get
-      rwDown <- Rewrite(down, Map.empty).healthCheck.get
+      rwUp   <- Rewrite(up, Map.empty).healthCheck.isUp
+      rwDown <- Rewrite(down, Map.empty).healthCheck.isUp
       _      <- IO(assertEquals((rwUp, rwDown), (true, false)))
 
-      mfUp   <- MethodFilter(up, MethodFilterMode.Allow, List("eth_.*")).healthCheck.get
-      mfDown <- MethodFilter(down, MethodFilterMode.Allow, List("eth_.*")).healthCheck.get
+      mfUp   <- MethodFilter(up, MethodFilterMode.Allow, List("eth_.*")).healthCheck.isUp
+      mfDown <- MethodFilter(down, MethodFilterMode.Allow, List("eth_.*")).healthCheck.isUp
       _      <- IO(assertEquals((mfUp, mfDown), (true, false)))
 
       cache = ResponseCache.make(CacheDesc(1024L))
-      caUp   <- new Cached(up, cache, 5.seconds, "c").healthCheck.get
-      caDown <- new Cached(down, cache, 5.seconds, "c").healthCheck.get
+      caUp   <- new Cached(up, cache, 5.seconds, "c").healthCheck.isUp
+      caDown <- new Cached(down, cache, 5.seconds, "c").healthCheck.isUp
       _      <- IO(assertEquals((caUp, caDown), (true, false)))
 
-      coUp   <- Coalesce.make(up, "co").flatMap(_.healthCheck.get)
-      coDown <- Coalesce.make(down, "co").flatMap(_.healthCheck.get)
+      coUp   <- Coalesce.make(up, "co").flatMap(_.healthCheck.isUp)
+      coDown <- Coalesce.make(down, "co").flatMap(_.healthCheck.isUp)
       _      <- IO(assertEquals((coUp, coDown), (true, false)))
 
       admitAll = new BackpressureStrategy:
         override def acquire(cost: Long): IO[Admission] = IO.pure(Admission.Admitted)
-      bpUp   <- new Backpressure(up, admitAll).healthCheck.get
-      bpDown <- new Backpressure(down, admitAll).healthCheck.get
+      bpUp   <- new Backpressure(up, admitAll).healthCheck.isUp
+      bpDown <- new Backpressure(down, admitAll).healthCheck.isUp
       _      <- IO(assertEquals((bpUp, bpDown), (true, false)))
 
-      inUp   <- Instrumented("i", Layer.Backend, Instruments.noop, up).healthCheck.get
-      inDown <- Instrumented("i", Layer.Backend, Instruments.noop, down).healthCheck.get
+      inUp   <- Instrumented("i", Layer.Backend, Instruments.noop, up).healthCheck.isUp
+      inDown <- Instrumented("i", Layer.Backend, Instruments.noop, down).healthCheck.isUp
       _      <- IO(assertEquals((inUp, inDown), (true, false)))
     yield ()
 

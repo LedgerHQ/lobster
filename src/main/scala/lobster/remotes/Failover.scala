@@ -8,7 +8,6 @@ package remotes
 import cats.effect.IO
 import fs2.Chunk
 import fs2.Stream
-import lobster.Check.*
 import lobster.streams.groupAdjacentWhen
 import scribe.cats.io.*
 
@@ -51,17 +50,17 @@ class Failover(
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
-      .eval(primary.healthCheck.get)
+      .eval(primary.healthCheck.isUp)
       .flatMap:
         case false =>
           Stream
-            .eval(secondary.healthCheck.get)
+            .eval(secondary.healthCheck.isUp)
             .flatMap:
               case true  => secondary(req)
               case false => Remote.unavailable(req.body.parsed)
         case true =>
           Stream
-            .eval(secondary.healthCheck.get)
+            .eval(secondary.healthCheck.isUp)
             .flatMap:
               case true  => failoverErrors(primary(req), req, secondary)
               case false => primary(req)

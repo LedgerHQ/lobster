@@ -16,7 +16,7 @@ object Flowchart {
 
   private def getStateFromRemote(remote: Remote): IO[State] =
     for
-      health   <- remote.healthCheck.get
+      health   <- remote.healthCheck.isUp
       children <- remote.dependencies.toList
         .traverse { case (key, childRemote) =>
           getStateFromRemote(childRemote).map(key -> _)

@@ -28,7 +28,7 @@ class LoadBalancer private (remotes: List[Remote], index: Ref[IO, Int]) extends 
       case remotes => index.updateAndGet(i => (i + 1) % remotes.size).map(remotes.get(_))
 
   private def healthyRemotes: IO[List[Remote]] =
-    remotes.traverseFilter(remote => remote.healthCheck.get.map(b => Option.when(b)(remote)))
+    remotes.traverseFilter(remote => remote.healthCheck.isUp.map(b => Option.when(b)(remote)))
 
   override def dependencies: Map[String, Remote] =
     val grouped = remotes.groupBy(identity).view.mapValues(_.size).toList

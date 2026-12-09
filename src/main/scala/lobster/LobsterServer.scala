@@ -146,6 +146,18 @@ object LobsterServer {
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.EmptyResult, _, _)) =>
         val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
         debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} empty result from backend"))
+      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.UpstreamHttp(status, msg), _, _)) =>
+        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        warn(
+          withUserAgent(userAgent)(
+            s"[${body.fingerprint}] <-x $uri id=${id.show} HTTP $status from backend: $msg"
+          )
+        )
+      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Transport(msg), _, _)) =>
+        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        warn(
+          withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} transport error: $msg")
+        )
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Lobster(msg), _, _)) =>
         val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
         warn(
@@ -484,7 +496,7 @@ object LobsterServer {
   def singleAdminRoutes(remote: Remote): HttpRoutes[IO] = {
     HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
-      case GET -> Root / "admin" / "probes" / "health"  => health(remote.healthCheck.get)
+      case GET -> Root / "admin" / "probes" / "health"  => health(remote.healthCheck.isUp)
       case GET -> Root / "admin" / "flowchart"          => flowchart(remote)
     }
   }
@@ -494,13 +506,13 @@ object LobsterServer {
 
     val rootAdmin = HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
-      case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck.get)
+      case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck.isUp)
     }
 
     def adminForFrontend(path: Uri.Path, frontend: Frontend): HttpRoutes[IO] =
       HttpRoutes.of[IO] {
         case GET -> `path` / "admin" / "probes" / "healthz" => Ok()
-        case GET -> `path` / "admin" / "probes" / "health"  => health(frontend.remote.healthCheck.get)
+        case GET -> `path` / "admin" / "probes" / "health"  => health(frontend.remote.healthCheck.isUp)
         case GET -> `path` / "admin" / "flowchart"          => flowchart(frontend.remote)
       }
 
