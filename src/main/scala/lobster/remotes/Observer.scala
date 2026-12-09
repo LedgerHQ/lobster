@@ -99,9 +99,8 @@ object Observer:
   def make(
       child: Remote,
       windowTtl: FiniteDuration = 60.seconds,
-      bucketCount: Int = 60,
       refreshInterval: FiniteDuration = 250.millis
   ): ResourceIO[Observer] =
     TrafficWindow
-      .make(windowTtl, bucketCount, refreshInterval)
+      .make(windowTtl, refreshInterval)
       .map(new Observer(child, _))
