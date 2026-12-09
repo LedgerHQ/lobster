@@ -223,7 +223,8 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                     ResponseFrame.BodyEnd(bodyEndChunk, acc.id)
                 )
               else if acc.resultState == ResultState.Null || acc.errorNonNull then
-                val err                         = ErrorContext(ErrorSource.Node, acc.errorCode, acc.errorMessage)
+                val source                      = if acc.errorNonNull then ErrorSource.Node else ErrorSource.EmptyResult
+                val err                         = ErrorContext(source, acc.errorCode, acc.errorMessage)
                 val (headerChunk, bodyEndChunk) =
                   if pending.isEmpty then (slice.dropRight(1), slice.takeRight(1)) else (pending, slice)
                 scanChunk(

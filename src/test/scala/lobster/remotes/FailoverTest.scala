@@ -256,6 +256,42 @@ class FailoverTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("failoverOnEmptyResult controls whether ErrorSource.EmptyResult triggers failover") {
+    val emptyPrimary = new Remote:
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.emit(
+          ResponseFrame.ErrorBodyEnd(
+            Chunk.array("""{"jsonrpc":"2.0","id":1,"result":null}""".getBytes("UTF-8")),
+            Some(IDContext(RequestID.Num(1), 0, 0)),
+            ErrorContext(ErrorSource.EmptyResult)
+          )
+        )
+      override val healthCheck: Check = Check(true)
+
+    val okSecondary = new Remote:
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.emit(
+          ResponseFrame.BodyEnd(
+            Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"from-secondary"}""".getBytes("UTF-8")),
+            Some(IDContext(RequestID.Num(1), 0, 0))
+          )
+        )
+      override val healthCheck: Check = Check(true)
+
+    val sampleReq =
+      RPCRequest(WireBody.Built(RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("eth_blockNumber"), None))))
+
+    for
+      res1 <- Failover(emptyPrimary, okSecondary, failoverOnEmptyResult = true)(sampleReq).compile.toList
+      _    <- IO(assert(new String(res1.flatMap(_.bytes.toArray).toArray, "UTF-8").contains("from-secondary")))
+      res2 <- Failover(emptyPrimary, okSecondary, failoverOnEmptyResult = false)(sampleReq).compile.toList
+      _    <- IO(assert(res2.exists {
+        case ResponseFrame.ErrorBodyEnd(_, _, ErrorContext(ErrorSource.EmptyResult, _, _)) => true
+        case _                                                                             => false
+      }))
+    yield ()
+  }
+
 }
 
 object FailoverTest:
