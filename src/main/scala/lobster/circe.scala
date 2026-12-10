@@ -7,6 +7,7 @@ package circe
 
 import cats.data.NonEmptyList
 import io.circe.Decoder
+import io.circe.DecodingFailure
 import io.circe.Encoder
 import io.circe.generic.semiauto.deriveDecoder
 import io.circe.generic.semiauto.deriveEncoder
@@ -19,10 +20,11 @@ given Encoder[RequestID] = Encoder.instance:
   case RequestID.Num(value) => value.asJson
   case RequestID.Txt(value) => value.asJson
 
-given Decoder[RequestID] =
-  val num = Decoder[Int].map(RequestID.Num.apply)
-  val txt = Decoder[String].map(RequestID.Txt.apply)
-  num or txt
+given Decoder[RequestID] = Decoder.instance { c =>
+  if c.value.isString then Decoder.decodeString.map(RequestID.Txt.apply)(c)
+  else if c.value.isNumber then Decoder.decodeInt.map(RequestID.Num.apply)(c)
+  else Left(DecodingFailure("RequestID", c.history))
+}
 
 given Encoder[WireRequest] = deriveEncoder[WireRequest].mapJson(_.dropNullValues)
 

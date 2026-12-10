@@ -731,6 +731,27 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("numeric string id is preserved over WS and HTTP-via-WS (including cache hit)") {
+    fullStack().use { stack =>
+      stack.connect.use { conn =>
+        val wsReq =
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> "522".asJson, "method" -> "eth_subscribe".asJson).noSpaces
+        val httpReq =
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> "522".asJson, "method" -> "eth_blockNumber".asJson).noSpaces
+        for
+          _        <- conn.send(WSFrame.Text(wsReq))
+          wsFrames <- receive(conn, 2)
+          wsAck = wsFrames.find(_.hcursor.downField("id").succeeded).get
+          httpResp1 <- call(conn, httpReq)
+          httpResp2 <- call(conn, httpReq)
+        yield
+          assertEquals(wsAck.hcursor.downField("id").focus, Some(Json.fromString("522")))
+          assertEquals(httpResp1.hcursor.downField("id").focus, Some(Json.fromString("522")))
+          assertEquals(httpResp2.hcursor.downField("id").focus, Some(Json.fromString("522")))
+      }
+    }
+  }
+
   test("CheckJrpcWs marks a live WS backend healthy") {
     val wsPort      = portNumber.getAndIncrement()
     val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get

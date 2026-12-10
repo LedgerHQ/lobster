@@ -120,6 +120,26 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       }
   }
 
+  test("preserves numeric string id over HTTP") {
+    setup.use: (client, lobsterPort, _) =>
+      val body = Json.obj(
+        "jsonrpc" -> "2.0".asJson,
+        "id"      -> "522".asJson,
+        "method"  -> "getBalance".asJson,
+        "params"  -> List(200).asJson
+      )
+      val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
+        .withEntity(body)
+      client.run(r).use { response =>
+        response.as[Json].flatMap { json =>
+          IO {
+            assertEquals(json.hcursor.get[String]("result"), Right("ok"))
+            assertEquals(json.hcursor.downField("id").focus, Some(Json.fromString("522")))
+          }
+        }
+      }
+  }
+
   private def fakeNode = {
     // the fake node returns a response with status taken from parameters
     def logic(jrpcRequests: RequestBody) =
