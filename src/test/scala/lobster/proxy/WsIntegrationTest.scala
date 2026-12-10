@@ -731,23 +731,27 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("numeric string id is preserved over WS and HTTP-via-WS (including cache hit)") {
+  test("numeric string id is preserved over WS, HTTP-via-WS, and cache hit") {
     fullStack().use { stack =>
       stack.connect.use { conn =>
         val wsReq =
           Json.obj("jsonrpc" -> "2.0".asJson, "id" -> "522".asJson, "method" -> "eth_subscribe".asJson).noSpaces
         val httpReq =
           Json.obj("jsonrpc" -> "2.0".asJson, "id" -> "522".asJson, "method" -> "eth_blockNumber".asJson).noSpaces
+        val cacheHitReq =
+          Json.obj("jsonrpc" -> "2.0".asJson, "id" -> "522".asJson, "method" -> "big_cached".asJson).noSpaces
         for
           _        <- conn.send(WSFrame.Text(wsReq))
           wsFrames <- receive(conn, 2)
           wsAck = wsFrames.find(_.hcursor.downField("id").succeeded).get
-          httpResp1 <- call(conn, httpReq)
-          httpResp2 <- call(conn, httpReq)
+          httpResp  <- call(conn, httpReq)
+          cacheWarm <- call(conn, rpc(1, "big_cached"))
+          cacheHit  <- call(conn, cacheHitReq)
         yield
           assertEquals(wsAck.hcursor.downField("id").focus, Some(Json.fromString("522")))
-          assertEquals(httpResp1.hcursor.downField("id").focus, Some(Json.fromString("522")))
-          assertEquals(httpResp2.hcursor.downField("id").focus, Some(Json.fromString("522")))
+          assertEquals(httpResp.hcursor.downField("id").focus, Some(Json.fromString("522")))
+          assertEquals(cacheWarm.hcursor.downField("id").focus, Some(Json.fromInt(1)))
+          assertEquals(cacheHit.hcursor.downField("id").focus, Some(Json.fromString("522")))
       }
     }
   }
