@@ -15,7 +15,7 @@ import scala.concurrent.duration.*
 
 /**
  * Latency- and load-aware [[LoadBalancerStrategy]] implementing Power-of-Two-Choices (P2C) with
- * Peak EWMA cost estimation (`peakEwmaRtt * (inFlight + 1)`), following Linkerd / Finagle / Tower.
+ * Peak EWMA cost estimation (`latency * (inFlight + 1)`), following Linkerd / Finagle / Tower.
  *
  * Smoothly steers traffic away from slow or congested peers without fixed latency thresholds or
  * hard 0/1 cutoffs, while respecting each peer's [[Check]].
@@ -63,8 +63,8 @@ class PeakEwma private (
               hasFailed <- exitCase match
                 case cats.effect.Resource.ExitCase.Succeeded => failedRef.get
                 case _                                       => IO.pure(true)
-              rttOpt = Option.when(!hasFailed)(math.max(1.0, (endNs - startNs).toDouble))
-              _ <- peer.release(rttOpt, endNs, decayNanos)
+              latencyOpt = Option.when(!hasFailed)(math.max(1.0, (endNs - startNs).toDouble))
+              _ <- peer.release(latencyOpt, endNs, decayNanos)
             yield ()
           .flatMap: _ =>
             peer
@@ -85,15 +85,15 @@ object PeakEwma:
 
   private final case class PeerState(
       inFlight: Long,
-      rttNanos: Double,
+      latencyNanos: Double,
       updatedAtNanos: Long,
       observed: Boolean
   )
 
   /**
-   * Pairs a candidate [[Remote]] with its Peak EWMA state (`inFlight` count and decayed RTT
-   * estimate). `PeakEwma` creates one `ObservedPeer` per remote in the pool and uses it to compute
-   * routing cost and update latency on each request.
+   * Pairs a candidate [[Remote]] with its live load (`inFlight`) and recent latency estimate.
+   * `PeakEwma` creates one `ObservedPeer` per remote in the pool to compute routing cost and track
+   * response latency on each request.
    */
   private final class ObservedPeer(
       val remote: Remote,
@@ -102,33 +102,33 @@ object PeakEwma:
     def acquire: IO[Unit] =
       stateRef.update(st => st.copy(inFlight = st.inFlight + 1L))
 
-    // Peak EWMA cost = decayedRtt * (inFlight + 1):
+    // Peak EWMA cost = decayedLatency * (inFlight + 1):
     // https://github.com/tower-rs/tower/blob/df06d70dbea345facbffb5881fe8647f53bf424d/tower/src/load/peak_ewma.rs#L137-L152
     def cost(nowNanos: Long, decayNanos: Double): IO[Double] =
       stateRef.get.map: st =>
         val elapsed  = math.max(0.0, (nowNanos - st.updatedAtNanos).toDouble)
-        val estimate = st.rttNanos * math.exp(-elapsed / decayNanos)
+        val estimate = st.latencyNanos * math.exp(-elapsed / decayNanos)
         estimate * (math.max(0L, st.inFlight) + 1L).toDouble
 
-    // Peak EWMA update (jump immediately on spike, decay exponentially on faster RTT):
+    // Peak EWMA update (jump immediately on spike, gradually forget old spikes on faster responses):
     // https://github.com/tower-rs/tower/blob/df06d70dbea345facbffb5881fe8647f53bf424d/tower/src/load/peak_ewma.rs#L253-L279
     // https://github.com/twitter/finagle/blob/ca472deb355c7d3b8d7eb077223991e8c8f4ad8b/finagle-core/src/main/scala/com/twitter/finagle/loadbalancer/PeakEwma.scala#L54-L67
-    def release(rttNanos: Option[Double], nowNanos: Long, decayNanos: Double): IO[Unit] =
+    def release(latencyNanos: Option[Double], nowNanos: Long, decayNanos: Double): IO[Unit] =
       stateRef.update: st =>
         val nextInFlight = math.max(0L, st.inFlight - 1L)
-        rttNanos match
+        latencyNanos match
           case None =>
             st.copy(inFlight = nextInFlight)
-          case Some(rtt) =>
-            val nextRtt =
-              if !st.observed || rtt > st.rttNanos then rtt
+          case Some(latency) =>
+            val nextLatency =
+              if !st.observed || latency > st.latencyNanos then latency
               else
                 val elapsed = math.max(0.0, (nowNanos - st.updatedAtNanos).toDouble)
                 val weight  = math.exp(-elapsed / decayNanos)
-                st.rttNanos * weight + rtt * (1.0 - weight)
+                st.latencyNanos * weight + latency * (1.0 - weight)
             PeerState(
               inFlight = nextInFlight,
-              rttNanos = nextRtt,
+              latencyNanos = nextLatency,
               updatedAtNanos = nowNanos,
               observed = true
             )
@@ -142,7 +142,7 @@ object PeakEwma:
    *   how long an old latency spike takes to fade out. Latency jumps up immediately when a peer
    *   slows down, then gradually drops back over this window as faster responses arrive (or while
    *   the peer is idle, so a recovered peer eventually gets traffic again).
-   * @param defaultRtt
+   * @param defaultLatency
    *   assumed latency for a peer before its first successful response (replaced immediately by the
    *   first real measurement). Avoids flooding a fresh peer as if it had 0ms latency, while still
    *   trying it quickly.
@@ -150,10 +150,10 @@ object PeakEwma:
   def make(
       remotes: List[Remote],
       decay: FiniteDuration = 10.seconds,
-      defaultRtt: FiniteDuration = 30.millis
+      defaultLatency: FiniteDuration = 30.millis
   ): IO[PeakEwma] =
-    val defaultRttNs = math.max(1.0, defaultRtt.toNanos.toDouble)
-    val decayNs      = math.max(1.0, decay.toNanos.toDouble)
+    val defaultLatencyNs = math.max(1.0, defaultLatency.toNanos.toDouble)
+    val decayNs          = math.max(1.0, decay.toNanos.toDouble)
     for
       nowNs  <- Clock[IO].monotonic.map(_.toNanos)
       random <- Random.scalaUtilRandom[IO]
@@ -162,7 +162,7 @@ object PeakEwma:
           .of[IO, PeerState](
             PeerState(
               inFlight = 0L,
-              rttNanos = defaultRttNs,
+              latencyNanos = defaultLatencyNs,
               updatedAtNanos = nowNs,
               observed = false
             )
