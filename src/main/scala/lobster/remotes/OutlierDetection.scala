@@ -9,6 +9,7 @@ import cats.effect.Clock
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.ResourceIO
+import cats.effect.std.Mutex
 import fs2.Stream
 import fs2.concurrent.SignallingRef
 import lobster.Check.*
@@ -31,7 +32,9 @@ import scala.concurrent.duration.*
  */
 class OutlierDetection private (
     child: Remote,
-    stateRef: SignallingRef[IO, OutlierDetection.State],
+    stateRef: Ref[IO, OutlierDetection.State],
+    healthySignal: SignallingRef[IO, Boolean],
+    syncHealth: IO[Unit],
     consecutiveThreshold: Int,
     baseEjectionTime: FiniteDuration,
     maxEjectionTime: FiniteDuration,
@@ -43,15 +46,16 @@ class OutlierDetection private (
    */
   private[remotes] def evaluateInterval: IO[Unit] = evaluateIntervalAction
 
-  override val healthCheck: Check = child.healthCheck && stateRef.map(_.ejectedUntilNanos.isEmpty)
+  override val healthCheck: Check = child.healthCheck && healthySignal
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(Ref.of[IO, Boolean](false))
       .flatMap: failedRef =>
-        child(req)
-          .evalTap: frame =>
-            if isUpstreamFailure(frame) then failedRef.set(true) else IO.unit
+        child(req).chunks
+          .evalTap: chunk =>
+            if chunk.exists(isUpstreamFailure) then failedRef.set(true) else IO.unit
+          .unchunks
           .onFinalizeCase:
             case cats.effect.Resource.ExitCase.Succeeded  => failedRef.get.flatMap(recordOutcome)
             case cats.effect.Resource.ExitCase.Errored(_) => recordOutcome(failed = true)
@@ -63,24 +67,29 @@ class OutlierDetection private (
     Clock[IO].monotonic
       .map(_.toNanos)
       .flatMap: nowNs =>
-        stateRef.update: st =>
-          val counted = st.copy(
-            intervalTotal = st.intervalTotal + 1L,
-            intervalFailures = if failed then st.intervalFailures + 1L else st.intervalFailures
-          )
-          if counted.ejectedUntilNanos.isDefined then counted
-          else if !failed then counted.copy(consecutiveFailures = 0)
-          else
-            val next = counted.consecutiveFailures + 1
-            if consecutiveThreshold > 0 && next >= consecutiveThreshold then
-              val nextCount  = counted.ejectionCount + 1
-              val ejectionNs = OutlierDetection.ejectionDurationNanos(baseEjectionTime, maxEjectionTime, nextCount)
-              counted.copy(
-                consecutiveFailures = 0,
-                ejectionCount = nextCount,
-                ejectedUntilNanos = Some(nowNs + ejectionNs)
-              )
-            else counted.copy(consecutiveFailures = next)
+        stateRef
+          .modify: st =>
+            val counted = st.copy(
+              intervalTotal = st.intervalTotal + 1L,
+              intervalFailures = if failed then st.intervalFailures + 1L else st.intervalFailures
+            )
+            val next =
+              if counted.ejectedUntilNanos.isDefined then counted
+              else if !failed then counted.copy(consecutiveFailures = 0)
+              else
+                val nextConsecutive = counted.consecutiveFailures + 1
+                if consecutiveThreshold > 0 && nextConsecutive >= consecutiveThreshold then
+                  val nextCount  = counted.ejectionCount + 1
+                  val ejectionNs = OutlierDetection.ejectionDurationNanos(baseEjectionTime, maxEjectionTime, nextCount)
+                  counted.copy(
+                    consecutiveFailures = 0,
+                    ejectionCount = nextCount,
+                    ejectedUntilNanos = Some(nowNs + ejectionNs)
+                  )
+                else counted.copy(consecutiveFailures = nextConsecutive)
+            val transitioned = st.ejectedUntilNanos.isEmpty != next.ejectedUntilNanos.isEmpty
+            (next, transitioned)
+          .flatMap(transitioned => if transitioned then syncHealth else IO.unit)
 
   private def isUpstreamFailure(frame: ResponseFrame): Boolean = frame match
     case ResponseFrame.ErrorBodyEnd(_, _, err) =>
@@ -127,37 +136,45 @@ object OutlierDetection:
       maxEjectionTime: FiniteDuration = 5.minutes
   ): ResourceIO[OutlierDetection] =
     for
-      stateRef <- SignallingRef.of[IO, State](State()).toResource
+      stateRef        <- Ref.of[IO, State](State()).toResource
+      healthySignal   <- SignallingRef.of[IO, Boolean](true).toResource
+      healthSyncMutex <- Mutex[IO].toResource
+      syncHealth = healthSyncMutex.lock.surround:
+        stateRef.get.flatMap(st => healthySignal.set(st.ejectedUntilNanos.isEmpty))
       evaluateAction = Clock[IO].monotonic
         .map(_.toNanos)
         .flatMap: nowNs =>
-          stateRef.update: st =>
-            val reset = st.copy(intervalTotal = 0L, intervalFailures = 0L)
-            reset.ejectedUntilNanos match
-              // Uneject once ejection window expires:
-              // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L389-L405
-              case Some(untilNs) if nowNs >= untilNs =>
-                reset.copy(ejectedUntilNanos = None, consecutiveFailures = 0)
-              case Some(_) =>
-                reset
-              case None =>
-                val rate =
-                  if st.intervalTotal == 0L then 0.0 else st.intervalFailures.toDouble / st.intervalTotal.toDouble
-                // Failure-percentage ejection gated by minRequestVolume:
-                // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L855-L874
-                if st.intervalTotal >= minRequestVolume && rate >= failureRateThreshold then
-                  val nextCount  = reset.ejectionCount + 1
-                  val ejectionNs = ejectionDurationNanos(baseEjectionTime, maxEjectionTime, nextCount)
-                  reset.copy(
-                    consecutiveFailures = 0,
-                    ejectionCount = nextCount,
-                    ejectedUntilNanos = Some(nowNs + ejectionNs)
-                  )
-                else
-                  // Decay ejection backoff while host stays healthy:
-                  // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L899-L908
-                  val decayedCount = math.max(0, reset.ejectionCount - 1)
-                  reset.copy(ejectionCount = decayedCount)
+          stateRef
+            .modify: st =>
+              val reset = st.copy(intervalTotal = 0L, intervalFailures = 0L)
+              val next  = reset.ejectedUntilNanos match
+                // Uneject once ejection window expires:
+                // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L389-L405
+                case Some(untilNs) if nowNs >= untilNs =>
+                  reset.copy(ejectedUntilNanos = None, consecutiveFailures = 0)
+                case Some(_) =>
+                  reset
+                case None =>
+                  val rate =
+                    if st.intervalTotal == 0L then 0.0 else st.intervalFailures.toDouble / st.intervalTotal.toDouble
+                  // Failure-percentage ejection gated by minRequestVolume:
+                  // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L855-L874
+                  if st.intervalTotal >= minRequestVolume && rate >= failureRateThreshold then
+                    val nextCount  = reset.ejectionCount + 1
+                    val ejectionNs = ejectionDurationNanos(baseEjectionTime, maxEjectionTime, nextCount)
+                    reset.copy(
+                      consecutiveFailures = 0,
+                      ejectionCount = nextCount,
+                      ejectedUntilNanos = Some(nowNs + ejectionNs)
+                    )
+                  else
+                    // Decay ejection backoff while host stays healthy:
+                    // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L899-L908
+                    val decayedCount = math.max(0, reset.ejectionCount - 1)
+                    reset.copy(ejectionCount = decayedCount)
+              val transitioned = st.ejectedUntilNanos.isEmpty != next.ejectedUntilNanos.isEmpty
+              (next, transitioned)
+            .flatMap(transitioned => if transitioned then syncHealth else IO.unit)
       _ <- evaluateAction
         .andWait(interval)
         .foreverM
@@ -165,6 +182,8 @@ object OutlierDetection:
     yield new OutlierDetection(
       child = child,
       stateRef = stateRef,
+      healthySignal = healthySignal,
+      syncHealth = syncHealth,
       consecutiveThreshold = consecutiveFailures,
       baseEjectionTime = baseEjectionTime,
       maxEjectionTime = maxEjectionTime,
