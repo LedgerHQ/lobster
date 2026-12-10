@@ -30,11 +30,26 @@ object ErrorContext:
   /**
    * Default upstream failure classifier: HTTP 429, HTTP 5xx, and transport errors.
    */
-  val isUpstreamFailure: ErrorContext => Boolean = _.source match
-    case ErrorSource.UpstreamHttp(429, _)                     => true
-    case ErrorSource.UpstreamHttp(status, _) if status >= 500 => true
-    case _: ErrorSource.Transport                             => true
-    case _                                                    => false
+  val isUpstreamFailure: ErrorContext => Boolean = failurePredicate()
+
+  /**
+   * Builds a failure classifier treating HTTP 429, HTTP 5xx (excluding `nonErrorHttpStatusCodes`),
+   * transport errors, and JSON-RPC errors matching `jrpcErrorCodes` as failures.
+   */
+  def failurePredicate(
+      nonErrorHttpStatusCodes: Set[Int] = Set.empty,
+      jrpcErrorCodes: Set[Int] = Set.empty
+  ): ErrorContext => Boolean =
+    err =>
+      err.source match
+        case ErrorSource.UpstreamHttp(status, _) =>
+          (status == 429 || status >= 500) && !nonErrorHttpStatusCodes.contains(status)
+        case _: ErrorSource.Transport =>
+          true
+        case ErrorSource.Node =>
+          err.code.exists(jrpcErrorCodes.contains)
+        case _ =>
+          false
 
 enum ResponseFrame:
   case Header(chunk: Chunk[Byte], id: Option[IDContext] = None)

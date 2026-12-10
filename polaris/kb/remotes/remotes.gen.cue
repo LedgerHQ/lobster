@@ -138,6 +138,7 @@ remotesCatalog: remotes: {
 		supportsBatch:   true
 		fields: [
 			{name: "remotes", scalaType: "List<WeightedRemote>", required: true},
+			{name: "strategy", scalaType: "LoadBalancerStrategyDesc", required: false},
 		]
 		exampleConfigs: ["config/bitcoin-nodes.cue", "config/load-balancer.cue", "config/mev-protection.cue", "config/multiple-endpoints.cue"]
 	}

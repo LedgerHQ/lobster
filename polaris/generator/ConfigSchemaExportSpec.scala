@@ -47,6 +47,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
     constValueTuple[m.MirroredElemLabels].toList.map(_.toString)
 
   private lazy val scalaRemoteValueSubtypes: List[String]       = sealedSubtypeNames[RemoteDesc.Value]
+  private lazy val scalaLoadBalancerSubtypes: List[String]      = sealedSubtypeNames[LoadBalancerStrategyDesc]
   private lazy val scalaBackpressureSubtypes: List[String]      = sealedSubtypeNames[BackpressureStrategyDesc]
   private lazy val scalaHealthCheckSubtypes: List[String]       = sealedSubtypeNames[HealthCheckDesc]
   private lazy val scalaHealthCheckActionSubtypes: List[String] = sealedSubtypeNames[HealthCheckActionDesc]
@@ -123,6 +124,8 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#HttpEndpoint", classOf[RemoteDesc.HttpEndpoint], Some("HttpEndpoint")),
       ("#WsEndpoint", classOf[RemoteDesc.WsEndpoint], Some("WsEndpoint")),
       ("#LoadBalancer", classOf[RemoteDesc.LoadBalancer], Some("LoadBalancer")),
+      ("#WeightedRoundRobin", LoadBalancerStrategyDesc.WeightedRoundRobin.getClass, Some("WeightedRoundRobin")),
+      ("#PeakEwma", classOf[LoadBalancerStrategyDesc.PeakEwma], Some("PeakEwma")),
       ("#FallBack", classOf[RemoteDesc.FallBack], Some("FallBack")),
       ("#JrpcFailover", classOf[RemoteDesc.Failover], Some("JrpcFailover")),
       ("#Switch", classOf[RemoteDesc.Switch], Some("Switch")),
@@ -164,6 +167,10 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
   private lazy val extractedUnions: List[(String, List[String])] = List(
     "Remote" -> extractedStructs
       .filter(_.scalaClass.startsWith("RemoteDesc."))
+      .flatMap(_.discriminator)
+      .sorted,
+    "LoadBalancerStrategy" -> extractedStructs
+      .filter(_.scalaClass.startsWith("LoadBalancerStrategyDesc."))
       .flatMap(_.discriminator)
       .sorted,
     "BackpressureStrategy" -> extractedStructs
@@ -278,6 +285,12 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       .map(_.scalaClass.stripPrefix("BackpressureStrategyDesc."))
       .toSet
     assertEquals(coveredBackpressure, scalaBackpressureSubtypes.toSet)
+
+    val coveredLoadBalancer = extractedStructs
+      .filter(_.scalaClass.startsWith("LoadBalancerStrategyDesc."))
+      .map(_.scalaClass.stripPrefix("LoadBalancerStrategyDesc."))
+      .toSet
+    assertEquals(coveredLoadBalancer, scalaLoadBalancerSubtypes.toSet)
   }
 
   test("schema.gen.cue matches compiled Scala config descriptors and passes CUE rules") {

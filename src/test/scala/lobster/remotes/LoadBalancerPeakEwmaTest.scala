@@ -135,3 +135,49 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       _     <- IO(assertEquals(after.updatedAtNanos, before.updatedAtNanos))
     yield ()
   }
+
+  test("TOML config parses LoadBalancer PeakEwma strategy with defaults and custom error codes") {
+    val toml =
+      """
+        |[remote.backends.n1]
+        |type = "HttpEndpoint"
+        |name = "n1"
+        |uri = "http://n1.local"
+        |
+        |[remote.backends.n2]
+        |type = "HttpEndpoint"
+        |name = "n2"
+        |uri = "http://n2.local"
+        |
+        |[remote.backends.pool_default]
+        |type = "LoadBalancer"
+        |remotes = [{ remote = "n1", weight = 1 }, { remote = "n2", weight = 1 }]
+        |
+        |[remote.backends.pool_ewma]
+        |type = "LoadBalancer"
+        |strategy = { type = "PeakEwma", decay = "5s", nonErrorHttpStatusCodes = [429], jrpcErrorCodes = [-32005, -32603] }
+        |remotes = [{ remote = "n1", weight = 1 }, { remote = "n2", weight = 1 }]
+        |
+        |[remote.frontends.main]
+        |httpPath = "/rpc"
+        |remote = "pool_ewma"
+        |""".stripMargin
+
+    val desc = lobster.config.parse(toml).fold(e => fail(s"parse failed: $e"), identity)
+    desc.remote.backends("pool_default") match
+      case lobster.desc.RemoteDesc.LoadBalancer(_, strat) =>
+        assertEquals(strat, lobster.desc.LoadBalancerStrategyDesc.WeightedRoundRobin)
+      case other => fail(s"unexpected: $other")
+
+    desc.remote.backends("pool_ewma") match
+      case lobster.desc.RemoteDesc.LoadBalancer(_, strat: lobster.desc.LoadBalancerStrategyDesc.PeakEwma) =>
+        assertEquals(strat.decay, 5.seconds)
+        assertEquals(strat.nonErrorHttpStatusCodes, List(429))
+        assertEquals(strat.jrpcErrorCodes, List(-32005, -32603))
+        val pred = ErrorContext.failurePredicate(strat.nonErrorHttpStatusCodes.toSet, strat.jrpcErrorCodes.toSet)
+        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(429, "Too Many Requests"))), false)
+        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(503, "Service Unavailable"))), true)
+        assertEquals(pred(ErrorContext(ErrorSource.Node, Some(-32005))), true)
+        assertEquals(pred(ErrorContext(ErrorSource.Node, Some(-32000))), false)
+      case other => fail(s"unexpected: $other")
+  }
