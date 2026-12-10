@@ -5,27 +5,24 @@
 package lobster
 package remotes
 
-import cats.effect.Clock
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.ResourceIO
 import cats.effect.std.Mutex
+import cats.effect.std.Supervisor
 import fs2.Stream
 import fs2.concurrent.SignallingRef
 import lobster.Check.*
 import scala.concurrent.duration.*
 
 /**
- * Passive Envoy-style outlier detection wrapper for a [[Remote]].
+ * Passive consecutive-failure outlier detection wrapper for a [[Remote]] (Linkerd FailureAccrual /
+ * Envoy consecutive_5xx style).
  *
  * Observes upstream failures (HTTP 5xx, HTTP 429, transport errors, and stream failures) and
  * temporarily ejects the child by setting its [[healthCheck]] to `false` for
- * `min(baseEjectionTime * consecutiveEjections, maxEjectionTime)`.
- *
- * Two standard triggers are supported:
- *   1. Inline ejection on `consecutiveFailures` consecutive upstream failures.
- *   2. Periodic ejection every `interval` when `failureRate >= failureRateThreshold` with at least
- *      `minRequestVolume` requests.
+ * `min(baseEjectionTime * ejectionCount, maxEjectionTime)`. When healthy, no background polling
+ * runs; on ejection, a single supervised timer re-admits the child once the window expires.
  *
  * Because ejection flows through [[Check]], `LoadBalancer`, `Failover`, `Fallback`, `Switch`,
  * `Instrumented`, and `Flowchart` automatically react without any extra wiring.
@@ -35,14 +32,9 @@ class OutlierDetection private (
     stateRef: Ref[IO, OutlierDetection.State],
     healthySignal: SignallingRef[IO, Boolean],
     syncHealth: IO[Unit],
+    supervisor: Supervisor[IO],
     config: OutlierDetection.Config
 ) extends Remote:
-
-  /**
-   * Forces an immediate interval evaluation (useful in deterministic tests).
-   */
-  private[remotes] def evaluateInterval: IO[Unit] =
-    transition(OutlierDetection.evaluate(_, _, config))
 
   override val healthCheck: Check = child.healthCheck && healthySignal
 
@@ -60,18 +52,21 @@ class OutlierDetection private (
             case cats.effect.Resource.ExitCase.Canceled   => IO.unit
 
   private def recordOutcome(failed: Boolean): IO[Unit] =
-    transition(OutlierDetection.record(_, failed, _, config))
+    stateRef
+      .modify(st => OutlierDetection.record(st, failed, config))
+      .flatMap:
+        case Some(duration) =>
+          syncHealth *> supervisor.supervise(IO.sleep(duration) *> uneject).void
+        case None =>
+          IO.unit
 
-  private def transition(f: (OutlierDetection.State, Long) => OutlierDetection.State): IO[Unit] =
-    Clock[IO].monotonic
-      .map(_.toNanos)
-      .flatMap: nowNs =>
-        stateRef
-          .modify: st =>
-            val next         = f(st, nowNs)
-            val transitioned = st.ejectedUntilNanos.isEmpty != next.ejectedUntilNanos.isEmpty
-            (next, transitioned)
-          .flatMap(transitioned => if transitioned then syncHealth else IO.unit)
+  private def uneject: IO[Unit] =
+    stateRef
+      .modify: st =>
+        val next         = OutlierDetection.uneject(st)
+        val transitioned = st.ejected != next.ejected
+        (next, transitioned)
+      .flatMap(transitioned => if transitioned then syncHealth else IO.unit)
 
   private def isUpstreamFailure(frame: ResponseFrame): Boolean = frame match
     case ResponseFrame.ErrorBodyEnd(_, _, err) =>
@@ -90,132 +85,83 @@ object OutlierDetection:
 
   private[remotes] final case class Config(
       consecutiveFailures: Int,
-      failureRateThreshold: Double,
-      minRequestVolume: Long,
       baseEjectionTime: FiniteDuration,
       maxEjectionTime: FiniteDuration
   )
 
   private[remotes] final case class State(
-      intervalTotal: Long = 0L,
-      intervalFailures: Long = 0L,
       consecutiveFailures: Int = 0,
       ejectionCount: Int = 0,
-      ejectedUntilNanos: Option[Long] = None
+      ejected: Boolean = false
   )
 
   // Consecutive failure tracking, reset on success, and inline ejection:
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L79-L106
-  private[remotes] def record(st: State, failed: Boolean, nowNs: Long, cfg: Config): State =
-    val counted = st.copy(
-      intervalTotal = st.intervalTotal + 1L,
-      intervalFailures = if failed then st.intervalFailures + 1L else st.intervalFailures
-    )
-    if counted.ejectedUntilNanos.isDefined then counted
-    else if !failed then counted.copy(consecutiveFailures = 0)
+  private[remotes] def record(st: State, failed: Boolean, cfg: Config): (State, Option[FiniteDuration]) =
+    if st.ejected then (st, None)
+    else if !failed then (State(), None)
     else
-      val nextConsecutive = counted.consecutiveFailures + 1
-      if cfg.consecutiveFailures > 0 && nextConsecutive >= cfg.consecutiveFailures then
-        val nextCount  = counted.ejectionCount + 1
-        val ejectionNs = ejectionDurationNanos(cfg.baseEjectionTime, cfg.maxEjectionTime, nextCount)
-        counted.copy(
-          consecutiveFailures = 0,
-          ejectionCount = nextCount,
-          ejectedUntilNanos = Some(nowNs + ejectionNs)
-        )
-      else counted.copy(consecutiveFailures = nextConsecutive)
+      val nextConsecutive = st.consecutiveFailures + 1
+      if nextConsecutive >= math.max(1, cfg.consecutiveFailures) then
+        val nextCount = st.ejectionCount + 1
+        val duration  = ejectionDuration(cfg.baseEjectionTime, cfg.maxEjectionTime, nextCount)
+        (State(consecutiveFailures = 0, ejectionCount = nextCount, ejected = true), Some(duration))
+      else (st.copy(consecutiveFailures = nextConsecutive), None)
 
-  private[remotes] def evaluate(st: State, nowNs: Long, cfg: Config): State =
-    val reset = st.copy(intervalTotal = 0L, intervalFailures = 0L)
-    reset.ejectedUntilNanos match
-      // Uneject once ejection window expires:
-      // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L389-L405
-      case Some(untilNs) if nowNs >= untilNs =>
-        reset.copy(ejectedUntilNanos = None, consecutiveFailures = 0)
-      case Some(_) =>
-        reset
-      case None =>
-        val rate =
-          if st.intervalTotal == 0L then 0.0 else st.intervalFailures.toDouble / st.intervalTotal.toDouble
-        // Failure-percentage ejection gated by minRequestVolume:
-        // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L855-L874
-        if st.intervalTotal >= cfg.minRequestVolume && rate >= cfg.failureRateThreshold then
-          val nextCount  = reset.ejectionCount + 1
-          val ejectionNs = ejectionDurationNanos(cfg.baseEjectionTime, cfg.maxEjectionTime, nextCount)
-          reset.copy(
-            consecutiveFailures = 0,
-            ejectionCount = nextCount,
-            ejectedUntilNanos = Some(nowNs + ejectionNs)
-          )
-        else
-          // Decay ejection backoff while host stays healthy:
-          // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L899-L908
-          val decayedCount = math.max(0, reset.ejectionCount - 1)
-          reset.copy(ejectionCount = decayedCount)
+  // Re-admit peer after ejection window while keeping ejectionCount until a real request succeeds:
+  // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L432-L436
+  private[remotes] def uneject(st: State): State =
+    st.copy(consecutiveFailures = 0, ejected = false)
 
   // Backoff ejection duration min(base * count, max):
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L395-L404
-  private[remotes] def ejectionDurationNanos(
+  private[remotes] def ejectionDuration(
       base: FiniteDuration,
       max: FiniteDuration,
       count: Int
-  ): Long =
+  ): FiniteDuration =
     val baseNs    = math.max(1L, base.toNanos)
     val maxNs     = math.max(baseNs, max.toNanos)
     val safeCount = math.max(1L, count.toLong)
-    if safeCount > maxNs / baseNs then maxNs
-    else baseNs * safeCount
+    val ns        = if safeCount > maxNs / baseNs then maxNs else baseNs * safeCount
+    ns.nanos
 
   /**
-   * Wraps `child` with passive outlier detection and starts its background evaluation loop.
+   * Wraps `child` with passive consecutive-failure outlier detection.
    *
    * @param child
    *   the remote to observe and eject when upstream errors occur.
    * @param consecutiveFailures
-   *   how many upstream errors in a row eject the remote immediately (0 disables this trigger).
-   * @param failureRateThreshold
-   *   minimum failure ratio (0.0 to 1.0) during one `interval` that ejects the remote.
-   * @param minRequestVolume
-   *   minimum number of requests in one `interval` before `failureRateThreshold` can eject.
-   * @param interval
-   *   how often the background loop checks the failure rate, re-admits expired ejections, and
-   *   decays the ejection backoff while the remote stays healthy.
+   *   how many upstream errors in a row eject the remote (clamped to at least 1).
    * @param baseEjectionTime
-   *   ejection duration on the first ejection; each repeat ejection multiplies this duration.
+   *   ejection duration on the first ejection; repeat ejections multiply this duration until a
+   *   request succeeds.
    * @param maxEjectionTime
    *   maximum ejection duration cap.
    */
   def make(
       child: Remote,
       consecutiveFailures: Int = 5,
-      failureRateThreshold: Double = 0.85,
-      minRequestVolume: Long = 50L,
-      interval: FiniteDuration = 10.seconds,
       baseEjectionTime: FiniteDuration = 30.seconds,
       maxEjectionTime: FiniteDuration = 5.minutes
   ): ResourceIO[OutlierDetection] =
     val config = Config(
-      consecutiveFailures = consecutiveFailures,
-      failureRateThreshold = failureRateThreshold,
-      minRequestVolume = minRequestVolume,
+      consecutiveFailures = math.max(1, consecutiveFailures),
       baseEjectionTime = baseEjectionTime,
       maxEjectionTime = maxEjectionTime
     )
     for
+      supervisor      <- Supervisor[IO](await = false)
       stateRef        <- Ref.of[IO, State](State()).toResource
       healthySignal   <- SignallingRef.of[IO, Boolean](true).toResource
       healthSyncMutex <- Mutex[IO].toResource
       syncHealth = healthSyncMutex.lock.surround:
-        stateRef.get.flatMap(st => healthySignal.set(st.ejectedUntilNanos.isEmpty))
-      detector = new OutlierDetection(
-        child = child,
-        stateRef = stateRef,
-        healthySignal = healthySignal,
-        syncHealth = syncHealth,
-        config = config
-      )
-      _ <- detector.evaluateInterval
-        .andWait(interval)
-        .foreverM
-        .background
-    yield detector
+        stateRef.get.flatMap(st => healthySignal.set(!st.ejected))
+    yield new OutlierDetection(
+      child = child,
+      stateRef = stateRef,
+      healthySignal = healthySignal,
+      syncHealth = syncHealth,
+      supervisor = supervisor,
+      config = config
+    )

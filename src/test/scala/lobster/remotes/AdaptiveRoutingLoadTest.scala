@@ -102,19 +102,9 @@ class AdaptiveRoutingLoadTest extends CatsEffectSuite:
       backup <- makeNode("backup", 5.millis)
 
       _ <- (
-        OutlierDetection.make(
-          fast1.remote,
-          consecutiveFailures = 5,
-          interval = 50.millis,
-          baseEjectionTime = 600.millis
-        ),
-        OutlierDetection.make(
-          fast2.remote,
-          consecutiveFailures = 5,
-          interval = 50.millis,
-          baseEjectionTime = 600.millis
-        ),
-        OutlierDetection.make(slow.remote, consecutiveFailures = 5, interval = 50.millis, baseEjectionTime = 600.millis)
+        OutlierDetection.make(fast1.remote, consecutiveFailures = 5, baseEjectionTime = 600.millis),
+        OutlierDetection.make(fast2.remote, consecutiveFailures = 5, baseEjectionTime = 600.millis),
+        OutlierDetection.make(slow.remote, consecutiveFailures = 5, baseEjectionTime = 600.millis)
       ).tupled.use: (odFast1, odFast2, odSlow) =>
         for
           ewmaLb <- LoadBalancer.peakEwma(List(odFast1, odFast2, odSlow), decay = 2.seconds)
