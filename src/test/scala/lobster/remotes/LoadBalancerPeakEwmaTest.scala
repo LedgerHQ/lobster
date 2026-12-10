@@ -179,5 +179,57 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(503, "Service Unavailable"))), true)
         assertEquals(pred(ErrorContext(ErrorSource.Node, Some(-32005))), true)
         assertEquals(pred(ErrorContext(ErrorSource.Node, Some(-32000))), false)
+        // JSON-RPC error codes are also honored when returned on a non-2xx HTTP status (e.g. HTTP 400)
+        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(400, "Bad Request"), Some(-32005))), true)
+        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(400, "Bad Request"), Some(-32000))), false)
       case other => fail(s"unexpected: $other")
+  }
+
+  test("failed cold probe does not leave peer at zero cost and starve healthy peers") {
+    for
+      healthyCount <- Ref.of[IO, Int](0)
+      brokenCount  <- Ref.of[IO, Int](0)
+      healthy = timedRemote("healthy", 5.millis, healthyCount)
+      broken  = new Remote:
+        override val healthCheck: Check                                = Check.always
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(
+            brokenCount
+              .update(_ + 1)
+              .as(
+                ResponseFrame.ErrorBodyEnd(
+                  Chunk.empty,
+                  None,
+                  ErrorContext(ErrorSource.UpstreamHttp(503, "Service Unavailable"))
+                )
+              )
+          )
+      lb <- LoadBalancer.peakEwma(List(healthy, broken), decay = 10.seconds)
+      _  <- lb(sampleReq).compile.drain.replicateA_(20)
+      h  <- healthyCount.get
+      b  <- brokenCount.get
+    yield
+      assert(
+        h >= 18,
+        s"healthy peer should receive almost all traffic after broken cold probe, got healthy=$h broken=$b"
+      )
+      assert(b <= 2, s"broken peer should only be probed initially, got healthy=$h broken=$b")
+  }
+
+  test("ObservedPeer handles negative monotonic nanoTime without pinning updatedAtNanos to 0") {
+    for
+      hits <- Ref.of[IO, Int](0)
+      remote = timedRemote("r", 0.millis, hits)
+      ref <- Ref.of[IO, PeakEwma.PeerState](PeakEwma.PeerState(0L, 0.0, 0L, observed = false))
+      peer = new PeakEwma.ObservedPeer(remote, ref)
+      t0   = -10_000_000_000L
+      _       <- peer.acquire
+      _       <- peer.release(Some(5_000_000.0), nowNanos = t0, decayNanos = 1_000_000_000.0)
+      st1     <- ref.get
+      costAt0 <- peer.cost(nowNanos = t0, decayNanos = 1_000_000_000.0)
+      costAt1 <- peer.cost(nowNanos = t0 + 1_000_000_000L, decayNanos = 1_000_000_000.0)
+    yield
+      assertEquals(st1.updatedAtNanos, t0)
+      assertEqualsDouble(costAt0, 5_000_000.0, 1e-6)
+      assert(costAt1 < costAt0 * 0.5, s"expected decay after 1*decay, got costAt0=$costAt0 costAt1=$costAt1")
   }

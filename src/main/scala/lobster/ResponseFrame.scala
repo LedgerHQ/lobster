@@ -43,7 +43,8 @@ object ErrorContext:
     err =>
       err.source match
         case ErrorSource.UpstreamHttp(status, _) =>
-          (status == 429 || status >= 500) && !nonErrorHttpStatusCodes.contains(status)
+          ((status == 429 || status >= 500) && !nonErrorHttpStatusCodes.contains(status)) ||
+          err.code.exists(jrpcErrorCodes.contains)
         case _: ErrorSource.Transport =>
           true
         case ErrorSource.Node =>

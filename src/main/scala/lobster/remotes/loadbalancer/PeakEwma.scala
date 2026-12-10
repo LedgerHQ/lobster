@@ -125,7 +125,20 @@ object PeakEwma:
     def release(latencyNanos: Option[Double], nowNanos: Long, decayNanos: Double): IO[Unit] =
       stateRef.update: st =>
         val nextInFlight = math.max(0L, st.inFlight - 1L)
+        val nextUpdated  =
+          if !st.observed then nowNanos
+          else if nowNanos - st.updatedAtNanos > 0L then nowNanos
+          else st.updatedAtNanos
         latencyNanos match
+          case None if !st.observed =>
+            // Failed cold probe: seed with decayNanos so healthy peers win immediately
+            // while still decaying over `decay` to allow re-probing later.
+            PeerState(
+              inFlight = nextInFlight,
+              latencyNanos = decayNanos,
+              updatedAtNanos = nowNanos,
+              observed = true
+            )
           case None =>
             st.copy(inFlight = nextInFlight)
           case Some(latency) =>
@@ -138,7 +151,7 @@ object PeakEwma:
             PeerState(
               inFlight = nextInFlight,
               latencyNanos = nextLatency,
-              updatedAtNanos = math.max(st.updatedAtNanos, nowNanos),
+              updatedAtNanos = nextUpdated,
               observed = true
             )
 
