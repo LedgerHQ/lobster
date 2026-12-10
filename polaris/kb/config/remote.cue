@@ -158,6 +158,17 @@ package config
 	name:     string
 }
 
+// Passive consecutive-failure outlier detection; ejects child via Check with progressive backoff.
+#OutlierDetection: {
+	type:                     "OutlierDetection"
+	remote:                   #Remote
+	consecutiveFailures?:     int & >0
+	baseEjectionTime?:        #Duration
+	maxEjectionTime?:         #Duration
+	nonErrorHttpStatusCodes?: [...int]
+	jrpcErrorCodes?:          [...int]
+}
+
 // Answers every method with -32601 Method not found. As the `default` of a
 // #Switch, it allows only the methods of the switch branches.
 #Deny: {
@@ -188,5 +199,6 @@ package config
 		#Cache |
 		#Coalesce |
 		#Backpressure |
+		#OutlierDetection |
 		#Deny |
 		#MethodFilter

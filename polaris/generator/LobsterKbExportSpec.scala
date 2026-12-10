@@ -360,6 +360,16 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         """{ type = "Backpressure", name = "bp", remote = "leaf", strategy = { type = "TokenBucket", capacity = 10, refresh = { interval = "1m" } } }"""
       ),
       (
+        "OutlierDetection",
+        "outlier-detection",
+        classOf[RemoteDesc.OutlierDetection],
+        "resilience",
+        "DelegatesToChild",
+        true,
+        true,
+        """{ type = "OutlierDetection", remote = "leaf" }"""
+      ),
+      (
         "Deny",
         "deny",
         RemoteDesc.Deny.getClass,
@@ -470,13 +480,14 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         remotes = qp.remotes.map(b => b.copy(remote = inlineRefs(b.remote, backends))),
         default = inlineRefs(qp.default, backends)
       )
-    case rw: RemoteDesc.Rewrite      => rw.copy(remote = inlineRefs(rw.remote, backends))
-    case in: RemoteDesc.Instrumented => in.copy(remote = inlineRefs(in.remote, backends))
-    case ca: RemoteDesc.Cache        => ca.copy(remote = inlineRefs(ca.remote, backends))
-    case co: RemoteDesc.Coalesce     => co.copy(remote = inlineRefs(co.remote, backends))
-    case bp: RemoteDesc.Backpressure => bp.copy(remote = inlineRefs(bp.remote, backends))
-    case mf: RemoteDesc.MethodFilter => mf.copy(remote = inlineRefs(mf.remote, backends))
-    case leaf                        => leaf
+    case rw: RemoteDesc.Rewrite          => rw.copy(remote = inlineRefs(rw.remote, backends))
+    case in: RemoteDesc.Instrumented     => in.copy(remote = inlineRefs(in.remote, backends))
+    case ca: RemoteDesc.Cache            => ca.copy(remote = inlineRefs(ca.remote, backends))
+    case co: RemoteDesc.Coalesce         => co.copy(remote = inlineRefs(co.remote, backends))
+    case bp: RemoteDesc.Backpressure     => bp.copy(remote = inlineRefs(bp.remote, backends))
+    case od: RemoteDesc.OutlierDetection => od.copy(remote = inlineRefs(od.remote, backends))
+    case mf: RemoteDesc.MethodFilter     => mf.copy(remote = inlineRefs(mf.remote, backends))
+    case leaf                            => leaf
 
   private def stripSpdxHeader(toml: String): String =
     toml.linesIterator

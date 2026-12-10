@@ -261,6 +261,11 @@ object Flowchart {
           .andThen(Context.define(desc, node(label)))
           .andThen(Context.addRelation(desc, childDesc, "guards"))
 
+      case RemoteDesc.OutlierDetection(childDesc, consecutiveFailures, baseEjectionTime, _, _, _) =>
+        run(childDesc)
+          .andThen(Context.define(desc, node(s"OutlierDetection 🛡️ ($consecutiveFailures / $baseEjectionTime)")))
+          .andThen(Context.addRelation(desc, childDesc, "guards"))
+
   }
 
   private def node(label: String): Render = id => s"${id.show}[$label]"

@@ -39,6 +39,7 @@ _cueConfigDefs: {
 	"#Cache":              cfg.#Cache
 	"#Coalesce":           cfg.#Coalesce
 	"#Backpressure":       cfg.#Backpressure
+	"#OutlierDetection":   cfg.#OutlierDetection
 	"#Deny":               cfg.#Deny
 	"#MethodFilter":       cfg.#MethodFilter
 	"#RefreshConfig":      cfg.#RefreshConfig

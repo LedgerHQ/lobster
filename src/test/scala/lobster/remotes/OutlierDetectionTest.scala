@@ -193,3 +193,49 @@ class OutlierDetectionTest extends CatsEffectSuite:
           _ <- od.healthCheck.get.map(assertEquals(_, false))
         yield ()
   }
+
+  test("TOML config parses OutlierDetection with defaults and custom HTTP/JRPC error codes") {
+    val toml =
+      """
+        |[remote.backends.n1]
+        |type = "HttpEndpoint"
+        |name = "n1"
+        |uri = "http://n1.local"
+        |
+        |[remote.backends.od_default]
+        |type = "OutlierDetection"
+        |remote = "n1"
+        |
+        |[remote.backends.od_custom]
+        |type = "OutlierDetection"
+        |remote = "n1"
+        |consecutiveFailures = 3
+        |baseEjectionTime = "15s"
+        |maxEjectionTime = "2m"
+        |nonErrorHttpStatusCodes = [501]
+        |jrpcErrorCodes = [-32005]
+        |
+        |[remote.frontends.main]
+        |httpPath = "/rpc"
+        |remote = "od_custom"
+        |""".stripMargin
+
+    val desc = lobster.config.parse(toml).fold(e => fail(s"parse failed: $e"), identity)
+    desc.remote.backends("od_default") match
+      case d: lobster.desc.RemoteDesc.OutlierDetection =>
+        assertEquals(d.consecutiveFailures, 5)
+        assertEquals(d.baseEjectionTime, 30.seconds)
+        assertEquals(d.maxEjectionTime, 5.minutes)
+        assertEquals(d.nonErrorHttpStatusCodes, Nil)
+        assertEquals(d.jrpcErrorCodes, Nil)
+      case other => fail(s"unexpected: $other")
+
+    desc.remote.backends("od_custom") match
+      case d: lobster.desc.RemoteDesc.OutlierDetection =>
+        assertEquals(d.consecutiveFailures, 3)
+        assertEquals(d.baseEjectionTime, 15.seconds)
+        assertEquals(d.maxEjectionTime, 2.minutes)
+        assertEquals(d.nonErrorHttpStatusCodes, List(501))
+        assertEquals(d.jrpcErrorCodes, List(-32005))
+      case other => fail(s"unexpected: $other")
+  }
