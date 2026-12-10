@@ -28,27 +28,29 @@ class PeakEwma private (
 
   override val remotes: Iterable[Remote] = peers.map(_.remote)
 
+  override def select: IO[Option[RPCRequest => Stream[IO, ResponseFrame]]] =
+    healthyPeers.flatMap:
+      case Vector()    => None.pure
+      case Vector(one) => Some(dispatch(one)).pure
+      case healthy     => pickBestOfTwo(healthy).map(peer => Some(dispatch(peer)))
+
+  private def healthyPeers: IO[Vector[PeakEwma.Peer]] =
+    peers.traverseFilter(peer => peer.remote.healthCheck.get.map(b => Option.when(b)(peer)))
+
+  private def pickBestOfTwo(healthy: Vector[PeakEwma.Peer]): IO[PeakEwma.Peer] =
+    for
+      i    <- random.nextIntBounded(healthy.size)
+      jRaw <- random.nextIntBounded(healthy.size - 1)
+      j = if jRaw >= i then jRaw + 1 else jRaw
+      nowNs <- Clock[IO].monotonic.map(_.toNanos)
+      costI <- healthy(i).cost(nowNs, decayNanos)
+      costJ <- healthy(j).cost(nowNs, decayNanos)
+    yield if costI <= costJ then healthy(i) else healthy(j)
+
   override def dependencies: Map[String, Remote] =
     peers.zipWithIndex.map { case (peer, idx) => s"Peer ${idx + 1}" -> peer.remote }.toMap
 
-  override def select: IO[Option[RPCRequest => Stream[IO, ResponseFrame]]] =
-    for
-      healthy <- peers.traverseFilter(p => p.remote.healthCheck.get.map(up => Option.when(up)(p)))
-      chosen  <- healthy.size match
-        case 0 => IO.pure(None)
-        case 1 => IO.pure(Some(healthy(0)))
-        case n =>
-          for
-            i    <- random.nextIntBounded(n)
-            jRaw <- random.nextIntBounded(n - 1)
-            j = if jRaw >= i then jRaw + 1 else jRaw
-            nowNs <- Clock[IO].monotonic.map(_.toNanos)
-            costI <- healthy(i).cost(nowNs, decayNanos)
-            costJ <- healthy(j).cost(nowNs, decayNanos)
-          yield Some(if costI <= costJ then healthy(i) else healthy(j))
-    yield chosen.map(peer => req => dispatch(peer, req))
-
-  private def dispatch(peer: PeakEwma.Peer, req: RPCRequest): Stream[IO, ResponseFrame] =
+  private def dispatch(peer: PeakEwma.Peer)(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(Ref.of[IO, Boolean](false))
       .flatMap: failedRef =>
