@@ -53,4 +53,10 @@ class LobsterDescParsingTest extends munit.FunSuite {
     assert(parse(config(None, """userAgents = [{ name = "other", pattern = "^explorer/" }]""")).isLeft)
     assert(parse(config(None, """userAgents = [{ name = "unknown", pattern = "^explorer/" }]""")).isLeft)
   }
+
+  test("preserveRequestIdType defaults to true and can be toggled in config") {
+    assertEquals(parse(config(None)).map(_.preserveRequestIdType), Right(true))
+    assertEquals(parse(config(None, "preserveRequestIdType = false")).map(_.preserveRequestIdType), Right(false))
+    assertEquals(parse(config(None, "preserveRequestIdType = true")).map(_.preserveRequestIdType), Right(true))
+  }
 }
