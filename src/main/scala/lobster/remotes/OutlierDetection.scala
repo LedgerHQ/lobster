@@ -31,7 +31,8 @@ class OutlierDetection private (
     stateRef: Ref[IO, OutlierDetection.State],
     healthySignal: SignallingRef[IO, (Long, Boolean)],
     supervisor: Supervisor[IO],
-    config: OutlierDetection.Config
+    config: OutlierDetection.Config,
+    isFailure: ErrorContext => Boolean
 ) extends Remote:
 
   override val healthCheck: Check = child.healthCheck && healthySignal.map(_._2)
@@ -42,7 +43,7 @@ class OutlierDetection private (
       .flatMap: failedRef =>
         child(req).chunks
           .evalTap: chunk =>
-            if chunk.exists(isUpstreamFailure) then failedRef.set(true) else IO.unit
+            if chunk.exists(isFailureFrame) then failedRef.set(true) else IO.unit
           .unchunks
           .onFinalizeCase:
             case cats.effect.Resource.ExitCase.Succeeded  => failedRef.get.flatMap(recordOutcome)
@@ -69,16 +70,9 @@ class OutlierDetection private (
   private def publishHealth(epoch: Long, healthy: Boolean): IO[Unit] =
     healthySignal.update(OutlierDetection.mergeHealth(_, epoch, healthy))
 
-  private def isUpstreamFailure(frame: ResponseFrame): Boolean = frame match
-    case ResponseFrame.ErrorBodyEnd(_, _, err) =>
-      err.source match
-        case ErrorSource.UpstreamHttp(429, _)                     => true
-        case ErrorSource.UpstreamHttp(status, _) if status >= 500 => true
-        case _: ErrorSource.Transport                             => true
-        case ErrorSource.Node | ErrorSource.EmptyResult | ErrorSource.Policy | _: ErrorSource.Lobster |
-            _: ErrorSource.UpstreamHttp =>
-          false
-    case _ => false
+  private def isFailureFrame(frame: ResponseFrame): Boolean = frame match
+    case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
+    case _                                     => false
 
   override def dependencies: Map[String, Remote] = Map("OutlierDetection" -> child)
 
@@ -150,12 +144,16 @@ object OutlierDetection:
    *   request succeeds.
    * @param maxEjectionTime
    *   maximum ejection duration cap.
+   * @param isFailure
+   *   classifies which error responses count toward ejection (defaults to HTTP 429, HTTP 5xx, and
+   *   transport errors; can also match JSON-RPC error codes or messages).
    */
   def make(
       child: Remote,
       consecutiveFailures: Int = 5,
       baseEjectionTime: FiniteDuration = 30.seconds,
-      maxEjectionTime: FiniteDuration = 5.minutes
+      maxEjectionTime: FiniteDuration = 5.minutes,
+      isFailure: ErrorContext => Boolean = ErrorContext.isUpstreamFailure
   ): ResourceIO[OutlierDetection] =
     val config = Config(
       consecutiveFailures = math.max(1, consecutiveFailures),
@@ -171,5 +169,6 @@ object OutlierDetection:
       stateRef = stateRef,
       healthySignal = healthySignal,
       supervisor = supervisor,
-      config = config
+      config = config,
+      isFailure = isFailure
     )

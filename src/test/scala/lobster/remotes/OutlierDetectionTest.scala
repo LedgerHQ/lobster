@@ -166,3 +166,30 @@ class OutlierDetectionTest extends CatsEffectSuite:
           _     <- od.healthCheck.get.map(assertEquals(_, true))
         yield ()
   }
+
+  test("OutlierDetection ejects on JSON-RPC error code/message matched by custom isFailure predicate") {
+    val jsonRpcRateLimit = ResponseFrame.ErrorBodyEnd(
+      Chunk.array(
+        """{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"daily limit exceeded"}}""".getBytes("UTF-8")
+      ),
+      Some(IDContext(RequestID.Num(1), 0, 0)),
+      ErrorContext(ErrorSource.Node, Some(-32005), Some("daily limit exceeded"))
+    )
+    val child = stubRemote(_ => Stream.emit(jsonRpcRateLimit))
+
+    OutlierDetection
+      .make(
+        child,
+        consecutiveFailures = 2,
+        baseEjectionTime = 200.millis,
+        isFailure = err =>
+          ErrorContext.isUpstreamFailure(err) || err.code.contains(-32005) || err.message.exists(_.contains("limit"))
+      )
+      .use: od =>
+        for
+          _ <- od(sampleReq).compile.drain
+          _ <- od.healthCheck.get.map(assertEquals(_, true))
+          _ <- od(sampleReq).compile.drain
+          _ <- od.healthCheck.get.map(assertEquals(_, false))
+        yield ()
+  }
