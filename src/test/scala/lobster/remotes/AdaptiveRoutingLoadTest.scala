@@ -117,7 +117,7 @@ class AdaptiveRoutingLoadTest extends CatsEffectSuite:
         OutlierDetection.make(slow.remote, consecutiveFailures = 5, interval = 50.millis, baseEjectionTime = 600.millis)
       ).tupled.use: (odFast1, odFast2, odSlow) =>
         for
-          ewmaLb <- LoadBalancer.peakEwma(List(odFast1, odFast2, odSlow), decay = 2.seconds, defaultLatency = 5.millis)
+          ewmaLb <- LoadBalancer.peakEwma(List(odFast1, odFast2, odSlow), decay = 2.seconds)
           router = Failover(ewmaLb, backup.remote, mode = FailoverHealthMode.Any)
 
           // Phase 1: Steady state (2 fast, 1 slow)
