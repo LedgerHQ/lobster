@@ -57,6 +57,8 @@ class OutlierDetection private (
             case cats.effect.Resource.ExitCase.Errored(_) => recordOutcome(failed = true)
             case cats.effect.Resource.ExitCase.Canceled   => IO.unit
 
+  // Consecutive failure tracking, reset on success, and inline ejection:
+  // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L79-L106
   private def recordOutcome(failed: Boolean): IO[Unit] =
     Clock[IO].monotonic
       .map(_.toNanos)
@@ -103,6 +105,8 @@ object OutlierDetection:
       ejectedUntilNanos: Option[Long] = None
   )
 
+  // Backoff ejection duration min(base * count, max):
+  // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L395-L404
   private[remotes] def ejectionDurationNanos(
       base: FiniteDuration,
       max: FiniteDuration,
@@ -130,6 +134,8 @@ object OutlierDetection:
           stateRef.update: st =>
             val reset = st.copy(intervalTotal = 0L, intervalFailures = 0L)
             reset.ejectedUntilNanos match
+              // Uneject once ejection window expires:
+              // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L389-L405
               case Some(untilNs) if nowNs >= untilNs =>
                 reset.copy(ejectedUntilNanos = None, consecutiveFailures = 0)
               case Some(_) =>
@@ -137,6 +143,8 @@ object OutlierDetection:
               case None =>
                 val rate =
                   if st.intervalTotal == 0L then 0.0 else st.intervalFailures.toDouble / st.intervalTotal.toDouble
+                // Failure-percentage ejection gated by minRequestVolume:
+                // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L855-L874
                 if st.intervalTotal >= minRequestVolume && rate >= failureRateThreshold then
                   val nextCount  = reset.ejectionCount + 1
                   val ejectionNs = ejectionDurationNanos(baseEjectionTime, maxEjectionTime, nextCount)
@@ -146,6 +154,8 @@ object OutlierDetection:
                     ejectedUntilNanos = Some(nowNs + ejectionNs)
                   )
                 else
+                  // Decay ejection backoff while host stays healthy:
+                  // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L899-L908
                   val decayedCount = math.max(0, reset.ejectionCount - 1)
                   reset.copy(ejectionCount = decayedCount)
       _ <- evaluateAction
