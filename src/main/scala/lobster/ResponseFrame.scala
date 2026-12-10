@@ -26,6 +26,16 @@ final case class ErrorContext(
     message: Option[String] = None
 )
 
+object ErrorContext:
+  /**
+   * Default upstream failure classifier: HTTP 429, HTTP 5xx, and transport errors.
+   */
+  val isUpstreamFailure: ErrorContext => Boolean = _.source match
+    case ErrorSource.UpstreamHttp(429, _)                     => true
+    case ErrorSource.UpstreamHttp(status, _) if status >= 500 => true
+    case _: ErrorSource.Transport                             => true
+    case _                                                    => false
+
 enum ResponseFrame:
   case Header(chunk: Chunk[Byte], id: Option[IDContext] = None)
   case Body(chunk: Chunk[Byte])

@@ -39,11 +39,15 @@ object LoadBalancer:
    *   candidate remotes in the pool.
    * @param decay
    *   how long an old latency spike takes to fade out as a peer recovers or sits idle.
+   * @param isFailure
+   *   classifies which error responses are treated as failures so their latency is ignored
+   *   (defaults to HTTP 429, HTTP 5xx, and transport errors).
    */
   def peakEwma(
       remotes: List[Remote],
-      decay: FiniteDuration = 10.seconds
+      decay: FiniteDuration = 10.seconds,
+      isFailure: ErrorContext => Boolean = ErrorContext.isUpstreamFailure
   ): IO[LoadBalancer] =
-    PeakEwma.make(remotes, decay = decay).map(new LoadBalancer(_))
+    PeakEwma.make(remotes, decay = decay, isFailure = isFailure).map(new LoadBalancer(_))
 
 end LoadBalancer

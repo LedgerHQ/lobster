@@ -102,3 +102,36 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       _         <- IO(assert(costAt10s > costAt20s && costAt20s > costAt40s, "cost must strictly decrease while idle"))
     yield ()
   }
+
+  test("LoadBalancer.peakEwma ignores latency for JSON-RPC errors matched by custom isFailure predicate") {
+    val rateLimitFrame = ResponseFrame.ErrorBodyEnd(
+      Chunk.array("""{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"rate limit"}}""".getBytes("UTF-8")),
+      Some(IDContext(RequestID.Num(1), 0, 0)),
+      ErrorContext(ErrorSource.Node, Some(-32005), Some("rate limit"))
+    )
+    for
+      failSlow <- Ref.of[IO, Boolean](false)
+      slow = new Remote:
+        override val healthCheck: Check                                = Check.always
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval:
+            failSlow.get.flatMap:
+              case true  => IO.pure(rateLimitFrame)
+              case false => IO.sleep(40.millis).as(okFrame("slow"))
+      strategy <- PeakEwma.make(
+        List(slow),
+        decay = 10.seconds,
+        isFailure = err => ErrorContext.isUpstreamFailure(err) || err.code.contains(-32005)
+      )
+      lb = new LoadBalancer(strategy)
+      // First request establishes ~40ms latency
+      _      <- lb(sampleReq).compile.drain
+      before <- strategy.peerStates.map(_.head)
+      // Fast JSON-RPC -32005 error must not alter latencyNanos or updatedAtNanos
+      _     <- failSlow.set(true)
+      _     <- lb(sampleReq).compile.drain.replicateA_(5)
+      after <- strategy.peerStates.map(_.head)
+      _     <- IO(assertEquals(after.latencyNanos, before.latencyNanos))
+      _     <- IO(assertEquals(after.updatedAtNanos, before.updatedAtNanos))
+    yield ()
+  }

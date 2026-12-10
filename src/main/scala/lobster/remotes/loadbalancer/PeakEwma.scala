@@ -23,10 +23,13 @@ import scala.concurrent.duration.*
 class PeakEwma private (
     peers: Vector[PeakEwma.ObservedPeer],
     decayNanos: Double,
-    random: Random[IO]
+    random: Random[IO],
+    isFailure: ErrorContext => Boolean
 ) extends LoadBalancerStrategy:
 
   override val remotes: Iterable[Remote] = peers.map(_.remote)
+
+  private[remotes] def peerStates: IO[Vector[PeakEwma.PeerState]] = peers.traverse(_.state)
 
   override def select: IO[Option[RPCRequest => Stream[IO, ResponseFrame]]] =
     healthyPeers.flatMap:
@@ -71,17 +74,12 @@ class PeakEwma private (
               .remote(req)
               .chunks
               .evalTap: chunk =>
-                if chunk.exists(isUpstreamFailure) then failedRef.set(true) else IO.unit
+                if chunk.exists(isFailureFrame) then failedRef.set(true) else IO.unit
               .unchunks
 
-  private def isUpstreamFailure(frame: ResponseFrame): Boolean = frame match
-    case ResponseFrame.ErrorBodyEnd(_, _, err) =>
-      err.source match
-        case ErrorSource.UpstreamHttp(429, _)                     => true
-        case ErrorSource.UpstreamHttp(status, _) if status >= 500 => true
-        case _: ErrorSource.Transport                             => true
-        case _                                                    => false
-    case _ => false
+  private def isFailureFrame(frame: ResponseFrame): Boolean = frame match
+    case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
+    case _                                     => false
 
 object PeakEwma:
 
@@ -153,10 +151,15 @@ object PeakEwma:
    *   how long an old latency spike takes to fade out. Latency jumps up immediately when a peer
    *   slows down, then gradually drops back over this window as faster responses arrive (or while
    *   the peer is idle, so a recovered peer eventually gets traffic again).
+   * @param isFailure
+   *   classifies which error responses should be treated as failures so their latency is ignored
+   *   (defaults to HTTP 429, HTTP 5xx, and transport errors; can also match JSON-RPC error codes
+   *   or messages).
    */
   def make(
       remotes: List[Remote],
-      decay: FiniteDuration = 10.seconds
+      decay: FiniteDuration = 10.seconds,
+      isFailure: ErrorContext => Boolean = ErrorContext.isUpstreamFailure
   ): IO[PeakEwma] =
     val decayNs = math.max(1.0, decay.toNanos.toDouble)
     for
@@ -172,4 +175,4 @@ object PeakEwma:
             )
           )
           .map(ref => new ObservedPeer(remote, ref))
-    yield new PeakEwma(peers, decayNs, random)
+    yield new PeakEwma(peers, decayNs, random, isFailure)
