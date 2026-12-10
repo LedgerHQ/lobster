@@ -7,6 +7,7 @@ package remotes
 
 import cats.effect.IO
 import fs2.Stream
+import scala.concurrent.duration.*
 
 /**
  * Distributes RPC requests across a pool of remotes using a pluggable [[LoadBalancerStrategy]].
@@ -30,5 +31,12 @@ object LoadBalancer:
 
   def weightedRoundRobin(remotes: Map[Remote, Int]): IO[LoadBalancer] =
     WeightedRoundRobin.make(remotes).map(new LoadBalancer(_))
+
+  def peakEwma(
+      remotes: List[Remote],
+      decay: FiniteDuration = 10.seconds,
+      defaultRtt: FiniteDuration = 30.millis
+  ): IO[LoadBalancer] =
+    PeakEwma.make(remotes, decay = decay, defaultRtt = defaultRtt).map(new LoadBalancer(_))
 
 end LoadBalancer

@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package lobster
+package remotes
+
+import cats.effect.Clock
+import cats.effect.IO
+import cats.effect.Ref
+import cats.effect.std.Random
+import cats.syntax.all.*
+import fs2.Stream
+import scala.concurrent.duration.*
+
+/**
+ * Latency- and load-aware [[LoadBalancerStrategy]] implementing Power-of-Two-Choices (P2C) with
+ * Peak EWMA cost estimation (`peakEwmaRtt * (inFlight + 1)`), following Linkerd / Finagle / Tower.
+ *
+ * Smoothly steers traffic away from slow or congested peers without fixed latency thresholds or
+ * hard 0/1 cutoffs, while respecting each peer's [[Check]].
+ */
+class PeakEwma private (
+    peers: Vector[PeakEwma.Peer],
+    decayNanos: Double,
+    random: Random[IO]
+) extends LoadBalancerStrategy:
+
+  override val remotes: Iterable[Remote] = peers.map(_.remote)
+
+  override def dependencies: Map[String, Remote] =
+    peers.zipWithIndex.map { case (peer, idx) => s"Peer ${idx + 1}" -> peer.remote }.toMap
+
+  override def select: IO[Option[RPCRequest => Stream[IO, ResponseFrame]]] =
+    for
+      healthy <- peers.traverseFilter(p => p.remote.healthCheck.get.map(up => Option.when(up)(p)))
+      chosen  <- healthy.size match
+        case 0 => IO.pure(None)
+        case 1 => IO.pure(Some(healthy(0)))
+        case n =>
+          for
+            i    <- random.nextIntBounded(n)
+            jRaw <- random.nextIntBounded(n - 1)
+            j = if jRaw >= i then jRaw + 1 else jRaw
+            nowNs <- Clock[IO].monotonic.map(_.toNanos)
+            costI <- healthy(i).cost(nowNs, decayNanos)
+            costJ <- healthy(j).cost(nowNs, decayNanos)
+          yield Some(if costI <= costJ then healthy(i) else healthy(j))
+    yield chosen.map(peer => req => dispatch(peer, req))
+
+  private def dispatch(peer: PeakEwma.Peer, req: RPCRequest): Stream[IO, ResponseFrame] =
+    Stream
+      .eval(Ref.of[IO, Boolean](false))
+      .flatMap: failedRef =>
+        Stream
+          .bracketCase(Clock[IO].monotonic.map(_.toNanos).flatTap(_ => peer.acquire)): (startNs, exitCase) =>
+            for
+              endNs     <- Clock[IO].monotonic.map(_.toNanos)
+              hasFailed <- exitCase match
+                case cats.effect.Resource.ExitCase.Succeeded => failedRef.get
+                case _                                       => IO.pure(true)
+              rttOpt = Option.when(!hasFailed)(math.max(1.0, (endNs - startNs).toDouble))
+              _ <- peer.release(rttOpt, endNs, decayNanos)
+            yield ()
+          .flatMap: _ =>
+            peer
+              .remote(req)
+              .evalTap: frame =>
+                if isUpstreamFailure(frame) then failedRef.set(true) else IO.unit
+
+  private def isUpstreamFailure(frame: ResponseFrame): Boolean = frame match
+    case ResponseFrame.ErrorBodyEnd(_, _, err) =>
+      err.source match
+        case ErrorSource.UpstreamHttp(429, _)                     => true
+        case ErrorSource.UpstreamHttp(status, _) if status >= 500 => true
+        case _: ErrorSource.Transport                             => true
+        case _                                                    => false
+    case _ => false
+
+object PeakEwma:
+
+  private final case class PeerState(
+      inFlight: Long,
+      rttNanos: Double,
+      updatedAtNanos: Long,
+      observed: Boolean
+  )
+
+  private final class Peer(
+      val remote: Remote,
+      stateRef: Ref[IO, PeerState]
+  ):
+    def acquire: IO[Unit] =
+      stateRef.update(st => st.copy(inFlight = st.inFlight + 1L))
+
+    def cost(nowNanos: Long, decayNanos: Double): IO[Double] =
+      stateRef.get.map: st =>
+        val elapsed  = math.max(0.0, (nowNanos - st.updatedAtNanos).toDouble)
+        val estimate = st.rttNanos * math.exp(-elapsed / decayNanos)
+        estimate * (math.max(0L, st.inFlight) + 1L).toDouble
+
+    def release(rttNanos: Option[Double], nowNanos: Long, decayNanos: Double): IO[Unit] =
+      stateRef.update: st =>
+        val nextInFlight = math.max(0L, st.inFlight - 1L)
+        rttNanos match
+          case None =>
+            st.copy(inFlight = nextInFlight)
+          case Some(rtt) =>
+            val nextRtt =
+              if !st.observed || rtt > st.rttNanos then rtt
+              else
+                val elapsed = math.max(0.0, (nowNanos - st.updatedAtNanos).toDouble)
+                val weight  = math.exp(-elapsed / decayNanos)
+                st.rttNanos * weight + rtt * (1.0 - weight)
+            PeerState(
+              inFlight = nextInFlight,
+              rttNanos = nextRtt,
+              updatedAtNanos = nowNanos,
+              observed = true
+            )
+
+  def make(
+      remotes: List[Remote],
+      decay: FiniteDuration = 10.seconds,
+      defaultRtt: FiniteDuration = 30.millis
+  ): IO[PeakEwma] =
+    val defaultRttNs = math.max(1.0, defaultRtt.toNanos.toDouble)
+    val decayNs      = math.max(1.0, decay.toNanos.toDouble)
+    for
+      nowNs  <- Clock[IO].monotonic.map(_.toNanos)
+      random <- Random.scalaUtilRandom[IO]
+      peers  <- remotes.toVector.traverse: remote =>
+        Ref
+          .of[IO, PeerState](
+            PeerState(
+              inFlight = 0L,
+              rttNanos = defaultRttNs,
+              updatedAtNanos = nowNs,
+              observed = false
+            )
+          )
+          .map(ref => new Peer(remote, ref))
+    yield new PeakEwma(peers, decayNs, random)
