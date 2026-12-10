@@ -37,6 +37,41 @@ class JrpcRequestTest extends munit.FunSuite {
     assertEquals(decode[WireRequest](json), Right(expected))
   }
 
+  test("preserves string type for numeric string id") {
+    import io.circe.syntax.*
+    val json =
+      """{
+        |  "jsonrpc" : "2.0",
+        |  "id" : "522",
+        |  "method" : "getBalance",
+        |  "params" : []
+        |}""".stripMargin
+    val expected = WireRequest(RequestID.Txt("522"), RpcMethod("getBalance"), Json.fromValues(Nil).some)
+    val decoded  = decode[WireRequest](json)
+    assertEquals(decoded, Right(expected))
+    assertEquals(decoded.toOption.get.asJson.hcursor.downField("id").focus, Some(Json.fromString("522")))
+  }
+
+  test("coerces numeric string id to number when RequestIdMode.CoerceNumericString is enabled") {
+    given RequestIdMode = RequestIdMode.CoerceNumericString
+    val json            =
+      """{
+        |  "jsonrpc" : "2.0",
+        |  "id" : "522",
+        |  "method" : "getBalance",
+        |  "params" : []
+        |}""".stripMargin
+    val expected = WireRequest(RequestID.Num(522), RpcMethod("getBalance"), Json.fromValues(Nil).some)
+    assertEquals(decode[WireRequest](json), Right(expected))
+  }
+
+  test("RequestID decoder rejects non-string, non-number JSON values") {
+    assert(decode[RequestID]("null").isLeft)
+    assert(decode[RequestID]("true").isLeft)
+    assert(decode[RequestID]("{}").isLeft)
+    assert(decode[RequestID]("[]").isLeft)
+  }
+
   test("can be deserialized from json without params") {
     val json = """{
                  |  "jsonrpc" : "2.0",

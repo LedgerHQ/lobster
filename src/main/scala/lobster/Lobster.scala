@@ -48,7 +48,8 @@ object Lobster extends IOApp:
                 desc.parsing,
                 meter,
                 desc.maxIncomingBatchSize,
-                userAgents = UserAgent.Matcher(desc.userAgents)
+                userAgents = UserAgent.Matcher(desc.userAgents),
+                requestIdMode = RequestIdMode.fromPreserveFlag(desc.tempFfPreserveRequestIdType)
               )
               .onFinalize(info("Lobster server stopped")),
             LobsterServer
