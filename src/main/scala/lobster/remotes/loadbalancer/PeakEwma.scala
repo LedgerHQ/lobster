@@ -90,6 +90,11 @@ object PeakEwma:
       observed: Boolean
   )
 
+  /**
+   * Pairs a candidate [[Remote]] with its Peak EWMA state (`inFlight` count and decayed RTT
+   * estimate). `PeakEwma` creates one `Peer` per remote in the pool and uses it to compute routing
+   * cost and update latency on each request.
+   */
   private final class Peer(
       val remote: Remote,
       stateRef: Ref[IO, PeerState]
