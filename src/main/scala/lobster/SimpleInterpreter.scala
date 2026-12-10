@@ -181,7 +181,7 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
         val branches = remote.remotes.traverse { branch =>
           next(branch.remote).tupleRight(branch.weight)
         }
-        branches.flatMap(remotes => Eff.fromIO(LoadBalancer(remotes.toMap)))
+        branches.flatMap(remotes => Eff.fromIO(LoadBalancer.weightedRoundRobin(remotes.toMap)))
 
       case remote: RemoteDesc.FallBack =>
         (next(remote.primary), next(remote.fallback)).mapN(Fallback.apply)
