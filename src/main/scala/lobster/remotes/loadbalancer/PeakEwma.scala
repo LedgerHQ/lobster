@@ -83,6 +83,10 @@ class PeakEwma private (
 
 object PeakEwma:
 
+  // Large penalty (~11.5 days in nanos) applied to an unobserved peer while its first probe is
+  // in flight, preventing a burst of concurrent requests from flooding a cold peer.
+  private val UnobservedPenalty: Double = 1e15
+
   private final case class PeerState(
       inFlight: Long,
       latencyNanos: Double,
@@ -102,13 +106,17 @@ object PeakEwma:
     def acquire: IO[Unit] =
       stateRef.update(st => st.copy(inFlight = st.inFlight + 1L))
 
-    // Peak EWMA cost = decayedLatency * (inFlight + 1):
+    // Cold-start single probe (Finagle) + Peak EWMA cost = decayedLatency * (inFlight + 1):
+    // https://github.com/twitter/finagle/blob/ca472deb355c7d3b8d7eb077223991e8c8f4ad8b/finagle-core/src/main/scala/com/twitter/finagle/loadbalancer/PeakEwma.scala#L73-L78
     // https://github.com/tower-rs/tower/blob/df06d70dbea345facbffb5881fe8647f53bf424d/tower/src/load/peak_ewma.rs#L137-L152
     def cost(nowNanos: Long, decayNanos: Double): IO[Double] =
       stateRef.get.map: st =>
-        val elapsed  = math.max(0.0, (nowNanos - st.updatedAtNanos).toDouble)
-        val estimate = st.latencyNanos * math.exp(-elapsed / decayNanos)
-        estimate * (math.max(0L, st.inFlight) + 1L).toDouble
+        val pending = math.max(0L, st.inFlight)
+        if !st.observed then if pending == 0L then 0.0 else PeakEwma.UnobservedPenalty + pending.toDouble
+        else
+          val elapsed  = math.max(0.0, (nowNanos - st.updatedAtNanos).toDouble)
+          val estimate = st.latencyNanos * math.exp(-elapsed / decayNanos)
+          estimate * (pending + 1L).toDouble
 
     // Peak EWMA update (jump immediately on spike, gradually forget old spikes on faster responses):
     // https://github.com/tower-rs/tower/blob/df06d70dbea345facbffb5881fe8647f53bf424d/tower/src/load/peak_ewma.rs#L253-L279
@@ -142,28 +150,21 @@ object PeakEwma:
    *   how long an old latency spike takes to fade out. Latency jumps up immediately when a peer
    *   slows down, then gradually drops back over this window as faster responses arrive (or while
    *   the peer is idle, so a recovered peer eventually gets traffic again).
-   * @param defaultLatency
-   *   assumed latency for a peer before its first successful response (replaced immediately by the
-   *   first real measurement). Avoids flooding a fresh peer as if it had 0ms latency, while still
-   *   trying it quickly.
    */
   def make(
       remotes: List[Remote],
-      decay: FiniteDuration = 10.seconds,
-      defaultLatency: FiniteDuration = 30.millis
+      decay: FiniteDuration = 10.seconds
   ): IO[PeakEwma] =
-    val defaultLatencyNs = math.max(1.0, defaultLatency.toNanos.toDouble)
-    val decayNs          = math.max(1.0, decay.toNanos.toDouble)
+    val decayNs = math.max(1.0, decay.toNanos.toDouble)
     for
-      nowNs  <- Clock[IO].monotonic.map(_.toNanos)
       random <- Random.scalaUtilRandom[IO]
       peers  <- remotes.toVector.traverse: remote =>
         Ref
           .of[IO, PeerState](
             PeerState(
               inFlight = 0L,
-              latencyNanos = defaultLatencyNs,
-              updatedAtNanos = nowNs,
+              latencyNanos = 0.0,
+              updatedAtNanos = 0L,
               observed = false
             )
           )

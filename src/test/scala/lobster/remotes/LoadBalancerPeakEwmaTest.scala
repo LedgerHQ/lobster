@@ -37,7 +37,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       fast = timedRemote("fast", 1.millis, fastHits)
       slow = timedRemote("slow", 40.millis, slowHits)
       down = timedRemote("down", 1.millis, downHits, Check.never)
-      lb <- LoadBalancer.peakEwma(List(fast, slow, down), decay = 10.seconds, defaultLatency = 5.millis)
+      lb <- LoadBalancer.peakEwma(List(fast, slow, down), decay = 10.seconds)
       _  <- lb(sampleReq).compile.drain.replicateA_(20)
       f  <- fastHits.get
       s  <- slowHits.get
@@ -47,13 +47,13 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     yield ()
   }
 
-  test("LoadBalancer.peakEwma decays unobserved peers below defaultLatency so they are not starved") {
+  test("LoadBalancer.peakEwma probes unobserved peers without starving them") {
     for
       slowerHits <- Ref.of[IO, Int](0)
       fasterHits <- Ref.of[IO, Int](0)
       slower = timedRemote("slower", 10.millis, slowerHits)
       faster = timedRemote("faster", 1.millis, fasterHits)
-      lb <- LoadBalancer.peakEwma(List(slower, faster), decay = 40.millis, defaultLatency = 30.millis)
+      lb <- LoadBalancer.peakEwma(List(slower, faster), decay = 40.millis)
       _  <- (lb(sampleReq).compile.drain *> IO.sleep(10.millis)).replicateA_(15)
       sh <- slowerHits.get
       fh <- fasterHits.get

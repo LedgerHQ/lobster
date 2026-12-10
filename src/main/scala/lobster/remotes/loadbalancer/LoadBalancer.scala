@@ -39,15 +39,11 @@ object LoadBalancer:
    *   candidate remotes in the pool.
    * @param decay
    *   how long an old latency spike takes to fade out as a peer recovers or sits idle.
-   * @param defaultLatency
-   *   assumed latency for a peer before its first successful response (replaced on the first real
-   *   measurement).
    */
   def peakEwma(
       remotes: List[Remote],
-      decay: FiniteDuration = 10.seconds,
-      defaultLatency: FiniteDuration = 30.millis
+      decay: FiniteDuration = 10.seconds
   ): IO[LoadBalancer] =
-    PeakEwma.make(remotes, decay = decay, defaultLatency = defaultLatency).map(new LoadBalancer(_))
+    PeakEwma.make(remotes, decay = decay).map(new LoadBalancer(_))
 
 end LoadBalancer
