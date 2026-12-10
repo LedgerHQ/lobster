@@ -69,8 +69,10 @@ class PeakEwma private (
           .flatMap: _ =>
             peer
               .remote(req)
-              .evalTap: frame =>
-                if isUpstreamFailure(frame) then failedRef.set(true) else IO.unit
+              .chunks
+              .evalTap: chunk =>
+                if chunk.exists(isUpstreamFailure) then failedRef.set(true) else IO.unit
+              .unchunks
 
   private def isUpstreamFailure(frame: ResponseFrame): Boolean = frame match
     case ResponseFrame.ErrorBodyEnd(_, _, err) =>
