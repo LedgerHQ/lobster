@@ -70,7 +70,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
         HttpRemote(noopClient, uri, Check.never, V2, name = "")
       )
     for
-      loadBalancer <- LoadBalancer(
+      loadBalancer <- LoadBalancer.weightedRoundRobin(
         Map(
           healthyRemote   -> 1,
           unhealthyRemote -> 1
@@ -256,7 +256,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
       "erigonNodes",
       Backend,
       lobster.Instruments.noop,
-      LoadBalancer(Map(erigonNodeN1 -> 1, erigonNodeN2 -> 1)).unsafeRunSync()
+      LoadBalancer.weightedRoundRobin(Map(erigonNodeN1 -> 1, erigonNodeN2 -> 1)).unsafeRunSync()
     )
 
     // erigonRewrite
@@ -298,7 +298,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
       "mevPool",
       Backend,
       lobster.Instruments.noop,
-      LoadBalancer(Map(mevBlinkNode -> 1, mevMerkleNode -> 1)).unsafeRunSync()
+      LoadBalancer.weightedRoundRobin(Map(mevBlinkNode -> 1, mevMerkleNode -> 1)).unsafeRunSync()
     )
 
     // mevPoolWithFallback

@@ -157,8 +157,8 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       denyH <- Deny.healthCheck.get
       _     <- IO(assertEquals(denyH, true, "Deny must always be healthy"))
 
-      lbAny <- LoadBalancer(Map(up -> 1, down -> 1)).flatMap(_.healthCheck.get)
-      lbAll <- LoadBalancer(Map(down -> 1)).flatMap(_.healthCheck.get)
+      lbAny <- LoadBalancer.weightedRoundRobin(Map(up -> 1, down -> 1)).flatMap(_.healthCheck.get)
+      lbAll <- LoadBalancer.weightedRoundRobin(Map(down -> 1)).flatMap(_.healthCheck.get)
       _     <- IO(assertEquals(lbAny, true, "LoadBalancer must be healthy when any child is healthy"))
       _     <- IO(assertEquals(lbAll, false, "LoadBalancer must be unhealthy when all children are unhealthy"))
 

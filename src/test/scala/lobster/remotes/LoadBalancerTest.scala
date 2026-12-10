@@ -16,7 +16,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
   test("works with a single remote") {
     val r1 = RemoteMock(1, healthy = true)
     for {
-      weightedLB <- LoadBalancer(Map(r1 -> 3))
+      weightedLB <- LoadBalancer.weightedRoundRobin(Map(r1 -> 3))
       results    <- RemoteClient(weightedLB).process(someRequest).replicateA(60)
       _ = assertEquals(results.groupBy(identity).view.mapValues(_.size).toMap, Map(R1 -> 60))
     } yield ()
@@ -27,7 +27,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r2 = RemoteMock(2, healthy = true)
     val r3 = RemoteMock(3, healthy = true)
     for {
-      weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
+      weightedLB <- LoadBalancer.weightedRoundRobin(Map(r1 -> 1, r2 -> 2, r3 -> 3))
       results    <- RemoteClient(weightedLB).process(someRequest).replicateA(60)
       stats = results.groupBy(identity).view.mapValues(_.size).toMap
       _     = assertEquals(stats, Map(R1 -> 10, R2 -> 20, R3 -> 30))
@@ -39,7 +39,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r2 = RemoteMock(2, healthy = false)
     val r3 = RemoteMock(3, healthy = true)
     for {
-      weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
+      weightedLB <- LoadBalancer.weightedRoundRobin(Map(r1 -> 1, r2 -> 2, r3 -> 3))
       results    <- RemoteClient(weightedLB).process(someRequest).replicateA(40)
       stats = results.groupBy(identity).view.mapValues(_.size).toMap
       _     = assertEquals(stats, Map(R1 -> 10, R3 -> 30))
@@ -51,7 +51,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r2 = RemoteMock(2, healthy = false)
     val r3 = RemoteMock(3, healthy = false)
     for {
-      weightedLB <- LoadBalancer(Map(r1 -> 1, r2 -> 2, r3 -> 3))
+      weightedLB <- LoadBalancer.weightedRoundRobin(Map(r1 -> 1, r2 -> 2, r3 -> 3))
       results    <- RemoteClient(weightedLB).process(someRequest).replicateA(60)
       _ = assert(results.forall(_.body.nonEmpty))
     } yield ()
@@ -61,7 +61,7 @@ class LoadBalancerTest extends munit.CatsEffectSuite {
     val r1 = RemoteMock(1, healthy = true)
     val r2 = RemoteMock(2, healthy = true)
     for {
-      weightedLB <- LoadBalancer(Map(r1 -> Int.MaxValue, r2 -> Int.MaxValue))
+      weightedLB <- LoadBalancer.weightedRoundRobin(Map(r1 -> Int.MaxValue, r2 -> Int.MaxValue))
       results    <- RemoteClient(weightedLB).process(someRequest).replicateA(60)
       stats = results.groupBy(identity).view.mapValues(_.size).toMap
       _     = assertEquals(stats, Map(R1 -> 30, R2 -> 30))
