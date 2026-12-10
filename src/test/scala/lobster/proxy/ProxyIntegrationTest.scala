@@ -47,9 +47,9 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
     }
 
   private def setup: cats.effect.Resource[IO, (org.http4s.client.Client[IO], Port, Int)] =
-    setupWith(preserveRequestIdType = true)
+    setupWith(tempFfPreserveRequestIdType = true)
 
-  private def setupWith(preserveRequestIdType: Boolean) = {
+  private def setupWith(tempFfPreserveRequestIdType: Boolean) = {
     val fakeNodePort = portNumber.getAndIncrement()
     val adminPort    = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort  = Port.fromInt(portNumber.getAndIncrement()).get
@@ -62,7 +62,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
             port = lobsterPort,
             adminPort = adminPort,
             telemetry = Telemetry.Enabled.No,
-            preserveRequestIdType = preserveRequestIdType
+            tempFfPreserveRequestIdType = tempFfPreserveRequestIdType
           )
         )
         .background
@@ -144,8 +144,8 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       }
   }
 
-  test("coerces numeric string id to number over HTTP when preserveRequestIdType is false") {
-    setupWith(preserveRequestIdType = false).use: (client, lobsterPort, _) =>
+  test("coerces numeric string id to number over HTTP when tempFfPreserveRequestIdType is false") {
+    setupWith(tempFfPreserveRequestIdType = false).use: (client, lobsterPort, _) =>
       val body = Json.obj(
         "jsonrpc" -> "2.0".asJson,
         "id"      -> "522".asJson,

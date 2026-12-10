@@ -49,7 +49,7 @@ object Lobster extends IOApp:
                 meter,
                 desc.maxIncomingBatchSize,
                 userAgents = UserAgent.Matcher(desc.userAgents),
-                requestIdMode = RequestIdMode.fromPreserveFlag(desc.preserveRequestIdType)
+                requestIdMode = RequestIdMode.fromPreserveFlag(desc.tempFfPreserveRequestIdType)
               )
               .onFinalize(info("Lobster server stopped")),
             LobsterServer
