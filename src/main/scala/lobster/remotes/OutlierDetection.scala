@@ -126,8 +126,8 @@ object OutlierDetection:
       max: FiniteDuration,
       count: Int
   ): FiniteDuration =
-    val baseNs    = math.max(1L, base.toNanos)
-    val maxNs     = math.max(baseNs, max.toNanos)
+    val maxNs     = math.max(1L, max.toNanos)
+    val baseNs    = math.min(math.max(1L, base.toNanos), maxNs)
     val safeCount = math.max(1L, count.toLong)
     val ns        = if safeCount > maxNs / baseNs then maxNs else baseNs * safeCount
     ns.nanos

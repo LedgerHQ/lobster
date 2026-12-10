@@ -239,3 +239,11 @@ class OutlierDetectionTest extends CatsEffectSuite:
         assertEquals(d.jrpcErrorCodes, List(-32005))
       case other => fail(s"unexpected: $other")
   }
+
+  test("ejectionDuration always caps at maxEjectionTime even when max < base") {
+    assertEquals(OutlierDetection.ejectionDuration(30.seconds, 10.seconds, 1), 10.seconds)
+    assertEquals(OutlierDetection.ejectionDuration(30.seconds, 10.seconds, 3), 10.seconds)
+    assertEquals(OutlierDetection.ejectionDuration(10.seconds, 25.seconds, 1), 10.seconds)
+    assertEquals(OutlierDetection.ejectionDuration(10.seconds, 25.seconds, 2), 20.seconds)
+    assertEquals(OutlierDetection.ejectionDuration(10.seconds, 25.seconds, 3), 25.seconds)
+  }
