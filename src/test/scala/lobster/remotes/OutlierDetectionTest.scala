@@ -114,31 +114,43 @@ class OutlierDetectionTest extends CatsEffectSuite:
     val (s2, d2) = OutlierDetection.record(s1, failed = true, cfg)
     assertEquals(s2.ejected, true)
     assertEquals(s2.ejectionCount, 1)
-    assertEquals(d2, Some(30.seconds))
+    assertEquals(d2, Some((1L, 30.seconds)))
 
     // Uneject keeps ejectionCount = 1 until a real request succeeds
-    val s3 = OutlierDetection.uneject(s2)
+    val (s3, u3) = OutlierDetection.uneject(s2)
     assertEquals(s3.ejected, false)
     assertEquals(s3.ejectionCount, 1)
+    assertEquals(u3, Some(2L))
 
     // 2nd ejection -> 2 * 30s = 60s
     val (s4, _)  = OutlierDetection.record(s3, failed = true, cfg)
     val (s5, d5) = OutlierDetection.record(s4, failed = true, cfg)
     assertEquals(s5.ejectionCount, 2)
-    assertEquals(d5, Some(60.seconds))
+    assertEquals(d5, Some((3L, 60.seconds)))
 
     // 3rd ejection -> min(3 * 30s, 75s) = 75s cap
-    val s6       = OutlierDetection.uneject(s5)
+    val (s6, _)  = OutlierDetection.uneject(s5)
     val (s7, _)  = OutlierDetection.record(s6, failed = true, cfg)
     val (s8, d8) = OutlierDetection.record(s7, failed = true, cfg)
     assertEquals(s8.ejectionCount, 3)
-    assertEquals(d8, Some(75.seconds))
+    assertEquals(d8, Some((5L, 75.seconds)))
 
-    // After uneject, a successful request resets ejectionCount back to 0
-    val s9         = OutlierDetection.uneject(s8)
+    // After uneject, a successful request resets ejectionCount back to 0 (preserving monotonic epoch)
+    val (s9, _)    = OutlierDetection.uneject(s8)
     val (s10, d10) = OutlierDetection.record(s9, failed = false, cfg)
     assertEquals(d10, None)
-    assertEquals(s10, OutlierDetection.State())
+    assertEquals(s10.consecutiveFailures, 0)
+    assertEquals(s10.ejectionCount, 0)
+    assertEquals(s10.ejected, false)
+    assertEquals(s10.epoch, s9.epoch)
+  }
+
+  test("OutlierDetection.mergeHealth is monotonic on epoch and ignores stale out-of-order updates") {
+    val initial   = (0L, true)
+    val ejected   = OutlierDetection.mergeHealth(initial, epoch = 1L, healthy = false)
+    val reEjected = OutlierDetection.mergeHealth(ejected, epoch = 3L, healthy = false)
+    val staleOpen = OutlierDetection.mergeHealth(reEjected, epoch = 2L, healthy = true)
+    assertEquals(staleOpen, (3L, false))
   }
 
   test("OutlierDetection does not count canceled requests as failures") {
