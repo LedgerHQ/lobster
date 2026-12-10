@@ -132,3 +132,66 @@ class OutlierDetectionTest extends CatsEffectSuite:
           _ <- od.healthCheck.get.map(assertEquals(_, false))
         yield ()
   }
+
+  test("OutlierDetection applies progressive backoff capped at maxEjectionTime and decays count when healthy") {
+    val cfg = OutlierDetection.Config(
+      consecutiveFailures = 2,
+      failureRateThreshold = 0.85,
+      minRequestVolume = 50L,
+      baseEjectionTime = 30.seconds,
+      maxEjectionTime = 75.seconds
+    )
+
+    // 1st ejection at t = 0 -> 1 * 30s = 30s
+    val s1 = OutlierDetection.record(OutlierDetection.State(), failed = true, nowNs = 0L, cfg)
+    val s2 = OutlierDetection.record(s1, failed = true, nowNs = 0L, cfg)
+    assertEquals(s2.ejectionCount, 1)
+    assertEquals(s2.ejectedUntilNanos, Some(30.seconds.toNanos))
+
+    // Evaluating before 30s keeps peer ejected
+    val s2Early = OutlierDetection.evaluate(s2, nowNs = 29.seconds.toNanos, cfg)
+    assertEquals(s2Early.ejectedUntilNanos, Some(30.seconds.toNanos))
+
+    // Evaluating at 30s re-admits peer (ejectionCount stays 1)
+    val s3 = OutlierDetection.evaluate(s2Early, nowNs = 30.seconds.toNanos, cfg)
+    assertEquals(s3.ejectedUntilNanos, None)
+    assertEquals(s3.ejectionCount, 1)
+
+    // 2nd ejection at t = 31s -> 2 * 30s = 60s (until 91s)
+    val s4 = OutlierDetection.record(s3, failed = true, nowNs = 31.seconds.toNanos, cfg)
+    val s5 = OutlierDetection.record(s4, failed = true, nowNs = 31.seconds.toNanos, cfg)
+    assertEquals(s5.ejectionCount, 2)
+    assertEquals(s5.ejectedUntilNanos, Some(91.seconds.toNanos))
+
+    // 3rd ejection at t = 92s -> min(3 * 30s, 75s) = 75s cap (until 167s)
+    val s6 = OutlierDetection.evaluate(s5, nowNs = 91.seconds.toNanos, cfg)
+    val s7 = OutlierDetection.record(s6, failed = true, nowNs = 92.seconds.toNanos, cfg)
+    val s8 = OutlierDetection.record(s7, failed = true, nowNs = 92.seconds.toNanos, cfg)
+    assertEquals(s8.ejectionCount, 3)
+    assertEquals(s8.ejectedUntilNanos, Some(167.seconds.toNanos))
+
+    // Re-admitted at 167s, then healthy intervals decay ejectionCount back down to 0
+    val s9  = OutlierDetection.evaluate(s8, nowNs = 167.seconds.toNanos, cfg)
+    val s10 = OutlierDetection.evaluate(s9, nowNs = 177.seconds.toNanos, cfg)
+    val s11 = OutlierDetection.evaluate(s10, nowNs = 187.seconds.toNanos, cfg)
+    val s12 = OutlierDetection.evaluate(s11, nowNs = 197.seconds.toNanos, cfg)
+    val s13 = OutlierDetection.evaluate(s12, nowNs = 207.seconds.toNanos, cfg)
+    assertEquals(s10.ejectionCount, 2)
+    assertEquals(s11.ejectionCount, 1)
+    assertEquals(s12.ejectionCount, 0)
+    assertEquals(s13.ejectionCount, 0)
+  }
+
+  test("OutlierDetection does not count canceled requests as failures") {
+    val slowChild = stubRemote(_ => Stream.eval(IO.sleep(10.seconds).as(okFrame("{}"))))
+
+    OutlierDetection
+      .make(slowChild, consecutiveFailures = 1, interval = 10.seconds, baseEjectionTime = 1.second)
+      .use: od =>
+        for
+          fiber <- od(sampleReq).compile.drain.start
+          _     <- IO.sleep(20.millis)
+          _     <- fiber.cancel
+          _     <- od.healthCheck.get.map(assertEquals(_, true))
+        yield ()
+  }
