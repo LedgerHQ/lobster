@@ -61,3 +61,44 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       _  <- IO(assert(fh >= sh, s"faster peer ($fh) should receive at least as much traffic as slower ($sh)"))
     yield ()
   }
+
+  test("ObservedPeer.release keeps updatedAtNanos monotonic when an older timestamp arrives out of order") {
+    val decayNs = 10.seconds.toNanos.toDouble
+    val dummy   = new Remote:
+      override val healthCheck: Check                                = Check.always
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = Stream.empty
+    for
+      stateRef <- Ref.of[IO, PeakEwma.PeerState](PeakEwma.PeerState(0L, 0.0, 0L, observed = false))
+      peer = new PeakEwma.ObservedPeer(dummy, stateRef)
+      _ <- peer.acquire *> peer.acquire
+      // Fiber B finishes later at t = 10s with a 500ms spike
+      _ <- peer.release(Some(500.millis.toNanos.toDouble), nowNanos = 10.seconds.toNanos, decayNanos = decayNs)
+      // Preempted Fiber A finishes with an older timestamp t = 2s and a fast 5ms latency
+      _    <- peer.release(Some(5.millis.toNanos.toDouble), nowNanos = 2.seconds.toNanos, decayNanos = decayNs)
+      st   <- peer.state
+      cost <- peer.cost(nowNanos = 10.seconds.toNanos, decayNanos = decayNs)
+      _    <- IO(assertEquals(st.updatedAtNanos, 10.seconds.toNanos, "updatedAtNanos must never move backward"))
+      _    <- IO(assertEquals(cost, st.latencyNanos, "cost at t=10s must not artificially decay a fresh spike"))
+    yield ()
+  }
+
+  test("ObservedPeer.cost never inflates latency on older timestamps and decays monotonically as idle time advances") {
+    val decayNs = 10.seconds.toNanos.toDouble
+    val spikeNs = 500.millis.toNanos.toDouble
+    val dummy   = new Remote:
+      override val healthCheck: Check                                = Check.always
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = Stream.empty
+    for
+      stateRef <- Ref.of[IO, PeakEwma.PeerState](PeakEwma.PeerState(0L, 0.0, 0L, observed = false))
+      peer = new PeakEwma.ObservedPeer(dummy, stateRef)
+      _         <- peer.acquire
+      _         <- peer.release(Some(spikeNs), nowNanos = 10.seconds.toNanos, decayNanos = decayNs)
+      costOld   <- peer.cost(nowNanos = 5.seconds.toNanos, decayNanos = decayNs)
+      costAt10s <- peer.cost(nowNanos = 10.seconds.toNanos, decayNanos = decayNs)
+      costAt20s <- peer.cost(nowNanos = 20.seconds.toNanos, decayNanos = decayNs)
+      costAt40s <- peer.cost(nowNanos = 40.seconds.toNanos, decayNanos = decayNs)
+      _         <- IO(assert(costOld <= spikeNs, s"older timestamp must not inflate cost ($costOld > $spikeNs)"))
+      _         <- IO(assertEquals(costOld, costAt10s))
+      _         <- IO(assert(costAt10s > costAt20s && costAt20s > costAt40s, "cost must strictly decrease while idle"))
+    yield ()
+  }

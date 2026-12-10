@@ -89,7 +89,7 @@ object PeakEwma:
   // in flight, preventing a burst of concurrent requests from flooding a cold peer.
   private val UnobservedPenalty: Double = 1e15
 
-  private final case class PeerState(
+  private[remotes] final case class PeerState(
       inFlight: Long,
       latencyNanos: Double,
       updatedAtNanos: Long,
@@ -101,11 +101,12 @@ object PeakEwma:
    * `PeakEwma` creates one `ObservedPeer` per remote in the pool to compute routing cost and track
    * response latency on each request.
    */
-  private final class ObservedPeer(
+  private[remotes] final class ObservedPeer(
       val remote: Remote,
       stateRef: Ref[IO, PeerState]
   ):
-    def acquire: IO[Unit] =
+    private[remotes] def state: IO[PeerState] = stateRef.get
+    def acquire: IO[Unit]                     =
       stateRef.update(st => st.copy(inFlight = st.inFlight + 1L))
 
     // Cold-start single probe (Finagle) + Peak EWMA cost = decayedLatency * (inFlight + 1):
@@ -139,7 +140,7 @@ object PeakEwma:
             PeerState(
               inFlight = nextInFlight,
               latencyNanos = nextLatency,
-              updatedAtNanos = nowNanos,
+              updatedAtNanos = math.max(st.updatedAtNanos, nowNanos),
               observed = true
             )
 
