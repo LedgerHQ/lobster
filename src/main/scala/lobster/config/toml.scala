@@ -184,7 +184,8 @@ given Codec[BackpressureStrategyDesc]             =
   Codec.discriminated("type"):
     case "TokenBucket" => Codec.summon[BackpressureStrategyDesc.TokenBucket].widen
 
-given Codec[RemoteDesc.Backpressure] = Codec.derived
+given Codec[RemoteDesc.Backpressure]     = Codec.derived
+given Codec[RemoteDesc.OutlierDetection] = Codec.derived
 
 given Codec[RemoteDesc] =
   val discriminated = Codec.discriminated("type"):
@@ -201,6 +202,7 @@ given Codec[RemoteDesc] =
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
     case "Coalesce"         => Codec.summon[RemoteDesc.Coalesce].widen
     case "Backpressure"     => Codec.summon[RemoteDesc.Backpressure].widen
+    case "OutlierDetection" => Codec.summon[RemoteDesc.OutlierDetection].widen
     case "Deny"             => Codec.constant(RemoteDesc.Deny)
     case "MethodFilter"     => Codec.summon[RemoteDesc.MethodFilter].widen
 

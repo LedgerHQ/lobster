@@ -157,6 +157,24 @@ remotesCatalog: remotes: {
 		]
 		exampleConfigs: ["config/method-filter.cue"]
 	}
+	OutlierDetection: {
+		tomlType:        "OutlierDetection"
+		slug:            "outlier-detection"
+		scalaClass:      "RemoteDesc.OutlierDetection"
+		category:        "resilience"
+		healthSemantics: "DelegatesToChild"
+		supportsWs:      true
+		supportsBatch:   true
+		fields: [
+			{name: "remote", scalaType: "RemoteDesc", required: true},
+			{name: "consecutiveFailures", scalaType: "Int", required: false},
+			{name: "baseEjectionTime", scalaType: "FiniteDuration", required: false},
+			{name: "maxEjectionTime", scalaType: "FiniteDuration", required: false},
+			{name: "nonErrorHttpStatusCodes", scalaType: "List<Int>", required: false},
+			{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
+		]
+		exampleConfigs: []
+	}
 	QueryParamSwitch: {
 		tomlType:        "QueryParamSwitch"
 		slug:            "query-param-switch"

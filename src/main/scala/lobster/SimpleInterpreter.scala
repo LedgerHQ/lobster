@@ -258,6 +258,21 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
           yield new Backpressure(child, strategy, instruments)
         }
 
+      case remote: RemoteDesc.OutlierDetection =>
+        val isFailure =
+          ErrorContext.failurePredicate(remote.nonErrorHttpStatusCodes.toSet, remote.jrpcErrorCodes.toSet)
+        next(remote.remote).flatMap { child =>
+          Eff.fromResourceIO(
+            OutlierDetection.make(
+              child = child,
+              consecutiveFailures = remote.consecutiveFailures,
+              baseEjectionTime = remote.baseEjectionTime,
+              maxEjectionTime = remote.maxEjectionTime,
+              isFailure = isFailure
+            )
+          )
+        }
+
     desc match
       case ref: RemoteDesc.Ref    => deref(ref)
       case desc: RemoteDesc.Value => inner(desc)
