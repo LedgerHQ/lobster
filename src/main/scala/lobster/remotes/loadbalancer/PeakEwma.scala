@@ -21,7 +21,7 @@ import scala.concurrent.duration.*
  * hard 0/1 cutoffs, while respecting each peer's [[Check]].
  */
 class PeakEwma private (
-    peers: Vector[PeakEwma.Peer],
+    peers: Vector[PeakEwma.ObservedPeer],
     decayNanos: Double,
     random: Random[IO]
 ) extends LoadBalancerStrategy:
@@ -34,12 +34,12 @@ class PeakEwma private (
       case Vector(one) => Some(dispatch(one)).pure
       case healthy     => pickBestOfTwo(healthy).map(peer => Some(dispatch(peer)))
 
-  private def healthyPeers: IO[Vector[PeakEwma.Peer]] =
+  private def healthyPeers: IO[Vector[PeakEwma.ObservedPeer]] =
     peers.traverseFilter(peer => peer.remote.healthCheck.get.map(b => Option.when(b)(peer)))
 
   // P2C 2-choice selection:
   // https://github.com/tower-rs/tower/blob/df06d70dbea345facbffb5881fe8647f53bf424d/tower/src/balance/p2c/service.rs#L165-L189
-  private def pickBestOfTwo(healthy: Vector[PeakEwma.Peer]): IO[PeakEwma.Peer] =
+  private def pickBestOfTwo(healthy: Vector[PeakEwma.ObservedPeer]): IO[PeakEwma.ObservedPeer] =
     for
       i    <- random.nextIntBounded(healthy.size)
       jRaw <- random.nextIntBounded(healthy.size - 1)
@@ -52,7 +52,7 @@ class PeakEwma private (
   override def dependencies: Map[String, Remote] =
     peers.zipWithIndex.map { case (peer, idx) => s"Peer ${idx + 1}" -> peer.remote }.toMap
 
-  private def dispatch(peer: PeakEwma.Peer)(req: RPCRequest): Stream[IO, ResponseFrame] =
+  private def dispatch(peer: PeakEwma.ObservedPeer)(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(Ref.of[IO, Boolean](false))
       .flatMap: failedRef =>
@@ -92,10 +92,10 @@ object PeakEwma:
 
   /**
    * Pairs a candidate [[Remote]] with its Peak EWMA state (`inFlight` count and decayed RTT
-   * estimate). `PeakEwma` creates one `Peer` per remote in the pool and uses it to compute routing
-   * cost and update latency on each request.
+   * estimate). `PeakEwma` creates one `ObservedPeer` per remote in the pool and uses it to compute
+   * routing cost and update latency on each request.
    */
-  private final class Peer(
+  private final class ObservedPeer(
       val remote: Remote,
       stateRef: Ref[IO, PeerState]
   ):
@@ -167,5 +167,5 @@ object PeakEwma:
               observed = false
             )
           )
-          .map(ref => new Peer(remote, ref))
+          .map(ref => new ObservedPeer(remote, ref))
     yield new PeakEwma(peers, decayNs, random)
