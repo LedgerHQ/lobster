@@ -119,6 +119,20 @@ object PeakEwma:
               observed = true
             )
 
+  /**
+   * Creates a [[PeakEwma]] strategy for the given pool of remotes.
+   *
+   * @param remotes
+   *   candidate remotes in the pool.
+   * @param decay
+   *   how long an old latency spike takes to fade out. Latency jumps up immediately when a peer
+   *   slows down, then gradually drops back over this window as faster responses arrive (or while
+   *   the peer is idle, so a recovered peer eventually gets traffic again).
+   * @param defaultRtt
+   *   assumed latency for a peer before its first successful response (replaced immediately by the
+   *   first real measurement). Avoids flooding a fresh peer as if it had 0ms latency, while still
+   *   trying it quickly.
+   */
   def make(
       remotes: List[Remote],
       decay: FiniteDuration = 10.seconds,
