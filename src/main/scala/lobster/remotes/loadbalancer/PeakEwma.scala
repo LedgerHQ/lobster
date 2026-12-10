@@ -37,6 +37,8 @@ class PeakEwma private (
   private def healthyPeers: IO[Vector[PeakEwma.Peer]] =
     peers.traverseFilter(peer => peer.remote.healthCheck.get.map(b => Option.when(b)(peer)))
 
+  // P2C 2-choice selection:
+  // https://github.com/tower-rs/tower/blob/df06d70dbea345facbffb5881fe8647f53bf424d/tower/src/balance/p2c/service.rs#L165-L189
   private def pickBestOfTwo(healthy: Vector[PeakEwma.Peer]): IO[PeakEwma.Peer] =
     for
       i    <- random.nextIntBounded(healthy.size)
@@ -95,12 +97,17 @@ object PeakEwma:
     def acquire: IO[Unit] =
       stateRef.update(st => st.copy(inFlight = st.inFlight + 1L))
 
+    // Peak EWMA cost = decayedRtt * (inFlight + 1):
+    // https://github.com/tower-rs/tower/blob/df06d70dbea345facbffb5881fe8647f53bf424d/tower/src/load/peak_ewma.rs#L137-L152
     def cost(nowNanos: Long, decayNanos: Double): IO[Double] =
       stateRef.get.map: st =>
         val elapsed  = math.max(0.0, (nowNanos - st.updatedAtNanos).toDouble)
         val estimate = st.rttNanos * math.exp(-elapsed / decayNanos)
         estimate * (math.max(0L, st.inFlight) + 1L).toDouble
 
+    // Peak EWMA update (jump immediately on spike, decay exponentially on faster RTT):
+    // https://github.com/tower-rs/tower/blob/df06d70dbea345facbffb5881fe8647f53bf424d/tower/src/load/peak_ewma.rs#L253-L279
+    // https://github.com/twitter/finagle/blob/ca472deb355c7d3b8d7eb077223991e8c8f4ad8b/finagle-core/src/main/scala/com/twitter/finagle/loadbalancer/PeakEwma.scala#L54-L67
     def release(rttNanos: Option[Double], nowNanos: Long, decayNanos: Double): IO[Unit] =
       stateRef.update: st =>
         val nextInFlight = math.max(0L, st.inFlight - 1L)
