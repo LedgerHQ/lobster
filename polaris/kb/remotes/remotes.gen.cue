@@ -94,6 +94,7 @@ remotesCatalog: remotes: {
 			{name: "version", scalaType: "Version", required: false},
 			{name: "ignoreInvalidCert", scalaType: "Boolean", required: false},
 			{name: "timeout", scalaType: "Option<FiniteDuration>", required: false},
+			{name: "retries", scalaType: "Int", required: false},
 		]
 		exampleConfigs: ["config/backpressure.cue", "config/bitcoin-nodes.cue", "config/cached.cue", "config/health-checks.cue", "config/load-balancer.cue", "config/method-filter.cue", "config/method-routing.cue", "config/mev-protection.cue", "config/mev-query-param.cue", "config/multiple-endpoints.cue", "config/query-param-routing.cue", "config/regexp-routing.cue", "config/rpc-error-logging.cue", "config/simple.cue", "config/solana-routing.cue", "config/template.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
 	}

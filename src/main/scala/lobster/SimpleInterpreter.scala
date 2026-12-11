@@ -133,7 +133,16 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
 
       check <- Eff.fromResourceIO(compileHealthCheck(authedClient, remote, remote.healthDesc))
       http  <- Eff.fromResourceIO(
-        HttpRemote.of(authedClient, uriWithPath, check, remote.version, meter, remote.name, exposeMetadata)
+        HttpRemote.of(
+          authedClient,
+          uriWithPath,
+          check,
+          remote.version,
+          meter,
+          remote.name,
+          exposeMetadata,
+          remote.retries
+        )
       )
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, http))
     yield instr

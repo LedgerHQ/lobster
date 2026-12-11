@@ -84,6 +84,7 @@ configSchemaCatalog: {
 				{name: "version", scalaType: "Version", required: false},
 				{name: "ignoreInvalidCert", scalaType: "Boolean", required: false},
 				{name: "timeout", scalaType: "Option<FiniteDuration>", required: false},
+				{name: "retries", scalaType: "Int", required: false},
 			]
 		}
 		"#Instrumented": {

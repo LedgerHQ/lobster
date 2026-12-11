@@ -32,7 +32,7 @@ remoteGuides: {
 		summary: "Sends JSON-RPC requests over HTTP or HTTPS POST to one upstream node."
 		behavior: """
 			`HttpEndpoint` uses an http4s Ember client with up to 400 connections per host and GZip support.
-			If a connection attempt fails, Lobster retries up to 5 times with a 50 ms delay.
+			If a connection attempt fails, Lobster retries up to 2 times by default (configurable via `retries`) with a 50 ms delay.
 			If `version` is `"V1"`, Lobster adds `"jsonrpc":"2.0"` to each response.
 			`HttpEndpoint` records `lobster_remote_http_ttfb`, `lobster_remote_http_pool_connections`, and `lobster_remote_http_inflight`.
 			"""
