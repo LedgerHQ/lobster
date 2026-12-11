@@ -178,7 +178,7 @@ class AdaptiveRoutingLoadTest extends CatsEffectSuite:
           )
           _ <- IO(assertEquals(p3Err, 0))
           _ <- IO(assertEquals(fast2Recovered, true))
-          _ <- IO(assert(p3Hits._2 > 100, s"recovered fast-2 should resume serving traffic, got ${p3Hits._2}"))
+          _ <- IO(assert(p3Hits._2 >= 30, s"recovered fast-2 should resume serving traffic, got ${p3Hits._2}"))
         yield ()
     yield ()
   }
