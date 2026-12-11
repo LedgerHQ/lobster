@@ -10,6 +10,7 @@ import cats.syntax.all.*
 import java.util.concurrent.TimeUnit
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
+import org.typelevel.otel4s.metrics.BucketBoundaries
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Gauge
 import org.typelevel.otel4s.metrics.Histogram
@@ -21,14 +22,14 @@ case class Instruments(
     batchDuration: Histogram[IO, Long],
     requestCount: Counter[IO, Long],
     incomingRequestCount: Counter[IO, Long],
-    responseBytes: Counter[IO, Long],
+    responseBytes: Histogram[IO, Long],
     cacheHitCount: Counter[IO, Long]
 ):
   def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
     if check then health.record(1L, attributes) else health.record(0L, attributes)
 
   def recordResponseBytes(bytes: Long, attributes: Attribute[?]*): IO[Unit] =
-    responseBytes.add(bytes, attributes)
+    responseBytes.record(bytes, attributes)
 
   def recordCacheOutcome(reqs: List[WireRequest], hit: Boolean, attributes: Attribute[?]*): IO[Unit] =
     Instruments.addByMethod(cacheHitCount, reqs, attributes :+ Attribute("hit", hit))
@@ -90,9 +91,12 @@ object Instruments {
       .create
 
     val responseBytes = meter
-      .counter[Long]("lobster_remote_response_bytes_total")
-      .withDescription("Total size in bytes of the JSON-RPC response objects")
+      .histogram[Long]("lobster_remote_response_bytes")
+      .withDescription("Distribution of JSON-RPC response object sizes in bytes")
       .withUnit("By")
+      .withExplicitBucketBoundaries(
+        BucketBoundaries(1024, 16_384, 65_536, 524_288, 2_097_152, 8_388_608)
+      )
       .create
 
     val cacheHitNumber = meter
@@ -110,7 +114,7 @@ object Instruments {
     batchDuration = Histogram.noop[IO, Long],
     requestCount = Counter.noop[IO, Long],
     incomingRequestCount = Counter.noop[IO, Long],
-    responseBytes = Counter.noop[IO, Long],
+    responseBytes = Histogram.noop[IO, Long],
     cacheHitCount = Counter.noop[IO, Long]
   )
 }

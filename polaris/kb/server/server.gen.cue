@@ -42,7 +42,7 @@ serverCatalog: {
 		{name: "lobster_remote_http_pool_connections", kind: "observableGauge", unit: "{connection}", description: "Total number of connections currently held in the ember pool per remote"},
 		{name: "lobster_remote_http_ttfb", kind: "histogram", unit: "ms", description: "Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)"},
 		{name: "lobster_remote_request_number", kind: "counter", unit: "{request}", description: "Number of requests made by the http remote across all batches"},
-		{name: "lobster_remote_response_bytes_total", kind: "counter", unit: "By", description: "Total size in bytes of the JSON-RPC response objects"},
+		{name: "lobster_remote_response_bytes", kind: "histogram", unit: "By", description: "Distribution of JSON-RPC response object sizes in bytes"},
 		{name: "lobster_ws_clients", kind: "observableGauge", unit: "{client}", description: "Number of connected WebSocket clients"},
 		{name: "lobster_ws_connection_duration", kind: "histogram", unit: "s", description: "Duration of a WebSocket client connection, recorded when it closes"},
 		{name: "lobster_ws_connection_notifications", kind: "histogram", unit: "{notification}", description: "Number of notifications sent to a WebSocket client, recorded when its connection closes"},

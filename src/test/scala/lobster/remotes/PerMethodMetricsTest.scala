@@ -22,14 +22,14 @@ import scala.concurrent.duration.*
 
 /**
  * Covers the per-method breakdown of the three instruments added for issue #349:
- * `lobster_remote_response_bytes_total`, `lobster_backpressure_rejected_number`, and
+ * `lobster_remote_response_bytes`, `lobster_backpressure_rejected_number`, and
  * `lobster_remote_cache_hit_number`.
  */
 class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
   // ---- 1. per-method response size ----------------------------------------
 
-  test("response bytes are summed per method on the frontend layer") {
+  test("response bytes are recorded in a per-method histogram on the frontend layer") {
     val req = batchOf(List("eth_blockNumber", "eth_getBalance", "eth_blockNumber"))
 
     MetricsProbe
@@ -39,11 +39,16 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         }
       }
       .map { metrics =>
-        val points = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
+        val points = MetricsProbe.histogramPoints(metrics, "lobster_remote_response_bytes")
+        val sums   = MetricsProbe.histogramSums(metrics, "lobster_remote_response_bytes")
         val bytes  = (id: Int) => jsonRespBytes(RequestID.Num(id), 42).length.toLong
 
         assertEquals(
           countByMethod(points),
+          Map("eth_blockNumber" -> 2L, "eth_getBalance" -> 1L)
+        )
+        assertEquals(
+          sumByMethod(sums),
           Map("eth_blockNumber" -> (bytes(1) + bytes(3)), "eth_getBalance" -> bytes(2))
         )
         assertEquals(points.map(attr(_, "remote.name")).distinct, List("/"))
@@ -58,7 +63,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
           Instrumented("node", Layer.Backend, instruments, RemoteMock(42, healthy = true))(someRequest).compile.drain
         }
       }
-      .map(metrics => assertEquals(MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total"), Nil))
+      .map(metrics => assertEquals(MetricsProbe.histogramPoints(metrics, "lobster_remote_response_bytes"), Nil))
   }
 
   test("a response object split across frames counts all its bytes") {
@@ -72,8 +77,8 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         }
       }
       .map { metrics =>
-        val points = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
-        assertEquals(countByMethod(points), Map("eth_call" -> jsonRespBytes(RequestID.Num(1), 42).length.toLong))
+        val sums = MetricsProbe.histogramSums(metrics, "lobster_remote_response_bytes")
+        assertEquals(sumByMethod(sums), Map("eth_call" -> jsonRespBytes(RequestID.Num(1), 42).length.toLong))
       }
   }
 
@@ -87,8 +92,8 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         }
       }
       .map { metrics =>
-        val points = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
-        assertEquals(countByMethod(points), Map("eth_blockNumber" -> jsonRespBytes(RequestID.Num(2), 1).length.toLong))
+        val sums = MetricsProbe.histogramSums(metrics, "lobster_remote_response_bytes")
+        assertEquals(sumByMethod(sums), Map("eth_blockNumber" -> jsonRespBytes(RequestID.Num(2), 1).length.toLong))
       }
   }
 
@@ -108,9 +113,9 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         }
       }
       .map { metrics =>
-        val bytePoints = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
+        val byteSums = MetricsProbe.histogramSums(metrics, "lobster_remote_response_bytes")
         assertEquals(
-          countByMethod(bytePoints),
+          sumByMethod(byteSums),
           Map("eth_blockNumber" -> jsonRespBytes(RequestID.Num(2), 1).length.toLong)
         )
         val reqPoints = MetricsProbe.counterPoints(metrics, "lobster_remote_request_number")
@@ -148,8 +153,8 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         }
       }
       .map { metrics =>
-        val bytePoints = MetricsProbe.counterPoints(metrics, "lobster_remote_response_bytes_total")
-        assertEquals(countByMethod(bytePoints), Map("eth_call" -> fullBytes.length.toLong))
+        val byteSums = MetricsProbe.histogramSums(metrics, "lobster_remote_response_bytes")
+        assertEquals(sumByMethod(byteSums), Map("eth_call" -> fullBytes.length.toLong))
         val batchPoints = MetricsProbe.counterPoints(metrics, "lobster_remote_batch_number")
         val byStatus    = batchPoints.map(p => attr(p, "status") -> p.value).toMap
         assertEquals(byStatus, Map("success" -> 2L, "error" -> 1L))
@@ -271,6 +276,9 @@ object PerMethodMetricsTest:
 
   def countByMethod(points: List[Point]): Map[String, Long] =
     points.map(point => attr(point, "method") -> point.value).toMap
+
+  def sumByMethod(sums: List[(Map[String, String], Double)]): Map[String, Long] =
+    sums.map((attrs, sum) => attrs("method") -> sum.toLong).toMap
 
   def jsonRespBytes(id: RequestID, result: Int): Array[Byte] =
     val idJson = id match

@@ -426,7 +426,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 | `lobster_remote_request_number` | counter | `method`, `success` | JSON-RPC calls that a remote answered |
 | `lobster_incoming_request_number` | counter | `user_agent.name` | Requests received before routing |
 | `lobster_incoming_batch_rejected_number` | counter | `method`, `user_agent.name` | JSON-RPC calls in batches over `maxIncomingBatchSize` |
-| `lobster_remote_response_bytes_total` | counter | `method` | Bytes of JSON-RPC responses (`frontend` layer only) |
+| `lobster_remote_response_bytes` | histogram | `method` | Distribution of JSON-RPC response sizes in bytes (`frontend` layer only; 7 compact buckets up to 8 MiB) |
 | `lobster_remote_cache_hit_number` | counter | `method`, `hit` | `Cache` lookups, split by hit and miss |
 | `lobster_cache_evictions` | gauge | — | Entries evicted from a `Cache` since startup |
 | `lobster_cache_eviction_weight` | gauge | — | Bytes evicted from a `Cache` since startup |
