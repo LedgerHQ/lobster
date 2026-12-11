@@ -245,8 +245,8 @@ remoteGuides: {
 			While a leader waits for the first upstream chunk, callers with the same `(method, params, metadata)` attach as followers.
 			When the first chunk arrives, the flight leaves the in-flight map and streams frames live to all followers.
 			Each follower receives its own spliced JSON-RPC `id`.
-			If no follower joins, `Coalesce` passes the stream through with zero copies.
-			For batch items where `id` follows `result`, `batchObjectMaxBytes` (default 512 KiB) caps per-object buffering before followers fall back to upstream.
+			If the leader disconnects after streaming starts, the upstream fiber stays detached until active followers finish.
+			`followerBufferChunks` (default 64) bounds each follower's chunk queue, and `batchObjectMaxBytes` (default 512 KiB) caps per-object buffering for batch items where `id` follows `result`.
 			WebSocket requests pass through without coalescing.
 			"""
 		whenToUse: "Put `Coalesce` behind `Cache` or in front of hot read nodes to prevent thundering herds."

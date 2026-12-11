@@ -77,7 +77,8 @@ object RemoteDesc:
   case class Coalesce(
       remote: RemoteDesc,
       name: String,
-      batchObjectMaxBytes: Int = 512 * 1024
+      batchObjectMaxBytes: Int = 512 * 1024,
+      followerBufferChunks: Int = 64
   ) extends Value
 
   case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String) extends Value

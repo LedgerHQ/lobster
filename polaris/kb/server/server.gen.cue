@@ -36,6 +36,7 @@ serverCatalog: {
 		{name: "lobster_remote_batch_duration", kind: "histogram", unit: "ms", description: "Histogram of network round trips"},
 		{name: "lobster_remote_batch_number", kind: "counter", unit: "{batch}", description: "Number of network round trips (batches made by the http remote)"},
 		{name: "lobster_remote_cache_hit_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls looked up in the response cache, split by hit and miss"},
+		{name: "lobster_remote_coalesce_aborted_number", kind: "counter", unit: "{request}", description: "Number of coalesced follower streams aborted mid-stream due to channel overflow, upstream error, or leader abort"},
 		{name: "lobster_remote_coalesce_joined_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC requests deduplicated by joining an identical in-flight upstream call"},
 		{name: "lobster_remote_health", kind: "gauge", unit: "{health}", description: "Health of the remote service"},
 		{name: "lobster_remote_http_inflight", kind: "upDownCounter", unit: "{connection}", description: "client.run connections checked out (acquired but not released) per remote. A floor ratcheting up at low traffic = leaked connections/permits."},
