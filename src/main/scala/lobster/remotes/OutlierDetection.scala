@@ -45,17 +45,16 @@ class OutlierDetection private (
   override val healthCheck: Check = child.healthCheck && healthySignal.map(_._2)
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    Stream
-      .eval(Ref.of[IO, Boolean](false))
-      .flatMap: failedRef =>
-        child(req).chunks
-          .evalTap: chunk =>
-            if chunk.exists(isFailureFrame) then failedRef.set(true) else IO.unit
-          .unchunks
-          .onFinalizeCase:
-            case cats.effect.Resource.ExitCase.Succeeded  => failedRef.get.flatMap(recordOutcome)
-            case cats.effect.Resource.ExitCase.Errored(_) => recordOutcome(failed = true)
-            case cats.effect.Resource.ExitCase.Canceled   => IO.unit
+    Stream.suspend:
+      val failed = new java.util.concurrent.atomic.AtomicBoolean(false)
+      child(req)
+        .mapChunks: chunk =>
+          if !failed.get() && chunk.exists(isFailureFrame) then failed.set(true)
+          chunk
+        .onFinalizeCase:
+          case cats.effect.Resource.ExitCase.Succeeded  => recordOutcome(failed.get())
+          case cats.effect.Resource.ExitCase.Errored(_) => recordOutcome(failed = true)
+          case cats.effect.Resource.ExitCase.Canceled   => IO.unit
 
   private def recordOutcome(failed: Boolean): IO[Unit] =
     stateRef
