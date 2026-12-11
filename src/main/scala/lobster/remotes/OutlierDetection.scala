@@ -23,7 +23,7 @@ import scribe.cats.io.*
  * Passive consecutive-failure outlier detection wrapper for a [[Remote]] (Linkerd FailureAccrual /
  * Envoy consecutive_5xx style).
  *
- * Observes upstream failures (HTTP 5xx, HTTP 429, transport errors, and stream failures) and
+ * Observes upstream failures (HTTP 4xx/5xx, transport errors, and stream failures) and
  * temporarily ejects the child by setting its [[healthCheck]] to `false` for
  * `min(baseEjectionTime * ejectionCount, maxEjectionTime)`. When healthy, no background polling
  * runs; on ejection, a single supervised timer re-admits the child once the window expires.
@@ -174,7 +174,7 @@ object OutlierDetection:
    * @param maxEjectionTime
    *   maximum ejection duration cap.
    * @param isFailure
-   *   classifies which error responses count toward ejection (defaults to HTTP 429, HTTP 5xx, and
+   *   classifies which error responses count toward ejection (defaults to HTTP 4xx/5xx and
    *   transport errors; can also match JSON-RPC error codes or messages).
    * @param instruments
    *   OTEL counter + remote name for ejection metrics and structured logs.
