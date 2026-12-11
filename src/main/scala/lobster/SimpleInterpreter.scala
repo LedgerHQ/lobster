@@ -262,8 +262,14 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
         val isFailure =
           ErrorContext.failurePredicate(remote.nonErrorHttpStatusCodes.toSet, remote.jrpcErrorCodes.toSet)
         val metricName = remote.remote match
-          case RemoteDesc.Ref(refName) => refName
-          case _                       => "outlier_detection"
+          case RemoteDesc.Ref(refName)    => refName
+          case d: RemoteDesc.HttpEndpoint => d.name
+          case d: RemoteDesc.WsEndpoint   => d.name
+          case d: RemoteDesc.Instrumented => d.name
+          case d: RemoteDesc.Cache        => d.name
+          case d: RemoteDesc.Coalesce     => d.name
+          case d: RemoteDesc.Backpressure => d.name
+          case _                          => "outlier_detection"
         next(remote.remote).flatMap { child =>
           for
             instruments <- Eff.fromIO(OutlierDetectionInstruments.init(metricName, meter))
