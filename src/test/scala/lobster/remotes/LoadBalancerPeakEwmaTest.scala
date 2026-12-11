@@ -326,13 +326,13 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
           Stream.eval(
             peer1Hits.update(_ + 1) *> peer1Busy.get.flatMap:
               case true  => peer1Started.complete(()) *> peer1Release.get.as(okFrame("p1"))
-              case false => IO.sleep(2.millis).as(okFrame("p1"))
+              case false => IO.sleep(25.millis).as(okFrame("p1"))
           )
-      peer2 = timedRemote("p2", 3.millis, peer2Hits)
+      peer2 = timedRemote("p2", 38.millis, peer2Hits)
       strategy <- PeakEwma.make(List(peer1, peer2), decay = 10.seconds)
       lb = LoadBalancer(strategy)
-      // Warm up both peers so both are observed (peer1 slightly faster: 2ms vs 3ms)
-      _ <- lb(sampleReq).compile.drain.replicateA_(6)
+      // Warm up both peers so each unobserved peer is probed once (peer1 ~25ms < peer2 ~38ms < 2*25ms)
+      _ <- lb(sampleReq).compile.drain.replicateA_(2)
       // Block next request on peer1
       _      <- peer1Busy.set(true)
       _      <- peer2Hits.set(0)
