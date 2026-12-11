@@ -49,7 +49,7 @@ private[remotes] def rpcObjectSyncPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFra
           chunk(idx) match
             case h: (ResponseFrame.Header | ResponseFrame.ErrorHeader) if !inObj =>
               Pull.eval(acquire) >> Pull.output1(h) >> processChunk(chunk, idx + 1, inObj = true)
-            case e: ResponseFrame.ErrorBodyEnd if !inObj =>
+            case e: (ResponseFrame.BodyEnd | ResponseFrame.ErrorBodyEnd) if !inObj =>
               Pull.eval(acquire) >> Pull.output1(e) >> Pull.eval(release) >> processChunk(chunk, idx + 1, inObj = false)
             case e: (ResponseFrame.BodyEnd | ResponseFrame.ErrorBodyEnd) if inObj =>
               Pull.output1(e) >> Pull.eval(release) >> processChunk(chunk, idx + 1, inObj = false)

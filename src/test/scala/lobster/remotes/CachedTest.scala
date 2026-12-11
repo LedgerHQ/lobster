@@ -31,8 +31,9 @@ class CachedTest extends munit.CatsEffectSuite {
     ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = mkInner(counter)
-      val cached  = new Cached(inner, cache, ttl, "test")
-      body(RemoteClient(cached), counter)
+      Cached.resource(inner, cache, ttl, "test").use { cached =>
+        body(RemoteClient(cached), counter)
+      }
     }
 
   test("cold call forwards to inner and populates cache") {
@@ -113,14 +114,15 @@ class CachedTest extends munit.CatsEffectSuite {
     ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
-      val cachedA = new Cached(inner, cache, ttl, "test")
-      val cachedB = new Cached(inner, cache, ttl, "test")
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
 
-      for
-        _ <- RemoteClient(cachedA).process(req)
-        _ <- RemoteClient(cachedB).process(req)
-      yield assertEquals(counter.get(), 2)
+      Cached.resource(inner, cache, ttl, "test").both(Cached.resource(inner, cache, ttl, "test")).use {
+        case (cachedA, cachedB) =>
+          for
+            _ <- RemoteClient(cachedA).process(req)
+            _ <- RemoteClient(cachedB).process(req)
+          yield assertEquals(counter.get(), 2)
+      }
     }
   }
 
@@ -129,16 +131,17 @@ class CachedTest extends munit.CatsEffectSuite {
     ResponseCache.withTicker(cacheDesc, "test", ticker, Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
-      val cached  = new Cached(inner, cache, ttl = 30.seconds, name = "test")
-      val client  = RemoteClient(cached)
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
 
-      for
-        _ <- client.process(req)
-        _ <- IO.delay(ticker.advance(31.seconds))
-        _ <- cache.cleanUp
-        _ <- client.process(req)
-      yield assertEquals(counter.get(), 2)
+      Cached.resource(inner, cache, ttl = 30.seconds, name = "test").use { cached =>
+        val client = RemoteClient(cached)
+        for
+          _ <- client.process(req)
+          _ <- IO.delay(ticker.advance(31.seconds))
+          _ <- cache.cleanUp
+          _ <- client.process(req)
+        yield assertEquals(counter.get(), 2)
+      }
     }
   }
 
@@ -297,18 +300,19 @@ class CachedTest extends munit.CatsEffectSuite {
 
   test("errors from inner are returned when there are both cache hits and misses") {
     ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
-      // Warm method_a into the cache
-      val warming = new Cached(CountingMock(AtomicInteger(0), result = 42), cache, ttl, "test")
       val warmReq = httpRequestOf(mkJrpcRequest("method_a", id = 1))
-      // Mixed batch: method_a (hit) + method_b (miss); inner returns an error for the miss
-      val cached = new Cached(NotFoundRemote, cache, ttl, "test")
-      val mixed  = httpRequestOf(
+      val mixed   = httpRequestOf(
         RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("method_a", id = 2), mkJrpcRequest("method_b", id = 3)))
       )
-      for
-        _      <- RemoteClient(warming).process(warmReq)
-        result <- RemoteClient(cached).process(mixed)
-      yield assertEquals(result.body.size, 2)
+      Cached
+        .resource(CountingMock(AtomicInteger(0), result = 42), cache, ttl, "test")
+        .both(Cached.resource(NotFoundRemote, cache, ttl, "test"))
+        .use { case (warming, cached) =>
+          for
+            _      <- RemoteClient(warming).process(warmReq)
+            result <- RemoteClient(cached).process(mixed)
+          yield assertEquals(result.body.size, 2)
+        }
     }
   }
 
@@ -320,17 +324,18 @@ class CachedTest extends munit.CatsEffectSuite {
     ResponseCache.of(tinyDesc, "test", Meter.noop[IO]).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = "x".repeat(200))
-      val cached  = new Cached(inner, cache, ttl, "test")
-      val client  = RemoteClient(cached)
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
 
-      for
-        _ <- client.process(req)
-        _ <- cache.cleanUp
-        _ <- client.process(req)
-      yield
-        // every call hits the inner because nothing fits under the cap
-        assertEquals(counter.get(), 2)
+      Cached.resource(inner, cache, ttl, "test").use { cached =>
+        val client = RemoteClient(cached)
+        for
+          _ <- client.process(req)
+          _ <- cache.cleanUp
+          _ <- client.process(req)
+        yield
+          // every call hits the inner because nothing fits under the cap
+          assertEquals(counter.get(), 2)
+      }
     }
   }
 
@@ -347,26 +352,27 @@ class CachedTest extends munit.CatsEffectSuite {
           }
         override def healthCheck: Check = Check.always
 
-      val cached = new Cached(inner, cache, ttl, "test")
-      val p1     = io.circe.parser.parse("""{"a":1,"b":2}""").toOption.get
-      val p2     = io.circe.parser.parse("""{"b":2,"a":1}""").toOption.get
-      val req1   = httpRequestOf(WireRequest(RequestID.Num(1), RpcMethod("eth_call"), Some(p1)))
-      val req2   = httpRequestOf(WireRequest(RequestID.Num(2), RpcMethod("eth_call"), Some(p2)))
+      Cached.resource(inner, cache, ttl, "test").use { cached =>
+        val p1   = io.circe.parser.parse("""{"a":1,"b":2}""").toOption.get
+        val p2   = io.circe.parser.parse("""{"b":2,"a":1}""").toOption.get
+        val req1 = httpRequestOf(WireRequest(RequestID.Num(1), RpcMethod("eth_call"), Some(p1)))
+        val req2 = httpRequestOf(WireRequest(RequestID.Num(2), RpcMethod("eth_call"), Some(p2)))
 
-      def run(req: RPCRequest): IO[String] =
-        cached(req)
-          .through(streams.encode(Shape.Single))
-          .compile
-          .toList
-          .map(chunks => new String(fs2.Chunk.concat(chunks).toArray, "UTF-8"))
+        def run(req: RPCRequest): IO[String] =
+          cached(req)
+            .through(streams.encode(Shape.Single))
+            .compile
+            .toList
+            .map(chunks => new String(fs2.Chunk.concat(chunks).toArray, "UTF-8"))
 
-      for
-        r1 <- run(req1)
-        r2 <- run(req2)
-      yield
-        assertEquals(counter.get(), 1)
-        assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":42, "__metadata": {"__lobster_origin": "node1"}}""")
-        assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":42, "__metadata": {"__lobster_origin": "node1"}}""")
+        for
+          r1 <- run(req1)
+          r2 <- run(req2)
+        yield
+          assertEquals(counter.get(), 1)
+          assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":42, "__metadata": {"__lobster_origin": "node1"}}""")
+          assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":42, "__metadata": {"__lobster_origin": "node1"}}""")
+      }
     }
   }
 
@@ -394,22 +400,23 @@ class CachedTest extends munit.CatsEffectSuite {
           }
         override def healthCheck: Check = Check.always
 
-      val cached = new Cached(inner, cache, ttl, "test")
-      val client = RemoteClient(cached)
-      val batch  = httpRequestOf(
-        RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("big", id = 1), mkJrpcRequest("small", id = 2)))
-      )
+      Cached.resource(inner, cache, ttl, "test").use { cached =>
+        val client = RemoteClient(cached)
+        val batch  = httpRequestOf(
+          RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("big", id = 1), mkJrpcRequest("small", id = 2)))
+        )
 
-      for
-        r1 <- client.process(batch)
-        r2 <- client.process(httpRequestOf(mkJrpcRequest("small", id = 3)))
-        r3 <- client.process(httpRequestOf(mkJrpcRequest("big", id = 4)))
-      yield
-        // batch (1 call) + small hit (0 calls) + big miss (1 call) = 2 upstream calls
-        assertEquals(r1.body.size, 2)
-        assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(3), 1))
-        assertEquals(r3.body.head.hcursor.get[String]("result"), Right(bigBody))
-        assertEquals(counter.get(), 2)
+        for
+          r1 <- client.process(batch)
+          r2 <- client.process(httpRequestOf(mkJrpcRequest("small", id = 3)))
+          r3 <- client.process(httpRequestOf(mkJrpcRequest("big", id = 4)))
+        yield
+          // batch (1 call) + small hit (0 calls) + big miss (1 call) = 2 upstream calls
+          assertEquals(r1.body.size, 2)
+          assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(3), 1))
+          assertEquals(r3.body.head.hcursor.get[String]("result"), Right(bigBody))
+          assertEquals(counter.get(), 2)
+      }
     }
   }
 
@@ -426,23 +433,25 @@ class CachedTest extends munit.CatsEffectSuite {
           }
         override def healthCheck: Check = Check.always
 
-      val client = RemoteClient(new Cached(inner, cache, ttl, "test"))
-      val reqA   =
-        RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("getSlot", id = 1))), metadata = Map("env" -> "a"))
-      val reqB =
-        RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("getSlot", id = 2))), metadata = Map("env" -> "b"))
-      val reqA2 =
-        RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("getSlot", id = 3))), metadata = Map("env" -> "a"))
+      Cached.resource(inner, cache, ttl, "test").use { cached =>
+        val client = RemoteClient(cached)
+        val reqA   =
+          RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("getSlot", id = 1))), metadata = Map("env" -> "a"))
+        val reqB =
+          RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("getSlot", id = 2))), metadata = Map("env" -> "b"))
+        val reqA2 =
+          RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("getSlot", id = 3))), metadata = Map("env" -> "a"))
 
-      for
-        rA  <- client.process(reqA)
-        rB  <- client.process(reqB)
-        rA2 <- client.process(reqA2)
-      yield
-        assertEquals(counter.get(), 2)
-        assertEquals(rA, CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString("a")))))
-        assertEquals(rB, CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString("b")))))
-        assertEquals(rA2, CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(3), Json.fromString("a")))))
+        for
+          rA  <- client.process(reqA)
+          rB  <- client.process(reqB)
+          rA2 <- client.process(reqA2)
+        yield
+          assertEquals(counter.get(), 2)
+          assertEquals(rA, CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString("a")))))
+          assertEquals(rB, CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString("b")))))
+          assertEquals(rA2, CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(3), Json.fromString("a")))))
+      }
     }
   }
 
@@ -1070,6 +1079,199 @@ class CachedTest extends munit.CatsEffectSuite {
                 )
               )
             )
+        }
+      yield ()
+    }
+  }
+
+  test("intra-batch duplicate with multi-chunk ID-first response does not deadlock on output permit") {
+    import cats.effect.Deferred
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        headerEmitted <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r     = req.body.values.head
+            val idVal = r.id match
+              case RequestID.Num(v) => v.toString
+              case RequestID.Txt(v) => s""""$v""""
+            val prefix = s"""{"jsonrpc":"2.0","id":$idVal,"result":"""".getBytes("UTF-8")
+            val hCtx   = Fixtures.idContextOf(prefix, r.id)
+            val body   = ("x" * 64).getBytes("UTF-8")
+            val suffix = """"}""".getBytes("UTF-8")
+            val full   = prefix ++ body ++ suffix
+            val endCtx = Fixtures.idContextOf(full, r.id)
+            // Yield between Header and Body so the intra-batch follower can grab rpcObjectSyncPipe(sem) first
+            Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
+              Stream.exec(headerEmitted.complete(()).void *> IO.sleep(40.millis)) ++
+              Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body))) ++
+              Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), Some(endCtx)))
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, 30.seconds, "test-batch-dup-deadlock").use { cached =>
+          val client = RemoteClient(cached)
+          val batch  = RequestBody.multiple(
+            NonEmptyList.of(mkJrpcRequest("getBlock", id = 1), mkJrpcRequest("getBlock", id = 2))
+          )
+          for r <- client.process(httpRequestOf(batch)).timeout(2.seconds)
+          yield assertEquals(
+            r,
+            CompletedResponse(
+              Status.Ok,
+              HashSet(
+                jsonResp(RequestID.Num(1), Json.fromString("x" * 64)),
+                jsonResp(RequestID.Num(2), Json.fromString("x" * 64))
+              )
+            )
+          )
+        }
+      yield ()
+    }
+  }
+
+  test("external follower finishes cleanly when initiating batch client disconnects after ID-first Header") {
+    import cats.effect.Deferred
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        headerSent     <- Deferred[IO, Unit]
+        followerGotHdr <- Deferred[IO, Unit]
+        batchCanceled  <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            Stream.emits(req.body.toList).flatMap { r =>
+              val idVal = r.id match
+                case RequestID.Num(v) => v.toString
+                case RequestID.Txt(v) => s""""$v""""
+              val prefix = s"""{"jsonrpc":"2.0","id":$idVal,"result":"""".getBytes("UTF-8")
+              val hCtx   = Fixtures.idContextOf(prefix, r.id)
+              val body   = ("y" * 64).getBytes("UTF-8")
+              val suffix = """"}""".getBytes("UTF-8")
+              val full   = prefix ++ body ++ suffix
+              val endCtx = Fixtures.idContextOf(full, r.id)
+              if r.method.value == "mA" then
+                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
+                  Stream.exec(headerSent.complete(()).void *> followerGotHdr.get *> batchCanceled.get) ++
+                  Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body))) ++
+                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), Some(endCtx)))
+              else
+                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
+                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(body ++ suffix), Some(endCtx)))
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, 30.seconds, "test-batch-disconnect").use { cached =>
+          val batch = RequestBody.multiple(
+            NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 2))
+          )
+          for
+            fBatch <- cached(httpRequestOf(batch))
+              .evalTap {
+                case _: ResponseFrame.Header => followerGotHdr.get
+                case _                       => IO.unit
+              }
+              .take(1)
+              .compile
+              .drain
+              .start
+            _         <- headerSent.get
+            fFollower <- RemoteClient(new Remote:
+              override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+                cached(req).evalTap {
+                  case _: ResponseFrame.Header => followerGotHdr.complete(()).void
+                  case _                       => IO.unit
+                }
+              override def healthCheck: Check = Check.always).process(httpRequestOf(mkJrpcRequest("mA", id = 99))).start
+            _         <- fBatch.joinWithNever
+            _         <- batchCanceled.complete(())
+            rFollower <- fFollower.joinWithNever.timeout(3.seconds)
+          yield assertEquals(
+            rFollower,
+            CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(99), Json.fromString("y" * 64))))
+          )
+        }
+      yield ()
+    }
+  }
+
+  test("single-request cache recheck failure after putIfAbsent cleans up reservation") {
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { baseCache =>
+      for
+        getCalls <- Ref.of[IO, Int](0)
+        flakyCache = new ResponseCache:
+          def maxBytes: Long                                               = baseCache.maxBytes
+          def get(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]] =
+            getCalls.updateAndGet(_ + 1).flatMap { n =>
+              // 1st call: initial lookup (miss); 2nd call: post-putIfAbsent recheck (fails!)
+              if n == 2 then IO.raiseError(new RuntimeException("boom"))
+              else baseCache.get(key)
+            }
+          def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
+          def cleanUp: IO[Unit] = baseCache.cleanUp
+
+        inner = CountingMock(AtomicInteger(0), 42)
+        _ <- Cached.resource(inner, flakyCache, 30.seconds, "test-recheck-fail-single").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            r1 <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).attempt
+            _ = assert(r1.isLeft, s"expected first call to fail on flaky recheck, got $r1")
+            // Second call must NOT hang on an orphaned reservation!
+            r2 <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).timeout(2.seconds)
+          yield assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(2), 42))
+        }
+      yield ()
+    }
+  }
+
+  test("batch cache recheck failure unwinds earlier reservations so subsequent requests do not hang") {
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { baseCache =>
+      for
+        getCalls <- Ref.of[IO, Int](0)
+        flakyCache = new ResponseCache:
+          def maxBytes: Long                                               = baseCache.maxBytes
+          def get(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]] =
+            getCalls.updateAndGet(_ + 1).flatMap { n =>
+              // Calls 1 & 2: initial lookups for mA & mB; Call 3: recheck for mA (ok); Call 4: recheck for mB (fails!)
+              if n == 4 then IO.raiseError(new RuntimeException("boom-batch"))
+              else baseCache.get(key)
+            }
+          def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
+          def cleanUp: IO[Unit] = baseCache.cleanUp
+
+        inner = CountingMock(AtomicInteger(0), 77)
+        _ <- Cached.resource(inner, flakyCache, 30.seconds, "test-recheck-fail-batch").use { cached =>
+          val client = RemoteClient(cached)
+          val batch  = RequestBody.multiple(
+            NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 2))
+          )
+          for
+            r1 <- client.process(httpRequestOf(batch)).attempt
+            _ = assert(r1.isLeft, s"expected batch call to fail on flaky recheck, got $r1")
+            // Subsequent requests for both mA and mB must NOT hang on orphaned reservations!
+            rA <- client.process(httpRequestOf(mkJrpcRequest("mA", id = 3))).timeout(2.seconds)
+            rB <- client.process(httpRequestOf(mkJrpcRequest("mB", id = 4))).timeout(2.seconds)
+          yield
+            assertEquals(rA, CompletedResponse.simpleMockWithID(RequestID.Num(3), 77))
+            assertEquals(rB, CompletedResponse.simpleMockWithID(RequestID.Num(4), 77))
         }
       yield ()
     }

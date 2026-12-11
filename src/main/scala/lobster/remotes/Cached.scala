@@ -6,9 +6,10 @@ package lobster
 package remotes
 
 import cats.data.NonEmptyList
-import cats.effect.FiberIO
 import cats.effect.IO
+import cats.effect.Ref
 import cats.effect.Resource
+import cats.effect.Resource.ExitCase
 import cats.effect.std.Semaphore
 import cats.effect.std.Supervisor
 import cats.syntax.all.*
@@ -16,51 +17,44 @@ import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
-import fs2.concurrent.Channel
 import java.util.concurrent.ConcurrentHashMap
+import lobster.cache.InFlightEntry
 import lobster.cache.ResponseCache
-import lobster.cache.StreamingFill
+import lobster.cache.ResponseIdRewriter
 import org.typelevel.otel4s.Attribute
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
 
 /**
  * Wraps an inner [[Remote]], serving recent successful responses from a process-wide cache and
- * coalescing concurrent identical HTTP misses via Varnish-style *stream-while-fetch*
- * ([[StreamingFill]]):
+ * coalescing concurrent identical HTTP misses via [[InFlightEntry]]:
  *   - Cache hits are served directly from Caffeine with caller `id` spliced (zero JSON re-parsing).
- *   - On concurrent misses, one leader fetches upstream while appending frames to a shared
- *     [[StreamingFill]]; followers arriving at any point from `t = 0` until `BodyEnd` stream from
- *     the shared buffer at their own cursor — zero `TTFB -> BodyEnd` dead window, zero N+1
- *     buffering or duplicate `cache.put`, and zero slow-follower channel overflow.
- *   - Once TTFB arrives or a follower attaches, the leader's upstream fiber runs detached on a
- *     [[Supervisor]] so a leader disconnect does not truncate followers or abort cache population.
+ *   - On concurrent HTTP misses, one supervised upstream producer populates a shared
+ *     [[InFlightEntry]] while all callers (initiating client and followers alike) read uniformly
+ *     via [[InFlightEntry.subscribe]].
  *   - Setting `ttl <= 0` skips Caffeine storage and acts as pure in-flight request deduplication.
  */
-class Cached(
+class Cached private (
     inner: Remote,
     cache: ResponseCache,
     ttl: FiniteDuration,
     name: String,
-    instruments: Instruments = Instruments.noop,
-    supervisor: Option[Supervisor[IO]] = None
+    instruments: Instruments,
+    supervisor: Supervisor[IO]
 ) extends Remote:
 
   import Cached.*
 
   private val nodeId: Int          = System.identityHashCode(this)
   private val nameAttribute        = Attribute("remote.name", name)
-  private val inFlight             = new ConcurrentHashMap[ResponseCache.Key, StreamingFill]()
+  private val inFlight             = new ConcurrentHashMap[ResponseCache.Key, InFlightEntry]()
   private val shouldStore: Boolean = ttl > Duration.Zero
-
-  private val spawn: IO[Unit] => IO[FiberIO[Unit]] =
-    supervisor.fold((io: IO[Unit]) => io.start)(_.supervise)
 
   private def keyFor(wr: WireRequest, metadata: Map[String, String]): ResponseCache.Key =
     ResponseCache.Key(nodeId, wr.method.value, wr.params, metadata)
 
-  private def removeEntry(key: ResponseCache.Key, fill: StreamingFill): IO[Unit] =
-    IO.delay(inFlight.remove(key, fill)).void
+  private def removeEntry(key: ResponseCache.Key, entry: InFlightEntry): IO[Unit] =
+    IO.delay(inFlight.remove(key, entry)).void
 
   private def recheckCache(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]] =
     if shouldStore then cache.get(key) else IO.pure(None)
@@ -72,7 +66,7 @@ class Cached(
       ctx: IDContext,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
-    if shouldStore && StreamingFill.validBounds(ctx.from, ctx.to, bytes.length) then
+    if shouldStore && ResponseIdRewriter.validBounds(ctx.from, ctx.to, bytes.length) then
       cache.put(key, bytes, wr.id, (ctx.from, ctx.to), ttl, metadata)
     else IO.unit
 
@@ -121,86 +115,94 @@ class Cached(
 
   private def handleHttpMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): Stream[IO, ResponseFrame] =
     if missList.tail.isEmpty then
-      val wr  = missList.head
-      val key = keyFor(wr, req.metadata)
-      handleSingleMiss(req.withBody(RequestBody.single(wr)), wr, key)
+      val wr = missList.head
+      handleSingleMiss(req.withBody(RequestBody.single(wr)), wr, keyFor(wr, req.metadata))
     else handleBatchMisses(req, missList)
 
   /**
-   * Atomically claims leadership (rechecking Caffeine after winning the reservation and starting
-   * the detached upstream producer inside the same bracket) or attaches as a follower with
-   * guaranteed release on cancellation.
+   * Acquires a per-key reservation or follower subscription inside a `Resource`, guaranteeing full
+   * unwind if a subsequent cache recheck or sibling batch acquisition fails or is canceled.
    *
    * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_hash.c#L429 Varnish HSH_Lookup (busy objcore)]]
    */
+  private def acquireSlot(key: ResponseCache.Key, wr: WireRequest): Resource[IO, Slot] =
+    def joinExisting(existing: InFlightEntry): Resource[IO, Slot] =
+      existing.subscribeResource(removeEntry(key, existing)).flatMap {
+        case true =>
+          Resource.pure(Slot.Follower(existing, wr))
+        case false =>
+          Resource.eval(recheckCache(key)).map {
+            case Some(entry) => Slot.CacheHit(entry, wr)
+            case None        => Slot.Fallback(wr)
+          }
+      }
+
+    Resource.eval(IO.delay(inFlight.get(key))).flatMap {
+      case existing if existing != null =>
+        joinExisting(existing)
+      case null =>
+        Resource
+          .makeCase(
+            for
+              fresh     <- InFlightEntry.create(wr.id, cache.maxBytes, shouldStore)
+              handedOff <- Ref.of[IO, Boolean](false)
+              prev      <- IO.delay(inFlight.putIfAbsent(key, fresh))
+            yield (fresh, handedOff, prev)
+          ) { case (fresh, handedOff, prev) -> exit =>
+            if prev == null then
+              handedOff.get.flatMap { started =>
+                if started then IO.unit
+                else
+                  exit match
+                    case ExitCase.Errored(err) => fresh.fail(Some(err), removeEntry(key, fresh))
+                    case _                     => fresh.fail(None, removeEntry(key, fresh))
+              }
+            else IO.unit
+          }
+          .flatMap { case (fresh, handedOff, prev) =>
+            if prev != null then joinExisting(prev)
+            else
+              val rem = removeEntry(key, fresh)
+              Resource.eval(recheckCache(key)).flatMap {
+                case Some(entry) =>
+                  Resource.eval(fresh.completeFromCache(entry, rem) *> handedOff.set(true)).as(Slot.CacheHit(entry, wr))
+                case None =>
+                  fresh.subscribeResource(rem).map { _ =>
+                    Slot.Leader(fresh, key, wr, handedOff)
+                  }
+              }
+          }
+    }
+
   private def handleSingleMiss(
       singleReq: RPCRequest,
       wr: WireRequest,
       key: ResponseCache.Key
   ): Stream[IO, ResponseFrame] =
-    val acquire: IO[SingleAcquisition] =
-      StreamingFill.create.flatMap { fresh =>
-        IO.delay(inFlight.putIfAbsent(key, fresh)).flatMap {
-          case null =>
-            // Won the reservation: recheck Caffeine in case a prior leader just populated it
-            // and exited inFlight between our initial lookup and putIfAbsent.
-            val rem = removeEntry(key, fresh)
-            recheckCache(key).flatMap {
-              case Some(entry) =>
-                fresh.completeFromCache(entry, rem).as(SingleAcquisition.CacheHit(entry))
-              case None =>
-                startLeaderProducer(singleReq, wr, key, fresh)
-                  .map { case (leaderChan, fiber) => SingleAcquisition.Leader(fresh, leaderChan, fiber) }
-                  .onError(_ => fresh.abort(rem))
-            }
+    Stream.resource(acquireSlot(key, wr)).flatMap {
+      case Slot.Leader(entry, k, w, handedOff) =>
+        val rem     = removeEntry(k, entry)
+        val onStore =
+          (bytes: Array[Byte], ctx: IDContext, meta: Option[Chunk[Byte]]) => storeIfEnabled(k, bytes, w, ctx, meta)
+        val start =
+          InFlightEntry.runProducer(entry, inner(singleReq), supervisor, onStore, rem) *>
+            handedOff.set(true)
+        Stream.exec(start) ++
+          entry.subscribe(w.id, isInitiator = true, onFirstFrame = IO.unit, fallback = Stream.empty)
 
-          case existing =>
-            existing.addFollower.flatMap {
-              case true  => IO.pure(SingleAcquisition.Joined(existing))
-              case false =>
-                recheckCache(key).map {
-                  case Some(entry) => SingleAcquisition.CacheHit(entry)
-                  case None        => SingleAcquisition.Fallback
-                }
-            }
-        }
-      }
-
-    val release: SingleAcquisition => IO[Unit] = {
-      case SingleAcquisition.Leader(fill, leaderChan, fiber) =>
-        val rem = removeEntry(key, fill)
-        fill.tryAbortIfIdle(rem).flatMap { aborted =>
-          if aborted then fiber.cancel *> leaderChan.close.void *> leaderChan.stream.compile.drain
-          else
-            // Producer stays detached for live followers / cache population.
-            // FS2 Channel.close does not unblock an already-blocked `send` on a full channel;
-            // draining after close immediately unblocks any pending send so the producer finishes.
-            leaderChan.close *> leaderChan.stream.compile.drain
-        }
-      case SingleAcquisition.Joined(fill) =>
-        fill.removeFollower
-      case SingleAcquisition.CacheHit(_) | SingleAcquisition.Fallback =>
-        IO.unit
-    }
-
-    Stream.bracket(acquire)(release).flatMap {
-      case SingleAcquisition.Leader(_, leaderChan, _) =>
-        leaderChan.stream.flatMap:
-          case LeaderMsg.Data(chunk) => Stream.chunk(chunk)
-          case LeaderMsg.Error(err)  => Stream.raiseError[IO](err)
-
-      case SingleAcquisition.Joined(existing) =>
-        existing.follow(
-          id = wr.id,
-          onFirstFrame = instruments.recordCoalesceJoined(wr.method, nameAttribute),
+      case Slot.Follower(entry, w) =>
+        entry.subscribe(
+          id = w.id,
+          isInitiator = false,
+          onFirstFrame = instruments.recordCoalesceJoined(w.method, nameAttribute),
           fallback = writeThrough(singleReq)
         )
 
-      case SingleAcquisition.CacheHit(entry) =>
-        Stream.exec(instruments.recordCoalesceJoined(wr.method, nameAttribute)) ++
-          Stream.chunk(ResponseFrame.withId(entry.bytes, entry.bounds, wr.id, entry.metadata))
+      case Slot.CacheHit(entry, w) =>
+        Stream.exec(instruments.recordCoalesceJoined(w.method, nameAttribute)) ++
+          Stream.chunk(ResponseFrame.withId(entry.bytes, entry.bounds, w.id, entry.metadata))
 
-      case SingleAcquisition.Fallback =>
+      case Slot.Fallback(_) =>
         writeThrough(singleReq)
     }
 
@@ -210,355 +212,184 @@ class Cached(
     // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
     if items.map(_.id).distinct.size != items.size then writeThrough(req.withBody(RequestBody.multiple(missList)))
     else
-      val acquire: IO[BatchPlan] =
-        items
-          .foldM(
-            (
-              List.empty[BatchLeader],
-              List.empty[WireRequest],
-              List.empty[(WireRequest, StreamingFill)],
-              List.empty[(WireRequest, ResponseCache.Entry)]
-            )
-          ) { case ((leaders, bypass, joined, lateHits), wr) =>
-            val key = keyFor(wr, req.metadata)
+      val acquireAll: Resource[IO, List[Slot]] =
+        items.traverse(wr => acquireSlot(keyFor(wr, req.metadata), wr))
 
-            def handleExisting(existing: StreamingFill): IO[
-              (
-                  List[BatchLeader],
-                  List[WireRequest],
-                  List[(WireRequest, StreamingFill)],
-                  List[(WireRequest, ResponseCache.Entry)]
-              )
-            ] =
-              existing.addFollower.flatMap {
-                case true  => IO.pure((leaders, bypass, (wr, existing) :: joined, lateHits))
-                case false =>
-                  recheckCache(key).map {
-                    case Some(entry) => (leaders, bypass, joined, (wr, entry) :: lateHits)
-                    case None        => (leaders, wr :: bypass, joined, lateHits)
-                  }
-              }
+      Stream.resource(acquireAll).flatMap { slots =>
+        val leaders   = slots.collect { case l: Slot.Leader => l }
+        val fallbacks = slots.collect { case f: Slot.Fallback => f }
 
-            IO.delay(inFlight.get(key)).flatMap {
-              case existing if existing != null =>
-                handleExisting(existing)
-              case null =>
-                StreamingFill.create.flatMap { fresh =>
-                  IO.delay(inFlight.putIfAbsent(key, fresh)).flatMap {
-                    case null =>
-                      val rem = removeEntry(key, fresh)
-                      recheckCache(key).flatMap {
-                        case Some(entry) =>
-                          fresh.completeFromCache(entry, rem).as((leaders, bypass, joined, (wr, entry) :: lateHits))
-                        case None =>
-                          IO.pure((BatchLeader(wr, key, fresh) :: leaders, bypass, joined, lateHits))
-                      }
-                    case existing =>
-                      handleExisting(existing)
-                  }
+        val setupUpstream: IO[Map[RequestID, InFlightEntry]] =
+          val upstreamWrs = leaders.map(_.wr) ++ fallbacks.map(_.wr)
+          NonEmptyList.fromList(upstreamWrs) match
+            case None      => IO.pure(Map.empty)
+            case Some(nel) =>
+              for
+                privateEntries <- fallbacks.traverse { f =>
+                  InFlightEntry.create(f.wr.id, cache.maxBytes, shouldStore).map(f.wr.id -> _)
                 }
-            }
-          }
-          .map { (leaders, bypass, joined, lateHits) =>
-            BatchPlan(leaders.reverse, bypass.reverse, joined.reverse, lateHits.reverse)
-          }
+                privateMap = privateEntries.toMap
+                allTargets =
+                  leaders.map(l => l.wr.id -> BatchTarget(l.wr, l.key, l.entry, shared = true)).toMap ++
+                    fallbacks.map(f =>
+                      f.wr.id -> BatchTarget(f.wr, keyFor(f.wr, req.metadata), privateMap(f.wr.id), shared = false)
+                    )
+                body = if nel.tail.isEmpty then RequestBody.single(nel.head) else RequestBody.multiple(nel)
+                _ <- startBatchProducer(inner(req.withBody(body)), allTargets)
+                _ <- leaders.traverse_(_.handedOff.set(true))
+              yield privateMap
 
-      val abortLeaders: List[BatchLeader] => IO[Unit] =
-        _.traverse_(l => l.fill.abort(removeEntry(l.key, l.fill)))
+        Stream.eval(setupUpstream).flatMap { privateMap =>
+          val itemStreams: List[Stream[IO, ResponseFrame]] = slots.map {
+            case Slot.Leader(entry, _, w, _) =>
+              entry.subscribe(w.id, isInitiator = true, onFirstFrame = IO.unit, fallback = Stream.empty)
 
-      val release: BatchPlan => IO[Unit] = plan =>
-        plan.joined.traverse_((_, fill) => fill.removeFollower) *>
-          abortLeaders(plan.leaders)
+            case Slot.Follower(entry, w) =>
+              val itemReq = req.withBody(RequestBody.single(w))
+              entry.subscribe(
+                id = w.id,
+                isInitiator = false,
+                onFirstFrame = instruments.recordCoalesceJoined(w.method, nameAttribute),
+                fallback = writeThrough(itemReq)
+              )
 
-      Stream.bracket(acquire)(release).flatMap { plan =>
-        val lateHitStream: Stream[IO, ResponseFrame] =
-          if plan.lateHits.isEmpty then Stream.empty
-          else
-            Stream.exec(
-              plan.lateHits.traverse_((wr, _) => instruments.recordCoalesceJoined(wr.method, nameAttribute))
-            ) ++ Stream.emits(
-              plan.lateHits
-                .flatMap((wr, entry) => ResponseFrame.withId(entry.bytes, entry.bounds, wr.id, entry.metadata).toList)
-            )
+            case Slot.CacheHit(entry, w) =>
+              Stream.exec(instruments.recordCoalesceJoined(w.method, nameAttribute)) ++
+                Stream.chunk(ResponseFrame.withId(entry.bytes, entry.bounds, w.id, entry.metadata))
 
-        val upstreamItems                                     = plan.leaders.map(_.wr) ++ plan.bypass
-        val upstreamStream: Option[Stream[IO, ResponseFrame]] =
-          NonEmptyList.fromList(upstreamItems).map { nel =>
-            val body =
-              if nel.tail.isEmpty then RequestBody.single(nel.head)
-              else RequestBody.multiple(nel)
-            val raw =
-              if plan.leaders.isEmpty then writeThrough(req.withBody(body))
-              else inner(req.withBody(body)).through(interceptBatchLeaders(plan.leaders, plan.bypass, req.metadata))
-            // Abort any uncompleted leader flights as soon as the upstream branch finishes so
-            // intra-batch followers do not hang waiting for the outer bracket finalizer.
-            if plan.leaders.isEmpty then raw
-            else raw.onFinalize(abortLeaders(plan.leaders))
+            case Slot.Fallback(w) =>
+              privateMap(w.id).subscribe(w.id, isInitiator = true, onFirstFrame = IO.unit, fallback = Stream.empty)
           }
 
-        val liveStream: Stream[IO, ResponseFrame] =
-          if plan.joined.isEmpty then upstreamStream.getOrElse(Stream.empty)
-          else
-            Stream.eval(Semaphore[IO](1)).flatMap { sem =>
-              val leaderPart = upstreamStream.map(_.through(rpcObjectSyncPipe(sem))).toList
-              val joinedPart = plan.joined.map { (wr, fill) =>
-                val itemReq = req.withBody(RequestBody.single(wr))
-                fill
-                  .follow(
-                    id = wr.id,
-                    onFirstFrame = instruments.recordCoalesceJoined(wr.method, nameAttribute),
-                    fallback = writeThrough(itemReq)
-                  )
-                  .through(rpcObjectSyncPipe(sem))
+          itemStreams match
+            case Nil      => Stream.empty
+            case s :: Nil => s
+            case many     =>
+              Stream.eval(Semaphore[IO](1)).flatMap { sem =>
+                Stream.emits(many.map(_.through(rpcObjectSyncPipe(sem)))).parJoinUnbounded
               }
-              Stream.emits(leaderPart ++ joinedPart).parJoinUnbounded
-            }
-
-        lateHitStream ++ liveStream
+        }
       }
 
   /**
-   * Spawns the upstream fetch on a detached supervised fiber so a leader client disconnect after
-   * TTFB (or once followers have attached) does not abort live followers or cache population.
-   *
-   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_fetch.c#L612 Varnish vbf_stp_fetchbody]]
+   * Runs a multi-item upstream batch on the [[Supervisor]] independently of the initiating
+   * client's output stream, routing each object's frames into its target [[InFlightEntry]].
    */
-  private def startLeaderProducer(
-      req: RPCRequest,
-      wr: WireRequest,
-      key: ResponseCache.Key,
-      fill: StreamingFill
-  ): IO[(Channel[IO, LeaderMsg], FiberIO[Unit])] =
+  private def startBatchProducer(
+      upstream: Stream[IO, ResponseFrame],
+      targetsById: Map[RequestID, BatchTarget]
+  ): IO[Unit] =
     val maxBytes = cache.maxBytes
-    val rem      = removeEntry(key, fill)
 
-    def sendLeader(leaderChan: Channel[IO, LeaderMsg], frame: ResponseFrame, alive: Boolean): IO[Boolean] =
-      if !alive then IO.pure(false)
-      else leaderChan.send(LeaderMsg.Data(Chunk.singleton(frame))).map(_.isRight)
+    def removeTarget(t: BatchTarget): IO[Unit] =
+      if t.shared then removeEntry(t.key, t.entry) else IO.unit
 
-    def pumpRaw(s: Stream[IO, ResponseFrame], leaderChan: Channel[IO, LeaderMsg]): Pull[IO, Nothing, Unit] =
+    def storeTarget(t: BatchTarget): (Array[Byte], IDContext, Option[Chunk[Byte]]) => IO[Unit] =
+      (bytes, ctx, meta) => storeIfEnabled(t.key, bytes, t.wr, ctx, meta)
+
+    def failAll(err: Option[Throwable]): IO[Unit] =
+      targetsById.values.toList.traverse_(t => t.entry.fail(err, removeTarget(t)))
+
+    def route(s: Stream[IO, ResponseFrame], objState: BatchObjState): Pull[IO, Nothing, Unit] =
       s.pull.uncons.flatMap:
-        case Some((chunk, rest)) if chunk.isEmpty => pumpRaw(rest, leaderChan)
+        case Some((chunk, rest)) if chunk.isEmpty => route(rest, objState)
         case Some((chunk, rest))                  =>
-          Pull
-            .eval(leaderChan.send(LeaderMsg.Data(chunk)))
-            .flatMap:
-              case Right(()) => pumpRaw(rest, leaderChan)
-              case Left(_)   => Pull.done
-        case None => Pull.done
-
-    def pumpFilling(
-        s: Stream[IO, ResponseFrame],
-        leaderChan: Channel[IO, LeaderMsg],
-        leaderAlive: Boolean
-    ): Pull[IO, Nothing, Unit] =
-      s.pull.uncons.flatMap:
-        case Some((chunk, rest)) if chunk.isEmpty =>
-          pumpFilling(rest, leaderChan, leaderAlive)
-        case Some((chunk, rest)) =>
-          def step(idx: Int, mode: PumpMode): Pull[IO, Nothing, PumpMode] =
-            if idx >= chunk.size then Pull.pure(mode)
-            else
-              val frame = chunk(idx)
-              mode match
-                case PumpMode.Passthrough(false) =>
-                  Pull.pure(mode)
-                case PumpMode.Passthrough(true) =>
-                  Pull
-                    .eval(sendLeader(leaderChan, frame, alive = true))
-                    .flatMap(a => step(idx + 1, PumpMode.Passthrough(a)))
-                case PumpMode.Filling(alive) =>
-                  frame match
-                    case h: ResponseFrame.Header =>
-                      Pull.eval(fill.append(h, maxBytes, wr.id)(rem)).flatMap { keepFilling =>
-                        Pull.eval(sendLeader(leaderChan, h, alive)).flatMap { nextAlive =>
-                          val nextMode =
-                            if keepFilling then PumpMode.Filling(nextAlive) else PumpMode.Passthrough(nextAlive)
-                          step(idx + 1, nextMode)
-                        }
-                      }
-
-                    case b: ResponseFrame.Body =>
-                      Pull.eval(fill.append(b, maxBytes, wr.id)(rem)).flatMap { keepFilling =>
-                        Pull.eval(sendLeader(leaderChan, b, alive)).flatMap { nextAlive =>
-                          val nextMode =
-                            if keepFilling then PumpMode.Filling(nextAlive) else PumpMode.Passthrough(nextAlive)
-                          step(idx + 1, nextMode)
-                        }
-                      }
-
-                    case e: ResponseFrame.BodyEnd =>
-                      val finishOp = fill.complete(e, maxBytes, wr.id, shouldStore)(
-                        onComplete = (allBytes, ctx) => storeIfEnabled(key, allBytes, wr, ctx, e.metadata),
-                        onRemove = rem
-                      )
-                      Pull.eval(finishOp *> sendLeader(leaderChan, e, alive)).flatMap { nextAlive =>
-                        step(idx + 1, PumpMode.Passthrough(nextAlive))
-                      }
-
-                    case other =>
-                      Pull.eval(fill.abort(rem) *> sendLeader(leaderChan, other, alive)).flatMap { nextAlive =>
-                        step(idx + 1, PumpMode.Passthrough(nextAlive))
-                      }
-
-          step(0, PumpMode.Filling(leaderAlive)).flatMap:
-            case PumpMode.Filling(nextAlive) => pumpFilling(rest, leaderChan, nextAlive)
-            case PumpMode.Passthrough(true)  => pumpRaw(rest, leaderChan)
-            case PumpMode.Passthrough(false) => Pull.done
-        case None =>
-          Pull.done
-
-    Channel.bounded[IO, LeaderMsg](LeaderChannelCapacity).flatMap { leaderChan =>
-      val producer =
-        pumpFilling(inner(req), leaderChan, leaderAlive = true).stream.compile.drain
-          .handleErrorWith { err =>
-            fill.abort(rem) *> leaderChan.send(LeaderMsg.Error(err)).void
-          }
-          .guarantee(fill.abort(rem) *> leaderChan.close.void)
-
-      spawn(producer).map((leaderChan, _))
-    }
-
-  /**
-   * Routes upstream frames of a multi-item batch to their corresponding leader [[StreamingFill]]s
-   * (live streaming for ID-first items, buffered-until-BodyEnd for ID-last items) and caches any
-   * bypass items as well.
-   */
-  private def interceptBatchLeaders(
-      leaders: List[BatchLeader],
-      bypass: List[WireRequest],
-      metadata: Map[String, String]
-  ): Pipe[IO, ResponseFrame, ResponseFrame] =
-    val maxBytes   = cache.maxBytes
-    val leaderById = leaders.map(l => l.wr.id -> l).toMap
-    val bypassById = bypass.map(wr => wr.id -> wr).toMap
-
-    def go(s: Stream[IO, ResponseFrame], objState: BatchObjState): Pull[IO, ResponseFrame, Unit] =
-      s.pull.uncons.flatMap:
-        case Some((chunk, rest)) if chunk.isEmpty =>
-          go(rest, objState)
-        case Some((chunk, rest)) =>
-          def step(idx: Int, cur: BatchObjState): Pull[IO, ResponseFrame, BatchObjState] =
+          def step(idx: Int, cur: BatchObjState): Pull[IO, Nothing, BatchObjState] =
             if idx >= chunk.size then Pull.pure(cur)
             else
               val frame                        = chunk(idx)
               val nextState: IO[BatchObjState] = frame match
-                case h @ ResponseFrame.Header(hc, Some(ctx)) if StreamingFill.validBounds(ctx.from, ctx.to, hc.size) =>
-                  leaderById.get(ctx.value) match
-                    case Some(leader) =>
-                      val rem = removeEntry(leader.key, leader.fill)
-                      leader.fill.append(h, maxBytes, leader.wr.id)(rem).map { keepFilling =>
-                        if keepFilling then BatchObjState.StreamingLeader(leader)
-                        else BatchObjState.Passthrough
+                case h @ ResponseFrame.Header(hc, Some(ctx))
+                    if ResponseIdRewriter.validBounds(ctx.from, ctx.to, hc.size) =>
+                  targetsById.get(ctx.value) match
+                    case Some(target) =>
+                      target.entry.append(h, removeTarget(target)).map { keepGoing =>
+                        if keepGoing then BatchObjState.StreamingTarget(target) else BatchObjState.Passthrough
                       }
                     case None =>
-                      if shouldStore && bypassById.contains(ctx.value) then
-                        if hc.size.toLong > maxBytes then IO.pure(BatchObjState.Passthrough)
-                        else IO.pure(BatchObjState.BufferingUnknown(Vector(h), hc.size.toLong, tooLarge = false))
-                      else IO.pure(BatchObjState.Passthrough)
+                      IO.pure(BatchObjState.Passthrough)
 
                 case h: ResponseFrame.Header =>
-                  // ID-last or split-ID: we cannot identify the target leader until BodyEnd.
-                  if h.chunk.size.toLong > maxBytes then
-                    IO.pure(BatchObjState.BufferingUnknown(Vector.empty, 0L, tooLarge = true))
-                  else IO.pure(BatchObjState.BufferingUnknown(Vector(h), h.chunk.size.toLong, tooLarge = false))
+                  IO.pure(BatchObjState.BufferingUnknown(Vector(h), h.chunk.size.toLong))
 
                 case b: ResponseFrame.Body =>
                   cur match
-                    case BatchObjState.StreamingLeader(leader) =>
-                      val rem = removeEntry(leader.key, leader.fill)
-                      leader.fill.append(b, maxBytes, leader.wr.id)(rem).map { keepFilling =>
-                        if keepFilling then cur else BatchObjState.Passthrough
+                    case BatchObjState.StreamingTarget(target) =>
+                      target.entry.append(b, removeTarget(target)).map { keepGoing =>
+                        if keepGoing then cur else BatchObjState.Passthrough
                       }
-                    case BatchObjState.BufferingUnknown(frames, bytes, tooLarge) =>
-                      val nextBytes = bytes + b.chunk.size
-                      if tooLarge || nextBytes > maxBytes then
-                        IO.pure(BatchObjState.BufferingUnknown(Vector.empty, 0L, tooLarge = true))
-                      else IO.pure(BatchObjState.BufferingUnknown(frames :+ b, nextBytes, tooLarge = false))
+                    case BatchObjState.BufferingUnknown(frames, bytes) =>
+                      IO.pure(BatchObjState.BufferingUnknown(frames :+ b, bytes + b.chunk.size))
                     case _ =>
                       IO.pure(cur)
 
                 case e: ResponseFrame.BodyEnd =>
                   val finish: IO[Unit] = cur match
-                    case BatchObjState.StreamingLeader(leader) =>
-                      val rem = removeEntry(leader.key, leader.fill)
-                      leader.fill.complete(e, maxBytes, leader.wr.id, shouldStore)(
-                        onComplete =
-                          (allBytes, ctx) => storeIfEnabled(leader.key, allBytes, leader.wr, ctx, e.metadata),
-                        onRemove = rem
-                      )
-                    case BatchObjState.BufferingUnknown(frames, bytes, tooLarge) =>
-                      val total = bytes + e.chunk.size
-                      e.id match
-                        case Some(ctx) =>
-                          leaderById.get(ctx.value) match
-                            case Some(leader) =>
-                              val rem = removeEntry(leader.key, leader.fill)
-                              if tooLarge || total > maxBytes then leader.fill.abort(rem)
-                              else
-                                leader.fill.completeAll(frames, e, total, maxBytes, leader.wr.id, shouldStore)(
-                                  onComplete = (allBytes, validCtx) =>
-                                    storeIfEnabled(leader.key, allBytes, leader.wr, validCtx, e.metadata),
-                                  onRemove = rem
-                                )
-                            case None =>
-                              if shouldStore && !tooLarge && total <= maxBytes then
-                                bypassById.get(ctx.value) match
-                                  case Some(wr) =>
-                                    val allBytes = (frames :+ e).foldLeft(Chunk.empty[Byte])(_ ++ _.bytes).toArray
-                                    storeIfEnabled(keyFor(wr, metadata), allBytes, wr, ctx, e.metadata)
-                                  case None => IO.unit
-                              else IO.unit
-                        case None => IO.unit
+                    case BatchObjState.StreamingTarget(target) =>
+                      target.entry.complete(e, storeTarget(target), removeTarget(target))
+                    case BatchObjState.BufferingUnknown(frames, bytes) =>
+                      e.id.flatMap(ctx => targetsById.get(ctx.value)).traverse_ { target =>
+                        target.entry.completeAll(
+                          frames,
+                          e,
+                          bytes + e.chunk.size,
+                          storeTarget(target),
+                          removeTarget(target)
+                        )
+                      }
                     case BatchObjState.Idle =>
-                      // Standalone BodyEnd frame (no preceding Header frame).
-                      val total = e.chunk.size.toLong
-                      e.id match
-                        case Some(ctx) =>
-                          leaderById.get(ctx.value) match
-                            case Some(leader) =>
-                              val rem = removeEntry(leader.key, leader.fill)
-                              if total > maxBytes then leader.fill.abort(rem)
-                              else
-                                leader.fill.completeAll(Vector.empty, e, total, maxBytes, leader.wr.id, shouldStore)(
-                                  onComplete = (allBytes, validCtx) =>
-                                    storeIfEnabled(leader.key, allBytes, leader.wr, validCtx, e.metadata),
-                                  onRemove = rem
-                                )
-                            case None =>
-                              if shouldStore && total <= maxBytes then
-                                bypassById.get(ctx.value) match
-                                  case Some(wr) =>
-                                    storeIfEnabled(keyFor(wr, metadata), e.bytes.toArray, wr, ctx, e.metadata)
-                                  case None => IO.unit
-                              else IO.unit
-                        case None => IO.unit
-                    case BatchObjState.Passthrough => IO.unit
+                      e.id.flatMap(ctx => targetsById.get(ctx.value)).traverse_ { target =>
+                        target.entry.completeAll(
+                          Vector.empty,
+                          e,
+                          e.chunk.size.toLong,
+                          storeTarget(target),
+                          removeTarget(target)
+                        )
+                      }
+                    case BatchObjState.Passthrough =>
+                      IO.unit
                   finish.as(BatchObjState.Idle)
 
                 case errEnd: ResponseFrame.ErrorBodyEnd =>
-                  val abortLeader = cur match
-                    case BatchObjState.StreamingLeader(leader) =>
-                      leader.fill.abort(removeEntry(leader.key, leader.fill))
-                    case _ =>
-                      errEnd.id.flatMap(ctx => leaderById.get(ctx.value)).traverse_ { leader =>
-                        leader.fill.abort(removeEntry(leader.key, leader.fill))
+                  val finish: IO[Unit] = cur match
+                    case BatchObjState.StreamingTarget(target) =>
+                      target.entry.completeError(errEnd, removeTarget(target))
+                    case BatchObjState.BufferingUnknown(frames, _) =>
+                      errEnd.id.flatMap(ctx => targetsById.get(ctx.value)).traverse_ { target =>
+                        frames.traverse_(f => target.entry.append(f, removeTarget(target))) *>
+                          target.entry.completeError(errEnd, removeTarget(target))
                       }
-                  abortLeader.as(BatchObjState.Idle)
-
-                case _ =>
-                  cur match
-                    case BatchObjState.StreamingLeader(leader) =>
-                      leader.fill.abort(removeEntry(leader.key, leader.fill)).as(BatchObjState.Passthrough)
                     case _ =>
+                      errEnd.id.flatMap(ctx => targetsById.get(ctx.value)).traverse_ { target =>
+                        target.entry.completeError(errEnd, removeTarget(target))
+                      }
+                  finish.as(BatchObjState.Idle)
+
+                case errFrame =>
+                  cur match
+                    case BatchObjState.StreamingTarget(target) =>
+                      target.entry.append(errFrame, removeTarget(target)).as(cur)
+                    case BatchObjState.BufferingUnknown(frames, bytes) =>
+                      val nextBytes = bytes + errFrame.byteSize
+                      if nextBytes > maxBytes then IO.pure(BatchObjState.Passthrough)
+                      else IO.pure(BatchObjState.BufferingUnknown(frames :+ errFrame, nextBytes))
+                    case BatchObjState.Idle =>
+                      IO.pure(BatchObjState.BufferingUnknown(Vector(errFrame), errFrame.byteSize.toLong))
+                    case BatchObjState.Passthrough =>
                       IO.pure(BatchObjState.Passthrough)
 
               Pull.eval(nextState).flatMap(ns => step(idx + 1, ns))
 
-          step(0, objState).flatMap(nextObjState => Pull.output(chunk) >> go(rest, nextObjState))
+          step(0, objState).flatMap(nextObjState => route(rest, nextObjState))
         case None => Pull.done
 
-    s => go(s, BatchObjState.Idle).stream
+    val program =
+      route(upstream, BatchObjState.Idle).stream.compile.drain
+        .handleErrorWith(err => failAll(Some(err)))
+        .guarantee(failAll(None))
+
+    supervisor.supervise(program).void
 
   /**
    * Accumulate frame bytes per response object up to `cache.maxBytes`; on BodyEnd, store the flat
@@ -617,36 +448,19 @@ class Cached(
 
 object Cached:
 
-  private val LeaderChannelCapacity: Int = 16
+  private enum Slot:
+    case Leader(entry: InFlightEntry, key: ResponseCache.Key, wr: WireRequest, handedOff: Ref[IO, Boolean])
+    case Follower(entry: InFlightEntry, wr: WireRequest)
+    case CacheHit(entry: ResponseCache.Entry, wr: WireRequest)
+    case Fallback(wr: WireRequest)
 
-  private enum LeaderMsg:
-    case Data(chunk: Chunk[ResponseFrame])
-    case Error(err: Throwable)
-
-  private enum SingleAcquisition:
-    case CacheHit(entry: ResponseCache.Entry)
-    case Leader(fill: StreamingFill, leaderChan: Channel[IO, LeaderMsg], fiber: FiberIO[Unit])
-    case Joined(fill: StreamingFill)
-    case Fallback
-
-  private final case class BatchLeader(wr: WireRequest, key: ResponseCache.Key, fill: StreamingFill)
-
-  private final case class BatchPlan(
-      leaders: List[BatchLeader],
-      bypass: List[WireRequest],
-      joined: List[(WireRequest, StreamingFill)],
-      lateHits: List[(WireRequest, ResponseCache.Entry)]
-  )
+  private final case class BatchTarget(wr: WireRequest, key: ResponseCache.Key, entry: InFlightEntry, shared: Boolean)
 
   private enum BatchObjState:
     case Idle
-    case StreamingLeader(leader: BatchLeader)
-    case BufferingUnknown(frames: Vector[ResponseFrame], bytes: Long, tooLarge: Boolean)
+    case StreamingTarget(target: BatchTarget)
+    case BufferingUnknown(frames: Vector[ResponseFrame], bytes: Long)
     case Passthrough
-
-  private enum PumpMode:
-    case Filling(leaderAlive: Boolean)
-    case Passthrough(leaderAlive: Boolean)
 
   def resource(
       inner: Remote,
@@ -655,4 +469,4 @@ object Cached:
       name: String,
       instruments: Instruments = Instruments.noop
   ): Resource[IO, Cached] =
-    Supervisor[IO](await = false).map(sup => new Cached(inner, cache, ttl, name, instruments, Some(sup)))
+    Supervisor[IO](await = false).map(sup => new Cached(inner, cache, ttl, name, instruments, sup))
