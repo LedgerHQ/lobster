@@ -20,7 +20,6 @@ import fs2.Stream
 import java.util.concurrent.ConcurrentHashMap
 import lobster.cache.InFlightEntry
 import lobster.cache.ResponseCache
-import lobster.cache.ResponseIdRewriter
 import org.typelevel.otel4s.Attribute
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
@@ -66,8 +65,7 @@ class Cached private (
       ctx: IDContext,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
-    if shouldStore && ResponseIdRewriter.validBounds(ctx.from, ctx.to, bytes.length) then
-      cache.put(key, bytes, wr.id, (ctx.from, ctx.to), ttl, metadata)
+    if shouldStore && ctx.isValidFor(bytes.length) then cache.put(key, bytes, wr.id, (ctx.from, ctx.to), ttl, metadata)
     else IO.unit
 
   private def writeThrough(req: RPCRequest): Stream[IO, ResponseFrame] =
@@ -299,8 +297,7 @@ class Cached private (
             else
               val frame                        = chunk(idx)
               val nextState: IO[BatchObjState] = frame match
-                case h @ ResponseFrame.Header(hc, Some(ctx))
-                    if ResponseIdRewriter.validBounds(ctx.from, ctx.to, hc.size) =>
+                case h @ ResponseFrame.Header(hc, Some(ctx)) if ctx.isValidFor(hc.size) =>
                   targetsById.get(ctx.value) match
                     case Some(target) =>
                       target.entry.append(h, removeTarget(target)).map { keepGoing =>

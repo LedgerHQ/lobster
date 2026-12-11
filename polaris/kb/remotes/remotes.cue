@@ -236,7 +236,7 @@ remoteGuides: {
 			ttl = "10s"
 			remote = "eth_node"
 			"""
-		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/cache/InFlightEntry.scala", "src/main/scala/lobster/cache/ResponseIdRewriter.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
+		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/cache/InFlightEntry.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
 		reviewedAt: "2026-12-11"
 	}
 

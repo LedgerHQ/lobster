@@ -122,7 +122,7 @@ final class InFlightEntry private (
                     )
                 else
                   val nextHeaderIdFirst =
-                    if st.frames.isEmpty then ResponseIdRewriter.validHeaderId(frame, expectedId).isDefined
+                    if st.frames.isEmpty then frame.validHeaderId(expectedId).isDefined
                     else st.headerIdFirst
                   val nextBytes = st.totalBytes + frame.byteSize
                   if nextBytes > maxBytes then
@@ -200,7 +200,7 @@ final class InFlightEntry private (
         case Status.Filling =>
           val total     = snap.totalBytes + end.byteSize
           val oversized = total > maxBytes
-          val validCtx  = ResponseIdRewriter.validBodyEndId(end, total, expectedId)
+          val validCtx  = end.validId(total, expectedId)
           val allFrames = snap.frames :+ end
 
           val storeOp: IO[Option[SpliceInfo]] =
@@ -210,7 +210,7 @@ final class InFlightEntry private (
                 case Some(ctx) =>
                   val store =
                     if shouldStore then
-                      val flat = ResponseIdRewriter.flattenBytes(allFrames, total.toInt)
+                      val flat = ResponseFrame.flattenBytes(allFrames, total.toInt)
                       onStore(flat, ctx, end.metadata)
                     else IO.unit
                   store.as(Some(SpliceInfo((ctx.from, ctx.to), end.metadata)))
@@ -223,7 +223,7 @@ final class InFlightEntry private (
 
         case Status.Overflowed =>
           val total    = snap.totalBytes + end.byteSize
-          val validCtx = ResponseIdRewriter.validBodyEndId(end, total, expectedId)
+          val validCtx = end.validId(total, expectedId)
           val info     = validCtx.map(ctx => SpliceInfo((ctx.from, ctx.to), end.metadata))
           finishUncancelable(end, total, Status.Done(info), onRemove)
 
@@ -270,12 +270,12 @@ final class InFlightEntry private (
       onStore: (Array[Byte], IDContext, Option[Chunk[Byte]]) => IO[Unit],
       onRemove: IO[Unit]
   ): IO[Unit] =
-    val validCtx                        = ResponseIdRewriter.validBodyEndId(end, totalBytes, expectedId)
+    val validCtx                        = end.validId(totalBytes, expectedId)
     val allFrames                       = prefixFrames :+ end
     val storeOp: IO[Option[SpliceInfo]] =
       validCtx match
         case Some(ctx) if totalBytes <= maxBytes && shouldStore =>
-          val flat = ResponseIdRewriter.flattenBytes(allFrames, totalBytes.toInt)
+          val flat = ResponseFrame.flattenBytes(allFrames, totalBytes.toInt)
           onStore(flat, ctx, end.metadata).as(Some(SpliceInfo((ctx.from, ctx.to), end.metadata)))
         case Some(ctx) =>
           IO.pure(Some(SpliceInfo((ctx.from, ctx.to), end.metadata)))
@@ -305,7 +305,7 @@ final class InFlightEntry private (
    * `putIfAbsent` and succeeding on the cache recheck).
    */
   def completeFromCache(entry: ResponseCache.Entry, onRemove: IO[Unit]): IO[Unit] =
-    val valid      = ResponseIdRewriter.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length)
+    val valid      = IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length)
     val nextStatus =
       if valid then Status.Done(Some(SpliceInfo(entry.bounds, entry.metadata)))
       else Status.Failed(None)
@@ -360,7 +360,7 @@ final class InFlightEntry private (
    *     upstream exceptions) immediately as frames arrive, with zero ID rewriting.
    *   - `isInitiator = false`: splices `id` into `Header` (if ID-first with valid bounds) and
    *     streams subsequent `Body` chunks zero-copy; otherwise waits once on `done` and splices
-   *     `id` across the complete frame sequence via [[ResponseIdRewriter.spliceIdAcrossFrames]]
+   *     `id` across the complete frame sequence via [[ResponseFrame.spliceIdAcrossFrames]]
    *     (zero-copy on untouched chunks). Falls back cleanly if the fill failed before emission.
    *
    * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L421 Varnish ObjWaitExtend]]
@@ -392,7 +392,7 @@ final class InFlightEntry private (
           st.status match
             case Status.Done(Some(info)) =>
               val rewritten =
-                ResponseIdRewriter.spliceIdAcrossFrames(st.frames, info.bounds._1, info.bounds._2, id, info.metadata)
+                ResponseFrame.spliceIdAcrossFrames(st.frames, info.bounds._1, info.bounds._2, id, info.metadata)
               Pull.eval(onFirstFrame) >> Pull.output(Chunk.from(rewritten)) >> Pull.done
 
             case Status.Done(None) | Status.ErrorStreaming | Status.ErrorDone | Status.Failed(_) =>
@@ -402,7 +402,7 @@ final class InFlightEntry private (
               if st.frames.isEmpty then Pull.eval(st.signal.get) >> readFollower(cursor)
               else if st.headerIdFirst then
                 st.frames(0) match
-                  case ResponseFrame.Header(h, Some(ctx)) if ResponseIdRewriter.validBounds(ctx.from, ctx.to, h.size) =>
+                  case ResponseFrame.Header(h, Some(ctx)) if ctx.isValidFor(h.size) =>
                     val (patched, fCtx) = ResponseFrame.spliceId(h, ctx.from, ctx.to, id)
                     Pull.eval(onFirstFrame) >>
                       Pull.output1(ResponseFrame.Header(patched, Some(fCtx))) >>
