@@ -145,6 +145,19 @@ configSchemaCatalog: {
 				{name: "methods", scalaType: "List<String>", required: true},
 			]
 		}
+		"#OutlierDetection": {
+			cueDef:        "#OutlierDetection"
+			scalaClass:    "RemoteDesc.OutlierDetection"
+			discriminator: "OutlierDetection"
+			fields: [
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "consecutiveFailures", scalaType: "Int", required: false},
+				{name: "baseEjectionTime", scalaType: "FiniteDuration", required: false},
+				{name: "maxEjectionTime", scalaType: "FiniteDuration", required: false},
+				{name: "nonErrorHttpStatusCodes", scalaType: "List<Int>", required: false},
+				{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
+			]
+		}
 		"#PeakEwma": {
 			cueDef:        "#PeakEwma"
 			scalaClass:    "LoadBalancerStrategyDesc.PeakEwma"
@@ -285,6 +298,6 @@ configSchemaCatalog: {
 		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
-		Remote:               ["Backpressure", "Cache", "Coalesce", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
+		Remote:               ["Backpressure", "Cache", "Coalesce", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
 	}
 }

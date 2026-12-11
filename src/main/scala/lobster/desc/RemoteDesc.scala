@@ -10,7 +10,7 @@ import lobster.RoutingMode
 import lobster.RpcMethod
 import lobster.SwitchHealthMode
 import lobster.Version
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.*
 
 case class WeightedRemote(remote: RemoteDesc, weight: Int)
 case class SwitchBranch(name: RpcMethod, remote: RemoteDesc)
@@ -79,6 +79,15 @@ object RemoteDesc:
   case class Coalesce(remote: RemoteDesc, name: String)                      extends Value
 
   case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String) extends Value
+
+  case class OutlierDetection(
+      remote: RemoteDesc,
+      consecutiveFailures: Int = 5,
+      baseEjectionTime: FiniteDuration = 30.seconds,
+      maxEjectionTime: FiniteDuration = 5.minutes,
+      nonErrorHttpStatusCodes: List[Int] = Nil,
+      jrpcErrorCodes: List[Int] = Nil
+  ) extends Value
 
   // Rejects every method; the default of a `Switch` that allows only its branches.
   case object Deny extends Value
