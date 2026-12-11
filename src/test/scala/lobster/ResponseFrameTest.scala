@@ -70,3 +70,186 @@ class ResponseFrameTest extends FunSuite:
     val out = ResponseFrame.spliceIdAcrossFrames(frames, ctx.from, ctx.to, RequestID.Num(7))
     assertEquals(bytesOf(out), """{"jsonrpc":"2.0","result":1,"id":7}""")
   }
+
+  test("spliceIdAcrossFrames handles empty chunks without losing bytes or metadata") {
+    val body = """{"jsonrpc":"2.0","id":1,"result":"ok"}""".getBytes("UTF-8")
+    val ctx  = Fixtures.idContextOf(body, RequestID.Num(1))
+    val meta = Chunk.array(""", "__meta": 1""".getBytes("UTF-8"))
+
+    val frames = Vector[ResponseFrame](
+      ResponseFrame.Header(Chunk.empty, None),
+      ResponseFrame.Body(Chunk.empty),
+      ResponseFrame.Body(Chunk.array(body)),
+      ResponseFrame.Body(Chunk.empty),
+      ResponseFrame.BodyEnd(Chunk.empty, Some(ctx), Some(meta))
+    )
+
+    val out = ResponseFrame.spliceIdAcrossFrames(frames, ctx.from, ctx.to, RequestID.Num(42))
+    assertEquals(bytesOf(out), """{"jsonrpc":"2.0","id":42,"result":"ok"}""")
+    out.last match
+      case ResponseFrame.BodyEnd(_, Some(outCtx), outMeta) =>
+        assertEquals(outCtx.value, RequestID.Num(42))
+        assertEquals(outMeta, Some(meta))
+      case other => fail(s"expected BodyEnd, got $other")
+  }
+
+  test("spliceIdAcrossFrames handles ID at offset 0") {
+    val full   = """"id":1,"result":"ok"""".getBytes("UTF-8")
+    val frames = Vector[ResponseFrame](
+      ResponseFrame.Header(Chunk.array(full.take(6)), Some(IDContext(RequestID.Num(1), 0, 6))),
+      ResponseFrame.BodyEnd(Chunk.array(full.drop(6)), Some(IDContext(RequestID.Num(1), 0, 6)))
+    )
+
+    val out = ResponseFrame.spliceIdAcrossFrames(frames, 0, 6, RequestID.Txt("zero"))
+    assertEquals(bytesOf(out), """"id":"zero","result":"ok"""")
+    out.head match
+      case ResponseFrame.Header(_, Some(hCtx)) =>
+        assertEquals(hCtx, IDContext(RequestID.Txt("zero"), 0, """"id":"zero"""".length))
+      case other => fail(s"expected Header with IDContext, got $other")
+  }
+
+  test("spliceIdAcrossFrames rewrites ID spanning 2 chunks (Header+Body and Body+BodyEnd)") {
+    // Case 1: Header + Body
+    val h1   = """{"jsonrpc":"2.0","i""".getBytes("UTF-8")
+    val b1   = """d":10,"result":1""".getBytes("UTF-8")
+    val e1   = """}""".getBytes("UTF-8")
+    val ctx1 = Fixtures.idContextOf(h1 ++ b1 ++ e1, RequestID.Num(10))
+    val out1 = ResponseFrame.spliceIdAcrossFrames(
+      Vector(
+        ResponseFrame.Header(Chunk.array(h1), None),
+        ResponseFrame.Body(Chunk.array(b1)),
+        ResponseFrame.BodyEnd(Chunk.array(e1), Some(ctx1))
+      ),
+      ctx1.from,
+      ctx1.to,
+      RequestID.Txt("two-chunks")
+    )
+    assertEquals(bytesOf(out1), """{"jsonrpc":"2.0","id":"two-chunks","result":1}""")
+    // Header did not contain full ID span, so headerCtx must be None
+    out1.head match
+      case ResponseFrame.Header(_, None) => ()
+      case other                         => fail(s"expected Header with None id, got $other")
+
+    // Case 2: Body + BodyEnd
+    val h2   = """{"jsonrpc":"2.0","result":1,""".getBytes("UTF-8")
+    val b2   = """"id"""".getBytes("UTF-8")
+    val e2   = """:10}""".getBytes("UTF-8")
+    val ctx2 = Fixtures.idContextOf(h2 ++ b2 ++ e2, RequestID.Num(10))
+    val h2c  = Chunk.array(h2)
+    val out2 = ResponseFrame.spliceIdAcrossFrames(
+      Vector(
+        ResponseFrame.Header(h2c, None),
+        ResponseFrame.Body(Chunk.array(b2)),
+        ResponseFrame.BodyEnd(Chunk.array(e2), Some(ctx2))
+      ),
+      ctx2.from,
+      ctx2.to,
+      RequestID.Num(99)
+    )
+    assertEquals(bytesOf(out2), """{"jsonrpc":"2.0","result":1,"id":99}""")
+    assert(out2.head.bytes eq h2c)
+  }
+
+  test("spliceIdAcrossFrames converts numeric <-> string IDs including escaped characters") {
+    val numFull = """{"jsonrpc":"2.0","id":1,"result":true}""".getBytes("UTF-8")
+    val numCtx  = Fixtures.idContextOf(numFull, RequestID.Num(1))
+    val special = RequestID.Txt("""a"b\c""")
+
+    val toStr = ResponseFrame.spliceIdAcrossFrames(
+      Vector(ResponseFrame.BodyEnd(Chunk.array(numFull), Some(numCtx))),
+      numCtx.from,
+      numCtx.to,
+      special
+    )
+    val strJson = """{"jsonrpc":"2.0","id":"a\"b\\c","result":true}"""
+    assertEquals(bytesOf(toStr), strJson)
+
+    val strCtx    = toStr.head.asInstanceOf[ResponseFrame.BodyEnd].id.get
+    val backToNum = ResponseFrame.spliceIdAcrossFrames(
+      toStr,
+      strCtx.from,
+      strCtx.to,
+      RequestID.Num(777)
+    )
+    assertEquals(bytesOf(backToNum), """{"jsonrpc":"2.0","id":777,"result":true}""")
+  }
+
+  test("spliceIdAcrossFrames handles zero-width from == to insertion") {
+    val h      = """{"jsonrpc":"2.0",""".getBytes("UTF-8")
+    val e      = ""","result":1}""".getBytes("UTF-8")
+    val frames = Vector[ResponseFrame](
+      ResponseFrame.Header(Chunk.array(h), None),
+      ResponseFrame.BodyEnd(Chunk.array(e), None)
+    )
+
+    // Insert at exact boundary between Header and BodyEnd (offset == h.length)
+    val out = ResponseFrame.spliceIdAcrossFrames(frames, h.length, h.length, RequestID.Num(5))
+    assertEquals(bytesOf(out), """{"jsonrpc":"2.0","id":5,"result":1}""")
+  }
+
+  test("spliceIdAcrossFrames preserves or overrides BodyEnd metadata") {
+    val full      = """{"jsonrpc":"2.0","id":1,"result":1}""".getBytes("UTF-8")
+    val ctx       = Fixtures.idContextOf(full, RequestID.Num(1))
+    val existing  = Chunk.array(""", "existing": true""".getBytes("UTF-8"))
+    val overrideM = Chunk.array(""", "override": true""".getBytes("UTF-8"))
+    val frames    = Vector[ResponseFrame](ResponseFrame.BodyEnd(Chunk.array(full), Some(ctx), Some(existing)))
+
+    val preserved = ResponseFrame.spliceIdAcrossFrames(frames, ctx.from, ctx.to, RequestID.Num(2), metadata = None)
+    assertEquals(preserved.head.asInstanceOf[ResponseFrame.BodyEnd].metadata, Some(existing))
+
+    val overridden =
+      ResponseFrame.spliceIdAcrossFrames(frames, ctx.from, ctx.to, RequestID.Num(2), metadata = Some(overrideM))
+    assertEquals(overridden.head.asInstanceOf[ResponseFrame.BodyEnd].metadata, Some(overrideM))
+  }
+
+  test("spliceIdAcrossFrames preserves zero-copy references on all untouched Body chunks") {
+    val h    = """{"jsonrpc":"2.0","result":[""".getBytes("UTF-8")
+    val b1   = Chunk.array("""1,2,3,""".getBytes("UTF-8"))
+    val b2   = Chunk.array("""4,5,6""".getBytes("UTF-8"))
+    val e    = """],"id":1}""".getBytes("UTF-8")
+    val full = h ++ b1.toArray ++ b2.toArray ++ e
+    val ctx  = Fixtures.idContextOf(full, RequestID.Num(1))
+
+    val hChunk = Chunk.array(h)
+    val frames = Vector[ResponseFrame](
+      ResponseFrame.Header(hChunk, None),
+      ResponseFrame.Body(b1),
+      ResponseFrame.Body(b2),
+      ResponseFrame.BodyEnd(Chunk.array(e), Some(ctx))
+    )
+
+    val out = ResponseFrame.spliceIdAcrossFrames(frames, ctx.from, ctx.to, RequestID.Num(8))
+    assertEquals(bytesOf(out), """{"jsonrpc":"2.0","result":[1,2,3,4,5,6],"id":8}""")
+    assert(out(0).bytes eq hChunk)
+    assert(out(1).bytes eq b1)
+    assert(out(2).bytes eq b2)
+  }
+
+  test("validHeaderId and BodyEnd.validId reject mismatched id, bad bounds, and overflowed totalBytes") {
+    val h    = """{"jsonrpc":"2.0","id":1,"result":1}""".getBytes("UTF-8")
+    val good = Fixtures.idContextOf(h, RequestID.Num(1))
+
+    assertEquals(ResponseFrame.Header(Chunk.array(h), Some(good)).validHeaderId(RequestID.Num(1)), Some(good))
+    assertEquals(ResponseFrame.Header(Chunk.array(h), Some(good)).validHeaderId(RequestID.Num(2)), None)
+    assertEquals(
+      ResponseFrame.Header(Chunk.array(h), Some(IDContext(RequestID.Num(1), -1, 5))).validHeaderId(RequestID.Num(1)),
+      None
+    )
+    assertEquals(
+      ResponseFrame.Header(Chunk.array(h), Some(IDContext(RequestID.Num(1), 10, 5))).validHeaderId(RequestID.Num(1)),
+      None
+    )
+    assertEquals(
+      ResponseFrame
+        .Header(Chunk.array(h), Some(IDContext(RequestID.Num(1), 0, h.length + 1)))
+        .validHeaderId(RequestID.Num(1)),
+      None
+    )
+    assertEquals(ResponseFrame.Body(Chunk.array(h)).validHeaderId(RequestID.Num(1)), None)
+
+    val end: ResponseFrame.BodyEnd = ResponseFrame.BodyEnd(Chunk.array(h), Some(good))
+    assertEquals(end.validId(h.length.toLong, RequestID.Num(1)), Some(good))
+    assertEquals(end.validId(h.length.toLong, RequestID.Num(2)), None)
+    assertEquals(end.validId(-1L, RequestID.Num(1)), None)
+    assertEquals(end.validId(Int.MaxValue.toLong + 1L, RequestID.Num(1)), None)
+  }

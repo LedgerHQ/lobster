@@ -39,7 +39,7 @@ final class InFlightEntry private (
     private val shouldStore: Boolean,
     private val state: Ref[IO, InFlightEntry.EntryState],
     private val done: Deferred[IO, Unit],
-    private val producerFiber: Ref[IO, Option[FiberIO[Unit]]]
+    private val onAbort: Ref[IO, IO[Unit]]
 ):
 
   import InFlightEntry.*
@@ -61,7 +61,7 @@ final class InFlightEntry private (
 
   /**
    * Unregisters a subscriber. If no subscribers remain before TTFB (or after an uncacheable
-   * overflow), atomically aborts the entry and cancels its producer fiber if owned.
+   * overflow), atomically aborts the entry and invokes its attached abort hook if any.
    */
   private def unsubscribe(onRemove: IO[Unit]): IO[Unit] =
     IO.uncancelable { _ =>
@@ -85,7 +85,7 @@ final class InFlightEntry private (
           val notify = oldSig.traverse_(_.complete(()).void) *>
             (if shouldCancel then onRemove *> done.complete(()).void else IO.unit)
           val cancel =
-            if shouldCancel then producerFiber.get.flatMap(_.traverse_(_.cancel))
+            if shouldCancel then onAbort.get.flatten
             else IO.unit
           notify *> cancel
         }
@@ -434,8 +434,18 @@ final class InFlightEntry private (
     if isInitiator then readInitiator(0).stream
     else readFollower(FollowerCursor.Initial).stream
 
-  private[cache] def attachProducer(fiber: FiberIO[Unit]): IO[Unit] =
-    producerFiber.set(Some(fiber))
+  /**
+   * Attaches an idempotent abort hook (e.g. canceling an upstream producer fiber) invoked when
+   * this entry aborts with zero remaining subscribers. If the entry has already aborted, invokes
+   * `cancel` immediately.
+   */
+  def attachCancel(cancel: IO[Unit]): IO[Unit] =
+    IO.uncancelable { _ =>
+      onAbort.set(cancel) *>
+        state.get.flatMap { st =>
+          IO.whenA(st.status == Status.Failed(None))(cancel)
+        }
+    }
 
   private def finishUncancelable(
       end: ResponseFrame.BodyEnd,
@@ -506,8 +516,8 @@ object InFlightEntry:
       ref  <- Ref.of[IO, EntryState](
         EntryState(Vector.empty, 0L, subscribers = 0, headerIdFirst = false, Status.Filling, sig)
       )
-      fiber <- Ref.of[IO, Option[FiberIO[Unit]]](None)
-    yield new InFlightEntry(expectedId, maxBytes, shouldStore, ref, done, fiber)
+      abort <- Ref.of[IO, IO[Unit]](IO.unit)
+    yield new InFlightEntry(expectedId, maxBytes, shouldStore, ref, done, abort)
 
   /**
    * Spawns a supervised upstream producer fiber that feeds `upstream` into `entry`.
@@ -542,8 +552,9 @@ object InFlightEntry:
         case None => Pull.done
 
     val program =
-      pump(upstream).stream.compile.drain
+      (pump(upstream).stream.compile.drain *>
+        entry.fail(Some(new IOException("upstream stream ended without BodyEnd")), onRemove))
         .handleErrorWith(err => entry.fail(Some(err), onRemove))
         .guarantee(entry.fail(None, onRemove))
 
-    supervisor.supervise(program).flatTap(entry.attachProducer)
+    supervisor.supervise(program).flatTap(fiber => entry.attachCancel(fiber.cancel))

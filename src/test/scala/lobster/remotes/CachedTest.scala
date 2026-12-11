@@ -6,6 +6,7 @@ package lobster.remotes
 
 import cats.data.NonEmptyList
 import cats.effect.IO
+import cats.syntax.all.*
 import com.github.benmanes.caffeine.cache.Ticker
 import fs2.Stream
 import io.circe.Json
@@ -1272,6 +1273,993 @@ class CachedTest extends munit.CatsEffectSuite {
           yield
             assertEquals(rA, CompletedResponse.simpleMockWithID(RequestID.Num(3), 77))
             assertEquals(rB, CompletedResponse.simpleMockWithID(RequestID.Num(4), 77))
+        }
+      yield ()
+    }
+  }
+
+  test("leader disconnect before TTFB with 0 followers cancels upstream immediately") {
+    import cats.effect.Deferred
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        started  <- Deferred[IO, Unit]
+        canceled <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            Stream.exec(started.complete(()).void *> IO.never.onCancel(canceled.complete(()).void))
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-cancel-before-ttfb").use { cached =>
+          for
+            fiber <- cached(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).compile.drain.start
+            _     <- started.get
+            _     <- fiber.cancel
+            _     <- canceled.get.timeout(2.seconds)
+          yield ()
+        }
+      yield ()
+    }
+  }
+
+  test("leader disconnect before TTFB when a follower is attached keeps upstream running and follower finishes") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls    <- Ref.of[IO, Int](0)
+        started  <- Deferred[IO, Unit]
+        release  <- Deferred[IO, Unit]
+        canceled <- Ref.of[IO, Boolean](false)
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r = req.body.values.head
+            Stream.exec(
+              calls.update(_ + 1) *> started.complete(()).void *> release.get.onCancel(canceled.set(true))
+            ) ++ Stream.emit(Fixtures.bodyEnd(jsonResp(r.id, 42.asJson).noSpaces.getBytes("UTF-8"), r.id))
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-cancel-with-follower").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader   <- cached(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).compile.drain.start
+            _         <- started.get
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
+            // Give follower a chance to join before leader cancels; since upstream is gated on `release`,
+            // if follower hadn't joined yet, leader cancel would cancel upstream and follower would call inner (calls == 2).
+            _         <- IO.sleep(20.millis)
+            _         <- fLeader.cancel
+            _         <- release.complete(())
+            rFollower <- fFollower.joinWithNever.timeout(2.seconds)
+            wasCan    <- canceled.get
+            callCount <- calls.get
+          yield
+            assert(!wasCan, "upstream must not be canceled while follower is attached")
+            assertEquals(callCount, 1)
+            assertEquals(rFollower, CompletedResponse.simpleMockWithID(RequestID.Num(2), 42))
+        }
+      yield ()
+    }
+  }
+
+  test("follower joining during recheckCache and canceling before producer starts does NOT kill leader's entry") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { baseCache =>
+      for
+        getCalls       <- Ref.of[IO, Int](0)
+        inRecheck      <- Deferred[IO, Unit]
+        releaseRecheck <- Deferred[IO, Unit]
+        followerJoined <- Deferred[IO, Unit]
+        customCache = new ResponseCache:
+          def maxBytes: Long                                               = baseCache.maxBytes
+          def get(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]] =
+            getCalls.updateAndGet(_ + 1).flatMap {
+              case 2 =>
+                // Leader's post-putIfAbsent recheckCache: pause so follower can join and immediately cancel!
+                inRecheck.complete(()) *> releaseRecheck.get *> baseCache.get(key)
+              case _ =>
+                baseCache.get(key)
+            }
+          def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
+          def cleanUp: IO[Unit] = baseCache.cleanUp
+
+        inner = CountingMock(AtomicInteger(0), 42)
+        _ <- Cached.resource(inner, customCache, ttl, "test-recheck-follower-cancel").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
+            _       <- inRecheck.get
+            // Follower sees initial cache miss (getCalls == 3), joins leader's inFlight entry, then cancels immediately!
+            fFollower <- cached(httpRequestOf(mkJrpcRequest("getSlot", id = 2)))
+              .onFinalize(followerJoined.complete(()).void)
+              .compile
+              .drain
+              .start
+            // Wait until follower has passed initial cache.get (getCalls >= 3) and subscribed, then cancel it
+            _ <- IO.sleep(20.millis)
+            _ <- fFollower.cancel
+            _ <- followerJoined.get
+            // Now let leader finish recheckCache and start producer
+            _       <- releaseRecheck.complete(())
+            rLeader <- fLeader.joinWithNever.timeout(2.seconds)
+          yield assertEquals(rLeader, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
+        }
+      yield ()
+    }
+  }
+
+  test("follower joining right as BodyEnd completes via completeFromCache after winning putIfAbsent") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { baseCache =>
+      for
+        getCalls       <- Ref.of[IO, Int](0)
+        upstreamCalls  <- Ref.of[IO, Int](0)
+        inRecheck      <- Deferred[IO, Unit]
+        releaseRecheck <- Deferred[IO, Unit]
+        populatedBytes = jsonResp(RequestID.Num(0), 99.asJson).noSpaces.getBytes("UTF-8")
+        populatedCtx   = Fixtures.idContextOf(populatedBytes, RequestID.Num(0))
+        customCache    = new ResponseCache:
+          def maxBytes: Long                                               = baseCache.maxBytes
+          def get(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]] =
+            getCalls.updateAndGet(_ + 1).flatMap {
+              case 1 => IO.pure(None) // Leader initial miss
+              case 2 =>
+                // Simulate previous flight completing & populating cache right before leader's recheckCache!
+                inRecheck.complete(()) *>
+                  releaseRecheck.get *>
+                  baseCache.put(
+                    key,
+                    populatedBytes,
+                    RequestID.Num(0),
+                    (populatedCtx.from, populatedCtx.to),
+                    ttl,
+                    None
+                  ) *>
+                  baseCache.get(key)
+              case 3 => IO.pure(None) // Follower initial miss so it joins leader's inFlight entry!
+              case _ => baseCache.get(key)
+            }
+          def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
+          def cleanUp: IO[Unit] = baseCache.cleanUp
+
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            Stream.eval(upstreamCalls.update(_ + 1)).flatMap(_ => Stream.empty)
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, customCache, ttl, "test-complete-from-cache").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
+            _         <- inRecheck.get
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
+            _         <- IO.sleep(20.millis)
+            _         <- releaseRecheck.complete(())
+            rLeader   <- fLeader.joinWithNever.timeout(2.seconds)
+            rFollower <- fFollower.joinWithNever.timeout(2.seconds)
+            uCalls    <- upstreamCalls.get
+          yield
+            assertEquals(uCalls, 0)
+            assertEquals(rLeader, CompletedResponse.simpleMockWithID(RequestID.Num(1), 99))
+            assertEquals(rFollower, CompletedResponse.simpleMockWithID(RequestID.Num(2), 99))
+        }
+      yield ()
+    }
+  }
+
+  test("upstream stream terminating mid-object without BodyEnd raises IOException for initiator") {
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      val inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val prefix = """{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")
+          val hCtx   = Fixtures.idContextOf(prefix, RequestID.Num(1))
+          Stream(
+            ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx)),
+            ResponseFrame.Body(fs2.Chunk.array("truncated".getBytes("UTF-8")))
+          )
+        override def healthCheck: Check = Check.always
+
+      Cached.resource(inner, cache, ttl, "test-truncated-upstream").use { cached =>
+        cached(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).compile.toList.attempt.map {
+          case Left(_: java.io.IOException) => ()
+          case other                        => fail(s"expected IOException, got $other")
+        }
+      }
+    }
+  }
+
+  test("single request multi-frame RPC error delivers exact error to initiator, follower falls back, not cached") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls   <- Ref.of[IO, Int](0)
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        errCtx = ErrorContext(ErrorSource.Node, Some(-32000), Some("boom"))
+        inner  = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r = req.body.values.head
+            Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
+              if n == 1 then
+                val e0    = s"""{"jsonrpc":"2.0","id":${r.id.show},"error":{"code":-32000,"""
+                val e1    = """"message":"boom""""
+                val e2    = """}}"""
+                val idCtx = Fixtures.idContextOf((e0 + e1 + e2).getBytes("UTF-8"), r.id)
+                Stream.exec(started.complete(()).void *> release.get) ++ Stream(
+                  ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx),
+                  ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx),
+                  ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx)
+                )
+              else
+                val ok = jsonResp(r.id, "recovered".asJson).noSpaces.getBytes("UTF-8")
+                Stream.emit(Fixtures.bodyEnd(ok, r.id))
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-multiframe-error").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
+            _         <- started.get
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
+            _         <- IO.sleep(20.millis)
+            _         <- release.complete(())
+            rLeader   <- fLeader.joinWithNever
+            rFollower <- fFollower.joinWithNever
+            count     <- calls.get
+          yield
+            assertEquals(count, 2)
+            assertEquals(
+              rLeader.body.head.hcursor.downField("error").get[Int]("code"),
+              Right(-32000)
+            )
+            assertEquals(
+              rFollower,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString("recovered"))))
+            )
+        }
+      yield ()
+    }
+  }
+
+  test("single request upstream exception before TTFB and mid-stream propagates accurately") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    val boom = new RuntimeException("upstream-fail")
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls      <- Ref.of[IO, Int](0)
+        hdrEmitted <- Deferred[IO, Unit]
+        folGotHdr  <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r = req.body.values.head
+            Stream.eval(calls.updateAndGet(_ + 1)).flatMap {
+              case 1 => Stream.raiseError[IO](boom)
+              case 2 =>
+                val prefix = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"""".getBytes("UTF-8")
+                val hCtx   = Fixtures.idContextOf(prefix, r.id)
+                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
+                  Stream.exec(hdrEmitted.complete(()).void *> folGotHdr.get) ++
+                  Stream.raiseError[IO](boom)
+              case _ =>
+                Stream.emit(Fixtures.bodyEnd(jsonResp(r.id, 1.asJson).noSpaces.getBytes("UTF-8"), r.id))
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-upstream-exception").use { cached =>
+          for
+            // 1. Before TTFB
+            r1 <- cached(httpRequestOf(mkJrpcRequest("m1", id = 1))).compile.toList.attempt
+            _ = assertEquals(r1, Left(boom))
+            // 2. Mid-stream after ID-first Header with active follower
+            fLeader <- cached(httpRequestOf(mkJrpcRequest("m2", id = 10))).compile.toList.attempt.start
+            _       <- hdrEmitted.get
+            fFol    <- cached(httpRequestOf(mkJrpcRequest("m2", id = 11)))
+              .evalTap {
+                case _: ResponseFrame.Header => folGotHdr.complete(()).void
+                case _                       => IO.unit
+              }
+              .compile
+              .toList
+              .attempt
+              .start
+            rLeader <- fLeader.joinWithNever
+            rFol    <- fFol.joinWithNever
+          yield
+            assertEquals(rLeader, Left(boom))
+            rFol match
+              case Left(_: java.io.IOException) => ()
+              case other                        => fail(s"expected IOException for started follower, got $other")
+        }
+      yield ()
+    }
+  }
+
+  test("intra-batch duplicate cache keys with multi-chunk ID-last response does not deadlock") {
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      val inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val r      = req.body.values.head
+          val header = """{"jsonrpc":"2.0","result":"""".getBytes("UTF-8")
+          val body   = ("z" * 64).getBytes("UTF-8")
+          val end    = s"""","id":${r.id.show}}""".getBytes("UTF-8")
+          val endCtx = Fixtures.idContextOf(header ++ body ++ end, r.id)
+          Stream(
+            ResponseFrame.Header(fs2.Chunk.array(header), None),
+            ResponseFrame.Body(fs2.Chunk.array(body)),
+            ResponseFrame.BodyEnd(fs2.Chunk.array(end), Some(endCtx))
+          )
+        override def healthCheck: Check = Check.always
+
+      Cached.resource(inner, cache, ttl, "test-batch-dup-id-last").use { cached =>
+        val client = RemoteClient(cached)
+        val batch  = RequestBody.multiple(
+          NonEmptyList.of(mkJrpcRequest("getBlock", id = 1), mkJrpcRequest("getBlock", id = 2))
+        )
+        client.process(httpRequestOf(batch)).timeout(2.seconds).map { r =>
+          assertEquals(
+            r,
+            CompletedResponse(
+              Status.Ok,
+              HashSet(
+                jsonResp(RequestID.Num(1), Json.fromString("z" * 64)),
+                jsonResp(RequestID.Num(2), Json.fromString("z" * 64))
+              )
+            )
+          )
+        }
+      }
+    }
+  }
+
+  test("concurrent overlapping cold batches with ID-first and ID-last multi-chunk responses coalesce cleanly") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        upstreamItems <- Ref.of[IO, Int](0)
+        started       <- Deferred[IO, Unit]
+        release       <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            Stream.eval(upstreamItems.update(_ + req.body.values.size)).flatMap { _ =>
+              Stream.exec(started.complete(()).void *> release.get) ++
+                Stream.emits(req.body.toList).flatMap { r =>
+                  if r.method.value == "idFirst" then
+                    val h    = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"""".getBytes("UTF-8")
+                    val b    = "first-body".getBytes("UTF-8")
+                    val e    = """"}""".getBytes("UTF-8")
+                    val hCtx = Fixtures.idContextOf(h, r.id)
+                    val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
+                    Stream(
+                      ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx)),
+                      ResponseFrame.Body(fs2.Chunk.array(b)),
+                      ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                    )
+                  else
+                    val h    = """{"jsonrpc":"2.0","result":"""".getBytes("UTF-8")
+                    val b    = "last-body".getBytes("UTF-8")
+                    val e    = s"""","id":${r.id.show}}""".getBytes("UTF-8")
+                    val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
+                    Stream(
+                      ResponseFrame.Header(fs2.Chunk.array(h), None),
+                      ResponseFrame.Body(fs2.Chunk.array(b)),
+                      ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                    )
+                }
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-overlapping-multichunk-batches").use { cached =>
+          val client = RemoteClient(cached)
+          val b1     =
+            RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("idFirst", id = 1), mkJrpcRequest("idLast", id = 2)))
+          val b2 =
+            RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("idFirst", id = 10), mkJrpcRequest("idLast", id = 11)))
+          for
+            f1    <- client.process(httpRequestOf(b1)).start
+            _     <- started.get
+            f2    <- client.process(httpRequestOf(b2)).start
+            _     <- IO.sleep(20.millis)
+            _     <- release.complete(())
+            r1    <- f1.joinWithNever.timeout(2.seconds)
+            r2    <- f2.joinWithNever.timeout(2.seconds)
+            count <- upstreamItems.get
+          yield
+            assertEquals(count, 2)
+            assertEquals(
+              r1,
+              CompletedResponse(
+                Status.Ok,
+                HashSet(
+                  jsonResp(RequestID.Num(1), Json.fromString("first-body")),
+                  jsonResp(RequestID.Num(2), Json.fromString("last-body"))
+                )
+              )
+            )
+            assertEquals(
+              r2,
+              CompletedResponse(
+                Status.Ok,
+                HashSet(
+                  jsonResp(RequestID.Num(10), Json.fromString("first-body")),
+                  jsonResp(RequestID.Num(11), Json.fromString("last-body"))
+                )
+              )
+            )
+        }
+      yield ()
+    }
+  }
+
+  test("batch client disconnects before TTFB with 0 external followers cancels upstream batch fiber") {
+    import cats.effect.Deferred
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        started  <- Deferred[IO, Unit]
+        canceled <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            Stream.exec(started.complete(()).void *> IO.never.onCancel(canceled.complete(()).void))
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-batch-cancel-before-ttfb").use { cached =>
+          val batch = RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 2)))
+          for
+            fiber <- cached(httpRequestOf(batch)).compile.drain.start
+            _     <- started.get
+            _     <- fiber.cancel
+            _     <- canceled.get.timeout(2.seconds)
+          yield ()
+        }
+      yield ()
+    }
+  }
+
+  test("batch Slot.Fallback item returning an error response AND an oversized response emits full responses") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    // Tiny maxBytes so the first request overflows into Status.Overflowed (causing a concurrent batch
+    // item for the same key to get Slot.Fallback when subscribeResource returns false!)
+    val smallDesc = CacheDesc(maxBytes = 80L)
+    ResponseCache.of(smallDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls          <- Ref.of[IO, Int](0)
+        overflowedOnce <- Deferred[IO, Unit]
+        releaseFirst   <- Deferred[IO, Unit]
+        errCtx     = ErrorContext(ErrorSource.Node, Some(-32001), Some("fallback-err"))
+        bigPayload = "p" * 120
+        inner      = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            Stream.eval(calls.updateAndGet(_ + 1)).flatMap {
+              case 1 =>
+                // First single request for "mBig" overflows on Header (remains in-flight until releaseFirst)
+                val r    = req.body.values.head
+                val h    = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"$bigPayload""".getBytes("UTF-8")
+                val e    = """"}""".getBytes("UTF-8")
+                val hCtx = Fixtures.idContextOf(h, r.id)
+                val eCtx = Fixtures.idContextOf(h ++ e, r.id)
+                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx))) ++
+                  Stream.exec(overflowedOnce.complete(()).void *> releaseFirst.get) ++
+                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx)))
+              case 2 =>
+                // Second single request for "mErr" enters ErrorStreaming on ErrorHeader
+                val r     = req.body.values.head
+                val e0    = s"""{"jsonrpc":"2.0","id":${r.id.show},"error":{"code":-32001,"""
+                val e1    = """"message":"fallback-err""""
+                val e2    = """}}"""
+                val idCtx = Fixtures.idContextOf((e0 + e1 + e2).getBytes("UTF-8"), r.id)
+                Stream.emit(ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx)) ++
+                  Stream.exec(releaseFirst.get) ++
+                  Stream.emit(ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx)) ++
+                  Stream.emit(ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx))
+              case _ =>
+                // Batch call: both mBig (oversized) and mErr (multi-frame error) are Slot.Fallback or Slot.Leader!
+                Stream.emits(req.body.toList).flatMap { r =>
+                  if r.method.value == "mBig" then
+                    val h    = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"""".getBytes("UTF-8")
+                    val b    = bigPayload.getBytes("UTF-8")
+                    val e    = """"}""".getBytes("UTF-8")
+                    val hCtx = Fixtures.idContextOf(h, r.id)
+                    val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
+                    Stream(
+                      ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx)),
+                      ResponseFrame.Body(fs2.Chunk.array(b)),
+                      ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                    )
+                  else
+                    val e0    = s"""{"jsonrpc":"2.0","id":${r.id.show},"error":{"code":-32001,"""
+                    val e1    = """"message":"fallback-err""""
+                    val e2    = """}}"""
+                    val idCtx = Fixtures.idContextOf((e0 + e1 + e2).getBytes("UTF-8"), r.id)
+                    Stream(
+                      ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx),
+                      ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx),
+                      ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx)
+                    )
+                }
+            }
+          override def healthCheck: Check = Check.always
+
+        // Force Slot.Fallback deterministically by having a slow cache that causes subscribeResource to race
+        // with an already-overflowed entry, OR even simpler: use a custom ResponseCache? Actually in Cached,
+        // once an entry overflows, onRemove removes it from inFlight. To deterministically hit Slot.Fallback
+        // we race acquireSlot with an entry still in inFlight that is non-Filling, OR test via an entry
+        // that transitions during subscribeResource. Let's test BOTH:
+        // (a) racing batch against in-flight overflow/error, and
+        // (b) below test specifically exercising batch error > maxBytes.
+        _ <- Cached.resource(inner, cache, ttl, "test-batch-fallback").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            f1 <- client.process(httpRequestOf(mkJrpcRequest("mBig", id = 1))).start
+            _  <- overflowedOnce.get
+            f2 <- client.process(httpRequestOf(mkJrpcRequest("mErr", id = 2))).start
+            _  <- IO.sleep(20.millis)
+            batch = RequestBody.multiple(
+              NonEmptyList.of(mkJrpcRequest("mBig", id = 10), mkJrpcRequest("mErr", id = 11))
+            )
+            rBatch <- client.process(httpRequestOf(batch)).timeout(2.seconds)
+            _      <- releaseFirst.complete(())
+            _      <- f1.joinWithNever
+            _      <- f2.joinWithNever
+          yield
+            assertEquals(rBatch.body.size, 2)
+            assert(
+              rBatch.body.exists(j =>
+                j.hcursor.get[Int]("id") == Right(10) && j.hcursor.get[String]("result") == Right(bigPayload)
+              )
+            )
+            assert(
+              rBatch.body.exists(j =>
+                j.hcursor.get[Int]("id") == Right(11) && j.hcursor.downField("error").get[Int]("code") == Right(-32001)
+              )
+            )
+        }
+      yield ()
+    }
+  }
+
+  test(
+    "batch error response larger than maxBytes (ErrorHeader + ErrorBody + ErrorBodyEnd) emits full error without headless truncation"
+  ) {
+    val smallDesc = CacheDesc(maxBytes = 64L)
+    ResponseCache.of(smallDesc, "test", Meter.noop[IO]).use { cache =>
+      val errCtx = ErrorContext(ErrorSource.Node, Some(-32000), Some("huge error"))
+      val bigMsg = "e" * 120
+      val inner  = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.emits(req.body.toList).flatMap { r =>
+            if r.method.value == "bigErr" then
+              val e0    = s"""{"jsonrpc":"2.0","error":{"code":-32000,"message":""""
+              val e1    = s"""$bigMsg"}"""
+              val e2    = s""","id":${r.id.show}}"""
+              val idCtx = Fixtures.idContextOf((e0 + e1 + e2).getBytes("UTF-8"), r.id)
+              Stream(
+                ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx),
+                ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx),
+                ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx)
+              )
+            else Stream.emit(Fixtures.bodyEnd(jsonResp(r.id, 1.asJson).noSpaces.getBytes("UTF-8"), r.id))
+          }
+        override def healthCheck: Check = Check.always
+
+      Cached.resource(inner, cache, ttl, "test-batch-big-error").use { cached =>
+        val client = RemoteClient(cached)
+        val batch  = RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("bigErr", id = 1), mkJrpcRequest("ok", id = 2)))
+        client.process(httpRequestOf(batch)).timeout(2.seconds).map { res =>
+          assertEquals(res.body.size, 2)
+          assert(
+            res.body.exists(j =>
+              j.hcursor.get[Int]("id") == Right(1) &&
+                j.hcursor.downField("error").get[String]("message") == Right(bigMsg)
+            )
+          )
+          assert(res.body.exists(j => j.hcursor.get[Int]("id") == Right(2) && j.hcursor.get[Int]("result") == Right(1)))
+        }
+      }
+    }
+  }
+
+  test("batch client disconnects before TTFB while an external follower is attached keeps upstream running") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        started  <- Deferred[IO, Unit]
+        release  <- Deferred[IO, Unit]
+        canceled <- Ref.of[IO, Boolean](false)
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            Stream.exec(started.complete(()).void *> release.get.onCancel(canceled.set(true))) ++
+              Stream.emits(req.body.toList.map { r =>
+                Fixtures.bodyEnd(jsonResp(r.id, Json.fromString(r.method.value)).noSpaces.getBytes("UTF-8"), r.id)
+              })
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-batch-cancel-with-ext-follower").use { cached =>
+          val client = RemoteClient(cached)
+          val batch  = RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 2)))
+          for
+            fBatch <- cached(httpRequestOf(batch)).compile.drain.start
+            _      <- started.get
+            fFol   <- client.process(httpRequestOf(mkJrpcRequest("mA", id = 99))).start
+            _      <- IO.sleep(20.millis)
+            _      <- fBatch.cancel
+            _      <- release.complete(())
+            rFol   <- fFol.joinWithNever.timeout(2.seconds)
+            wasCan <- canceled.get
+          yield
+            assert(!wasCan, "batch upstream must not be canceled while external follower is attached")
+            assertEquals(
+              rFol,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(99), Json.fromString("mA"))))
+            )
+        }
+      yield ()
+    }
+  }
+
+  test(
+    "single request oversized Header and BodyEnd (> maxBytes) with 0 followers and ID-last follower deliver intact and skip cache"
+  ) {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    val smallDesc = CacheDesc(maxBytes = 80L)
+    ResponseCache.of(smallDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls   <- Ref.of[IO, Int](0)
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        bigPayload = "q" * 100
+        inner      = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r = req.body.values.head
+            Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
+              if r.method.value == "bigHeader" then
+                val h    = s"""{"jsonrpc":"2.0","result":"$bigPayload",""".getBytes("UTF-8")
+                val e    = s""""id":${r.id.show}}""".getBytes("UTF-8")
+                val eCtx = Fixtures.idContextOf(h ++ e, r.id)
+                val gate = if n == 1 then Stream.exec(started.complete(()).void *> release.get) else Stream.empty
+                gate ++ Stream(
+                  ResponseFrame.Header(fs2.Chunk.array(h), None),
+                  ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                )
+              else
+                val h    = """{"jsonrpc":"2.0","result":"""".getBytes("UTF-8")
+                val e    = s"""$bigPayload","id":${r.id.show}}""".getBytes("UTF-8")
+                val eCtx = Fixtures.idContextOf(h ++ e, r.id)
+                Stream(
+                  ResponseFrame.Header(fs2.Chunk.array(h), None),
+                  ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                )
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-single-oversized-variants").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            // 1. Oversized Header ID-last with concurrent follower
+            f1 <- client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 1))).start
+            _  <- started.get
+            f2 <- client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 2))).start
+            _  <- IO.sleep(20.millis)
+            _  <- release.complete(())
+            r1 <- f1.joinWithNever
+            r2 <- f2.joinWithNever
+            // 2. Oversized Header with 0 followers (must miss cache -> calls == 2)
+            r3 <- client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 3)))
+            // 3. Oversized BodyEnd with 0 followers (calls == 3), followed by another call (calls == 4)
+            r4  <- client.process(httpRequestOf(mkJrpcRequest("bigEnd", id = 4)))
+            r5  <- client.process(httpRequestOf(mkJrpcRequest("bigEnd", id = 5)))
+            cnt <- calls.get
+          yield
+            assertEquals(cnt, 4)
+            List((1, r1), (2, r2), (3, r3), (4, r4), (5, r5)).foreach { case (id, res) =>
+              assertEquals(
+                res,
+                CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(id), Json.fromString(bigPayload))))
+              )
+            }
+        }
+      yield ()
+    }
+  }
+
+  test("batch Slot.Fallback race with ttl=0s returning oversized Body and multi-frame error emits full responses") {
+    val smallDesc  = CacheDesc(maxBytes = 80L)
+    val errCtx     = ErrorContext(ErrorSource.Node, Some(-32005), Some("race-err"))
+    val bigPayload = "r" * 120
+
+    ResponseCache.of(smallDesc, "test", Meter.noop[IO]).use { cache =>
+      val inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.emits(req.body.toList).flatMap { r =>
+            if r.method.value == "raceBig" then
+              val h    = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"""".getBytes("UTF-8")
+              val b    = bigPayload.getBytes("UTF-8")
+              val e    = """"}""".getBytes("UTF-8")
+              val hCtx = Fixtures.idContextOf(h, r.id)
+              val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
+              Stream(
+                ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx)),
+                ResponseFrame.Body(fs2.Chunk.array(b)),
+                ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+              )
+            else
+              val e0    = s"""{"jsonrpc":"2.0","id":${r.id.show},"error":{"code":-32005,"""
+              val e1    = """"message":"race-err""""
+              val e2    = """}}"""
+              val idCtx = Fixtures.idContextOf((e0 + e1 + e2).getBytes("UTF-8"), r.id)
+              Stream(
+                ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx),
+                ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx),
+                ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx)
+              )
+          }
+        override def healthCheck: Check = Check.always
+
+      Cached.resource(inner, cache, 0.seconds, "test-batch-fallback-race").use { cached =>
+        val client = RemoteClient(cached)
+        val batch  =
+          RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("raceBig", id = 10), mkJrpcRequest("raceErr", id = 11)))
+        // Run concurrent single + batch waves so batch items repeatedly hit Slot.Fallback against completing/errored entries
+        (1 to 25).toList.traverse_ { i =>
+          (
+            client.process(httpRequestOf(mkJrpcRequest("raceBig", id = i * 10 + 1))),
+            client.process(httpRequestOf(mkJrpcRequest("raceErr", id = i * 10 + 2))),
+            client.process(httpRequestOf(batch))
+          ).parTupled.map { case (_, _, rBatch) =>
+            assertEquals(rBatch.body.size, 2)
+            assert(
+              rBatch.body.exists(j =>
+                j.hcursor.get[Int]("id") == Right(10) && j.hcursor.get[String]("result") == Right(bigPayload)
+              )
+            )
+            assert(
+              rBatch.body.exists(j =>
+                j.hcursor.get[Int]("id") == Right(11) && j.hcursor.downField("error").get[Int]("code") == Right(-32005)
+              )
+            )
+          }
+        }
+      }
+    }
+  }
+
+  test("follower joining mid-stream after Body with ID split across 3 frames coalesces cleanly") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls    <- Ref.of[IO, Int](0)
+        bodySent <- Deferred[IO, Unit]
+        release  <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r    = req.body.values.head
+            val f0   = """{"jsonrpc":"2.0","result":"split3","i""".getBytes("UTF-8")
+            val f1   = """d":""".getBytes("UTF-8")
+            val f2   = s"""${r.id.show}}""".getBytes("UTF-8")
+            val full = f0 ++ f1 ++ f2
+            val ctx  = Fixtures.idContextOf(full, r.id)
+            Stream.eval(calls.update(_ + 1)).flatMap { _ =>
+              Stream.emit(ResponseFrame.Header(fs2.Chunk.array(f0), None)) ++
+                Stream.emit(ResponseFrame.Body(fs2.Chunk.array(f1))) ++
+                Stream.exec(bodySent.complete(()).void *> release.get) ++
+                Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(f2), Some(ctx)))
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-split-3-frames").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            f1 <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
+            _  <- bodySent.get
+            f2 <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
+            _  <- IO.sleep(20.millis)
+            _  <- release.complete(())
+            r1 <- f1.joinWithNever.timeout(2.seconds)
+            r2 <- f2.joinWithNever.timeout(2.seconds)
+            c  <- calls.get
+          yield
+            assertEquals(c, 1)
+            assertEquals(
+              r1,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString("split3"))))
+            )
+            assertEquals(
+              r2,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString("split3"))))
+            )
+        }
+      yield ()
+    }
+  }
+
+  test("single request standalone ErrorBodyEnd delivers exact error to initiator, follower falls back, not cached") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls   <- Ref.of[IO, Int](0)
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r = req.body.values.head
+            Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
+              if n == 1 then
+                Stream.exec(started.complete(()).void *> release.get) ++
+                  Stream.emit(ResponseFrame.lobsterErrorResponse(r.id, JrpcError(-32002, "standalone-err", None)))
+              else
+                val ok = jsonResp(r.id, "fallback-ok".asJson).noSpaces.getBytes("UTF-8")
+                Stream.emit(Fixtures.bodyEnd(ok, r.id))
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-standalone-error").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
+            _         <- started.get
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
+            _         <- IO.sleep(20.millis)
+            _         <- release.complete(())
+            rLeader   <- fLeader.joinWithNever.timeout(2.seconds)
+            rFollower <- fFollower.joinWithNever.timeout(2.seconds)
+            count     <- calls.get
+          yield
+            assertEquals(count, 2)
+            assertEquals(rLeader.body.head.hcursor.downField("error").get[Int]("code"), Right(-32002))
+            assertEquals(
+              rFollower,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString("fallback-ok"))))
+            )
+        }
+      yield ()
+    }
+  }
+
+  test("single request upstream exception before TTFB lets concurrent unstarted follower fall back cleanly") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    val boom = new IllegalStateException("pre-ttfb-boom")
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls   <- Ref.of[IO, Int](0)
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r = req.body.values.head
+            Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
+              if n == 1 then Stream.exec(started.complete(()).void *> release.get) ++ Stream.raiseError[IO](boom)
+              else Stream.emit(Fixtures.bodyEnd(jsonResp(r.id, "recovered".asJson).noSpaces.getBytes("UTF-8"), r.id))
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-pre-ttfb-ex-follower").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader   <- cached(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).compile.toList.attempt.start
+            _         <- started.get
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
+            _         <- IO.sleep(20.millis)
+            _         <- release.complete(())
+            rLeader   <- fLeader.joinWithNever.timeout(2.seconds)
+            rFollower <- fFollower.joinWithNever.timeout(2.seconds)
+            count     <- calls.get
+          yield
+            assertEquals(count, 2)
+            assertEquals(rLeader, Left(boom))
+            assertEquals(
+              rFollower,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString("recovered"))))
+            )
+        }
+      yield ()
+    }
+  }
+
+  test("batch upstream stream terminating mid-object without BodyEnd raises IOException") {
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      val inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val r1     = req.body.values.head
+          val prefix = s"""{"jsonrpc":"2.0","id":${r1.id.show},"result":"""".getBytes("UTF-8")
+          val hCtx   = Fixtures.idContextOf(prefix, r1.id)
+          Stream(
+            ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx)),
+            ResponseFrame.Body(fs2.Chunk.array("truncated".getBytes("UTF-8")))
+          )
+        override def healthCheck: Check = Check.always
+
+      Cached.resource(inner, cache, ttl, "test-batch-truncated-upstream").use { cached =>
+        val batch = RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 2)))
+        cached(httpRequestOf(batch)).compile.toList.attempt.timeout(2.seconds).map {
+          case Left(_: java.io.IOException)                                                         => ()
+          case Left(cf: fs2.CompositeFailure) if cf.all.forall(_.isInstanceOf[java.io.IOException]) => ()
+          case other => fail(s"expected IOException on truncated batch upstream, got $other")
+        }
+      }
+    }
+  }
+
+  test("single request oversized Body (> maxBytes) with 0 followers delivers intact and skips cache") {
+    import cats.effect.Ref
+
+    val smallDesc  = CacheDesc(maxBytes = 80L)
+    val bigPayload = "b" * 120
+
+    ResponseCache.of(smallDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls <- Ref.of[IO, Int](0)
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r    = req.body.values.head
+            val h    = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"""".getBytes("UTF-8")
+            val b    = bigPayload.getBytes("UTF-8")
+            val e    = """"}""".getBytes("UTF-8")
+            val hCtx = Fixtures.idContextOf(h, r.id)
+            val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
+            Stream.eval(calls.update(_ + 1)).flatMap { _ =>
+              Stream(
+                ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx)),
+                ResponseFrame.Body(fs2.Chunk.array(b)),
+                ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+              )
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-single-oversized-body-solo").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            r1  <- client.process(httpRequestOf(mkJrpcRequest("bigBody", id = 1)))
+            r2  <- client.process(httpRequestOf(mkJrpcRequest("bigBody", id = 2)))
+            cnt <- calls.get
+          yield
+            assertEquals(cnt, 2)
+            assertEquals(
+              r1,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString(bigPayload))))
+            )
+            assertEquals(
+              r2,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString(bigPayload))))
+            )
         }
       yield ()
     }
