@@ -76,16 +76,17 @@ class HttpRemote(
           case frame => frame
       case Version.V2 => identity
 
-  private def makeError(status: Status, req: HttpRequest, message: String, data: Json, source: ErrorSource) =
+  private def makeError(
+      status: Status,
+      req: HttpRequest,
+      message: String,
+      data: Json,
+      buildFrame: (RequestID, JrpcError) => ResponseFrame.ErrorBodyEnd
+  ) =
     val error = JrpcErrors.internalError(message, data.some)
     HttpResponse(
       status,
-      Stream.emits(req.body.toList).map { r =>
-        source match
-          case ErrorSource.UpstreamHttp(code, msg) => ResponseFrame.upstreamHttpErrorResponse(r.id, error, code, msg)
-          case ErrorSource.Transport(msg)          => ResponseFrame.transportErrorResponse(r.id, error, msg)
-          case _                                   => ResponseFrame.lobsterErrorResponse(r.id, error)
-      }
+      Stream.emits(req.body.toList).map(r => buildFrame(r.id, error))
     )
 
   // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
@@ -144,7 +145,10 @@ class HttpRemote(
         val decoded = response.body.through(decode).through(applyJsonRPCVersionPatch).through(injectOriginMetadata)
         if response.status.isSuccess then decoded
         else
-          val httpSource    = ErrorSource.UpstreamHttp(response.status.code, response.status.reason)
+          val httpSource = ErrorSource.UpstreamHttp(response.status.code, response.status.reason)
+          // Retag decoded JSON-RPC errors on non-2xx responses with UpstreamHttp so downstream
+          // routing/outlier-detection sees the HTTP failure status (while preserving the JSON-RPC
+          // error code on ErrorContext for `jrpcErrorCodes` matching).
           val taggedDecoded = decoded.map:
             case f: ResponseFrame.ErrorHeader  => f.copy(error = f.error.copy(source = httpSource))
             case f: ResponseFrame.ErrorBody    => f.copy(error = f.error.copy(source = httpSource))
@@ -155,7 +159,7 @@ class HttpRemote(
             req,
             s"Upstream returned ${response.status.code}",
             Json.fromString(response.status.reason),
-            httpSource
+            (id, err) => ResponseFrame.upstreamHttpErrorResponse(id, err, response.status.code, response.status.reason)
           ).body
           // Same rule as below: only the ids not answered yet, and an error inside an object goes on.
           taggedDecoded
@@ -184,7 +188,7 @@ class HttpRemote(
                 req,
                 "Lobster upstream call failed",
                 e.toString.asJson,
-                ErrorSource.Transport(e.toString)
+                (id, err) => ResponseFrame.transportErrorResponse(id, err, e.toString)
               )
             )
           case fatal =>
@@ -195,7 +199,7 @@ class HttpRemote(
                 req,
                 "Lobster internal error",
                 fatal.toString.asJson,
-                ErrorSource.Lobster(fatal.toString)
+                ResponseFrame.lobsterErrorResponse
               )
             )
         Stream.exec(log) ++ failed.body.filter(isPending(answered))

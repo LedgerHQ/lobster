@@ -35,6 +35,10 @@ object ErrorContext:
   /**
    * Builds a failure classifier treating HTTP 429, HTTP 5xx (excluding `nonErrorHttpStatusCodes`),
    * transport errors, and JSON-RPC errors matching `jrpcErrorCodes` as failures.
+   *
+   * Other 4xx statuses (e.g. 400, 401, 403) are not treated as failures by default (matching Envoy
+   * and Linkerd defaults where non-429 4xx responses are considered client errors) unless their
+   * JSON-RPC error code is listed in `jrpcErrorCodes`.
    */
   def failurePredicate(
       nonErrorHttpStatusCodes: Set[Int] = Set.empty,

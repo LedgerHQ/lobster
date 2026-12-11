@@ -5,11 +5,16 @@
 package lobster
 package remotes
 
+import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.Ref
+import cats.effect.Resource
 import fs2.Chunk
 import fs2.Stream
 import munit.CatsEffectSuite
+import org.http4s.*
+import org.http4s.client.Client
+import org.http4s.implicits.*
 import scala.concurrent.duration.*
 
 class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
@@ -139,12 +144,17 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       // First request establishes ~40ms latency
       _      <- lb(sampleReq).compile.drain
       before <- strategy.peerStates.map(_.head)
-      // Fast JSON-RPC -32005 error must not alter latencyNanos or updatedAtNanos
+      // Fast JSON-RPC -32005 error must penalize latency (at least decayNanos) rather than looking fast
       _     <- failSlow.set(true)
       _     <- lb(sampleReq).compile.drain.replicateA_(5)
       after <- strategy.peerStates.map(_.head)
-      _     <- IO(assertEquals(after.latencyNanos, before.latencyNanos))
-      _     <- IO(assertEquals(after.updatedAtNanos, before.updatedAtNanos))
+      _     <- IO(
+        assert(
+          after.latencyNanos >= 10.seconds.toNanos.toDouble,
+          s"expected penalty latency, got ${after.latencyNanos}"
+        )
+      )
+      _ <- IO(assert(after.latencyNanos > before.latencyNanos))
     yield ()
   }
 
@@ -264,4 +274,114 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       assertEquals(states.head.inFlight, 0L)
       assertEquals(states.head.observed, false)
       assertEquals(states.head.latencyNanos, 0.0)
+  }
+
+  test("already-observed fast-failing peer is penalized instead of decaying to zero and winning duels") {
+    for
+      healthyHits <- Ref.of[IO, Int](0)
+      flakyHits   <- Ref.of[IO, Int](0)
+      flakyFail   <- Ref.of[IO, Boolean](false)
+      healthy = timedRemote("healthy", 5.millis, healthyHits)
+      flaky   = new Remote:
+        override val healthCheck: Check                                = Check.always
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(
+            flakyHits.update(_ + 1) *> flakyFail.get.map:
+              case true =>
+                ResponseFrame.ErrorBodyEnd(
+                  Chunk.empty,
+                  None,
+                  ErrorContext(ErrorSource.UpstreamHttp(503, "Service Unavailable"))
+                )
+              case false => okFrame("flaky")
+          )
+      lb <- LoadBalancer.peakEwma(List(healthy, flaky), decay = 10.seconds)
+      // Warm up both peers while healthy so both are observed (flaky is faster at 0ms vs 5ms)
+      _ <- lb(sampleReq).compile.drain.replicateA_(6)
+      // Now flaky starts failing fast with 503
+      _ <- flakyFail.set(true)
+      _ <- healthyHits.set(0)
+      _ <- flakyHits.set(0)
+      _ <- lb(sampleReq).compile.drain.replicateA_(20)
+      h <- healthyHits.get
+      f <- flakyHits.get
+    yield
+      assert(h >= 18, s"healthy peer should receive almost all traffic after warm peer fails, got healthy=$h flaky=$f")
+      assert(f <= 2, s"fast-failing warm peer should be penalized immediately, got healthy=$h flaky=$f")
+  }
+
+  test("inFlight concurrency steers requests away from busy peer and resets cleanly") {
+    for
+      peer1Started <- Deferred[IO, Unit]
+      peer1Release <- Deferred[IO, Unit]
+      peer1Busy    <- Ref.of[IO, Boolean](false)
+      peer1Hits    <- Ref.of[IO, Int](0)
+      peer2Hits    <- Ref.of[IO, Int](0)
+      peer1 = new Remote:
+        override val healthCheck: Check                                = Check.always
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(
+            peer1Hits.update(_ + 1) *> peer1Busy.get.flatMap:
+              case true  => peer1Started.complete(()) *> peer1Release.get.as(okFrame("p1"))
+              case false => IO.sleep(2.millis).as(okFrame("p1"))
+          )
+      peer2 = timedRemote("p2", 3.millis, peer2Hits)
+      strategy <- PeakEwma.make(List(peer1, peer2), decay = 10.seconds)
+      lb = LoadBalancer(strategy)
+      // Warm up both peers so both are observed (peer1 slightly faster: 2ms vs 3ms)
+      _ <- lb(sampleReq).compile.drain.replicateA_(6)
+      // Block next request on peer1
+      _      <- peer1Busy.set(true)
+      _      <- peer2Hits.set(0)
+      fiber  <- lb(sampleReq).compile.drain.start
+      _      <- peer1Started.get
+      states <- strategy.peerStates
+      // While peer1 has 1 request in flight (cost ~ 2ms * 2 = 4ms > peer2 ~ 3ms), concurrent requests go to peer2
+      _          <- lb(sampleReq).compile.drain.replicateA_(5)
+      p2During   <- peer2Hits.get
+      _          <- peer1Release.complete(())
+      _          <- fiber.joinWithNever
+      afterState <- strategy.peerStates
+    yield
+      assertEquals(states.head.inFlight, 1L)
+      assertEquals(p2During, 5, s"all concurrent requests should steer to idle peer2 while peer1 is busy")
+      assertEquals(afterState.map(_.inFlight), Vector(0L, 0L))
+  }
+
+  test("HttpRemote tags non-2xx responses with UpstreamHttp and connection errors with Transport") {
+    val jsonRpc429 = """{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"rate limit"}}"""
+    val app429     =
+      HttpRoutes.of[IO] { case _ => IO.pure(Response[IO](Status.TooManyRequests).withEntity(jsonRpc429)) }.orNotFound
+    val app503 =
+      HttpRoutes.of[IO] { case _ => IO.pure(Response[IO](Status.ServiceUnavailable).withEntity("down")) }.orNotFound
+    val failingClient = Client[IO](_ => Resource.eval(IO.raiseError(new java.io.IOException("connection refused"))))
+
+    val remote429  = HttpRemote(Client.fromHttpApp(app429), uri"http://upstream.test", Check.always, Version.V2, "r429")
+    val remote503  = HttpRemote(Client.fromHttpApp(app503), uri"http://upstream.test", Check.always, Version.V2, "r503")
+    val remoteConn = HttpRemote(failingClient, uri"http://upstream.test", Check.always, Version.V2, "rconn")
+
+    for
+      f429  <- remote429(sampleReq).compile.toList
+      f503  <- remote503(sampleReq).compile.toList
+      fConn <- remoteConn(sampleReq).compile.toList
+    yield
+      val err429  = f429.collect { case e: ResponseFrame.ErrorBodyEnd => e.error }
+      val err503  = f503.collect { case e: ResponseFrame.ErrorBodyEnd => e.error }
+      val errConn = fConn.collect { case e: ResponseFrame.ErrorBodyEnd => e.error }
+
+      assertEquals(err429.size, 1)
+      assert(err429.head.source match
+        case ErrorSource.UpstreamHttp(429, _) => true
+        case _                                => false)
+      assertEquals(err429.head.code, Some(-32005))
+
+      assertEquals(err503.size, 1)
+      assert(err503.head.source match
+        case ErrorSource.UpstreamHttp(503, _) => true
+        case _                                => false)
+
+      assertEquals(errConn.size, 1)
+      assert(errConn.head.source match
+        case _: ErrorSource.Transport => true
+        case _                        => false)
   }

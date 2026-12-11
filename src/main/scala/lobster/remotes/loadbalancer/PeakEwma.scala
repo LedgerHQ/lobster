@@ -19,6 +19,9 @@ import scala.concurrent.duration.*
  *
  * Smoothly steers traffic away from slow or congested peers without fixed latency thresholds or
  * hard 0/1 cutoffs, while respecting each peer's [[Check]].
+ *
+ * Note: latency is measured until the response stream finishes, so a slow downstream consumer
+ * applying backpressure can inflate the measured latency of the selected peer.
  */
 class PeakEwma private (
     peers: Vector[PeakEwma.ObservedPeer],
@@ -56,29 +59,26 @@ class PeakEwma private (
     peers.zipWithIndex.map { case (peer, idx) => s"Peer ${idx + 1}" -> peer.remote }.toMap
 
   private def dispatch(peer: PeakEwma.ObservedPeer)(req: RPCRequest): Stream[IO, ResponseFrame] =
-    Stream
-      .eval(Ref.of[IO, Boolean](false))
-      .flatMap: failedRef =>
-        Stream
-          .bracketCase(Clock[IO].monotonic.map(_.toNanos).flatTap(_ => peer.acquire)): (startNs, exitCase) =>
-            for
-              endNs   <- Clock[IO].monotonic.map(_.toNanos)
-              outcome <- exitCase match
-                case cats.effect.Resource.ExitCase.Canceled   => IO.pure(PeakEwma.ReleaseOutcome.Canceled)
-                case cats.effect.Resource.ExitCase.Errored(_) => IO.pure(PeakEwma.ReleaseOutcome.Failed)
-                case cats.effect.Resource.ExitCase.Succeeded  =>
-                  failedRef.get.map: failed =>
-                    if failed then PeakEwma.ReleaseOutcome.Failed
-                    else PeakEwma.ReleaseOutcome.Succeeded(math.max(1.0, (endNs - startNs).toDouble))
-              _ <- peer.release(outcome, endNs, decayNanos)
-            yield ()
-          .flatMap: _ =>
-            peer
-              .remote(req)
-              .chunks
-              .evalTap: chunk =>
-                if chunk.exists(isFailureFrame) then failedRef.set(true) else IO.unit
-              .unchunks
+    Stream.suspend:
+      val failed = new java.util.concurrent.atomic.AtomicBoolean(false)
+      Stream
+        .bracketCase(Clock[IO].monotonic.map(_.toNanos).flatTap(_ => peer.acquire)): (startNs, exitCase) =>
+          for
+            endNs <- Clock[IO].monotonic.map(_.toNanos)
+            outcome = exitCase match
+              case cats.effect.Resource.ExitCase.Canceled   => PeakEwma.ReleaseOutcome.Canceled
+              case cats.effect.Resource.ExitCase.Errored(_) => PeakEwma.ReleaseOutcome.Failed
+              case cats.effect.Resource.ExitCase.Succeeded  =>
+                if failed.get() then PeakEwma.ReleaseOutcome.Failed
+                else PeakEwma.ReleaseOutcome.Succeeded(math.max(1.0, (endNs - startNs).toDouble))
+            _ <- peer.release(outcome, endNs, decayNanos)
+          yield ()
+        .flatMap: _ =>
+          peer
+            .remote(req)
+            .mapChunks: chunk =>
+              if !failed.get() && chunk.exists(isFailureFrame) then failed.set(true)
+              chunk
 
   private def isFailureFrame(frame: ResponseFrame): Boolean = frame match
     case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
@@ -141,17 +141,16 @@ object PeakEwma:
           case PeakEwma.ReleaseOutcome.Canceled =>
             // Client canceled before completion: release inFlight without penalizing or observing the peer.
             st.copy(inFlight = nextInFlight)
-          case PeakEwma.ReleaseOutcome.Failed if !st.observed =>
-            // Failed cold probe: seed with decayNanos so healthy peers win immediately
-            // while still decaying over `decay` to allow re-probing later.
+          case PeakEwma.ReleaseOutcome.Failed =>
+            // Penalize any failed request (cold or already observed) with at least `decayNanos`
+            // so a fast-failing peer never decays toward 0 and wins duels while still decaying
+            // over `decay` to allow re-probing later.
             PeerState(
               inFlight = nextInFlight,
-              latencyNanos = decayNanos,
-              updatedAtNanos = nowNanos,
+              latencyNanos = if st.observed then math.max(st.latencyNanos, decayNanos) else decayNanos,
+              updatedAtNanos = nextUpdated,
               observed = true
             )
-          case PeakEwma.ReleaseOutcome.Failed =>
-            st.copy(inFlight = nextInFlight)
           case PeakEwma.ReleaseOutcome.Succeeded(latency) =>
             val nextLatency =
               if !st.observed || latency > st.latencyNanos then latency
