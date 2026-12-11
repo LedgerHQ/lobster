@@ -38,21 +38,6 @@ remotesCatalog: remotes: {
 		]
 		exampleConfigs: ["config/cached.cue"]
 	}
-	Coalesce: {
-		tomlType:        "Coalesce"
-		slug:            "coalesce"
-		scalaClass:      "RemoteDesc.Coalesce"
-		category:        "performance"
-		healthSemantics: "DelegatesToChild"
-		supportsWs:      false
-		supportsBatch:   true
-		fields: [
-			{name: "remote", scalaType: "RemoteDesc", required: true},
-			{name: "name", scalaType: "String", required: true},
-			{name: "batchObjectMaxBytes", scalaType: "Int", required: false},
-		]
-		exampleConfigs: []
-	}
 	Deny: {
 		tomlType:        "Deny"
 		slug:            "deny"

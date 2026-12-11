@@ -118,7 +118,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -173,7 +173,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -258,8 +258,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
             "secondary" -> RemoteDesc.HttpEndpoint("secondary", s"http://localhost:$secondaryPort"),
             "archive"   -> RemoteDesc.HttpEndpoint("archive", s"http://localhost:$archivePort"),
             "failover"  -> RemoteDesc.Failover(RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary")),
-            "coalesced" -> RemoteDesc.Coalesce(RemoteDesc.Ref("failover"), "coalesced"),
-            "cached"    -> RemoteDesc.Cache(RemoteDesc.Ref("coalesced"), 30.seconds, "cached"),
+            "cached"    -> RemoteDesc.Cache(RemoteDesc.Ref("failover"), 30.seconds, "cached"),
             "router"    -> RemoteDesc.Switch(
               remotes = List(
                 SwitchBranch(RpcMethod("getSlot"), RemoteDesc.Ref("cached")),
@@ -382,7 +381,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
               ),
               default = RemoteDesc.Ref("lb")
             ),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("qswitch"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("qswitch"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -444,7 +443,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "btc"  -> RemoteDesc.HttpEndpoint("btc", s"http://localhost:$btcPort", version = Version.V1),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("btc"), "coal"),
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("btc"), 0.seconds, "coal"),
             "bp"   -> RemoteDesc.Backpressure(
               RemoteDesc.Ref("coal"),
               BackpressureStrategyDesc.TokenBucket(capacity = 50, refresh = RefreshConfig(1.second)),
@@ -513,7 +512,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -575,7 +574,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort", timeout = Some(1.second)),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -630,7 +629,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )

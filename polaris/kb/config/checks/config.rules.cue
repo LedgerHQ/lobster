@@ -35,7 +35,6 @@ _cueConfigDefs: {
 	"#Rewrite":          cfg.#Rewrite
 	"#Instrumented":     cfg.#Instrumented
 	"#Cache":            cfg.#Cache
-	"#Coalesce":         cfg.#Coalesce
 	"#Backpressure":     cfg.#Backpressure
 	"#Deny":             cfg.#Deny
 	"#MethodFilter":     cfg.#MethodFilter

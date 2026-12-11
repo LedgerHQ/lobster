@@ -42,8 +42,7 @@ Lobster uses a composable architecture. You build a proxy configuration by combi
 | **QueryParamSwitch** | Route by HTTP or WebSocket query parameter value                              | Parameter-based routing                    |
 | **Rewrite**          | Transform method names                                                        | API compatibility                          |
 | **Instrumented**     | Emit OpenTelemetry metrics for a wrapped remote                               | Per-remote observability                   |
-| **Cache**            | TTL-bounded response cache (Caffeine-backed)                                  | Reduce upstream cost and latency           |
-| **Coalesce**         | Deduplicate identical in-flight HTTP calls (singleflight)                     | Absorb concurrent bursts without caching   |
+| **Cache**            | TTL-bounded response cache with in-flight HTTP deduplication (`ttl = "0s"` for dedup only) | Reduce upstream cost, bursts, and latency  |
 | **Backpressure**     | Rate-limit a guarded remote with a pluggable strategy (Token Bucket)          | Respect a provider quota                   |
 | **Deny**             | Answer every method with `-32601 Method not found`                            | Allow only the branches of a `Switch`      |
 | **MethodFilter**     | Allow or deny methods that match regex patterns (`-32601` otherwise)          | Block `debug_.*` or expose only `eth_.*`   |
@@ -305,8 +304,7 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 - **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — replays JSON-RPC error responses on `fallback`, except codes in `nonFailoverErrorCodes` (empty by default).
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
-- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s" }`
-- **Coalesce**: `{ type = "Coalesce", name = "...", remote = "..." }`
+- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s" }` — caches successful responses in Caffeine and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
 - **Deny**: `{ type = "Deny" }` — as the `default` of a `Switch`, only the switch branches are allowed.
 - **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — each pattern is a regex that matches the full method name.
@@ -348,11 +346,7 @@ maxBytes = 1073741824  # per-cache byte budget for cached responses (default: 64
 
 Each `Cache` remote sets its own `name` and `ttl`. The cache key is `(method, params, metadata)`, where `metadata` holds the query parameters. Each `Cache` node namespaces its own entries. Lobster does not cache error responses or responses larger than `maxBytes`. It also skips calls with duplicate JSON-RPC IDs in a batch.
 
-#### In-Flight Deduplication (`Coalesce`)
-
-A `Coalesce` remote deduplicates identical concurrent HTTP calls across single requests and batches. The deduplication key is `(method, params, metadata)`. While the first call waits for the first upstream chunk, concurrent callers join the same flight. Lobster streams the upstream response to each caller with its own JSON-RPC `id` spliced in.
-
-When upstream starts streaming, the flight closes and later calls hit upstream normally. If no caller joins, `Coalesce` passes the stream through with zero copy. WebSocket requests pass through untouched.
+Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstream fetch (`InFlightEntry`) and populate Caffeine once at `BodyEnd`, eliminating both duplicate upstream bursts and duplicate response buffering. Set `ttl = "0s"` for standalone in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: replace `type = "Coalesce"` with `type = "Cache"` + `ttl = "0s"`, or point an existing outer `Cache` directly at the inner remote and drop `batchObjectMaxBytes`). WebSocket requests pass through without coalescing.
 
 #### Backpressure
 
@@ -444,7 +438,7 @@ Each metric counts one thing only. Per-method traffic is a sum of disjoint parts
 
 - `lobster_remote_request_number` counts calls that a remote answered.
 - `lobster_remote_cache_hit_number{hit="true"}` counts calls that a `Cache` answered. A `Cache` does not report to `lobster_remote_request_number`.
-- `lobster_remote_coalesce_joined_number` counts follower calls that `Coalesce` served without an extra upstream call.
+- `lobster_remote_coalesce_joined_number` counts follower calls that `Cache` served from an in-flight fetch without an extra upstream call.
 - `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
 
 ### Caller Identification

@@ -238,11 +238,6 @@ object Flowchart {
           .andThen(Context.define(desc, node(s"Cache 🗄️ (ttl=$ttl)")))
           .andThen(Context.addRelation(desc, childDesc, "caches"))
 
-      case c: RemoteDesc.Coalesce =>
-        run(c.remote)
-          .andThen(Context.define(desc, node("Coalesce 🧲")))
-          .andThen(Context.addRelation(desc, c.remote, "coalesces"))
-
       case RemoteDesc.Backpressure(childDesc, strategy, _) =>
         val label = strategy match
           case BackpressureStrategyDesc.TokenBucket(capacity, refresh) =>

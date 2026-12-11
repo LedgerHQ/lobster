@@ -217,9 +217,10 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
       .collect { meter =>
         ResponseCache.of(cacheDesc, "cache", Meter.noop[IO]).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
-            val inner  = CachedTest.CountingPerRequestMock(AtomicInteger(0))
-            val cached = new Cached(inner, cache, 60.seconds, "cache", instruments)
-            cached(warm).compile.drain *> cached(mixed).compile.drain
+            val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
+            Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
+              cached(warm).compile.drain *> cached(mixed).compile.drain
+            }
           }
         }
       }
@@ -250,10 +251,11 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
       .collect { meter =>
         ResponseCache.of(cacheDesc, "cache", Meter.noop[IO]).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
-            val inner  = CachedTest.CountingPerRequestMock(AtomicInteger(0))
-            val cached = new Cached(inner, cache, 60.seconds, "cache", instruments)
-            // First call misses and warms the cache. Second call hits.
-            cached(req).compile.drain *> cached(req).compile.drain
+            val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
+            Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
+              // First call misses and warms the cache. Second call hits.
+              cached(req).compile.drain *> cached(req).compile.drain
+            }
           }
         }
       }
