@@ -480,6 +480,190 @@ class CachedTest extends munit.CatsEffectSuite {
         )
     }
   }
+
+  test("coalesce = true deduplicates concurrent cache misses and invokes cache.put only once") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+    import java.nio.charset.StandardCharsets.UTF_8
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { underlying =>
+      for
+        puts    <- Ref.of[IO, Int](0)
+        calls   <- Ref.of[IO, Int](0)
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        spyCache = new ResponseCache:
+          override def maxBytes: Long              = underlying.maxBytes
+          override def get(key: ResponseCache.Key) = underlying.get(key)
+          override def cleanUp: IO[Unit]           = underlying.cleanUp
+          override def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit] =
+            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+
+        payload = "b" * 2048
+        inner   = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val wr   = req.body.values.head
+            val json = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
+            Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >>
+              Stream
+                .emits(json.getBytes(UTF_8).grouped(256).map(fs2.Chunk.array).toVector)
+                .flatMap(Stream.chunk)
+                .through(streams.decode)
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, spyCache, ttl, "test-coalesce", coalesce = true).use { cached =>
+          val client = RemoteClient(cached)
+          for
+            f1 <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).start
+            _  <- started.get
+            f2 <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).start
+            f3 <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 3))).start
+            f4 <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 4))).start
+            _  <- IO.sleep(20.millis)
+            _  <- release.complete(())
+            r1 <- f1.joinWithNever
+            r2 <- f2.joinWithNever
+            r3 <- f3.joinWithNever
+            r4 <- f4.joinWithNever
+            // Subsequent call is served straight from cache.
+            r5        <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 5)))
+            callCount <- calls.get
+            putCount  <- puts.get
+          yield
+            assertEquals(callCount, 1)
+            assertEquals(putCount, 1)
+            List((1, r1), (2, r2), (3, r3), (4, r4), (5, r5)).foreach { case (id, res) =>
+              assertEquals(
+                res,
+                CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(id), Json.fromString(payload))))
+              )
+            }
+        }
+      yield ()
+    }
+  }
+
+  test("coalesce = true with leader disconnect after TTFB still serves followers and populates cache once") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+    import java.nio.charset.StandardCharsets.UTF_8
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { underlying =>
+      for
+        puts      <- Ref.of[IO, Int](0)
+        calls     <- Ref.of[IO, Int](0)
+        started   <- Deferred[IO, Unit]
+        release1  <- Deferred[IO, Unit]
+        firstSent <- Deferred[IO, Unit]
+        release2  <- Deferred[IO, Unit]
+        spyCache = new ResponseCache:
+          override def maxBytes: Long              = underlying.maxBytes
+          override def get(key: ResponseCache.Key) = underlying.get(key)
+          override def cleanUp: IO[Unit]           = underlying.cleanUp
+          override def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit] =
+            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+
+        payload = "c" * 2048
+        inner   = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val wr    = req.body.values.head
+            val json  = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
+            val bytes = json.getBytes(UTF_8)
+            val mid   = bytes.length / 2
+            Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release1.get) >>
+              (Stream.chunk(fs2.Chunk.array(bytes.take(mid))) ++
+                Stream.exec(firstSent.complete(()) *> release2.get) ++
+                Stream.chunk(fs2.Chunk.array(bytes.drop(mid))))
+                .through(streams.decode)
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, spyCache, ttl, "test-coalesce-detach", coalesce = true).use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader   <- cached(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).take(1).compile.drain.start
+            _         <- started.get
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).start
+            _         <- IO.sleep(20.millis)
+            _         <- release1.complete(())
+            _         <- firstSent.get
+            _         <- fLeader.joinWithNever
+            _         <- IO.sleep(20.millis)
+            _         <- release2.complete(())
+            rFollower <- fFollower.joinWithNever
+            // Next call hits cache populated by the detached leader fiber.
+            rCached   <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 3)))
+            callCount <- calls.get
+            putCount  <- puts.get
+          yield
+            assertEquals(callCount, 1)
+            assertEquals(putCount, 1)
+            assertEquals(
+              rFollower,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString(payload))))
+            )
+            assertEquals(
+              rCached,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(3), Json.fromString(payload))))
+            )
+        }
+      yield ()
+    }
+  }
+
+  test("TOML config parses Cache with default and explicit coalesce flag") {
+    import lobster.desc.RemoteDesc
+
+    val toml =
+      """
+        |[remote.backends.node]
+        |type = "HttpEndpoint"
+        |name = "node"
+        |uri = "http://localhost:8899"
+        |
+        |[remote.backends.cache_default]
+        |type = "Cache"
+        |name = "cache_default"
+        |ttl = "60s"
+        |remote = "node"
+        |
+        |[remote.backends.cache_coalesced]
+        |type = "Cache"
+        |name = "cache_coalesced"
+        |ttl = "60s"
+        |coalesce = true
+        |remote = "node"
+        |
+        |[remote.frontends."/"]
+        |httpPath = "/"
+        |remote = "cache_coalesced"
+        |""".stripMargin
+
+    val parsed = config.parse(toml, Map.empty)
+    assert(parsed.isRight, s"expected valid config, got $parsed")
+    val backends = parsed.toOption.get.remote.backends
+    assertEquals(
+      backends("cache_default"),
+      RemoteDesc.Cache(RemoteDesc.Ref("node"), 60.seconds, "cache_default", coalesce = false)
+    )
+    assertEquals(
+      backends("cache_coalesced"),
+      RemoteDesc.Cache(RemoteDesc.Ref("node"), 60.seconds, "cache_coalesced", coalesce = true)
+    )
+  }
 }
 
 object CachedTest:

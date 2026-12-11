@@ -7,11 +7,14 @@ package remotes
 
 import cats.data.NonEmptyList
 import cats.effect.IO
+import cats.effect.Resource
+import cats.effect.std.Supervisor
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
+import java.util.concurrent.ConcurrentHashMap
 import lobster.cache.ResponseCache
 import org.typelevel.otel4s.Attribute
 import scala.concurrent.duration.FiniteDuration
@@ -26,13 +29,19 @@ import scala.concurrent.duration.FiniteDuration
  * Errored responses (`ResponseFrame.Error`) are not cached; only frames reaching `BodyEnd` are.
  * The `"id":value` byte range is captured during the upstream parse (see [[IDContext]]), so
  * patching on a cache hit is a direct splice — no JSON re-parsing.
+ *
+ * When constructed via [[Cached.resource]] with `coalesce = true`, concurrent misses are
+ * deduplicated via an internal [[Coalesce]] placed *around* the write-through interceptor: only the
+ * single leader buffers the response and invokes `cache.put`, while followers stream directly from
+ * the leader's fan-out without buffering or redundant cache writes.
  */
 class Cached(
     inner: Remote,
     cache: ResponseCache,
     ttl: FiniteDuration,
     name: String,
-    instruments: Instruments = Instruments.noop
+    instruments: Instruments = Instruments.noop,
+    coalesceMisses: Option[Remote => Remote] = None
 ) extends Remote:
 
   private val nodeId: Int = System.identityHashCode(this)
@@ -41,6 +50,18 @@ class Cached(
 
   private def keyFor(wr: WireRequest, metadata: Map[String, String]): ResponseCache.Key =
     ResponseCache.Key(nodeId, wr.method.value, wr.params, metadata)
+
+  private val writeThrough: Remote = new Remote:
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      // Exclude ambiguous duplicate JSON-RPC IDs from caching so one item's response cannot
+      // be stored under another item's cache key.
+      val missByID = req.body.values.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
+      inner(req).through(intercept(missByID, req.metadata))
+
+    override def healthCheck: Check = inner.healthCheck
+
+  private val missRemote: Remote =
+    coalesceMisses.fold(writeThrough)(wrap => wrap(writeThrough))
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
@@ -70,11 +91,7 @@ class Cached(
             val missBody =
               if missList.tail.isEmpty then RequestBody.single(missList.head)
               else RequestBody.multiple(missList)
-            // Exclude ambiguous duplicate JSON-RPC IDs from caching so one item's response cannot
-            // be stored under another item's cache key.
-            val missByID    = missList.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
-            val intercepted = inner(req.withBody(missBody)).through(intercept(missByID, req.metadata))
-            hitStream ++ intercepted
+            hitStream ++ missRemote(req.withBody(missBody))
 
         recordOutcome ++ responses
       }
@@ -131,3 +148,40 @@ class Cached(
   override def healthCheck: Check = inner.healthCheck
 
   override def dependencies: Map[String, Remote] = Map("cached" -> inner)
+
+object Cached:
+
+  def resource(
+      inner: Remote,
+      cache: ResponseCache,
+      ttl: FiniteDuration,
+      name: String,
+      instruments: Instruments = Instruments.noop,
+      coalesce: Boolean = false,
+      coalesceInstruments: CoalesceInstruments = CoalesceInstruments.noop,
+      batchObjectMaxBytes: Int = Coalesce.DefaultBatchObjectMaxBytes,
+      followerBufferChunks: Int = Coalesce.DefaultFollowerBufferChunks
+  ): Resource[IO, Cached] =
+    if !coalesce then Resource.pure(new Cached(inner, cache, ttl, name, instruments))
+    else
+      for
+        supervisor <- Supervisor[IO](await = false)
+        inFlight   <- Resource.eval(IO.delay(new ConcurrentHashMap[Coalesce.Key, Coalesce.Flight]()))
+      yield new Cached(
+        inner,
+        cache,
+        ttl,
+        name,
+        instruments,
+        coalesceMisses = Some(wt =>
+          new Coalesce(
+            wt,
+            inFlight,
+            name,
+            coalesceInstruments,
+            batchObjectMaxBytes,
+            followerBufferChunks,
+            Some(supervisor)
+          )
+        )
+      )

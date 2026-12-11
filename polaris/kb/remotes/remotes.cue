@@ -224,6 +224,7 @@ remoteGuides: {
 			The cache key is `(nodeId, method, params, metadata)`.
 			On a hit, `Cache` splices the caller `id` into the cached bytes without JSON re-parsing.
 			Only misses go upstream.
+			Set `coalesce = true` to deduplicate concurrent misses in one layer so only the leader buffers the response and writes to Caffeine.
 			Errored responses, duplicate-ID batch items, and responses over `cache.maxBytes` (default 64 MiB) are not cached.
 			`Cache` records `lobster_remote_cache_hit_number`, `lobster_cache_evictions`, and `lobster_cache_eviction_weight`.
 			"""
