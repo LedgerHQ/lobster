@@ -664,6 +664,174 @@ class CachedTest extends munit.CatsEffectSuite {
       RemoteDesc.Cache(RemoteDesc.Ref("node"), 60.seconds, "cache_coalesced", coalesce = true)
     )
   }
+
+  test("coalesce = true closes TTFB->BodyEnd dead window (Varnish mid-stream join)") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+    import java.nio.charset.StandardCharsets.UTF_8
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { underlying =>
+      for
+        puts          <- Ref.of[IO, Int](0)
+        calls         <- Ref.of[IO, Int](0)
+        firstChunkOut <- Deferred[IO, Unit]
+        releaseTail   <- Deferred[IO, Unit]
+        spyCache = new ResponseCache:
+          override def maxBytes: Long              = underlying.maxBytes
+          override def get(key: ResponseCache.Key) = underlying.get(key)
+          override def cleanUp: IO[Unit]           = underlying.cleanUp
+          override def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit] =
+            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+
+        payload = "v" * 4096
+        inner   = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val wr    = req.body.values.head
+            val json  = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
+            val bytes = json.getBytes(UTF_8)
+            val mid   = bytes.length / 2
+            Stream.eval(calls.update(_ + 1)) >>
+              (Stream.chunk(fs2.Chunk.array(bytes.take(mid))) ++
+                Stream.exec(firstChunkOut.complete(()) *> releaseTail.get) ++
+                Stream.chunk(fs2.Chunk.array(bytes.drop(mid))))
+                .through(streams.decode)
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, spyCache, ttl, "test-varnish-midstream", coalesce = true).use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).start
+            // Wait until TTFB has ALREADY passed and chunk 1 is streaming, before BodyEnd.
+            _ <- firstChunkOut.get
+            _ <- IO.sleep(20.millis)
+            // Mid-stream followers arrive AFTER TTFB and BEFORE BodyEnd (cache still empty).
+            fMid1     <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).start
+            fMid2     <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 3))).start
+            _         <- IO.sleep(20.millis)
+            _         <- releaseTail.complete(())
+            rLeader   <- fLeader.joinWithNever
+            rMid1     <- fMid1.joinWithNever
+            rMid2     <- fMid2.joinWithNever
+            rCached   <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 4)))
+            callCount <- calls.get
+            putCount  <- puts.get
+          yield
+            assertEquals(callCount, 1)
+            assertEquals(putCount, 1)
+            List((1, rLeader), (2, rMid1), (3, rMid2), (4, rCached)).foreach { case (id, res) =>
+              assertEquals(
+                res,
+                CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(id), Json.fromString(payload))))
+              )
+            }
+        }
+      yield ()
+    }
+  }
+
+  test("coalesce = true never overflows or truncates a slow follower over >100 chunks") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+    import java.nio.charset.StandardCharsets.UTF_8
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { underlying =>
+      for
+        calls   <- Ref.of[IO, Int](0)
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        payload = "s" * (120 * 128)
+        inner   = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val wr   = req.body.values.head
+            val json = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
+            Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >>
+              Stream
+                .emits(json.getBytes(UTF_8).grouped(128).map(fs2.Chunk.array).toVector)
+                .flatMap(Stream.chunk)
+                .through(streams.decode)
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, underlying, ttl, "test-varnish-slow", coalesce = true).use { cached =>
+          for
+            fLeader <- cached(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).compile.toVector.start
+            _       <- started.get
+            // Slow follower sleeps 2ms per frame while leader blasts 120+ chunks immediately.
+            fSlow <- cached(httpRequestOf(mkJrpcRequest("getBlock", id = 2)))
+              .evalTap(_ => IO.sleep(2.millis))
+              .compile
+              .toVector
+              .start
+            _            <- IO.sleep(20.millis)
+            _            <- release.complete(())
+            leaderFrames <- fLeader.joinWithNever
+            slowFrames   <- fSlow.joinWithNever
+            callCount    <- calls.get
+          yield
+            assertEquals(callCount, 1)
+            assert(slowFrames.size > 100, s"expected >100 frames, got ${slowFrames.size}")
+            val leaderStr = new String(leaderFrames.flatMap(_.bytes.toVector).toArray, UTF_8)
+            val slowStr   = new String(slowFrames.flatMap(_.bytes.toVector).toArray, UTF_8)
+            assert(leaderStr.contains(""""id":1"""))
+            assert(slowStr.contains(""""id":2"""))
+            assertEquals(slowStr.replace(""""id":2""", """"id":1"""), leaderStr)
+        }
+      yield ()
+    }
+  }
+
+  test("coalesce = true falls back cleanly for followers when leader receives an RPC error") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+    import java.nio.charset.StandardCharsets.UTF_8
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { underlying =>
+      for
+        calls   <- Ref.of[IO, Int](0)
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val wr = req.body.values.head
+            Stream.eval(calls.getAndUpdate(_ + 1)).flatMap { n =>
+              if n == 0 then
+                val errJson = s"""{"jsonrpc":"2.0","error":{"code":-32007,"message":"skipped"},"id":${wr.id.show}}"""
+                Stream.eval(started.complete(()) *> release.get) >>
+                  Stream.chunk(fs2.Chunk.array(errJson.getBytes(UTF_8))).through(streams.decode)
+              else
+                val okJson = s"""{"jsonrpc":"2.0","result":"recovered","id":${wr.id.show}}"""
+                Stream.chunk(fs2.Chunk.array(okJson.getBytes(UTF_8))).through(streams.decode)
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, underlying, ttl, "test-varnish-err", coalesce = true).use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).start
+            _         <- started.get
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).start
+            _         <- IO.sleep(20.millis)
+            _         <- release.complete(())
+            rLeader   <- fLeader.joinWithNever
+            rFollower <- fFollower.joinWithNever
+            callCount <- calls.get
+          yield
+            assertEquals(callCount, 2)
+            assertEquals(rLeader.status, Status.Ok)
+            assertEquals(
+              rFollower,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString("recovered"))))
+            )
+        }
+      yield ()
+    }
+  }
 }
 
 object CachedTest:
