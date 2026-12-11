@@ -202,9 +202,9 @@ object PeakEwma:
       isFailure: ErrorContext => Boolean = ErrorContext.isUpstreamFailure
   ): IO[PeakEwma] =
     val decayNs = math.max(1.0, decay.toNanos.toDouble)
-    for
-      random <- Random.scalaUtilRandom[IO]
-      peers  <- remotes.toVector.traverse: remote =>
+    val random  = Random.javaUtilConcurrentThreadLocalRandom[IO]
+    remotes.toVector
+      .traverse: remote =>
         Ref
           .of[IO, PeerState](
             PeerState(
@@ -215,4 +215,4 @@ object PeakEwma:
             )
           )
           .map(ref => new ObservedPeer(remote, ref))
-    yield new PeakEwma(peers, decayNs, random, isFailure)
+      .map(peers => new PeakEwma(peers, decayNs, random, isFailure))
