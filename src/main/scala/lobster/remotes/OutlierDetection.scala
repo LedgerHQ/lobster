@@ -66,12 +66,12 @@ class OutlierDetection private (
           for
             u <- random.nextDouble
             sleepDuration = OutlierDetection.applyJitter(duration, u)
-            _ <- instruments.recordEjection
-            _ <- warn(
-              s"[${instruments.name}] outlier detected: ejecting for ${sleepDuration.toMillis}ms (ejection #$count)"
-            )
             _ <- publishHealth(epoch, healthy = false)
             _ <- supervisor.supervise(IO.sleep(sleepDuration) *> uneject).void
+            _ <- instruments.recordEjection.attempt.void
+            _ <- warn(
+              s"[${instruments.name}] outlier detected: ejecting for ${sleepDuration.toMillis}ms (ejection #$count)"
+            ).attempt.void
           yield ()
         case None =>
           IO.unit
@@ -81,8 +81,8 @@ class OutlierDetection private (
       .modify(OutlierDetection.uneject)
       .flatMap:
         case Some(epoch) =>
-          info(s"[${instruments.name}] outlier ejection expired: re-admitting remote") *>
-            publishHealth(epoch, healthy = true)
+          publishHealth(epoch, healthy = true) *>
+            info(s"[${instruments.name}] outlier ejection expired: re-admitting remote").attempt.void
         case None =>
           IO.unit
 
@@ -129,7 +129,7 @@ object OutlierDetection:
       else (st.copy(consecutiveFailures = nextConsecutive), None)
 
   // Re-admit peer after ejection window while keeping ejectionCount until a real request succeeds:
-  // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L432-L436
+  // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L432-L441
   private[remotes] def uneject(st: State): (State, Option[Long]) =
     if !st.ejected then (st, None)
     else
@@ -152,8 +152,9 @@ object OutlierDetection:
     val ns        = if safeCount > maxNs / baseNs then maxNs else baseNs * safeCount
     ns.nanos
 
-  // Spread re-admission across replicas (90%..100% of duration) so multiple instances do not
-  // stampede a recovering upstream at the exact same millisecond, while still respecting maxEjectionTime:
+  // Spread re-admission across replicas so multiple instances do not stampede a recovering upstream
+  // at the exact same millisecond. Unlike Envoy's additive jitter (which can exceed max_eject_time),
+  // we scale multiplicatively within [90%, 100%] so `maxEjectionTime` remains a hard upper bound:
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L568-L580
   private[remotes] def applyJitter(duration: FiniteDuration, unitRandom: Double): FiniteDuration =
     val clamped = math.max(0.0, math.min(1.0, unitRandom))

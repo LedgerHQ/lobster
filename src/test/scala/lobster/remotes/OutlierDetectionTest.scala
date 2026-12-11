@@ -20,9 +20,6 @@ class OutlierDetectionTest extends CatsEffectSuite:
   private val sampleReq: RPCRequest =
     RPCRequest(WireBody.Built(RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("eth_blockNumber"), None))))
 
-  private def okFrame(json: String): ResponseFrame =
-    ResponseFrame.BodyEnd(Chunk.array(json.getBytes("UTF-8")), Some(IDContext(RequestID.Num(1), 0, 0)))
-
   private def errorFrame(source: ErrorSource, code: Option[Int] = Some(-32603)): ResponseFrame =
     ResponseFrame.ErrorBodyEnd(
       Chunk.array("""{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"err"}}""".getBytes("UTF-8")),
@@ -46,7 +43,7 @@ class OutlierDetectionTest extends CatsEffectSuite:
         .make(
           child,
           consecutiveFailures = 3,
-          baseEjectionTime = 80.millis,
+          baseEjectionTime = 250.millis,
           maxEjectionTime = 1.second
         )
         .use: od =>
@@ -62,7 +59,7 @@ class OutlierDetectionTest extends CatsEffectSuite:
             _ <- od.healthCheck.get.map(assertEquals(_, false))
 
             // After baseEjectionTime, supervised timer re-admits the peer automatically
-            _ <- IO.sleep(130.millis)
+            _ <- IO.sleep(320.millis)
             _ <- od.healthCheck.get.map(assertEquals(_, true))
           yield ()
     yield ()
@@ -154,17 +151,19 @@ class OutlierDetectionTest extends CatsEffectSuite:
   }
 
   test("OutlierDetection does not count canceled requests as failures") {
-    val slowChild = stubRemote(_ => Stream.eval(IO.sleep(10.seconds).as(okFrame("{}"))))
-
-    OutlierDetection
-      .make(slowChild, consecutiveFailures = 1, baseEjectionTime = 1.second)
-      .use: od =>
-        for
-          fiber <- od(sampleReq).compile.drain.start
-          _     <- IO.sleep(20.millis)
-          _     <- fiber.cancel
-          _     <- od.healthCheck.get.map(assertEquals(_, true))
-        yield ()
+    for
+      started <- cats.effect.Deferred[IO, Unit]
+      slowChild = stubRemote(_ => Stream.eval(started.complete(()) *> IO.never[ResponseFrame]))
+      _ <- OutlierDetection
+        .make(slowChild, consecutiveFailures = 1, baseEjectionTime = 1.second)
+        .use: od =>
+          for
+            fiber <- od(sampleReq).compile.drain.start
+            _     <- started.get
+            _     <- fiber.cancel
+            _     <- od.healthCheck.get.map(assertEquals(_, true))
+          yield ()
+    yield ()
   }
 
   test("OutlierDetection ejects on JSON-RPC error code/message matched by custom isFailure predicate") {
