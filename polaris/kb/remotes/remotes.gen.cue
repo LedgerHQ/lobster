@@ -49,6 +49,7 @@ remotesCatalog: remotes: {
 		fields: [
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "name", scalaType: "String", required: true},
+			{name: "batchObjectMaxBytes", scalaType: "Int", required: false},
 		]
 		exampleConfigs: []
 	}

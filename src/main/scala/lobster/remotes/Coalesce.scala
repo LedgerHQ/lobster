@@ -623,8 +623,8 @@ class Coalesce(
 
 object Coalesce:
 
-  private val FollowerBufferChunks: Int       = 64
-  private val DefaultBatchObjectMaxBytes: Int = 512 * 1024
+  private val FollowerBufferChunks: Int = 64
+  val DefaultBatchObjectMaxBytes: Int   = 512 * 1024
 
   final case class Key(method: String, params: Option[Json], metadata: Map[String, String])
 
