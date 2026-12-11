@@ -65,4 +65,38 @@ class LobsterDescParsingTest extends munit.FunSuite {
       Right(true)
     )
   }
+
+  private def httpEndpointConfig(retriesField: String): String =
+    s"""host = "0.0.0.0"
+       |port = 8082
+       |
+       |[remote.backends]
+       |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545"$retriesField }
+       |
+       |[remote.frontends]
+       |"/" = { httpPath = "/", remote = "node" }
+       |""".stripMargin
+
+  test("HttpEndpoint retries defaults to 2 when omitted") {
+    parse(httpEndpointConfig("")) match
+      case Right(desc) =>
+        desc.remote.backends("node") match
+          case ep: lobster.desc.RemoteDesc.HttpEndpoint => assertEquals(ep.retries, 2)
+          case other                                    => fail(s"expected HttpEndpoint, got $other")
+      case Left(err) => fail(s"expected a valid config, got $err")
+  }
+
+  test("HttpEndpoint retries is read from config when set (including 0)") {
+    for expected <- List(0, 1, 5) do
+      parse(httpEndpointConfig(s", retries = $expected")) match
+        case Right(desc) =>
+          desc.remote.backends("node") match
+            case ep: lobster.desc.RemoteDesc.HttpEndpoint => assertEquals(ep.retries, expected)
+            case other                                    => fail(s"expected HttpEndpoint, got $other")
+        case Left(err) => fail(s"expected a valid config for retries=$expected, got $err")
+  }
+
+  test("HttpEndpoint retries rejects negative values") {
+    assert(parse(httpEndpointConfig(", retries = -1")).isLeft, "negative retries must be rejected")
+  }
 }

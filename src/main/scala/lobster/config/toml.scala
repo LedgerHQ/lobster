@@ -135,7 +135,12 @@ given Codec[Map[RpcMethod, RpcMethod]] =
 
 given Codec[CacheDesc]               = Codec.derived
 given Codec[RemoteDesc.Ref]          = Codec.derived
-given Codec[RemoteDesc.HttpEndpoint] = Codec.derived
+given Codec[RemoteDesc.HttpEndpoint] =
+  Codec
+    .derived[RemoteDesc.HttpEndpoint]
+    .emap: endpoint =>
+      if endpoint.retries >= 0 then Right(endpoint)
+      else Left(s"retries must be non-negative, got ${endpoint.retries}")
 given Codec[RemoteDesc.WsEndpoint]   = Codec.derived
 given Codec[RemoteDesc.LoadBalancer] = Codec.derived
 given Codec[RemoteDesc.FallBack]     = Codec.derived

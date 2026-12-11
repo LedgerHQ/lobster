@@ -20,6 +20,7 @@ package config
 	version?:           #Version
 	ignoreInvalidCert?: bool
 	timeout?:           #Duration
+	retries?:           int & >=0
 }
 
 #WsEndpoint: {

@@ -32,7 +32,8 @@ object RemoteDesc:
       healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
       version: Version = Version.V2,
       ignoreInvalidCert: Boolean = false,
-      timeout: Option[FiniteDuration] = None
+      timeout: Option[FiniteDuration] = None,
+      retries: Int = 2
   ) extends Value
 
   case class WsEndpoint(

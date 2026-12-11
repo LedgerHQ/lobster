@@ -169,6 +169,43 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
       )
   }
 
+  test("default retries is 2 (3 total attempts on failure)") {
+    val request = RPCRequest(
+      body = WireBody.Built(RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None)))
+    )
+    for
+      attempts <- IO.ref(0)
+      client = org.http4s.client.Client[IO] { _ =>
+        Resource.eval(attempts.update(_ + 1) *> IO.raiseError[Http4sResponse[IO]](new RuntimeException("boom")))
+      }
+      remote = HttpRemote(client, Uri.unsafeFromString("http://localhost:1"), Check.always, Version.V2, "test")
+      _     <- remote(request).compile.drain
+      count <- attempts.get
+    yield assertEquals(count, 3)
+  }
+
+  test("configured retries = 0 performs 1 attempt without retrying") {
+    val request = RPCRequest(
+      body = WireBody.Built(RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None)))
+    )
+    for
+      attempts <- IO.ref(0)
+      client = org.http4s.client.Client[IO] { _ =>
+        Resource.eval(attempts.update(_ + 1) *> IO.raiseError[Http4sResponse[IO]](new RuntimeException("boom")))
+      }
+      remote = HttpRemote(
+        client,
+        Uri.unsafeFromString("http://localhost:1"),
+        Check.always,
+        Version.V2,
+        "test",
+        retries = 0
+      )
+      _     <- remote(request).compile.drain
+      count <- attempts.get
+    yield assertEquals(count, 1)
+  }
+
 }
 
 object Http4sRemoteTest {

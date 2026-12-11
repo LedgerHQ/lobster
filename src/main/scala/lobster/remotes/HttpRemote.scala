@@ -34,7 +34,8 @@ class HttpRemote(
     version: Version,
     name: String,
     exposeMetadata: Boolean = false,
-    httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long]
+    httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long],
+    retries: Int = HttpRemote.defaultRetries
 ) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
@@ -183,12 +184,14 @@ class HttpRemote(
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     val httpReq = HttpRequest(uri.renderString, req.body, req.metadata, req.userAgent)
-    call(httpReq, retries = 5)
+    call(httpReq, retries)
 
   override def healthCheck: Check = check
 }
 
 object HttpRemote:
+
+  val defaultRetries: Int = 2
 
   def of(
       client: Client[IO],
@@ -197,7 +200,8 @@ object HttpRemote:
       version: Version,
       meter: Meter[IO],
       name: String,
-      exposeMetadata: Boolean = false
+      exposeMetadata: Boolean = false,
+      retries: Int = defaultRetries
   ): Resource[IO, HttpRemote] =
     Resource
       .eval(
@@ -209,4 +213,4 @@ object HttpRemote:
           .withUnit("ms")
           .create
       )
-      .map(ttfb => new HttpRemote(client, uri, check, version, name, exposeMetadata, ttfb))
+      .map(ttfb => new HttpRemote(client, uri, check, version, name, exposeMetadata, ttfb, retries))
