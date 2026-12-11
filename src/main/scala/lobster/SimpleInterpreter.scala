@@ -261,16 +261,23 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
       case remote: RemoteDesc.OutlierDetection =>
         val isFailure =
           ErrorContext.failurePredicate(remote.nonErrorHttpStatusCodes.toSet, remote.jrpcErrorCodes.toSet)
+        val metricName = remote.remote match
+          case RemoteDesc.Ref(refName) => refName
+          case _                       => "outlier_detection"
         next(remote.remote).flatMap { child =>
-          Eff.fromResourceIO(
-            OutlierDetection.make(
-              child = child,
-              consecutiveFailures = remote.consecutiveFailures,
-              baseEjectionTime = remote.baseEjectionTime,
-              maxEjectionTime = remote.maxEjectionTime,
-              isFailure = isFailure
+          for
+            instruments <- Eff.fromIO(OutlierDetectionInstruments.init(metricName, meter))
+            od          <- Eff.fromResourceIO(
+              OutlierDetection.make(
+                child = child,
+                consecutiveFailures = remote.consecutiveFailures,
+                baseEjectionTime = remote.baseEjectionTime,
+                maxEjectionTime = remote.maxEjectionTime,
+                isFailure = isFailure,
+                instruments = instruments
+              )
             )
-          )
+          yield od
         }
 
     desc match
