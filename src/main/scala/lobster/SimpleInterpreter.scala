@@ -236,9 +236,23 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
       case remote: RemoteDesc.Cache =>
         next(remote.remote).flatMap { child =>
           for
-            perCache    <- Eff.fromResourceIO(ResponseCache.of(cacheDesc, remote.name, meter))
-            instruments <- Eff.fromIO(Instruments.init(meter))
-          yield new Cached(child, perCache, remote.ttl, remote.name, instruments)
+            perCache            <- Eff.fromResourceIO(ResponseCache.of(cacheDesc, remote.name, meter))
+            instruments         <- Eff.fromIO(Instruments.init(meter))
+            coalesceInstruments <-
+              if remote.coalesce then Eff.fromIO(CoalesceInstruments.init(meter))
+              else Eff.fromIO(IO.pure(CoalesceInstruments.noop))
+            cached <- Eff.fromResourceIO(
+              Cached.resource(
+                child,
+                perCache,
+                remote.ttl,
+                remote.name,
+                instruments,
+                coalesce = remote.coalesce,
+                coalesceInstruments = coalesceInstruments
+              )
+            )
+          yield cached
         }
 
       case remote: RemoteDesc.Coalesce =>

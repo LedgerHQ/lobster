@@ -103,10 +103,11 @@ package config
 }
 
 #Cache: {
-	type:   "Cache"
-	remote: #Remote
-	ttl:    #Duration
-	name:   string
+	type:      "Cache"
+	remote:    #Remote
+	ttl:       #Duration
+	name:      string
+	coalesce?: bool
 }
 
 // Deduplicates identical in-flight single HTTP JSON-RPC requests (singleflight).

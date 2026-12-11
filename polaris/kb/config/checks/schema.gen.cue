@@ -27,6 +27,7 @@ configSchemaCatalog: {
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "ttl", scalaType: "FiniteDuration", required: true},
 				{name: "name", scalaType: "String", required: true},
+				{name: "coalesce", scalaType: "Boolean", required: false},
 			]
 		}
 		"#CacheBudget": {

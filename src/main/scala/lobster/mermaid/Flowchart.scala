@@ -233,10 +233,13 @@ object Flowchart {
           .andThen(Context.define(desc, node(s"Instrumented 📊 ($name)")))
           .andThen(Context.addRelation(desc, childDesc, "instruments"))
 
-      case RemoteDesc.Cache(childDesc, ttl, _) =>
-        run(childDesc)
-          .andThen(Context.define(desc, node(s"Cache 🗄️ (ttl=$ttl)")))
-          .andThen(Context.addRelation(desc, childDesc, "caches"))
+      case c: RemoteDesc.Cache =>
+        val label =
+          if c.coalesce then s"Cache 🗄️ (ttl=${c.ttl}, coalesce)"
+          else s"Cache 🗄️ (ttl=${c.ttl})"
+        run(c.remote)
+          .andThen(Context.define(desc, node(label)))
+          .andThen(Context.addRelation(desc, c.remote, "caches"))
 
       case c: RemoteDesc.Coalesce =>
         run(c.remote)
