@@ -62,12 +62,15 @@ class PeakEwma private (
         Stream
           .bracketCase(Clock[IO].monotonic.map(_.toNanos).flatTap(_ => peer.acquire)): (startNs, exitCase) =>
             for
-              endNs     <- Clock[IO].monotonic.map(_.toNanos)
-              hasFailed <- exitCase match
-                case cats.effect.Resource.ExitCase.Succeeded => failedRef.get
-                case _                                       => IO.pure(true)
-              latencyOpt = Option.when(!hasFailed)(math.max(1.0, (endNs - startNs).toDouble))
-              _ <- peer.release(latencyOpt, endNs, decayNanos)
+              endNs   <- Clock[IO].monotonic.map(_.toNanos)
+              outcome <- exitCase match
+                case cats.effect.Resource.ExitCase.Canceled   => IO.pure(PeakEwma.ReleaseOutcome.Canceled)
+                case cats.effect.Resource.ExitCase.Errored(_) => IO.pure(PeakEwma.ReleaseOutcome.Failed)
+                case cats.effect.Resource.ExitCase.Succeeded  =>
+                  failedRef.get.map: failed =>
+                    if failed then PeakEwma.ReleaseOutcome.Failed
+                    else PeakEwma.ReleaseOutcome.Succeeded(math.max(1.0, (endNs - startNs).toDouble))
+              _ <- peer.release(outcome, endNs, decayNanos)
             yield ()
           .flatMap: _ =>
             peer
@@ -86,6 +89,11 @@ object PeakEwma:
   // Large penalty (~11.5 days in nanos) applied to an unobserved peer while its first probe is
   // in flight, preventing a burst of concurrent requests from flooding a cold peer.
   private val UnobservedPenalty: Double = 1e15
+
+  private[remotes] enum ReleaseOutcome:
+    case Succeeded(latencyNanos: Double)
+    case Failed
+    case Canceled
 
   private[remotes] final case class PeerState(
       inFlight: Long,
@@ -122,15 +130,18 @@ object PeakEwma:
     // Peak EWMA update (jump immediately on spike, gradually forget old spikes on faster responses):
     // https://github.com/tower-rs/tower/blob/df06d70dbea345facbffb5881fe8647f53bf424d/tower/src/load/peak_ewma.rs#L253-L279
     // https://github.com/twitter/finagle/blob/ca472deb355c7d3b8d7eb077223991e8c8f4ad8b/finagle-core/src/main/scala/com/twitter/finagle/loadbalancer/PeakEwma.scala#L54-L67
-    def release(latencyNanos: Option[Double], nowNanos: Long, decayNanos: Double): IO[Unit] =
+    def release(outcome: PeakEwma.ReleaseOutcome, nowNanos: Long, decayNanos: Double): IO[Unit] =
       stateRef.update: st =>
         val nextInFlight = math.max(0L, st.inFlight - 1L)
         val nextUpdated  =
           if !st.observed then nowNanos
           else if nowNanos - st.updatedAtNanos > 0L then nowNanos
           else st.updatedAtNanos
-        latencyNanos match
-          case None if !st.observed =>
+        outcome match
+          case PeakEwma.ReleaseOutcome.Canceled =>
+            // Client canceled before completion: release inFlight without penalizing or observing the peer.
+            st.copy(inFlight = nextInFlight)
+          case PeakEwma.ReleaseOutcome.Failed if !st.observed =>
             // Failed cold probe: seed with decayNanos so healthy peers win immediately
             // while still decaying over `decay` to allow re-probing later.
             PeerState(
@@ -139,9 +150,9 @@ object PeakEwma:
               updatedAtNanos = nowNanos,
               observed = true
             )
-          case None =>
+          case PeakEwma.ReleaseOutcome.Failed =>
             st.copy(inFlight = nextInFlight)
-          case Some(latency) =>
+          case PeakEwma.ReleaseOutcome.Succeeded(latency) =>
             val nextLatency =
               if !st.observed || latency > st.latencyNanos then latency
               else

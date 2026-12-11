@@ -72,9 +72,17 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       peer = new PeakEwma.ObservedPeer(dummy, stateRef)
       _ <- peer.acquire *> peer.acquire
       // Fiber B finishes later at t = 10s with a 500ms spike
-      _ <- peer.release(Some(500.millis.toNanos.toDouble), nowNanos = 10.seconds.toNanos, decayNanos = decayNs)
+      _ <- peer.release(
+        PeakEwma.ReleaseOutcome.Succeeded(500.millis.toNanos.toDouble),
+        nowNanos = 10.seconds.toNanos,
+        decayNanos = decayNs
+      )
       // Preempted Fiber A finishes with an older timestamp t = 2s and a fast 5ms latency
-      _    <- peer.release(Some(5.millis.toNanos.toDouble), nowNanos = 2.seconds.toNanos, decayNanos = decayNs)
+      _ <- peer.release(
+        PeakEwma.ReleaseOutcome.Succeeded(5.millis.toNanos.toDouble),
+        nowNanos = 2.seconds.toNanos,
+        decayNanos = decayNs
+      )
       st   <- peer.state
       cost <- peer.cost(nowNanos = 10.seconds.toNanos, decayNanos = decayNs)
       _    <- IO(assertEquals(st.updatedAtNanos, 10.seconds.toNanos, "updatedAtNanos must never move backward"))
@@ -91,8 +99,12 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     for
       stateRef <- Ref.of[IO, PeakEwma.PeerState](PeakEwma.PeerState(0L, 0.0, 0L, observed = false))
       peer = new PeakEwma.ObservedPeer(dummy, stateRef)
-      _         <- peer.acquire
-      _         <- peer.release(Some(spikeNs), nowNanos = 10.seconds.toNanos, decayNanos = decayNs)
+      _ <- peer.acquire
+      _ <- peer.release(
+        PeakEwma.ReleaseOutcome.Succeeded(spikeNs),
+        nowNanos = 10.seconds.toNanos,
+        decayNanos = decayNs
+      )
       costOld   <- peer.cost(nowNanos = 5.seconds.toNanos, decayNanos = decayNs)
       costAt10s <- peer.cost(nowNanos = 10.seconds.toNanos, decayNanos = decayNs)
       costAt20s <- peer.cost(nowNanos = 20.seconds.toNanos, decayNanos = decayNs)
@@ -223,13 +235,33 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       ref <- Ref.of[IO, PeakEwma.PeerState](PeakEwma.PeerState(0L, 0.0, 0L, observed = false))
       peer = new PeakEwma.ObservedPeer(remote, ref)
       t0   = -10_000_000_000L
-      _       <- peer.acquire
-      _       <- peer.release(Some(5_000_000.0), nowNanos = t0, decayNanos = 1_000_000_000.0)
-      st1     <- ref.get
+      _   <- peer.acquire
+      _   <- peer.release(PeakEwma.ReleaseOutcome.Succeeded(5_000_000.0), nowNanos = t0, decayNanos = 1_000_000_000.0)
+      st1 <- ref.get
       costAt0 <- peer.cost(nowNanos = t0, decayNanos = 1_000_000_000.0)
       costAt1 <- peer.cost(nowNanos = t0 + 1_000_000_000L, decayNanos = 1_000_000_000.0)
     yield
       assertEquals(st1.updatedAtNanos, t0)
       assertEqualsDouble(costAt0, 5_000_000.0, 1e-6)
       assert(costAt1 < costAt0 * 0.5, s"expected decay after 1*decay, got costAt0=$costAt0 costAt1=$costAt1")
+  }
+
+  test("client cancellation during cold probe does not penalize or mark peer observed") {
+    for
+      started <- cats.effect.Deferred[IO, Unit]
+      slow = new Remote:
+        override val healthCheck: Check                                = Check.always
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(started.complete(()) *> IO.never[ResponseFrame])
+      strategy <- PeakEwma.make(List(slow), decay = 10.seconds)
+      lb = LoadBalancer(strategy)
+      fiber  <- lb(sampleReq).compile.drain.start
+      _      <- started.get
+      _      <- fiber.cancel
+      states <- strategy.peerStates
+    yield
+      assertEquals(states.size, 1)
+      assertEquals(states.head.inFlight, 0L)
+      assertEquals(states.head.observed, false)
+      assertEquals(states.head.latencyNanos, 0.0)
   }
