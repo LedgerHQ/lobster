@@ -16,31 +16,33 @@ import (
 
 // Every hand-written CUE config struct definition under polaris/kb/config/.
 _cueConfigDefs: {
-	"#LobsterConfig":    cfg.#LobsterConfig
-	"#Topology":         cfg.#Topology
-	"#Frontend":         cfg.#Frontend
-	"#RpcErrorLog":      cfg.#RpcErrorLog
-	"#CacheBudget":      cfg.#CacheBudget
-	"#UserAgent":        cfg.#UserAgent
-	"#WeightedRemote":   cfg.#WeightedRemote
-	"#SwitchBranch":     cfg.#SwitchBranch
-	"#QueryParamBranch": cfg.#QueryParamBranch
-	"#HttpEndpoint":     cfg.#HttpEndpoint
-	"#WsEndpoint":       cfg.#WsEndpoint
-	"#LoadBalancer":     cfg.#LoadBalancer
-	"#FallBack":         cfg.#FallBack
-	"#JrpcFailover":     cfg.#JrpcFailover
-	"#Switch":           cfg.#Switch
-	"#QueryParamSwitch": cfg.#QueryParamSwitch
-	"#Rewrite":          cfg.#Rewrite
-	"#Instrumented":     cfg.#Instrumented
-	"#Cache":            cfg.#Cache
-	"#Coalesce":         cfg.#Coalesce
-	"#Backpressure":     cfg.#Backpressure
-	"#Deny":             cfg.#Deny
-	"#MethodFilter":     cfg.#MethodFilter
-	"#RefreshConfig":    cfg.#RefreshConfig
-	"#TokenBucket":      cfg.#TokenBucket
+	"#LobsterConfig":      cfg.#LobsterConfig
+	"#Topology":           cfg.#Topology
+	"#Frontend":           cfg.#Frontend
+	"#RpcErrorLog":        cfg.#RpcErrorLog
+	"#CacheBudget":        cfg.#CacheBudget
+	"#UserAgent":          cfg.#UserAgent
+	"#WeightedRemote":     cfg.#WeightedRemote
+	"#SwitchBranch":       cfg.#SwitchBranch
+	"#QueryParamBranch":   cfg.#QueryParamBranch
+	"#HttpEndpoint":       cfg.#HttpEndpoint
+	"#WsEndpoint":         cfg.#WsEndpoint
+	"#LoadBalancer":       cfg.#LoadBalancer
+	"#WeightedRoundRobin": cfg.#WeightedRoundRobin
+	"#PeakEwma":           cfg.#PeakEwma
+	"#FallBack":           cfg.#FallBack
+	"#JrpcFailover":       cfg.#JrpcFailover
+	"#Switch":             cfg.#Switch
+	"#QueryParamSwitch":   cfg.#QueryParamSwitch
+	"#Rewrite":            cfg.#Rewrite
+	"#Instrumented":       cfg.#Instrumented
+	"#Cache":              cfg.#Cache
+	"#Coalesce":           cfg.#Coalesce
+	"#Backpressure":       cfg.#Backpressure
+	"#Deny":               cfg.#Deny
+	"#MethodFilter":       cfg.#MethodFilter
+	"#RefreshConfig":      cfg.#RefreshConfig
+	"#TokenBucket":        cfg.#TokenBucket
 }
 
 _enumConstraints: {
@@ -84,6 +86,11 @@ _unionChecks: {
 	backpressure: {
 		for tag in configSchemaCatalog.unions.BackpressureStrategy {
 			(tag): cfg.#BackpressureStrategy & {type: tag, ...}
+		}
+	}
+	loadBalancer: {
+		for tag in configSchemaCatalog.unions.LoadBalancerStrategy {
+			(tag): cfg.#LoadBalancerStrategy & {type: tag, ...}
 		}
 	}
 	healthCheck: {

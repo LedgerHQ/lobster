@@ -155,7 +155,7 @@ final private class WsUpstream(
     case other                      => other
 
   def call(written: Option[Deferred[IO, Unit]])(wire: WireRequest): Stream[IO, ResponseFrame] =
-    def failed(error: JrpcError) = Stream.emit(ResponseFrame.lobsterErrorResponse(wire.id, error))
+    def failed(error: JrpcError) = Stream.emit(ResponseFrame.transportErrorResponse(wire.id, error, error.message))
 
     // The node gets an id of this socket, never reused: a late response, after a timeout, cannot
     // reach a later request, and two requests of the client can have the same id.
@@ -368,7 +368,15 @@ final class WsRemote(
         }
       case Left(e) =>
         Stream.exec(warn(s"[$name] WS upstream connection failed: ${e.getMessage}")) ++
-          Stream.emits(wires).map(wire => ResponseFrame.lobsterErrorResponse(wire.id, WsRemote.unavailableError(e)))
+          Stream
+            .emits(wires)
+            .map(wire =>
+              ResponseFrame.transportErrorResponse(
+                wire.id,
+                WsRemote.unavailableError(e),
+                Option(e.getMessage).getOrElse(e.getClass.getSimpleName)
+              )
+            )
 
   private def connect(downstream: WsUpstream.Client): Resource[IO, WsUpstream] =
     for

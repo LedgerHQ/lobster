@@ -13,16 +13,44 @@ final case class IDContext(value: RequestID, from: Int, to: Int)
 
 // Where an error response comes from. The logs depend on it.
 enum ErrorSource:
-  case Node                     // the node answered with an error
-  case EmptyResult              // the node answered with result: null (and no error object)
-  case Lobster(message: String) // Lobster failed: timeout, node unreachable, ...
-  case Policy                   // Lobster refused the method on purpose: Deny, MethodFilter
+  case Node                                       // the node answered with an error
+  case EmptyResult                                // the node answered with result: null (and no error object)
+  case UpstreamHttp(status: Int, message: String) // the upstream returned a non-2xx HTTP status (e.g. 429, 502, 503)
+  case Transport(message: String)                 // connection refused, timeout, TCP reset, ...
+  case Lobster(message: String)                   // Lobster internal failure
+  case Policy                                     // Lobster refused the method on purpose: Deny, MethodFilter
 
 final case class ErrorContext(
     source: ErrorSource,
     code: Option[Int] = None,
     message: Option[String] = None
 )
+
+object ErrorContext:
+  /**
+   * Default upstream failure classifier: HTTP 429, HTTP 5xx, and transport errors.
+   */
+  val isUpstreamFailure: ErrorContext => Boolean = failurePredicate()
+
+  /**
+   * Builds a failure classifier treating HTTP 429, HTTP 5xx (excluding `nonErrorHttpStatusCodes`),
+   * transport errors, and JSON-RPC errors matching `jrpcErrorCodes` as failures.
+   */
+  def failurePredicate(
+      nonErrorHttpStatusCodes: Set[Int] = Set.empty,
+      jrpcErrorCodes: Set[Int] = Set.empty
+  ): ErrorContext => Boolean =
+    err =>
+      err.source match
+        case ErrorSource.UpstreamHttp(status, _) =>
+          ((status == 429 || status >= 500) && !nonErrorHttpStatusCodes.contains(status)) ||
+          err.code.exists(jrpcErrorCodes.contains)
+        case _: ErrorSource.Transport =>
+          true
+        case ErrorSource.Node =>
+          err.code.exists(jrpcErrorCodes.contains)
+        case _ =>
+          false
 
 enum ResponseFrame:
   case Header(chunk: Chunk[Byte], id: Option[IDContext] = None)
@@ -50,6 +78,17 @@ object ResponseFrame:
 
   def lobsterErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Lobster(error.message))
+
+  def upstreamHttpErrorResponse(
+      id: RequestID,
+      error: JrpcError,
+      status: Int,
+      message: String
+  ): ResponseFrame.ErrorBodyEnd =
+    errorResponse(id, error, ErrorSource.UpstreamHttp(status, message))
+
+  def transportErrorResponse(id: RequestID, error: JrpcError, message: String): ResponseFrame.ErrorBodyEnd =
+    errorResponse(id, error, ErrorSource.Transport(message))
 
   def policyErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Policy)

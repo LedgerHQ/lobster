@@ -16,6 +16,7 @@ import lobster.desc.BackpressureStrategyDesc
 import lobster.desc.CacheDesc
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
+import lobster.desc.LoadBalancerStrategyDesc
 import lobster.desc.RemoteDesc
 import lobster.remotes.*
 import lobster.streams.decode
@@ -178,10 +179,16 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
       case remote: RemoteDesc.WsEndpoint   => buildWsEndpoint(remote, exposeMetadata)
 
       case remote: RemoteDesc.LoadBalancer =>
-        val branches = remote.remotes.traverse { branch =>
-          next(branch.remote).tupleRight(branch.weight)
-        }
-        branches.flatMap(remotes => Eff.fromIO(LoadBalancer.weightedRoundRobin(remotes.toMap)))
+        remote.strategy match
+          case LoadBalancerStrategyDesc.WeightedRoundRobin =>
+            val branches = remote.remotes.traverse(branch => next(branch.remote).tupleRight(branch.weight))
+            branches.flatMap(remotes => Eff.fromIO(LoadBalancer.weightedRoundRobin(remotes.toMap)))
+          case d: LoadBalancerStrategyDesc.PeakEwma =>
+            val isFailure = ErrorContext.failurePredicate(d.nonErrorHttpStatusCodes.toSet, d.jrpcErrorCodes.toSet)
+            val branches  = remote.remotes.traverse(branch => next(branch.remote))
+            branches.flatMap(remotes =>
+              Eff.fromIO(LoadBalancer.peakEwma(remotes, decay = d.decay, isFailure = isFailure))
+            )
 
       case remote: RemoteDesc.FallBack =>
         (next(remote.primary), next(remote.fallback)).mapN(Fallback.apply)

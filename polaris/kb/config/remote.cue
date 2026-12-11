@@ -37,9 +37,24 @@ package config
 	weight: int & >0
 }
 
+#WeightedRoundRobin: {
+	type: "WeightedRoundRobin"
+}
+
+#PeakEwma: {
+	type:                     "PeakEwma"
+	decay?:                   #Duration
+	nonErrorHttpStatusCodes?: [...int]
+	jrpcErrorCodes?:          [...int]
+}
+
+// Pluggable peer selection strategy (discriminated by `type`).
+#LoadBalancerStrategy: #WeightedRoundRobin | #PeakEwma
+
 #LoadBalancer: {
-	type:    "LoadBalancer"
-	remotes: [...#WeightedRemote]
+	type:      "LoadBalancer"
+	remotes:   [...#WeightedRemote]
+	strategy?: #LoadBalancerStrategy
 }
 
 #FallBack: {

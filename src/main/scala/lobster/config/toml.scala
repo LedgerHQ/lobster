@@ -133,10 +133,16 @@ given Codec[RoutingMode] =
 given Codec[Map[RpcMethod, RpcMethod]] =
   Codec.summon[Map[String, String]].map(_.map((k, v) => RpcMethod(k) -> RpcMethod(v)))
 
-given Codec[CacheDesc]               = Codec.derived
-given Codec[RemoteDesc.Ref]          = Codec.derived
-given Codec[RemoteDesc.HttpEndpoint] = Codec.derived
-given Codec[RemoteDesc.WsEndpoint]   = Codec.derived
+given Codec[CacheDesc]                         = Codec.derived
+given Codec[RemoteDesc.Ref]                    = Codec.derived
+given Codec[RemoteDesc.HttpEndpoint]           = Codec.derived
+given Codec[RemoteDesc.WsEndpoint]             = Codec.derived
+given Codec[LoadBalancerStrategyDesc.PeakEwma] = Codec.derived
+given Codec[LoadBalancerStrategyDesc]          =
+  Codec.discriminated("type"):
+    case "WeightedRoundRobin" => Codec.constant(LoadBalancerStrategyDesc.WeightedRoundRobin)
+    case "PeakEwma"           => Codec.summon[LoadBalancerStrategyDesc.PeakEwma].widen
+
 given Codec[RemoteDesc.LoadBalancer] = Codec.derived
 given Codec[RemoteDesc.FallBack]     = Codec.derived
 given Codec[FailoverHealthMode]      =
