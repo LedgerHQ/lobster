@@ -23,7 +23,8 @@ case class Instruments(
     requestCount: Counter[IO, Long],
     incomingRequestCount: Counter[IO, Long],
     responseBytes: Histogram[IO, Long],
-    cacheHitCount: Counter[IO, Long]
+    cacheHitCount: Counter[IO, Long],
+    coalesceJoinedCount: Counter[IO, Long]
 ):
   def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
     if check then health.record(1L, attributes) else health.record(0L, attributes)
@@ -33,6 +34,9 @@ case class Instruments(
 
   def recordCacheOutcome(reqs: List[WireRequest], hit: Boolean, attributes: Attribute[?]*): IO[Unit] =
     Instruments.addByMethod(cacheHitCount, reqs, attributes :+ Attribute("hit", hit))
+
+  def recordCoalesceJoined(method: RpcMethod, attributes: Attribute[?]*): IO[Unit] =
+    coalesceJoinedCount.inc((attributes :+ Attribute("method", method.value))*)
 
   def recordBatch(attributes: Attribute[?]*): Resource[IO, Unit] =
     val base      = Attributes.fromSpecific(attributes)
@@ -105,8 +109,22 @@ object Instruments {
       .withUnit("{request}")
       .create
 
-    (health, batchNumber, batchDuration, requestNumber, incomingRequestNumber, responseBytes, cacheHitNumber)
-      .mapN(Instruments.apply)
+    val coalesceJoinedNumber = meter
+      .counter[Long]("lobster_remote_coalesce_joined_number")
+      .withDescription("Number of JSON-RPC requests deduplicated by joining an identical in-flight upstream call")
+      .withUnit("{request}")
+      .create
+
+    (
+      health,
+      batchNumber,
+      batchDuration,
+      requestNumber,
+      incomingRequestNumber,
+      responseBytes,
+      cacheHitNumber,
+      coalesceJoinedNumber
+    ).mapN(Instruments.apply)
 
   def noop: Instruments = Instruments(
     health = Gauge.noop[IO, Long],
@@ -115,6 +133,7 @@ object Instruments {
     requestCount = Counter.noop[IO, Long],
     incomingRequestCount = Counter.noop[IO, Long],
     responseBytes = Histogram.noop[IO, Long],
-    cacheHitCount = Counter.noop[IO, Long]
+    cacheHitCount = Counter.noop[IO, Long],
+    coalesceJoinedCount = Counter.noop[IO, Long]
   )
 }

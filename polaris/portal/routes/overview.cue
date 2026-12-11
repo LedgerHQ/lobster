@@ -139,7 +139,7 @@ import (
 					<tr><td><span class="ld-tag ld-tag--purple">Leaf</span></td><td><a href="/remotes/http-endpoint/"><code>HttpEndpoint</code></a>, <a href="/remotes/ws-endpoint/"><code>WsEndpoint</code></a></td><td>Talk to HTTP or WebSocket upstream servers.</td></tr>
 					<tr><td><span class="ld-tag">Routing</span></td><td><a href="/remotes/load-balancer/"><code>LoadBalancer</code></a>, <a href="/remotes/switch/"><code>Switch</code></a>, <a href="/remotes/query-param-switch/"><code>QueryParamSwitch</code></a></td><td>Balance traffic or route by method and query parameter.</td></tr>
 					<tr><td><span class="ld-tag">Resilience</span></td><td><a href="/remotes/fallback/"><code>FallBack</code></a>, <a href="/remotes/jrpc-failover/"><code>JrpcFailover</code></a>, <a href="/remotes/backpressure/"><code>Backpressure</code></a></td><td>Handle unhealthy backends, JSON-RPC errors, and quotas.</td></tr>
-					<tr><td><span class="ld-tag">Performance</span></td><td><a href="/remotes/cache/"><code>Cache</code></a>, <a href="/remotes/coalesce/"><code>Coalesce</code></a></td><td>Cache responses in Caffeine and merge identical in-flight calls.</td></tr>
+					<tr><td><span class="ld-tag">Performance</span></td><td><a href="/remotes/cache/"><code>Cache</code></a></td><td>Cache responses in Caffeine and merge identical in-flight calls.</td></tr>
 					<tr><td><span class="ld-tag">Policy &amp; Ops</span></td><td><a href="/remotes/method-filter/"><code>MethodFilter</code></a>, <a href="/remotes/deny/"><code>Deny</code></a>, <a href="/remotes/rewrite/"><code>Rewrite</code></a>, <a href="/remotes/instrumented/"><code>Instrumented</code></a>, <a href="/remotes/ref/"><code>Ref</code></a></td><td>Filter methods, rewrite names, add metrics, and share instances.</td></tr>
 					</tbody>
 					</table>
@@ -149,7 +149,7 @@ import (
 					<h3>Typical production stack</h3>
 					<p>Put <code>Cache</code> outside <code>Backpressure</code> so cache hits do not spend upstream tokens.</p>
 					<div class="ld-trace-chain">
-					<span>Frontend &rarr; Switch &rarr; Cache &rarr; Coalesce</span>
+					<span>Frontend &rarr; Switch &rarr; Cache</span>
 					<span class="ld-trace-arrow">&darr; on miss</span>
 					<span class="ld-trace-src">Backpressure &rarr; JrpcFailover &rarr; HttpEndpoint</span>
 					</div>

@@ -219,15 +219,16 @@ remoteGuides: {
 	}
 
 	Cache: {
-		summary: "Caches successful JSON-RPC responses in Caffeine for `ttl`."
+		summary: "Caches successful JSON-RPC responses in Caffeine for `ttl` and coalesces concurrent identical misses."
 		behavior: """
 			The cache key is `(nodeId, method, params, metadata)`.
 			On a hit, `Cache` splices the caller `id` into the cached bytes without JSON re-parsing.
-			Only misses go upstream.
+			On concurrent HTTP misses, one leader streams and fills a shared in-progress buffer while followers read at their own cursor from `t = 0` until `BodyEnd` (no `TTFB -> BodyEnd` gap, no duplicate buffering or `cache.put`).
+			Set `ttl = "0s"` for pure in-flight deduplication without storing entries in Caffeine.
 			Errored responses, duplicate-ID batch items, and responses over `cache.maxBytes` (default 64 MiB) are not cached.
-			`Cache` records `lobster_remote_cache_hit_number`, `lobster_cache_evictions`, and `lobster_cache_eviction_weight`.
+			`Cache` records `lobster_remote_cache_hit_number`, `lobster_remote_coalesce_joined_number`, `lobster_cache_evictions`, and `lobster_cache_eviction_weight`.
 			"""
-		whenToUse: "Put `Cache` in front of read methods and outside `Backpressure` so hits do not spend tokens."
+		whenToUse: "Put `Cache` in front of read methods and outside `Backpressure` so hits and coalesced misses do not spend tokens."
 		minimalToml: """
 			[remote.backends.cached_eth]
 			type = "Cache"
@@ -235,29 +236,8 @@ remoteGuides: {
 			ttl = "10s"
 			remote = "eth_node"
 			"""
-		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
-		reviewedAt: "2026-12-03"
-	}
-
-	Coalesce: {
-		summary: "Merges concurrent identical in-flight HTTP JSON-RPC calls into one upstream call."
-		behavior: """
-			While a leader waits for the first upstream chunk, callers with the same `(method, params, metadata)` attach as followers.
-			When the first chunk arrives, the flight leaves the in-flight map and streams frames live to all followers.
-			Each follower receives its own spliced JSON-RPC `id`.
-			If no follower joins, `Coalesce` passes the stream through with zero copies.
-			For batch items where `id` follows `result`, `batchObjectMaxBytes` (default 512 KiB) caps per-object buffering before followers fall back to upstream.
-			WebSocket requests pass through without coalescing.
-			"""
-		whenToUse: "Put `Coalesce` behind `Cache` or in front of hot read nodes to prevent thundering herds."
-		minimalToml: """
-			[remote.backends.singleflight]
-			type = "Coalesce"
-			name = "eth-coalesce"
-			remote = "eth_node"
-			"""
-		about:      ["src/main/scala/lobster/remotes/Coalesce.scala", "src/test/scala/lobster/remotes/CoalesceTest.scala"]
-		reviewedAt: "2026-12-03"
+		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/cache/StreamingFill.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
+		reviewedAt: "2026-12-11"
 	}
 
 	Backpressure: {

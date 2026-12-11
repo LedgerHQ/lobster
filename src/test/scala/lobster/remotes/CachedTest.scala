@@ -480,6 +480,303 @@ class CachedTest extends munit.CatsEffectSuite {
         )
     }
   }
+
+  test("concurrent misses share a single upstream call and invoke cache.put only once") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+    import java.nio.charset.StandardCharsets.UTF_8
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { underlying =>
+      for
+        puts    <- Ref.of[IO, Int](0)
+        calls   <- Ref.of[IO, Int](0)
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        spyCache = new ResponseCache:
+          override def maxBytes: Long              = underlying.maxBytes
+          override def get(key: ResponseCache.Key) = underlying.get(key)
+          override def cleanUp: IO[Unit]           = underlying.cleanUp
+          override def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit] =
+            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+
+        payload = "b" * 2048
+        inner   = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val wr   = req.body.values.head
+            val json = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
+            Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >>
+              Stream
+                .emits(json.getBytes(UTF_8).grouped(256).map(fs2.Chunk.array).toVector)
+                .flatMap(Stream.chunk)
+                .through(streams.decode)
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, spyCache, ttl, "test-single-writer").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            f1        <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).start
+            _         <- started.get
+            f2        <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).start
+            f3        <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 3))).start
+            f4        <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 4))).start
+            _         <- IO.sleep(20.millis)
+            _         <- release.complete(())
+            r1        <- f1.joinWithNever
+            r2        <- f2.joinWithNever
+            r3        <- f3.joinWithNever
+            r4        <- f4.joinWithNever
+            r5        <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 5)))
+            callCount <- calls.get
+            putCount  <- puts.get
+          yield
+            assertEquals(callCount, 1)
+            assertEquals(putCount, 1)
+            List((1, r1), (2, r2), (3, r3), (4, r4), (5, r5)).foreach { case (id, res) =>
+              assertEquals(
+                res,
+                CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(id), Json.fromString(payload))))
+              )
+            }
+        }
+      yield ()
+    }
+  }
+
+  test("follower joining after TTFB and before BodyEnd still coalesces without a second upstream call") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+    import java.nio.charset.StandardCharsets.UTF_8
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { underlying =>
+      for
+        puts      <- Ref.of[IO, Int](0)
+        calls     <- Ref.of[IO, Int](0)
+        firstSent <- Deferred[IO, Unit]
+        release2  <- Deferred[IO, Unit]
+        spyCache = new ResponseCache:
+          override def maxBytes: Long              = underlying.maxBytes
+          override def get(key: ResponseCache.Key) = underlying.get(key)
+          override def cleanUp: IO[Unit]           = underlying.cleanUp
+          override def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit] =
+            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+
+        payload = "w" * 2048
+        inner   = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val wr    = req.body.values.head
+            val json  = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
+            val bytes = json.getBytes(UTF_8)
+            val mid   = bytes.length / 2
+            Stream.exec(calls.update(_ + 1)) ++
+              (Stream.chunk(fs2.Chunk.array(bytes.take(mid))) ++
+                Stream.exec(firstSent.complete(()) *> release2.get) ++
+                Stream.chunk(fs2.Chunk.array(bytes.drop(mid))))
+                .through(streams.decode)
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, spyCache, ttl, "test-midstream-join").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).start
+            // Wait until TTFB has ALREADY passed and the leader is mid-download.
+            _         <- firstSent.get
+            _         <- IO.sleep(20.millis)
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).start
+            _         <- IO.sleep(20.millis)
+            _         <- release2.complete(())
+            rLeader   <- fLeader.joinWithNever
+            rFollower <- fFollower.joinWithNever
+            callCount <- calls.get
+            putCount  <- puts.get
+          yield
+            assertEquals(callCount, 1)
+            assertEquals(putCount, 1)
+            assertEquals(
+              rLeader,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString(payload))))
+            )
+            assertEquals(
+              rFollower,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString(payload))))
+            )
+        }
+      yield ()
+    }
+  }
+
+  test("slow follower over >100 chunks never overflows or truncates") {
+    import cats.effect.Deferred
+    import java.nio.charset.StandardCharsets.UTF_8
+
+    val payload = "s" * (120 * 128) // ~120 chunks of 128 bytes
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        started    <- Deferred[IO, Unit]
+        release    <- Deferred[IO, Unit]
+        leaderDone <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val wr   = req.body.values.head
+            val json = s"""{"jsonrpc":"2.0","id":${wr.id.show},"result":"$payload"}"""
+            Stream.eval(started.complete(()) *> release.get) >>
+              Stream
+                .emits(json.getBytes(UTF_8).grouped(128).map(fs2.Chunk.array).toVector)
+                .flatMap(Stream.chunk)
+                .through(streams.decode)
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, ttl, "test-slow-follower").use { cached =>
+          for
+            fLeader <- RemoteClient(cached)
+              .process(httpRequestOf(mkJrpcRequest("getBlock", id = 1)))
+              .guarantee(leaderDone.complete(()).void)
+              .start
+            _ <- started.get
+            // Slow follower stalls on frame 0 until the leader has completely finished.
+            fFollower <- cached(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).zipWithIndex
+              .evalMap { case (frame, idx) => if idx == 0 then leaderDone.get.as(frame) else IO.pure(frame) }
+              .through(streams.encode(Shape.Single))
+              .compile
+              .toList
+              .map(chunks => new String(fs2.Chunk.concat(chunks).toArray, UTF_8))
+              .start
+            _         <- IO.sleep(20.millis)
+            _         <- release.complete(())
+            _         <- fLeader.joinWithNever
+            rFollower <- fFollower.joinWithNever
+          yield assertEquals(rFollower, s"""{"jsonrpc":"2.0","id":2,"result":"$payload"}""")
+        }
+      yield ()
+    }
+  }
+
+  test("leader disconnect after TTFB keeps upstream detached so followers complete and cache is populated") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+    import java.nio.charset.StandardCharsets.UTF_8
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { underlying =>
+      for
+        puts      <- Ref.of[IO, Int](0)
+        calls     <- Ref.of[IO, Int](0)
+        started   <- Deferred[IO, Unit]
+        release1  <- Deferred[IO, Unit]
+        firstSent <- Deferred[IO, Unit]
+        release2  <- Deferred[IO, Unit]
+        spyCache = new ResponseCache:
+          override def maxBytes: Long              = underlying.maxBytes
+          override def get(key: ResponseCache.Key) = underlying.get(key)
+          override def cleanUp: IO[Unit]           = underlying.cleanUp
+          override def put(
+              key: ResponseCache.Key,
+              bytes: Array[Byte],
+              id: RequestID,
+              bounds: (Int, Int),
+              ttl: FiniteDuration,
+              metadata: Option[fs2.Chunk[Byte]]
+          ): IO[Unit] =
+            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+
+        payload = "c" * 2048
+        inner   = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val wr    = req.body.values.head
+            val json  = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
+            val bytes = json.getBytes(UTF_8)
+            val mid   = bytes.length / 2
+            Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release1.get) >>
+              (Stream.chunk(fs2.Chunk.array(bytes.take(mid))) ++
+                Stream.exec(firstSent.complete(()) *> release2.get) ++
+                Stream.chunk(fs2.Chunk.array(bytes.drop(mid))))
+                .through(streams.decode)
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, spyCache, ttl, "test-detach").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            fLeader   <- cached(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).take(1).compile.drain.start
+            _         <- started.get
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).start
+            _         <- IO.sleep(20.millis)
+            _         <- release1.complete(())
+            _         <- firstSent.get
+            _         <- fLeader.joinWithNever
+            _         <- IO.sleep(20.millis)
+            _         <- release2.complete(())
+            rFollower <- fFollower.joinWithNever
+            rCached   <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 3)))
+            callCount <- calls.get
+            putCount  <- puts.get
+          yield
+            assertEquals(callCount, 1)
+            assertEquals(putCount, 1)
+            assertEquals(
+              rFollower,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString(payload))))
+            )
+            assertEquals(
+              rCached,
+              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(3), Json.fromString(payload))))
+            )
+        }
+      yield ()
+    }
+  }
+
+  test("ttl = 0s deduplicates concurrent in-flight requests without caching sequential calls") {
+    import cats.effect.Deferred
+    import cats.effect.Ref
+
+    ResponseCache.of(cacheDesc, "test", Meter.noop[IO]).use { cache =>
+      for
+        calls   <- Ref.of[IO, Int](0)
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            val r = req.body.values.head
+            Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
+              val gate  = if n == 1 then Stream.exec(started.complete(()) *> release.get) else Stream.empty
+              val bytes = jsonResp(r.id, n.asJson).noSpaces.getBytes("UTF-8")
+              gate ++ Stream.emit(Fixtures.bodyEnd(bytes, r.id))
+            }
+          override def healthCheck: Check = Check.always
+
+        _ <- Cached.resource(inner, cache, 0.seconds, "test-zero-ttl").use { cached =>
+          val client = RemoteClient(cached)
+          for
+            f1    <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
+            _     <- started.get
+            f2    <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
+            _     <- IO.sleep(20.millis)
+            _     <- release.complete(())
+            r1    <- f1.joinWithNever
+            r2    <- f2.joinWithNever
+            r3    <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 3)))
+            count <- calls.get
+          yield
+            assertEquals(count, 2)
+            assertEquals(r1, CompletedResponse.simpleMockWithID(RequestID.Num(1), 1))
+            assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(2), 1))
+            assertEquals(r3, CompletedResponse.simpleMockWithID(RequestID.Num(3), 2))
+        }
+      yield ()
+    }
+  }
 }
 
 object CachedTest:

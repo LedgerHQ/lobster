@@ -13,7 +13,6 @@ import "list"
 _knownRemoteTypes: [
 	"Backpressure",
 	"Cache",
-	"Coalesce",
 	"Deny",
 	"FallBack",
 	"HttpEndpoint",
@@ -57,7 +56,7 @@ remoteChecks: {
 	"R5c: FallBack health is AnyOfChildren":     remotesCatalog.remotes.FallBack.healthSemantics == "AnyOfChildren"
 
 	// @invariant: R6, single-child decorators delegate health check to their wrapped remote.
-	for name in ["Rewrite", "Instrumented", "Cache", "Coalesce", "Backpressure", "MethodFilter"] {
+	for name in ["Rewrite", "Instrumented", "Cache", "Backpressure", "MethodFilter"] {
 		"R6 \(name): decorator delegates health to child": remotesCatalog.remotes[name].healthSemantics == "DelegatesToChild"
 	}
 
