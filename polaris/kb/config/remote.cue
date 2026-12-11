@@ -110,10 +110,11 @@ package config
 
 // Deduplicates identical in-flight single HTTP JSON-RPC requests (singleflight).
 #Coalesce: {
-	type:                 "Coalesce"
-	remote:               #Remote
-	name:                 string
-	batchObjectMaxBytes?: int & >0
+	type:                  "Coalesce"
+	remote:                #Remote
+	name:                  string
+	batchObjectMaxBytes?:  int & >0
+	followerBufferChunks?: int & >0
 }
 
 // Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side

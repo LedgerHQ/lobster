@@ -628,6 +628,158 @@ class CoalesceTest extends munit.CatsEffectSuite:
       assert(largeCapResp.contains(bigPayload))
   }
 
+  test("TOML config parses Coalesce with explicit followerBufferChunks and rejects non-positive values") {
+    def mkToml(chunks: Int) =
+      s"""
+         |[remote.backends.node]
+         |type = "HttpEndpoint"
+         |name = "node"
+         |uri = "http://localhost:8899"
+         |
+         |[remote.backends.coalesced]
+         |type = "Coalesce"
+         |name = "coalesced"
+         |remote = "node"
+         |followerBufferChunks = $chunks
+         |
+         |[remote.frontends."/"]
+         |httpPath = "/"
+         |remote = "coalesced"
+         |""".stripMargin
+
+    val valid = config.parse(mkToml(256), Map.empty)
+    assert(valid.isRight, s"expected valid config, got $valid")
+    assertEquals(
+      valid.toOption.get.remote.backends("coalesced"),
+      RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coalesced", followerBufferChunks = 256)
+    )
+
+    assert(config.parse(mkToml(0), Map.empty).isLeft, "expected followerBufferChunks = 0 to be rejected")
+    assert(config.parse(mkToml(-5), Map.empty).isLeft, "expected negative followerBufferChunks to be rejected")
+  }
+
+  test("leader disconnect after TTFB keeps upstream detached so active followers receive the full response") {
+    val payload = "p" * 4096
+    for
+      started   <- Deferred[IO, Unit]
+      release1  <- Deferred[IO, Unit]
+      firstSent <- Deferred[IO, Unit]
+      release2  <- Deferred[IO, Unit]
+      calls     <- Ref.of[IO, Int](0)
+      inner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          val wr    = req.body.values.head
+          val json  = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
+          val bytes = json.getBytes(UTF_8)
+          val mid   = bytes.length / 2
+          Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release1.get) >>
+            (Stream.chunk(Chunk.array(bytes.take(mid))) ++
+              Stream.exec(firstSent.complete(()) *> release2.get) ++
+              Stream.chunk(Chunk.array(bytes.drop(mid))))
+              .through(streams.decode)
+        override def healthCheck: Check = Check.always
+
+      res <- Coalesce.resource(inner, "test-detach").use { coalesce =>
+        for
+          fLeader   <- coalesce(rpcReq(RequestID.Num(1), "getBlock")).take(1).compile.drain.start
+          _         <- started.get
+          fFollower <- collectBody(coalesce(rpcReq(RequestID.Num(2), "getBlock"))).start
+          _         <- IO.sleep(20.millis)
+          _         <- release1.complete(())
+          _         <- firstSent.get
+          // Leader stops consuming after the first frame (simulating mid-stream disconnect).
+          _         <- fLeader.joinWithNever
+          _         <- IO.sleep(20.millis)
+          _         <- release2.complete(())
+          rFollower <- fFollower.joinWithNever
+          count     <- calls.get
+        yield (count, rFollower)
+      }
+    yield
+      val (count, rFollower) = res
+      assertEquals(count, 1)
+      assertEquals(rFollower, s"""{"jsonrpc":"2.0","result":"$payload","id":2}""")
+  }
+
+  test("slow follower channel overflow records aborted metric; raising followerBufferChunks prevents truncation") {
+    val payload = "m" * (20 * 128) // ~20 chunks when split in 128-byte chunks
+
+    def runWithBuffer(bufChunks: Int): IO[(Either[Throwable, String], List[MetricsProbe.Point])] =
+      for
+        resultRef <- Ref.of[IO, Either[Throwable, String]](Right(""))
+        metrics   <- MetricsProbe.collect { meter =>
+          for
+            started     <- Deferred[IO, Unit]
+            release     <- Deferred[IO, Unit]
+            leaderDone  <- Deferred[IO, Unit]
+            instruments <- CoalesceInstruments.init(meter)
+            gatedInner = new Remote:
+              override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+                val wr    = req.body.values.head
+                val json  = s"""{"jsonrpc":"2.0","id":${wr.id.show},"result":"$payload"}"""
+                val bytes = json.getBytes(UTF_8)
+                Stream.eval(started.complete(()) *> release.get) >>
+                  Stream
+                    .emits(bytes.grouped(128).map(Chunk.array).toVector)
+                    .flatMap(Stream.chunk)
+                    .through(streams.decode)
+              override def healthCheck: Check = Check.always
+            _ <- Coalesce
+              .resource(
+                gatedInner,
+                "test-overflow-metric",
+                instruments = instruments,
+                followerBufferChunks = bufChunks
+              )
+              .use { coalesce =>
+                for
+                  fLeader <- collectBody(coalesce(rpcReq(RequestID.Num(1), "getBlock")))
+                    .guarantee(
+                      leaderDone.complete(()).void
+                    )
+                    .start
+                  _ <- started.get
+                  // Slow follower pauses after receiving the first frame until the leader finishes.
+                  fFollower <- coalesce(rpcReq(RequestID.Num(2), "getBlock")).zipWithIndex
+                    .evalMap { case (frame, idx) =>
+                      if idx == 0 then leaderDone.get.as(frame) else IO.pure(frame)
+                    }
+                    .through(streams.encode(Shape.Single))
+                    .compile
+                    .toList
+                    .map(chunks => new String(Chunk.concat(chunks).toArray, UTF_8))
+                    .attempt
+                    .start
+                  _   <- IO.sleep(20.millis)
+                  _   <- release.complete(())
+                  _   <- fLeader.joinWithNever
+                  res <- fFollower.joinWithNever
+                  _   <- resultRef.set(res)
+                yield ()
+              }
+          yield ()
+        }
+        res <- resultRef.get
+      yield (res, MetricsProbe.counterPoints(metrics, "lobster_remote_coalesce_aborted_number"))
+
+    for
+      (smallRes, smallMetrics) <- runWithBuffer(2)
+      (largeRes, largeMetrics) <- runWithBuffer(64)
+    yield
+      assert(smallRes.isLeft, s"expected slow follower to fail on tiny buffer, got $smallRes")
+      assertEquals(
+        smallMetrics,
+        List(
+          MetricsProbe.Point(
+            Map("remote.name" -> "test-overflow-metric", "method" -> "getBlock", "reason" -> "overflow"),
+            1L
+          )
+        )
+      )
+      assertEquals(largeRes, Right(s"""{"jsonrpc":"2.0","id":2,"result":"$payload"}"""))
+      assertEquals(largeMetrics, Nil)
+  }
+
   test("requests with different metadata (query params) are not coalesced") {
     for
       started <- Deferred[IO, Unit]

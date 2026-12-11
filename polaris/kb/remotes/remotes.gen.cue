@@ -50,6 +50,7 @@ remotesCatalog: remotes: {
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "name", scalaType: "String", required: true},
 			{name: "batchObjectMaxBytes", scalaType: "Int", required: false},
+			{name: "followerBufferChunks", scalaType: "Int", required: false},
 		]
 		exampleConfigs: []
 	}

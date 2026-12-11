@@ -169,8 +169,11 @@ given Codec[RemoteDesc.Coalesce]         =
   Codec
     .derived[RemoteDesc.Coalesce]
     .emap: coalesce =>
-      if coalesce.batchObjectMaxBytes > 0 then Right(coalesce)
-      else Left(s"batchObjectMaxBytes must be strictly positive, got ${coalesce.batchObjectMaxBytes}")
+      if coalesce.batchObjectMaxBytes <= 0 then
+        Left(s"batchObjectMaxBytes must be strictly positive, got ${coalesce.batchObjectMaxBytes}")
+      else if coalesce.followerBufferChunks <= 0 then
+        Left(s"followerBufferChunks must be strictly positive, got ${coalesce.followerBufferChunks}")
+      else Right(coalesce)
 
 given Codec[RefreshConfig] =
   val derived = Codec.derived[RefreshConfig]

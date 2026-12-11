@@ -6,9 +6,12 @@ package lobster
 package remotes
 
 import cats.data.NonEmptyList
+import cats.effect.FiberIO
 import cats.effect.IO
 import cats.effect.Ref
+import cats.effect.Resource
 import cats.effect.std.Semaphore
+import cats.effect.std.Supervisor
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
@@ -22,20 +25,35 @@ import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
 
-final case class CoalesceInstruments(joined: Counter[IO, Long]):
+final case class CoalesceInstruments(
+    joined: Counter[IO, Long],
+    aborted: Counter[IO, Long] = Counter.noop[IO, Long]
+):
   def recordJoined(method: RpcMethod, remoteName: Attribute[String]): IO[Unit] =
     joined.inc(remoteName, Attribute("method", method.value))
 
+  def recordAborted(method: RpcMethod, remoteName: Attribute[String], reason: String): IO[Unit] =
+    aborted.inc(remoteName, Attribute("method", method.value), Attribute("reason", reason))
+
 object CoalesceInstruments:
   def init(meter: Meter[IO]): IO[CoalesceInstruments] =
-    meter
-      .counter[Long]("lobster_remote_coalesce_joined_number")
-      .withDescription("Number of JSON-RPC requests deduplicated by joining an identical in-flight upstream call")
-      .withUnit("{request}")
-      .create
-      .map(CoalesceInstruments(_))
+    (
+      meter
+        .counter[Long]("lobster_remote_coalesce_joined_number")
+        .withDescription("Number of JSON-RPC requests deduplicated by joining an identical in-flight upstream call")
+        .withUnit("{request}")
+        .create,
+      meter
+        .counter[Long]("lobster_remote_coalesce_aborted_number")
+        .withDescription(
+          "Number of coalesced follower streams aborted mid-stream due to channel overflow, upstream error, or leader abort"
+        )
+        .withUnit("{request}")
+        .create
+    ).mapN(CoalesceInstruments.apply)
 
-  val noop: CoalesceInstruments = CoalesceInstruments(Counter.noop[IO, Long])
+  val noop: CoalesceInstruments =
+    CoalesceInstruments(Counter.noop[IO, Long], Counter.noop[IO, Long])
 
 /**
  * Deduplicates identical in-flight HTTP JSON-RPC requests (singleflight) across both single
@@ -72,20 +90,28 @@ class Coalesce(
     inFlight: ConcurrentHashMap[Coalesce.Key, Coalesce.Flight],
     name: String,
     instruments: CoalesceInstruments = CoalesceInstruments.noop,
-    batchObjectMaxBytes: Int = Coalesce.DefaultBatchObjectMaxBytes
+    batchObjectMaxBytes: Int = Coalesce.DefaultBatchObjectMaxBytes,
+    followerBufferChunks: Int = Coalesce.DefaultFollowerBufferChunks,
+    supervisor: Option[Supervisor[IO]] = None
 ) extends Remote:
 
   import Coalesce.*
 
   private val nameAttribute = Attribute("remote.name", name)
 
+  private val spawn: IO[Unit] => IO[FiberIO[Unit]] =
+    supervisor.fold((io: IO[Unit]) => io.start)(_.supervise)
+
   private def keyFor(wr: WireRequest, metadata: Map[String, String]): Key =
     Key(wr.method.value, wr.params, metadata)
 
   private def trySendOrOverflow(f: Follower, msg: FollowerMsg): IO[Unit] =
     f.channel.trySend(msg).flatMap {
-      case Right(true) => IO.unit
-      case _           => f.channel.close.void
+      case Right(true)  => IO.unit
+      case Right(false) =>
+        instruments.recordAborted(f.method, nameAttribute, "overflow") *> f.channel.close.void
+      case Left(_) =>
+        IO.unit
     }
 
   private def sendFinal(f: Follower, msg: FollowerMsg): IO[Unit] =
@@ -93,6 +119,15 @@ class Coalesce(
 
   private def sendAndClose(followers: List[Follower], msg: FollowerMsg): IO[Unit] =
     followers.traverse_(f => f.channel.trySend(msg) *> f.channel.close.void)
+
+  private def sendAborted(followers: List[Follower], reason: String): IO[Unit] =
+    followers.traverse_ { f =>
+      f.channel.trySend(FollowerMsg.Aborted).flatMap {
+        case Right(true)  => instruments.recordAborted(f.method, nameAttribute, reason) *> f.channel.close.void
+        case Right(false) => instruments.recordAborted(f.method, nameAttribute, "overflow") *> f.channel.close.void
+        case Left(_)      => IO.unit
+      }
+    }
 
   private def broadcast(followers: List[Follower], frame: ResponseFrame): IO[Unit] =
     val msg = FollowerMsg.Frames(Chunk.singleton(frame), isLast = false)
@@ -115,6 +150,18 @@ class Coalesce(
         }
     }
 
+  private def startStreamingSingle(key: Key, flight: Flight): IO[Option[List[Follower]]] =
+    IO.uncancelable { _ =>
+      IO.delay(inFlight.remove(key, flight)) *>
+        flight.state.modify {
+          case FlightState.Open(Nil)       => (FlightState.LeaderOnly, Some(Nil))
+          case FlightState.Open(followers) =>
+            val ordered = followers.reverse
+            (FlightState.Streaming(ordered), Some(ordered))
+          case other => (other, None)
+        }
+    }
+
   private def startBatchAwaiting(
       leaders: List[(WireRequest, Key, Flight)]
   ): IO[Map[RequestID, (Flight, List[Follower])]] =
@@ -133,111 +180,114 @@ class Coalesce(
         .map(_.flatten.toMap)
     }
 
-  private def releaseLeader(key: Key, flight: Flight): IO[Unit] =
+  private def releaseLeader(key: Key, flight: Flight, abortReason: String = "leader_aborted"): IO[Unit] =
     IO.delay(inFlight.remove(key, flight)) *>
       flight.state
         .getAndSet(FlightState.Closed)
         .flatMap:
           case FlightState.Open(fs)           => sendAndClose(fs.reverse, FollowerMsg.Fallback)
           case FlightState.AwaitingObject(fs) => sendAndClose(fs, FollowerMsg.Fallback)
-          case FlightState.Streaming(fs)      => sendAndClose(fs, FollowerMsg.Aborted)
+          case FlightState.Streaming(fs)      => sendAborted(fs, abortReason)
+          case FlightState.LeaderOnly         => IO.unit
           case FlightState.Closed             => IO.unit
 
-  private def interceptLeader(key: Key, flight: Flight): Pipe[IO, ResponseFrame, ResponseFrame] =
+  private def fanOutFrame(
+      flight: Flight,
+      frame: ResponseFrame,
+      followers: List[(Follower, Option[IDContext])],
+      headerIdSpliced: Boolean,
+      offset: Int
+  ): IO[(List[(Follower, Option[IDContext])], Boolean, Int, Boolean)] =
+    frame match
+      case ResponseFrame.Header(h, Some(ctx)) if ctx.from >= 0 && ctx.to <= h.size =>
+        followers
+          .traverse { (f, _) =>
+            val (patched, fCtx) = ResponseFrame.spliceId(h, ctx.from, ctx.to, f.id)
+            val msg = FollowerMsg.Frames(Chunk.singleton(ResponseFrame.Header(patched, Some(fCtx))), isLast = false)
+            trySendOrOverflow(f, msg).as((f, Some(fCtx)))
+          }
+          .map(updated => (updated, true, h.size, false))
 
-    def finishStreaming(followers: List[Follower], msg: FollowerMsg): IO[Unit] =
-      sendAndClose(followers, msg) *> flight.state.set(FlightState.Closed)
+      case h: ResponseFrame.Header =>
+        broadcast(followers.map(_._1), h).as((followers, false, h.chunk.size, false))
 
-    def fanOutFrame(
-        frame: ResponseFrame,
-        followers: List[(Follower, Option[IDContext])],
-        headerIdSpliced: Boolean,
-        offset: Int
-    ): IO[(List[(Follower, Option[IDContext])], Boolean, Int, Boolean)] =
-      frame match
-        case ResponseFrame.Header(h, Some(ctx)) if ctx.from >= 0 && ctx.to <= h.size =>
-          followers
-            .traverse { (f, _) =>
-              val (patched, fCtx) = ResponseFrame.spliceId(h, ctx.from, ctx.to, f.id)
-              val msg = FollowerMsg.Frames(Chunk.singleton(ResponseFrame.Header(patched, Some(fCtx))), isLast = false)
-              trySendOrOverflow(f, msg).as((f, Some(fCtx)))
+      case b: ResponseFrame.Body =>
+        broadcast(followers.map(_._1), b).as((followers, headerIdSpliced, offset + b.chunk.size, false))
+
+      case ResponseFrame.BodyEnd(e, idOpt, meta) =>
+        val sendEnd =
+          if headerIdSpliced then
+            followers.traverse_ { (f, fCtx) =>
+              val msg = FollowerMsg.Frames(Chunk.singleton(ResponseFrame.BodyEnd(e, fCtx, meta)), isLast = true)
+              sendFinal(f, msg)
             }
-            .map(updated => (updated, true, h.size, false))
+          else
+            idOpt match
+              case Some(ctx) =>
+                val localFrom = ctx.from - offset
+                val localTo   = ctx.to - offset
+                if localFrom >= 0 && localTo <= e.size then
+                  followers.traverse_ { (f, _) =>
+                    val (patched, localCtx) = ResponseFrame.spliceId(e, localFrom, localTo, f.id)
+                    val fullCtx             = IDContext(f.id, ctx.from, ctx.from + (localCtx.to - localCtx.from))
+                    val msg                 = FollowerMsg.Frames(
+                      Chunk.singleton(ResponseFrame.BodyEnd(patched, Some(fullCtx), meta)),
+                      isLast = true
+                    )
+                    sendFinal(f, msg)
+                  }
+                else sendAborted(followers.map(_._1), "invalid_id_bounds")
+              case None =>
+                sendAborted(followers.map(_._1), "missing_id")
+        (sendEnd *> flight.state.set(FlightState.Closed)).as((Nil, headerIdSpliced, offset + e.size, true))
 
-        case h: ResponseFrame.Header =>
-          broadcast(followers.map(_._1), h).as((followers, false, h.chunk.size, false))
+      case _ =>
+        val notify =
+          if offset == 0 then sendAndClose(followers.map(_._1), FollowerMsg.Fallback)
+          else sendAborted(followers.map(_._1), "upstream_error")
+        (notify *> flight.state.set(FlightState.Closed)).as((Nil, headerIdSpliced, offset, true))
 
-        case b: ResponseFrame.Body =>
-          broadcast(followers.map(_._1), b).as((followers, headerIdSpliced, offset + b.chunk.size, false))
-
-        case ResponseFrame.BodyEnd(e, idOpt, meta) =>
-          val sendEnd =
-            if headerIdSpliced then
-              followers.traverse_ { (f, fCtx) =>
-                val msg = FollowerMsg.Frames(Chunk.singleton(ResponseFrame.BodyEnd(e, fCtx, meta)), isLast = true)
-                sendFinal(f, msg)
+  private def fanOutChunk(
+      flight: Flight,
+      chunk: Chunk[ResponseFrame],
+      followers: List[(Follower, Option[IDContext])],
+      headerIdSpliced: Boolean,
+      offset: Int
+  ): IO[(List[(Follower, Option[IDContext])], Boolean, Int, Boolean)] =
+    // Fast-path: complete single-chunk response (Header + BodyEnd in the same chunk).
+    if offset == 0 && chunk.size == 2 then
+      (chunk(0), chunk(1)) match
+        case (ResponseFrame.Header(h, _), ResponseFrame.BodyEnd(e, Some(ctx), meta)) =>
+          val full = (h ++ e).toArray
+          val send =
+            if ctx.from >= 0 && ctx.to <= full.length then
+              followers.traverse_ { (f, _) =>
+                val frames = ResponseFrame.withId(full, (ctx.from, ctx.to), f.id, meta)
+                sendFinal(f, FollowerMsg.Frames(frames, isLast = true))
               }
-            else
-              idOpt match
-                case Some(ctx) =>
-                  val localFrom = ctx.from - offset
-                  val localTo   = ctx.to - offset
-                  if localFrom >= 0 && localTo <= e.size then
-                    followers.traverse_ { (f, _) =>
-                      val (patched, localCtx) = ResponseFrame.spliceId(e, localFrom, localTo, f.id)
-                      val fullCtx             = IDContext(f.id, ctx.from, ctx.from + (localCtx.to - localCtx.from))
-                      val msg                 = FollowerMsg.Frames(
-                        Chunk.singleton(ResponseFrame.BodyEnd(patched, Some(fullCtx), meta)),
-                        isLast = true
-                      )
-                      sendFinal(f, msg)
-                    }
-                  else sendAndClose(followers.map(_._1), FollowerMsg.Aborted)
-                case None =>
-                  sendAndClose(followers.map(_._1), FollowerMsg.Aborted)
-          (sendEnd *> flight.state.set(FlightState.Closed)).as((Nil, headerIdSpliced, offset + e.size, true))
-
+            else sendAndClose(followers.map(_._1), FollowerMsg.Fallback)
+          (send *> flight.state.set(FlightState.Closed)).as((Nil, true, full.length, true))
         case _ =>
-          val msg = if offset == 0 then FollowerMsg.Fallback else FollowerMsg.Aborted
-          finishStreaming(followers.map(_._1), msg).as((Nil, headerIdSpliced, offset, true))
+          fanOutStep(flight, chunk, 0, followers, headerIdSpliced, offset)
+    else fanOutStep(flight, chunk, 0, followers, headerIdSpliced, offset)
 
-    def fanOutChunk(
-        chunk: Chunk[ResponseFrame],
-        followers: List[(Follower, Option[IDContext])],
-        headerIdSpliced: Boolean,
-        offset: Int
-    ): IO[(List[(Follower, Option[IDContext])], Boolean, Int, Boolean)] =
-      // Fast-path: complete single-chunk response (Header + BodyEnd in the same chunk).
-      if offset == 0 && chunk.size == 2 then
-        (chunk(0), chunk(1)) match
-          case (ResponseFrame.Header(h, _), ResponseFrame.BodyEnd(e, Some(ctx), meta)) =>
-            val full = (h ++ e).toArray
-            val send =
-              if ctx.from >= 0 && ctx.to <= full.length then
-                followers.traverse_ { (f, _) =>
-                  val frames = ResponseFrame.withId(full, (ctx.from, ctx.to), f.id, meta)
-                  sendFinal(f, FollowerMsg.Frames(frames, isLast = true))
-                }
-              else sendAndClose(followers.map(_._1), FollowerMsg.Fallback)
-            (send *> flight.state.set(FlightState.Closed)).as((Nil, true, full.length, true))
-          case _ =>
-            fanOutStep(chunk, 0, followers, headerIdSpliced, offset)
-      else fanOutStep(chunk, 0, followers, headerIdSpliced, offset)
-
-    def fanOutStep(
-        chunk: Chunk[ResponseFrame],
-        idx: Int,
-        followers: List[(Follower, Option[IDContext])],
-        headerIdSpliced: Boolean,
-        offset: Int
-    ): IO[(List[(Follower, Option[IDContext])], Boolean, Int, Boolean)] =
-      if idx >= chunk.size || followers.isEmpty then IO.pure((followers, headerIdSpliced, offset, followers.isEmpty))
-      else
-        fanOutFrame(chunk(idx), followers, headerIdSpliced, offset).flatMap { (nextF, nextSpliced, nextOff, done) =>
+  private def fanOutStep(
+      flight: Flight,
+      chunk: Chunk[ResponseFrame],
+      idx: Int,
+      followers: List[(Follower, Option[IDContext])],
+      headerIdSpliced: Boolean,
+      offset: Int
+  ): IO[(List[(Follower, Option[IDContext])], Boolean, Int, Boolean)] =
+    if idx >= chunk.size || followers.isEmpty then IO.pure((followers, headerIdSpliced, offset, followers.isEmpty))
+    else
+      fanOutFrame(flight, chunk(idx), followers, headerIdSpliced, offset).flatMap {
+        (nextF, nextSpliced, nextOff, done) =>
           if done then IO.pure((Nil, nextSpliced, nextOff, true))
-          else fanOutStep(chunk, idx + 1, nextF, nextSpliced, nextOff)
-        }
+          else fanOutStep(flight, chunk, idx + 1, nextF, nextSpliced, nextOff)
+      }
 
+  private def interceptLeader(key: Key, flight: Flight): Pipe[IO, ResponseFrame, ResponseFrame] =
     def streamWithFollowers(
         s: Stream[IO, ResponseFrame],
         followers: List[(Follower, Option[IDContext])],
@@ -248,7 +298,7 @@ class Coalesce(
         case Some((chunk, rest)) if chunk.isEmpty =>
           streamWithFollowers(rest, followers, headerIdSpliced, offset)
         case Some((chunk, rest)) =>
-          Pull.eval(fanOutChunk(chunk, followers, headerIdSpliced, offset)).flatMap {
+          Pull.eval(fanOutChunk(flight, chunk, followers, headerIdSpliced, offset)).flatMap {
             case (nextF, nextSpliced, nextOff, done) =>
               if done then Pull.output(chunk) >> rest.pull.echo
               else Pull.output(chunk) >> streamWithFollowers(rest, nextF, nextSpliced, nextOff)
@@ -268,7 +318,7 @@ class Coalesce(
                 // Zero followers joined: pure passthrough, zero overhead.
                 Pull.output(chunk) >> rest.pull.echo
               case followers =>
-                Pull.eval(fanOutChunk(chunk, followers.map(_ -> None), false, 0)).flatMap {
+                Pull.eval(fanOutChunk(flight, chunk, followers.map(_ -> None), false, 0)).flatMap {
                   case (nextF, nextSpliced, nextOff, done) =>
                     if done then Pull.output(chunk) >> rest.pull.echo
                     else Pull.output(chunk) >> streamWithFollowers(rest, nextF, nextSpliced, nextOff)
@@ -277,6 +327,144 @@ class Coalesce(
           Pull.done
 
     s => awaitFirstChunk(s).stream
+
+  /**
+   * Runs the upstream single-request stream on a supervised fiber so that if the leader client
+   * disconnects after TTFB while followers are actively streaming, the upstream fiber stays
+   * detached and completes delivery to all live followers instead of truncating them mid-stream.
+   */
+  private def runSingleLeader(req: RPCRequest, key: Key, flight: Flight): Stream[IO, ResponseFrame] =
+    def sendLeader(leaderChan: Channel[IO, LeaderMsg], chunk: Chunk[ResponseFrame], alive: Boolean): IO[Boolean] =
+      if !alive then IO.pure(false)
+      else leaderChan.send(LeaderMsg.Data(chunk)).map(_.isRight)
+
+    def hasLiveFollower(followers: List[(Follower, Option[IDContext])]): IO[Boolean] =
+      followers.traverse { (f, _) => f.channel.isClosed.map(!_) }.map(_.exists(identity))
+
+    def pumpLeaderOnly(s: Stream[IO, ResponseFrame], leaderChan: Channel[IO, LeaderMsg]): Pull[IO, Nothing, Unit] =
+      s.pull.uncons.flatMap:
+        case Some((chunk, rest)) if chunk.isEmpty =>
+          pumpLeaderOnly(rest, leaderChan)
+        case Some((chunk, rest)) =>
+          Pull.eval(leaderChan.send(LeaderMsg.Data(chunk))).flatMap {
+            case Right(()) => pumpLeaderOnly(rest, leaderChan)
+            case Left(_)   => Pull.done
+          }
+        case None =>
+          Pull.done
+
+    def pumpWithFollowers(
+        s: Stream[IO, ResponseFrame],
+        leaderChan: Channel[IO, LeaderMsg],
+        followers: List[(Follower, Option[IDContext])],
+        headerIdSpliced: Boolean,
+        offset: Int,
+        leaderAlive: Boolean
+    ): Pull[IO, Nothing, Unit] =
+      s.pull.uncons.flatMap:
+        case Some((chunk, rest)) if chunk.isEmpty =>
+          pumpWithFollowers(rest, leaderChan, followers, headerIdSpliced, offset, leaderAlive)
+        case Some((chunk, rest)) =>
+          Pull.eval(fanOutChunk(flight, chunk, followers, headerIdSpliced, offset)).flatMap {
+            case (nextF, nextSpliced, nextOff, done) =>
+              Pull.eval(sendLeader(leaderChan, chunk, leaderAlive)).flatMap { nextLeaderAlive =>
+                if done then
+                  if nextLeaderAlive then pumpLeaderOnly(rest, leaderChan)
+                  else Pull.done
+                else if nextLeaderAlive then
+                  pumpWithFollowers(rest, leaderChan, nextF, nextSpliced, nextOff, leaderAlive = true)
+                else
+                  Pull.eval(hasLiveFollower(nextF)).flatMap { anyLive =>
+                    if anyLive then
+                      pumpWithFollowers(rest, leaderChan, nextF, nextSpliced, nextOff, leaderAlive = false)
+                    else Pull.done
+                  }
+              }
+          }
+        case None =>
+          Pull.done
+
+    def pumpFirstChunk(s: Stream[IO, ResponseFrame], leaderChan: Channel[IO, LeaderMsg]): Pull[IO, Nothing, Unit] =
+      s.pull.uncons.flatMap:
+        case Some((chunk, rest)) if chunk.isEmpty =>
+          pumpFirstChunk(rest, leaderChan)
+        case Some((chunk, rest)) =>
+          Pull
+            .eval(startStreamingSingle(key, flight))
+            .flatMap:
+              case None =>
+                Pull.done
+              case Some(Nil) =>
+                Pull.eval(leaderChan.send(LeaderMsg.Data(chunk))).flatMap {
+                  case Right(()) => pumpLeaderOnly(rest, leaderChan)
+                  case Left(_)   => Pull.done
+                }
+              case Some(followers) =>
+                Pull.eval(fanOutChunk(flight, chunk, followers.map(_ -> None), false, 0)).flatMap {
+                  case (nextF, nextSpliced, nextOff, done) =>
+                    Pull.eval(sendLeader(leaderChan, chunk, alive = true)).flatMap { nextLeaderAlive =>
+                      if done then
+                        if nextLeaderAlive then pumpLeaderOnly(rest, leaderChan)
+                        else Pull.done
+                      else if nextLeaderAlive then
+                        pumpWithFollowers(rest, leaderChan, nextF, nextSpliced, nextOff, leaderAlive = true)
+                      else
+                        Pull.eval(hasLiveFollower(nextF)).flatMap { anyLive =>
+                          if anyLive then
+                            pumpWithFollowers(rest, leaderChan, nextF, nextSpliced, nextOff, leaderAlive = false)
+                          else Pull.done
+                        }
+                    }
+                }
+        case None =>
+          Pull.done
+
+    def startProducer: IO[(Channel[IO, LeaderMsg], FiberIO[Unit])] =
+      for
+        leaderChan <- Channel.bounded[IO, LeaderMsg](followerBufferChunks)
+        producer = pumpFirstChunk(inner(req), leaderChan).stream.compile.drain
+          .handleErrorWith { err =>
+            leaderChan.send(LeaderMsg.Error(err)).void *>
+              releaseLeader(key, flight, abortReason = "upstream_error")
+          }
+          .guarantee(
+            releaseLeader(key, flight, abortReason = "upstream_ended") *>
+              leaderChan.close.void
+          )
+        fiber <- spawn(producer)
+      yield (leaderChan, fiber)
+
+    def releaseConsumer(pair: (Channel[IO, LeaderMsg], FiberIO[Unit])): IO[Unit] =
+      val (leaderChan, fiber) = pair
+      leaderChan.close.void *>
+        IO.uncancelable { _ =>
+          flight.state
+            .modify {
+              case FlightState.Open(fs) =>
+                (FlightState.Closed, (true, Some(fs.reverse)))
+              case FlightState.LeaderOnly =>
+                (FlightState.Closed, (true, None))
+              case s: FlightState.Streaming =>
+                // Active followers remain: leave upstream fiber detached to finish streaming.
+                (s, (false, None))
+              case other =>
+                (other, (false, None))
+            }
+            .flatMap { (shouldCancel, fallbackFollowers) =>
+              val cancelOp =
+                if shouldCancel then IO.delay(inFlight.remove(key, flight)) *> fiber.cancel
+                else IO.unit
+              val notifyOp =
+                fallbackFollowers.fold(IO.unit)(fs => sendAndClose(fs, FollowerMsg.Fallback))
+              cancelOp *> notifyOp
+            }
+        }
+
+    Stream.bracket(startProducer)(releaseConsumer).flatMap { (leaderChan, _) =>
+      leaderChan.stream.flatMap:
+        case LeaderMsg.Data(chunk) => Stream.chunk(chunk)
+        case LeaderMsg.Error(err)  => Stream.raiseError[IO](err)
+    }
 
   private def interceptBatchLeaders(
       leaders: List[(WireRequest, Key, Flight)]
@@ -368,11 +556,11 @@ class Coalesce(
               processBatchChunk(chunk, idx + 1, active, BatchObjState.Idle)
 
           case (BatchObjState.StreamingDirect(flight, fs), _: ResponseFrame.ErrorBodyEnd) =>
-            (sendAndClose(fs.map(_._1), FollowerMsg.Aborted) *> flight.state.set(FlightState.Closed)) *>
+            (sendAborted(fs.map(_._1), "upstream_error") *> flight.state.set(FlightState.Closed)) *>
               processBatchChunk(chunk, idx + 1, active, BatchObjState.Idle)
 
           case (BatchObjState.StreamingDirect(flight, fs), _) =>
-            (sendAndClose(fs.map(_._1), FollowerMsg.Aborted) *> flight.state.set(FlightState.Closed)) *>
+            (sendAborted(fs.map(_._1), "upstream_error") *> flight.state.set(FlightState.Closed)) *>
               processBatchChunk(chunk, idx + 1, active, BatchObjState.Skipping)
 
           case (BatchObjState.Buffering(acc, tooLarge), b: ResponseFrame.Body) =>
@@ -499,12 +687,26 @@ class Coalesce(
           inner(itemReq).through(rpcObjectSyncPipe(sem))
 
   private def tryJoinFlight(wr: WireRequest, existing: Flight): IO[Option[Follower]] =
-    Channel.bounded[IO, FollowerMsg](FollowerBufferChunks).flatMap { ch =>
+    Channel.bounded[IO, FollowerMsg](followerBufferChunks).flatMap { ch =>
       val follower = new Follower(wr.id, wr.method, ch)
       existing.state.modify {
         case FlightState.Open(fs) => (FlightState.Open(follower :: fs), Some(follower))
         case other                => (other, None)
       }
+    }
+
+  private def releaseSingleLeader(key: Key, flight: Flight): IO[Unit] =
+    IO.uncancelable { _ =>
+      flight.state
+        .modify {
+          case FlightState.Open(fs)   => (FlightState.Closed, Some(fs.reverse))
+          case FlightState.LeaderOnly => (FlightState.Closed, None)
+          case other                  => (other, None)
+        }
+        .flatMap {
+          case Some(fs) => IO.delay(inFlight.remove(key, flight)) *> sendAndClose(fs, FollowerMsg.Fallback)
+          case None     => IO.unit
+        }
     }
 
   private def applySingle(req: RPCRequest): Stream[IO, ResponseFrame] =
@@ -524,14 +726,14 @@ class Coalesce(
       }
 
     val release: Role => IO[Unit] =
-      case Role.Leader(flight)   => releaseLeader(key, flight)
+      case Role.Leader(flight)   => releaseSingleLeader(key, flight)
       case Role.Joined(follower) => follower.channel.close.void
       case Role.Bypass           => IO.unit
 
     Stream
       .bracket(acquire)(release)
       .flatMap:
-        case Role.Leader(flight)   => inner(req).through(interceptLeader(key, flight))
+        case Role.Leader(flight)   => runSingleLeader(req, key, flight)
         case Role.Joined(follower) => followChannel(follower, req)
         case Role.Bypass           => inner(req)
 
@@ -623,10 +825,14 @@ class Coalesce(
 
 object Coalesce:
 
-  private val FollowerBufferChunks: Int = 64
-  val DefaultBatchObjectMaxBytes: Int   = 512 * 1024
+  val DefaultFollowerBufferChunks: Int = 64
+  val DefaultBatchObjectMaxBytes: Int  = 512 * 1024
 
   final case class Key(method: String, params: Option[Json], metadata: Map[String, String])
+
+  private enum LeaderMsg:
+    case Data(chunk: Chunk[ResponseFrame])
+    case Error(err: Throwable)
 
   private[remotes] enum FollowerMsg:
     case Frames(chunk: Chunk[ResponseFrame], isLast: Boolean)
@@ -641,6 +847,7 @@ object Coalesce:
 
   private[remotes] enum FlightState:
     case Open(followers: List[Follower])
+    case LeaderOnly
     case AwaitingObject(followers: List[Follower])
     case Streaming(followers: List[Follower])
     case Closed
@@ -666,12 +873,33 @@ object Coalesce:
     case StreamingDirect(flight: Flight, followers: List[(Follower, Option[IDContext])])
     case Buffering(acc: Chunk[Byte], tooLarge: Boolean)
 
+  def resource(
+      inner: Remote,
+      name: String,
+      instruments: CoalesceInstruments = CoalesceInstruments.noop,
+      batchObjectMaxBytes: Int = DefaultBatchObjectMaxBytes,
+      followerBufferChunks: Int = DefaultFollowerBufferChunks
+  ): Resource[IO, Coalesce] =
+    for
+      supervisor <- Supervisor[IO](await = false)
+      inFlight   <- Resource.eval(IO.delay(new ConcurrentHashMap[Key, Flight]()))
+    yield new Coalesce(
+      inner,
+      inFlight,
+      name,
+      instruments,
+      batchObjectMaxBytes,
+      followerBufferChunks,
+      Some(supervisor)
+    )
+
   def make(
       inner: Remote,
       name: String,
       instruments: CoalesceInstruments = CoalesceInstruments.noop,
-      batchObjectMaxBytes: Int = DefaultBatchObjectMaxBytes
+      batchObjectMaxBytes: Int = DefaultBatchObjectMaxBytes,
+      followerBufferChunks: Int = DefaultFollowerBufferChunks
   ): IO[Coalesce] =
     IO.delay(new ConcurrentHashMap[Key, Flight]())
       .map: inFlight =>
-        new Coalesce(inner, inFlight, name, instruments, batchObjectMaxBytes)
+        new Coalesce(inner, inFlight, name, instruments, batchObjectMaxBytes, followerBufferChunks)
