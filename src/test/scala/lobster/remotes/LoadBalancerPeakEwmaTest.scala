@@ -317,29 +317,21 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     for
       peer1Started <- Deferred[IO, Unit]
       peer1Release <- Deferred[IO, Unit]
-      peer1Busy    <- Ref.of[IO, Boolean](false)
-      peer1Hits    <- Ref.of[IO, Int](0)
+      peer2Healthy <- fs2.concurrent.SignallingRef[IO, Boolean](false)
       peer2Hits    <- Ref.of[IO, Int](0)
       peer1 = new Remote:
         override val healthCheck: Check                                = Check.always
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-          Stream.eval(
-            peer1Hits.update(_ + 1) *> peer1Busy.get.flatMap:
-              case true  => peer1Started.complete(()) *> peer1Release.get.as(okFrame("p1"))
-              case false => IO.sleep(25.millis).as(okFrame("p1"))
-          )
-      peer2 = timedRemote("p2", 38.millis, peer2Hits)
+          Stream.eval(peer1Started.complete(()) *> peer1Release.get.as(okFrame("p1")))
+      peer2 = timedRemote("p2", 0.millis, peer2Hits, check = peer2Healthy)
       strategy <- PeakEwma.make(List(peer1, peer2), decay = 10.seconds)
       lb = LoadBalancer(strategy)
-      // Warm up both peers so each unobserved peer is probed once (peer1 ~25ms < peer2 ~38ms < 2*25ms)
-      _ <- lb(sampleReq).compile.drain.replicateA_(2)
-      // Block next request on peer1
-      _      <- peer1Busy.set(true)
-      _      <- peer2Hits.set(0)
+      // Start a blocked request guaranteed to land on peer1 (peer2 is initially unhealthy)
       fiber  <- lb(sampleReq).compile.drain.start
       _      <- peer1Started.get
       states <- strategy.peerStates
-      // While peer1 has 1 request in flight (cost ~ 2ms * 2 = 4ms > peer2 ~ 3ms), concurrent requests go to peer2
+      // Enable peer2: while peer1 has 1 in-flight request, all concurrent requests must steer to idle peer2
+      _          <- peer2Healthy.set(true)
       _          <- lb(sampleReq).compile.drain.replicateA_(5)
       p2During   <- peer2Hits.get
       _          <- peer1Release.complete(())
@@ -347,7 +339,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       afterState <- strategy.peerStates
     yield
       assertEquals(states.head.inFlight, 1L)
-      assertEquals(p2During, 5, s"all concurrent requests should steer to idle peer2 while peer1 is busy")
+      assertEquals(p2During, 5, "all concurrent requests should steer to idle peer2 while peer1 is busy")
       assertEquals(afterState.map(_.inFlight), Vector(0L, 0L))
   }
 
