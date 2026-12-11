@@ -383,7 +383,7 @@ final class InFlightEntry private (
             case Status.Failed(Some(err)) =>
               Pull.raiseError[IO](err)
             case Status.Failed(None) =>
-              Pull.done
+              Pull.raiseError[IO](new IOException("cached upstream producer aborted"))
       }
 
     def readFollower(cursor: FollowerCursor): Pull[IO, ResponseFrame, Unit] =

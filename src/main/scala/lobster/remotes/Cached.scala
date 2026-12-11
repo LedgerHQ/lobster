@@ -322,8 +322,9 @@ class Cached private (
                 case h @ ResponseFrame.Header(hc, Some(ctx)) if ctx.isValidFor(hc.size) =>
                   targetsById.get(ctx.value) match
                     case Some(target) =>
-                      target.entry.append(h, removeTarget(target)).map { keepGoing =>
-                        if keepGoing then BatchObjState.StreamingTarget(target) else BatchObjState.Passthrough
+                      target.entry.append(h, removeTarget(target)).flatMap { keepGoing =>
+                        if keepGoing then IO.pure(BatchObjState.StreamingTarget(target))
+                        else markDone.getOrElse(target.wr.id, IO.unit).as(BatchObjState.Passthrough)
                       }
                     case None =>
                       IO.pure(BatchObjState.Passthrough)
@@ -334,8 +335,9 @@ class Cached private (
                 case b: ResponseFrame.Body =>
                   cur match
                     case BatchObjState.StreamingTarget(target) =>
-                      target.entry.append(b, removeTarget(target)).map { keepGoing =>
-                        if keepGoing then cur else BatchObjState.Passthrough
+                      target.entry.append(b, removeTarget(target)).flatMap { keepGoing =>
+                        if keepGoing then IO.pure(cur)
+                        else markDone.getOrElse(target.wr.id, IO.unit).as(BatchObjState.Passthrough)
                       }
                     case BatchObjState.BufferingUnknown(frames, bytes) =>
                       IO.pure(BatchObjState.BufferingUnknown(frames :+ b, bytes + b.chunk.size))
@@ -392,7 +394,10 @@ class Cached private (
                 case errFrame =>
                   cur match
                     case BatchObjState.StreamingTarget(target) =>
-                      target.entry.append(errFrame, removeTarget(target)).as(cur)
+                      target.entry.append(errFrame, removeTarget(target)).flatMap { keepGoing =>
+                        if keepGoing then IO.pure(cur)
+                        else markDone.getOrElse(target.wr.id, IO.unit).as(BatchObjState.Passthrough)
+                      }
                     case BatchObjState.BufferingUnknown(frames, bytes) =>
                       IO.pure(BatchObjState.BufferingUnknown(frames :+ errFrame, bytes + errFrame.byteSize))
                     case BatchObjState.Idle =>
