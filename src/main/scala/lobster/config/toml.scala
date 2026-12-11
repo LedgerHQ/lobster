@@ -165,7 +165,12 @@ given Codec[RemoteDesc.QueryParamSwitch] = Codec.derived
 given Codec[RemoteDesc.Rewrite]          = Codec.derived
 given Codec[RemoteDesc.Instrumented]     = Codec.derived
 given Codec[RemoteDesc.Cache]            = Codec.derived
-given Codec[RemoteDesc.Coalesce]         = Codec.derived
+given Codec[RemoteDesc.Coalesce]         =
+  Codec
+    .derived[RemoteDesc.Coalesce]
+    .emap: coalesce =>
+      if coalesce.batchObjectMaxBytes > 0 then Right(coalesce)
+      else Left(s"batchObjectMaxBytes must be strictly positive, got ${coalesce.batchObjectMaxBytes}")
 
 given Codec[RefreshConfig] =
   val derived = Codec.derived[RefreshConfig]

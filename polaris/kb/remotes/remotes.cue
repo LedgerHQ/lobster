@@ -246,6 +246,7 @@ remoteGuides: {
 			When the first chunk arrives, the flight leaves the in-flight map and streams frames live to all followers.
 			Each follower receives its own spliced JSON-RPC `id`.
 			If no follower joins, `Coalesce` passes the stream through with zero copies.
+			For batch items where `id` follows `result`, `batchObjectMaxBytes` (default 512 KiB) caps per-object buffering before followers fall back to upstream.
 			WebSocket requests pass through without coalescing.
 			"""
 		whenToUse: "Put `Coalesce` behind `Cache` or in front of hot read nodes to prevent thundering herds."

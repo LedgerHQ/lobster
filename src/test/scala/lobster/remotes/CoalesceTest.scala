@@ -547,6 +547,87 @@ class CoalesceTest extends munit.CatsEffectSuite:
     )
   }
 
+  test("TOML config parses Coalesce with explicit batchObjectMaxBytes and rejects non-positive values") {
+    def mkToml(maxBytes: Int) =
+      s"""
+         |[remote.backends.node]
+         |type = "HttpEndpoint"
+         |name = "node"
+         |uri = "http://localhost:8899"
+         |
+         |[remote.backends.coalesced]
+         |type = "Coalesce"
+         |name = "coalesced"
+         |remote = "node"
+         |batchObjectMaxBytes = $maxBytes
+         |
+         |[remote.frontends."/"]
+         |httpPath = "/"
+         |remote = "coalesced"
+         |""".stripMargin
+
+    val valid = config.parse(mkToml(16 * 1024 * 1024), Map.empty)
+    assert(valid.isRight, s"expected valid config, got $valid")
+    assertEquals(
+      valid.toOption.get.remote.backends("coalesced"),
+      RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coalesced", batchObjectMaxBytes = 16 * 1024 * 1024)
+    )
+
+    assert(config.parse(mkToml(0), Map.empty).isLeft, "expected batchObjectMaxBytes = 0 to be rejected")
+    assert(config.parse(mkToml(-10), Map.empty).isLeft, "expected negative batchObjectMaxBytes to be rejected")
+  }
+
+  test("raising batchObjectMaxBytes coalesces large Solana batch items without fallback") {
+    val bigPayload = "z" * 4096
+
+    def runWithCap(cap: Int): IO[(Int, String)] =
+      for
+        started <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        calls   <- Ref.of[IO, Int](0)
+        inner = new Remote:
+          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+            Stream.eval(calls.getAndUpdate(_ + 1)).flatMap { n =>
+              val gate = if n == 0 then Stream.exec(started.complete(()) *> release.get) else Stream.empty
+              val objs = req.body.toList.map { wr =>
+                s"""{"jsonrpc":"2.0","result":"$bigPayload","id":${wr.id.show}}"""
+              }
+              val raw = if objs.size == 1 then objs.head else objs.mkString("[", ",", "]")
+              gate ++ Stream
+                .emits(raw.getBytes(UTF_8).grouped(256).map(Chunk.array).toVector)
+                .flatMap(Stream.chunk)
+                .through(streams.decode)
+            }
+          override def healthCheck: Check = Check.always
+
+        coalesce <- Coalesce.make(inner, "test-cap", batchObjectMaxBytes = cap)
+        batch = RPCRequest(
+          WireBody.Built(
+            RequestBody.multiple(
+              NonEmptyList.of(mkJrpcRequest("getBlock", id = 1), mkJrpcRequest("getSlot", id = 2))
+            )
+          )
+        )
+        fBatch    <- collectBody(coalesce(batch), Shape.Multiple).start
+        _         <- started.get
+        fFollower <- collectBody(coalesce(rpcReq(RequestID.Num(99), "getBlock")), Shape.Single).start
+        _         <- IO.sleep(30.millis)
+        _         <- release.complete(())
+        _         <- fBatch.joinWithNever
+        rFollower <- fFollower.joinWithNever
+        count     <- calls.get
+      yield (count, rFollower)
+
+    for
+      (smallCapCalls, smallCapResp) <- runWithCap(1024)
+      (largeCapCalls, largeCapResp) <- runWithCap(16384)
+    yield
+      assertEquals(smallCapCalls, 2)
+      assert(smallCapResp.contains(bigPayload))
+      assertEquals(largeCapCalls, 1)
+      assert(largeCapResp.contains(bigPayload))
+  }
+
   test("requests with different metadata (query params) are not coalesced") {
     for
       started <- Deferred[IO, Unit]
