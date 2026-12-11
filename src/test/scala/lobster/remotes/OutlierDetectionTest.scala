@@ -247,3 +247,10 @@ class OutlierDetectionTest extends CatsEffectSuite:
     assertEquals(OutlierDetection.ejectionDuration(10.seconds, 25.seconds, 2), 20.seconds)
     assertEquals(OutlierDetection.ejectionDuration(10.seconds, 25.seconds, 3), 25.seconds)
   }
+
+  test("applyJitter stays within [90%, 100%] of duration and never exceeds cap") {
+    assertEquals(OutlierDetection.applyJitter(30.seconds, 0.0), 27.seconds)
+    assertEquals(OutlierDetection.applyJitter(30.seconds, 0.5), 28500.millis)
+    assertEquals(OutlierDetection.applyJitter(30.seconds, 1.0), 30.seconds)
+    assertEquals(OutlierDetection.applyJitter(1.nanos, 0.0), 1.nanos)
+  }

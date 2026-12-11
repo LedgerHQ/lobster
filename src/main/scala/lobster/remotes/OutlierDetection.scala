@@ -8,11 +8,16 @@ package remotes
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.ResourceIO
+import cats.effect.std.Random
 import cats.effect.std.Supervisor
 import fs2.Stream
 import fs2.concurrent.SignallingRef
 import lobster.Check.*
+import org.typelevel.otel4s.Attribute
+import org.typelevel.otel4s.metrics.Counter
+import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
+import scribe.cats.io.*
 
 /**
  * Passive consecutive-failure outlier detection wrapper for a [[Remote]] (Linkerd FailureAccrual /
@@ -31,8 +36,10 @@ class OutlierDetection private (
     stateRef: Ref[IO, OutlierDetection.State],
     healthySignal: SignallingRef[IO, (Long, Boolean)],
     supervisor: Supervisor[IO],
+    random: Random[IO],
     config: OutlierDetection.Config,
-    isFailure: ErrorContext => Boolean
+    isFailure: ErrorContext => Boolean,
+    instruments: OutlierDetectionInstruments
 ) extends Remote:
 
   override val healthCheck: Check = child.healthCheck && healthySignal.map(_._2)
@@ -52,10 +59,21 @@ class OutlierDetection private (
 
   private def recordOutcome(failed: Boolean): IO[Unit] =
     stateRef
-      .modify(st => OutlierDetection.record(st, failed, config))
+      .modify: st =>
+        val (next, ejected) = OutlierDetection.record(st, failed, config)
+        (next, ejected.map { case (epoch, duration) => (epoch, next.ejectionCount, duration) })
       .flatMap:
-        case Some((epoch, duration)) =>
-          publishHealth(epoch, healthy = false) *> supervisor.supervise(IO.sleep(duration) *> uneject).void
+        case Some((epoch, count, duration)) =>
+          for
+            u <- random.nextDouble
+            sleepDuration = OutlierDetection.applyJitter(duration, u)
+            _ <- instruments.recordEjection
+            _ <- warn(
+              s"[${instruments.name}] outlier detected: ejecting for ${sleepDuration.toMillis}ms (ejection #$count)"
+            )
+            _ <- publishHealth(epoch, healthy = false)
+            _ <- supervisor.supervise(IO.sleep(sleepDuration) *> uneject).void
+          yield ()
         case None =>
           IO.unit
 
@@ -63,8 +81,11 @@ class OutlierDetection private (
     stateRef
       .modify(OutlierDetection.uneject)
       .flatMap:
-        case Some(epoch) => publishHealth(epoch, healthy = true)
-        case None        => IO.unit
+        case Some(epoch) =>
+          info(s"[${instruments.name}] outlier ejection expired: re-admitting remote") *>
+            publishHealth(epoch, healthy = true)
+        case None =>
+          IO.unit
 
   // Monotonic publish (join-semilattice on epoch): stale transitions arriving out of order are ignored.
   private def publishHealth(epoch: Long, healthy: Boolean): IO[Unit] =
@@ -132,6 +153,15 @@ object OutlierDetection:
     val ns        = if safeCount > maxNs / baseNs then maxNs else baseNs * safeCount
     ns.nanos
 
+  // Spread re-admission across replicas (90%..100% of duration) so multiple instances do not
+  // stampede a recovering upstream at the exact same millisecond, while still respecting maxEjectionTime:
+  // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L568-L580
+  private[remotes] def applyJitter(duration: FiniteDuration, unitRandom: Double): FiniteDuration =
+    val clamped = math.max(0.0, math.min(1.0, unitRandom))
+    val factor  = 0.9 + 0.1 * clamped
+    val ns      = math.max(1L, math.min(duration.toNanos, (duration.toNanos.toDouble * factor).toLong))
+    ns.nanos
+
   /**
    * Wraps `child` with passive consecutive-failure outlier detection.
    *
@@ -147,13 +177,16 @@ object OutlierDetection:
    * @param isFailure
    *   classifies which error responses count toward ejection (defaults to HTTP 429, HTTP 5xx, and
    *   transport errors; can also match JSON-RPC error codes or messages).
+   * @param instruments
+   *   OTEL counter + remote name for ejection metrics and structured logs.
    */
   def make(
       child: Remote,
       consecutiveFailures: Int = 5,
       baseEjectionTime: FiniteDuration = 30.seconds,
       maxEjectionTime: FiniteDuration = 5.minutes,
-      isFailure: ErrorContext => Boolean = ErrorContext.isUpstreamFailure
+      isFailure: ErrorContext => Boolean = ErrorContext.isUpstreamFailure,
+      instruments: OutlierDetectionInstruments = OutlierDetectionInstruments.noop
   ): ResourceIO[OutlierDetection] =
     val config = Config(
       consecutiveFailures = math.max(1, consecutiveFailures),
@@ -162,6 +195,7 @@ object OutlierDetection:
     )
     for
       supervisor    <- Supervisor[IO](await = false)
+      random        <- Random.scalaUtilRandom[IO].toResource
       stateRef      <- Ref.of[IO, State](State()).toResource
       healthySignal <- SignallingRef.of[IO, (Long, Boolean)]((0L, true)).toResource
     yield new OutlierDetection(
@@ -169,6 +203,26 @@ object OutlierDetection:
       stateRef = stateRef,
       healthySignal = healthySignal,
       supervisor = supervisor,
+      random = random,
       config = config,
-      isFailure = isFailure
+      isFailure = isFailure,
+      instruments = instruments
     )
+
+case class OutlierDetectionInstruments(name: String, ejections: Counter[IO, Long]):
+  private val nameAttribute = Attribute("remote.name", name)
+
+  def recordEjection: IO[Unit] =
+    ejections.inc(nameAttribute)
+
+object OutlierDetectionInstruments:
+  def init(name: String, meter: Meter[IO]): IO[OutlierDetectionInstruments] =
+    meter
+      .counter[Long]("lobster_outlier_detection_ejections_number")
+      .withDescription("Number of times a remote was ejected by outlier detection")
+      .withUnit("{ejection}")
+      .create
+      .map(OutlierDetectionInstruments(name, _))
+
+  def noop: OutlierDetectionInstruments =
+    OutlierDetectionInstruments("outlier_detection", Counter.noop[IO, Long])
