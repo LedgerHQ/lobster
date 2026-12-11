@@ -67,7 +67,7 @@ class OutlierDetection private (
             u <- random.nextDouble
             sleepDuration = OutlierDetection.applyJitter(duration, u)
             _ <- publishHealth(epoch, healthy = false)
-            _ <- supervisor.supervise(IO.sleep(sleepDuration) *> uneject).void
+            _ <- supervisor.supervise(IO.sleep(sleepDuration) *> uneject).attempt.void
             _ <- instruments.recordEjection.attempt.void
             _ <- warn(
               s"[${instruments.name}] outlier detected: ejecting for ${sleepDuration.toMillis}ms (ejection #$count)"
@@ -193,9 +193,9 @@ object OutlierDetection:
       baseEjectionTime = baseEjectionTime,
       maxEjectionTime = maxEjectionTime
     )
+    val random = Random.javaUtilConcurrentThreadLocalRandom[IO]
     for
       supervisor    <- Supervisor[IO](await = false)
-      random        <- Random.scalaUtilRandom[IO].toResource
       stateRef      <- Ref.of[IO, State](State()).toResource
       healthySignal <- SignallingRef.of[IO, (Long, Boolean)]((0L, true)).toResource
     yield new OutlierDetection(
