@@ -10,6 +10,7 @@ import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.std.Random
 import cats.syntax.all.*
+import fs2.Pull
 import fs2.Stream
 import scala.concurrent.duration.*
 
@@ -63,6 +64,22 @@ class PeakEwma private (
     Stream.suspend:
       val failed      = new java.util.concurrent.atomic.AtomicBoolean(false)
       val firstByteNs = new java.util.concurrent.atomic.AtomicLong(Long.MinValue)
+
+      def trackChunk(chunk: fs2.Chunk[ResponseFrame]): fs2.Chunk[ResponseFrame] =
+        if !failed.get() && chunk.exists(isFailureFrame) then failed.set(true)
+        chunk
+
+      def recordFirstChunk(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
+        s.pull.uncons.flatMap:
+          case None =>
+            Pull.done
+          case Some((chunk, tail)) if chunk.isEmpty =>
+            recordFirstChunk(tail)
+          case Some((chunk, tail)) =>
+            Pull.eval(Clock[IO].monotonic.map(t => firstByteNs.set(t.toNanos))) >>
+              Pull.output(trackChunk(chunk)) >>
+              tail.mapChunks(trackChunk).pull.echo
+
       Stream
         .bracketCase(Clock[IO].monotonic.map(_.toNanos).flatTap(_ => peer.acquire)): (startNs, exitCase) =>
           for
@@ -78,13 +95,7 @@ class PeakEwma private (
                   PeakEwma.ReleaseOutcome.Succeeded(math.max(1.0, (refEnd - startNs).toDouble))
             _ <- peer.release(outcome, endNs, decayNanos)
           yield ()
-        .flatMap: _ =>
-          peer
-            .remote(req)
-            .mapChunks: chunk =>
-              if chunk.nonEmpty then firstByteNs.compareAndSet(Long.MinValue, System.nanoTime())
-              if !failed.get() && chunk.exists(isFailureFrame) then failed.set(true)
-              chunk
+        .flatMap(_ => recordFirstChunk(peer.remote(req)).stream)
 
   private def isFailureFrame(frame: ResponseFrame): Boolean = frame match
     case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)

@@ -40,7 +40,7 @@ object LoadBalancer:
    * @param decay
    *   how long an old latency spike takes to fade out as a peer recovers or sits idle.
    * @param isFailure
-   *   classifies which error responses are treated as failures so their latency is ignored
+   *   classifies which error responses are treated as failures so their latency is penalized
    *   (defaults to HTTP 4xx/5xx and transport errors).
    */
   def peakEwma(

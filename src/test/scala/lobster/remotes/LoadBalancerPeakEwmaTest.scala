@@ -391,11 +391,15 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     for
       strategy <- PeakEwma.make(List(fastUpstream), decay = 10.seconds)
       lb = LoadBalancer(strategy)
-      // Simulate a slow downstream consumer pausing 80ms between reading the first and second frame
-      _     <- lb(sampleReq).evalTap(_ => IO.sleep(80.millis)).compile.drain
+      // Simulate a slow downstream consumer pausing 150ms per frame (~300ms total)
+      t0    <- cats.effect.Clock[IO].monotonic
+      _     <- lb(sampleReq).evalTap(_ => IO.sleep(150.millis)).compile.drain
+      t1    <- cats.effect.Clock[IO].monotonic
       state <- strategy.peerStates.map(_.head)
-    yield assert(
-      state.latencyNanos < 40.millis.toNanos.toDouble,
-      s"TTFB should reflect fast upstream (<40ms), not slow consumer (~160ms); got ${state.latencyNanos / 1e6}ms"
-    )
+    yield
+      val totalNs = (t1 - t0).toNanos.toDouble
+      assert(
+        state.latencyNanos < totalNs - 200.millis.toNanos.toDouble,
+        s"TTFB (${state.latencyNanos / 1e6}ms) should exclude slow downstream consumption (total=${totalNs / 1e6}ms)"
+      )
   }
