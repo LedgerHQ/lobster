@@ -15,23 +15,35 @@ import fs2.Stream
 import java.io.IOException
 
 /**
- * Varnish-style *stream-while-fetch* (`ObjIterate` + `ObjWaitExtend`) buffer for a single
- * in-flight cache fill.
+ * Varnish-style *stream-while-fetch* buffer for a single in-flight cache fill.
  *
  * The leader appends cacheable frames (`Header`, `Body`, `BodyEnd`) as they stream from upstream,
- * rotating a `Deferred[IO, Unit]` signal on every state change. Concurrent followers arriving at
- * any point from `t = 0` until `BodyEnd` read already-buffered frames immediately at their own
- * independent cursor (splicing their `RequestID` into `Header` or `BodyEnd`, zero-copy on `Body`)
- * and await `signal` only when caught up to the leader:
- *   - Zero `TTFB -> BodyEnd` dead window.
- *   - Zero bounded-channel overflow or slow-follower truncation.
- *   - Zero leader backpressure from slow followers.
- *   - Single shared buffer in memory regardless of follower count.
+ * rotating a `Deferred[IO, Unit]` signal on every state change (inside an `IO.uncancelable`
+ * section so followers never miss a wakeup). Concurrent followers arriving at any point from
+ * `t = 0` until `BodyEnd` read already-buffered frames at their own independent cursor:
+ *   - ID-first responses (`Header(_, Some(ctx))` with valid bounds): followers stream immediately
+ *     from frame 0 (splicing their `RequestID` into `Header`, zero-copy on `Body`).
+ *   - ID-last or cross-frame split-ID responses (`Header(_, None)`): followers wait on `done`
+ *     until `BodyEnd` and splice their `RequestID` over the complete object bytes, preventing
+ *     mid-object failures when `"id"` spans frame boundaries.
+ *   - Responses exceeding `cache.maxBytes`: removed from `inFlight` and skipped from Caffeine;
+ *     started ID-first followers still receive all remaining frames until `BodyEnd` (no
+ *     truncation), while unstarted/ID-last followers fall back cleanly.
+ *
+ * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L378 Varnish ObjExtend]]
+ * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L421 Varnish ObjWaitExtend]]
  */
-final class StreamingFill private (private val state: Ref[IO, StreamingFill.FillState]):
+final class StreamingFill private (
+    private val state: Ref[IO, StreamingFill.FillState],
+    private val done: Deferred[IO, Unit]
+):
 
   import StreamingFill.*
 
+  /**
+   * Registers a follower if this fill is still accepting new readers (`Filling`).
+   * Callers must pair every `true` result with [[removeFollower]] inside a `Resource` / `bracket`.
+   */
   def addFollower: IO[Boolean] =
     state.modify { st =>
       st.status match
@@ -39,102 +51,314 @@ final class StreamingFill private (private val state: Ref[IO, StreamingFill.Fill
         case _                  => (st, false)
     }
 
+  /**
+   * Unregisters a follower. If this fill had overflowed `maxBytes` and the last follower leaves,
+   * drops buffered frames and transitions to `Aborted` so the leader can stop buffering.
+   */
   def removeFollower: IO[Unit] =
-    state.update(st => st.copy(followers = math.max(0, st.followers - 1)))
-
-  /**
-   * True only before the first frame arrives and when no followers have attached. Once TTFB
-   * arrives or a follower joins, the leader's upstream fiber stays detached so a leader disconnect
-   * does not truncate live followers or abort cache population.
-   */
-  def shouldCancelOnLeaderLeave: IO[Boolean] =
-    state.get.map(st => st.status == FillStatus.Filling && st.frames.isEmpty && st.followers == 0)
-
-  /**
-   * Appends a `Header` or `Body` frame if within `maxBytes`, waking waiting followers.
-   * If `maxBytes` would be exceeded, transitions to `Aborted`, drops buffered frames, and returns
-   * `false` (after running `onAbort`).
-   *
-   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L378 Varnish ObjExtend]]
-   */
-  def append(frame: ResponseFrame, maxBytes: Long)(onAbort: IO[Unit]): IO[Boolean] =
-    Deferred[IO, Unit].flatMap { nextSig =>
+    IO.uncancelable { _ =>
       state
         .modify { st =>
-          if st.status != FillStatus.Filling then (st, (None, false))
-          else
-            val nextBytes = st.totalBytes + frame.byteSize
-            if nextBytes > maxBytes then
-              (st.copy(frames = Vector.empty, totalBytes = 0L, status = FillStatus.Aborted), (Some(st.signal), false))
-            else
-              (
-                st.copy(frames = st.frames :+ frame, totalBytes = nextBytes, signal = nextSig),
-                (Some(st.signal), true)
-              )
+          val nextFollowers = math.max(0, st.followers - 1)
+          if nextFollowers == 0 && st.status == FillStatus.Overflowed then
+            (
+              st.copy(frames = Vector.empty, totalBytes = 0L, followers = 0, status = FillStatus.Aborted),
+              Some(st.signal)
+            )
+          else (st.copy(followers = nextFollowers), None)
         }
-        .flatMap { (oldSig, appended) =>
-          val cleanup = if appended then IO.unit else onAbort
-          cleanup *> oldSig.traverse_(_.complete(()).void).as(appended)
+        .flatMap {
+          case Some(oldSig) => oldSig.complete(()).void *> done.complete(()).void
+          case None         => IO.unit
         }
     }
 
   /**
-   * Finalizes the fill on `BodyEnd`: flattens bytes once, runs `onComplete(flatBytes)` (typically
-   * `cache.put`) *before* transitioning to `Done` and running `onRemove` (removing from `inFlight`),
-   * so there is zero race window between streaming and cached reads.
+   * Atomically aborts this fill *only* if no frames have arrived yet and no followers are
+   * attached. Returns `true` iff this call transitioned the fill to `Aborted` (so the caller may
+   * safely cancel the upstream producer fiber without racing a newly-joined follower or TTFB).
+   */
+  def tryAbortIfIdle(onRemove: IO[Unit]): IO[Boolean] =
+    IO.uncancelable { _ =>
+      state
+        .modify { st =>
+          if st.status == FillStatus.Filling && st.frames.isEmpty && st.followers == 0 then
+            (st.copy(frames = Vector.empty, totalBytes = 0L, status = FillStatus.Aborted), Some(st.signal))
+          else (st, None)
+        }
+        .flatMap {
+          case Some(oldSig) => onRemove *> oldSig.complete(()).void *> done.complete(()).void.as(true)
+          case None         => IO.pure(false)
+        }
+    }
+
+  /**
+   * Appends a `Header` or `Body` frame, waking waiting followers atomically.
+   *
+   * When `maxBytes` is exceeded:
+   *   - If an ID-first header was already published and followers are attached, removes from
+   *     `inFlight` (`onRemove`) and transitions to `Overflowed` so started followers still receive
+   *     all remaining frames without truncation (and the response is not cached).
+   *   - Otherwise (no followers, or ID-last where no follower has emitted bytes yet), aborts and
+   *     drops buffered frames so the leader stops buffering and waiting followers fall back.
+   *
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L378 Varnish ObjExtend]]
+   */
+  def append(frame: ResponseFrame, maxBytes: Long, expectedId: RequestID)(onRemove: IO[Unit]): IO[Boolean] =
+    Deferred[IO, Unit].flatMap { nextSig =>
+      IO.uncancelable { _ =>
+        state
+          .modify { st =>
+            st.status match
+              case FillStatus.Filling =>
+                val nextHeaderIdFirst =
+                  if st.frames.isEmpty then hasValidHeaderId(frame, expectedId) else st.headerIdFirst
+                val nextBytes = st.totalBytes + frame.byteSize
+                if nextBytes > maxBytes then
+                  if st.frames.nonEmpty && st.headerIdFirst && st.followers > 0 then
+                    // Started ID-first followers need the rest of the stream to avoid mid-object truncation.
+                    (
+                      st.copy(
+                        frames = st.frames :+ frame,
+                        totalBytes = nextBytes,
+                        status = FillStatus.Overflowed,
+                        signal = nextSig
+                      ),
+                      AppendTransition.Overflowed(st.signal)
+                    )
+                  else
+                    (
+                      st.copy(frames = Vector.empty, totalBytes = 0L, status = FillStatus.Aborted),
+                      AppendTransition.Aborted(st.signal)
+                    )
+                else
+                  (
+                    st.copy(
+                      frames = st.frames :+ frame,
+                      totalBytes = nextBytes,
+                      headerIdFirst = nextHeaderIdFirst,
+                      signal = nextSig
+                    ),
+                    AppendTransition.Appended(st.signal)
+                  )
+
+              case FillStatus.Overflowed =>
+                if st.followers > 0 then
+                  (
+                    st.copy(
+                      frames = st.frames :+ frame,
+                      totalBytes = st.totalBytes + frame.byteSize,
+                      signal = nextSig
+                    ),
+                    AppendTransition.Appended(st.signal)
+                  )
+                else
+                  (
+                    st.copy(frames = Vector.empty, totalBytes = 0L, status = FillStatus.Aborted),
+                    AppendTransition.Aborted(st.signal)
+                  )
+
+              case FillStatus.Done(_, _) | FillStatus.Aborted =>
+                (st, AppendTransition.Noop)
+          }
+          .flatMap:
+            case AppendTransition.Appended(oldSig) =>
+              oldSig.complete(()).void.as(true)
+            case AppendTransition.Overflowed(oldSig) =>
+              onRemove *> oldSig.complete(()).void.as(true)
+            case AppendTransition.Aborted(oldSig) =>
+              onRemove *> oldSig.complete(()).void *> done.complete(()).void.as(false)
+            case AppendTransition.Noop =>
+              IO.pure(false)
+      }
+    }
+
+  /**
+   * Finalizes the fill on `BodyEnd`:
+   *   - Validates `IDContext` bounds and `expectedId` before publishing or caching.
+   *   - When `shouldStore` is true and within `maxBytes`, flattens bytes once and runs `onComplete`
+   *     (`cache.put`) *before* transitioning to `Done` and running `onRemove`, eliminating any race
+   *     between streaming and cached reads.
+   *   - When `shouldStore` is false (`ttl <= 0`), skips array materialization completely unless a
+   *     follower actually needs a full-object splice (ID-last).
+   *   - If `BodyEnd` crosses `maxBytes` while ID-first followers are active, finishes delivering
+   *     `BodyEnd` without caching (no truncation).
    *
    * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L378 Varnish ObjExtend (final)]]
    * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L494 Varnish ObjSetState]]
    */
-  def complete(end: ResponseFrame.BodyEnd, maxBytes: Long)(
-      onComplete: Array[Byte] => IO[Unit],
+  def complete(
+      end: ResponseFrame.BodyEnd,
+      maxBytes: Long,
+      expectedId: RequestID,
+      shouldStore: Boolean
+  )(
+      onComplete: (Array[Byte], IDContext) => IO[Unit],
       onRemove: IO[Unit]
   ): IO[Unit] =
     state.get.flatMap { snap =>
-      if snap.status != FillStatus.Filling then IO.unit
-      else
-        val total = snap.totalBytes + end.byteSize
-        if total > maxBytes then abort(onRemove)
-        else
+      snap.status match
+        case FillStatus.Filling =>
+          val total     = snap.totalBytes + end.byteSize
+          val oversized = total > maxBytes
+          val validCtx  = validBodyEndId(end.id, total, expectedId)
           val allFrames = snap.frames :+ end
-          val flat      = flattenBytes(allFrames, total.toInt)
-          val payload   = end.id.map(ctx => CompletedPayload(flat, (ctx.from, ctx.to), end.metadata))
-          onComplete(flat) *>
-            state
-              .modify { st =>
-                if st.status != FillStatus.Filling then (st, None)
-                else
-                  (
-                    st.copy(frames = st.frames :+ end, totalBytes = total, status = FillStatus.Done(payload)),
-                    Some(st.signal)
+
+          if oversized then
+            if snap.headerIdFirst && snap.followers > 0 then
+              finishUncancelable(
+                end = end,
+                total = total,
+                doneStatus = FillStatus.Done(None, None),
+                onRemove = onRemove
+              )
+            else abort(onRemove)
+          else
+            validCtx match
+              case Some(ctx) if shouldStore =>
+                val flat    = flattenBytes(allFrames, total.toInt)
+                val payload = CompletedPayload(flat, (ctx.from, ctx.to), end.metadata)
+                onComplete(flat, ctx) *>
+                  finishUncancelable(
+                    end = end,
+                    total = total,
+                    doneStatus = FillStatus.Done(Some(payload), Some(SpliceInfo((ctx.from, ctx.to), end.metadata))),
+                    onRemove = onRemove
                   )
-              }
-              .flatMap { oldSig =>
-                onRemove *> oldSig.traverse_(_.complete(()).void)
-              }
+              case Some(ctx) =>
+                // Zero-TTL mode: skip copying into an Array[Byte]; ID-last followers flatten lazily if needed.
+                finishUncancelable(
+                  end = end,
+                  total = total,
+                  doneStatus = FillStatus.Done(None, Some(SpliceInfo((ctx.from, ctx.to), end.metadata))),
+                  onRemove = onRemove
+                )
+              case None =>
+                // Invalid or missing ID span: do not cache or publish a completed payload.
+                // Started ID-first followers still receive BodyEnd; unstarted followers fall back.
+                finishUncancelable(
+                  end = end,
+                  total = total,
+                  doneStatus = FillStatus.Done(None, None),
+                  onRemove = onRemove
+                )
+
+        case FillStatus.Overflowed =>
+          // Already removed from inFlight and non-cacheable; deliver BodyEnd to started followers.
+          finishUncancelable(
+            end = end,
+            total = snap.totalBytes + end.byteSize,
+            doneStatus = FillStatus.Done(None, None),
+            onRemove = onRemove
+          )
+
+        case FillStatus.Done(_, _) | FillStatus.Aborted =>
+          IO.unit
+    }
+
+  /**
+   * Completes a fill in one shot from a pre-buffered frame sequence (used for ID-last batch items
+   * whose target `StreamingFill` is only identified when `BodyEnd` arrives).
+   */
+  def completeAll(
+      prefixFrames: Vector[ResponseFrame],
+      end: ResponseFrame.BodyEnd,
+      totalBytes: Long,
+      maxBytes: Long,
+      expectedId: RequestID,
+      shouldStore: Boolean
+  )(
+      onComplete: (Array[Byte], IDContext) => IO[Unit],
+      onRemove: IO[Unit]
+  ): IO[Unit] =
+    if totalBytes > maxBytes then abort(onRemove)
+    else
+      validBodyEndId(end.id, totalBytes, expectedId) match
+        case None      => abort(onRemove)
+        case Some(ctx) =>
+          val allFrames                           = prefixFrames :+ end
+          val storeAndStatus: IO[FillStatus.Done] =
+            if shouldStore then
+              val flat    = flattenBytes(allFrames, totalBytes.toInt)
+              val payload = CompletedPayload(flat, (ctx.from, ctx.to), end.metadata)
+              onComplete(flat, ctx).as(
+                FillStatus.Done(Some(payload), Some(SpliceInfo((ctx.from, ctx.to), end.metadata)))
+              )
+            else IO.pure(FillStatus.Done(None, Some(SpliceInfo((ctx.from, ctx.to), end.metadata))))
+
+          storeAndStatus.flatMap { doneStatus =>
+            IO.uncancelable { _ =>
+              state
+                .modify { st =>
+                  st.status match
+                    case FillStatus.Filling =>
+                      (
+                        st.copy(frames = allFrames, totalBytes = totalBytes, status = doneStatus),
+                        Some(st.signal)
+                      )
+                    case _ => (st, None)
+                }
+                .flatMap { oldSig =>
+                  onRemove *> oldSig.traverse_(_.complete(()).void) *> done.complete(()).void
+                }
+            }
+          }
+
+  /**
+   * Resolves a newly reserved fill directly from an already-cached [[ResponseCache.Entry]] (used
+   * when a double-check of Caffeine succeeds right after winning `inFlight.putIfAbsent`).
+   */
+  def completeFromCache(entry: ResponseCache.Entry, onRemove: IO[Unit]): IO[Unit] =
+    val valid  = validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length)
+    val status =
+      if valid then
+        FillStatus.Done(
+          Some(CompletedPayload(entry.bytes, entry.bounds, entry.metadata)),
+          Some(SpliceInfo(entry.bounds, entry.metadata))
+        )
+      else FillStatus.Aborted
+    IO.uncancelable { _ =>
+      state
+        .modify { st =>
+          st.status match
+            case FillStatus.Filling => (st.copy(status = status), Some(st.signal))
+            case _                  => (st, None)
+        }
+        .flatMap { oldSig =>
+          onRemove *> oldSig.traverse_(_.complete(()).void) *> done.complete(()).void
+        }
     }
 
   /**
    * Idempotently aborts an incomplete fill and wakes all waiting followers.
    *
    * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L494 Varnish ObjSetState (BOS_FAILED)]]
-   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_hash.c#L1090 Varnish HSH_Kill]]
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_hash.c#L910 Varnish HSH_Fail]]
    */
   def abort(onRemove: IO[Unit]): IO[Unit] =
-    state
-      .modify { st =>
-        if st.status != FillStatus.Filling then (st, None)
-        else (st.copy(frames = Vector.empty, totalBytes = 0L, status = FillStatus.Aborted), Some(st.signal))
-      }
-      .flatMap { oldSig =>
-        onRemove *> oldSig.traverse_(_.complete(()).void)
-      }
+    IO.uncancelable { _ =>
+      state
+        .modify { st =>
+          st.status match
+            case FillStatus.Filling | FillStatus.Overflowed =>
+              (st.copy(frames = Vector.empty, totalBytes = 0L, status = FillStatus.Aborted), Some(st.signal))
+            case FillStatus.Done(_, _) | FillStatus.Aborted =>
+              (st, None)
+        }
+        .flatMap { oldSig =>
+          onRemove *> oldSig.traverse_(_.complete(()).void) *> done.complete(()).void
+        }
+    }
 
   /**
-   * Streams frames to a follower at an independent cursor, splicing `id` into `Header` or
-   * `BodyEnd`. If the fill aborts before any frame is emitted, seamlessly runs `fallback`.
+   * Streams frames to a registered follower at an independent cursor, splicing `id` into `Header`
+   * (for ID-first responses) or over the complete response bytes on `BodyEnd` (for ID-last or
+   * cross-frame split-ID responses). If the fill aborts or fails validation before any frame is
+   * emitted, seamlessly runs `fallback`.
    *
-   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L173 Varnish ObjIterate]]
+   * Caller must hold a follower registration from [[addFollower]] and release it via
+   * [[removeFollower]] in its enclosing `Resource` / `bracket`.
+   *
    * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L421 Varnish ObjWaitExtend]]
    */
   def follow(
@@ -142,38 +366,85 @@ final class StreamingFill private (private val state: Ref[IO, StreamingFill.Fill
       onFirstFrame: IO[Unit],
       fallback: => Stream[IO, ResponseFrame]
   ): Stream[IO, ResponseFrame] =
+    def emitCompleted(
+        bytes: Array[Byte],
+        bounds: (Int, Int),
+        metadata: Option[Chunk[Byte]]
+    ): Pull[IO, ResponseFrame, Unit] =
+      val frames = ResponseFrame.withId(bytes, bounds, id, metadata)
+      Pull.eval(onFirstFrame) >> Pull.output(frames) >> Pull.done
+
     def loop(cursor: FollowerCursor): Pull[IO, ResponseFrame, Unit] =
       Pull.eval(state.get).flatMap { st =>
-        if cursor.index < st.frames.size then
+        if !cursor.emittedAny then
           st.status match
-            case FillStatus.Done(Some(payload)) if !cursor.emittedAny =>
-              // Fast-path when the entire response is already buffered: avoids frame-by-frame
-              // splicing and handles rare IDs split across frame boundaries cleanly.
-              val frames = ResponseFrame.withId(payload.bytes, payload.bounds, id, payload.metadata)
-              Pull.eval(onFirstFrame) >> Pull.output(frames) >> Pull.done
+            case FillStatus.Done(Some(payload), _) =>
+              emitCompleted(payload.bytes, payload.bounds, payload.metadata)
+
+            case FillStatus.Done(None, Some(info)) =>
+              val flat = flattenBytes(st.frames, st.totalBytes.toInt)
+              emitCompleted(flat, info.bounds, info.metadata)
+
+            case FillStatus.Done(None, None) | FillStatus.Aborted =>
+              fallback.pull.echo
+
+            case FillStatus.Filling | FillStatus.Overflowed =>
+              if st.frames.isEmpty then Pull.eval(st.signal.get) >> loop(cursor)
+              else if st.headerIdFirst then
+                st.frames(0) match
+                  case ResponseFrame.Header(h, Some(ctx)) if validBounds(ctx.from, ctx.to, h.size) =>
+                    val (patched, fCtx) = ResponseFrame.spliceId(h, ctx.from, ctx.to, id)
+                    Pull.eval(onFirstFrame) >>
+                      Pull.output1(ResponseFrame.Header(patched, Some(fCtx))) >>
+                      loop(FollowerCursor(index = 1, splicedCtx = Some(fCtx), emittedAny = true))
+                  case _ =>
+                    fallback.pull.echo
+              else
+                // ID-last or split-ID across frame boundaries: wait once for completion so the ID
+                // can be spliced over the full object without emitting an unrewritable prefix.
+                Pull.eval(done.get) >> loop(cursor)
+        else if cursor.index < st.frames.size then
+          st.frames(cursor.index) match
+            case b: ResponseFrame.Body =>
+              Pull.output1(b) >> loop(cursor.copy(index = cursor.index + 1))
+            case ResponseFrame.BodyEnd(e, _, meta) =>
+              Pull.output1(ResponseFrame.BodyEnd(e, cursor.splicedCtx, meta)) >> Pull.done
             case _ =>
-              spliceFrame(st.frames(cursor.index), id, cursor) match
-                case SpliceResult.Emit(out, nextCursor, isLast) =>
-                  val record = if !cursor.emittedAny then Pull.eval(onFirstFrame) else Pull.done
-                  val next   = if isLast then Pull.done else loop(nextCursor)
-                  record >> Pull.output1(out) >> next
-                case SpliceResult.Failed =>
-                  if !cursor.emittedAny then fallback.pull.echo
-                  else Pull.raiseError[IO](new IOException("cached leader stream id splice failed"))
+              Pull.raiseError[IO](new IOException("cached leader stream unexpected frame"))
         else
           st.status match
-            case FillStatus.Filling =>
+            case FillStatus.Filling | FillStatus.Overflowed =>
               Pull.eval(st.signal.get) >> loop(cursor)
-            case FillStatus.Done(_) =>
+            case FillStatus.Done(_, _) =>
               Pull.done
             case FillStatus.Aborted =>
-              if !cursor.emittedAny then fallback.pull.echo
-              else Pull.raiseError[IO](new IOException("cached leader stream aborted"))
+              Pull.raiseError[IO](new IOException("cached leader stream aborted"))
       }
 
-    Stream
-      .bracket(IO.unit)(_ => removeFollower)
-      .flatMap(_ => loop(FollowerCursor.Initial).stream)
+    loop(FollowerCursor.Initial).stream
+
+  private def finishUncancelable(
+      end: ResponseFrame.BodyEnd,
+      total: Long,
+      doneStatus: FillStatus.Done,
+      onRemove: IO[Unit]
+  ): IO[Unit] =
+    IO.uncancelable { _ =>
+      state
+        .modify { st =>
+          st.status match
+            case FillStatus.Filling | FillStatus.Overflowed =>
+              (
+                st.copy(frames = st.frames :+ end, totalBytes = total, status = doneStatus),
+                Some(st.signal)
+              )
+            case FillStatus.Done(_, _) | FillStatus.Aborted =>
+              (st, None)
+        }
+        .flatMap { oldSig =>
+          onRemove *> oldSig.traverse_(_.complete(()).void) *> done.complete(()).void
+        }
+    }
 
 object StreamingFill:
 
@@ -183,88 +454,62 @@ object StreamingFill:
       metadata: Option[Chunk[Byte]]
   )
 
+  private final case class SpliceInfo(
+      bounds: (Int, Int),
+      metadata: Option[Chunk[Byte]]
+  )
+
   private enum FillStatus:
     case Filling
-    case Done(payload: Option[CompletedPayload])
+    case Overflowed
+    case Done(payload: Option[CompletedPayload], spliceInfo: Option[SpliceInfo])
     case Aborted
+
+  private enum AppendTransition:
+    case Appended(oldSignal: Deferred[IO, Unit])
+    case Overflowed(oldSignal: Deferred[IO, Unit])
+    case Aborted(oldSignal: Deferred[IO, Unit])
+    case Noop
 
   private final case class FillState(
       frames: Vector[ResponseFrame],
       totalBytes: Long,
       followers: Int,
+      headerIdFirst: Boolean,
       status: FillStatus,
       signal: Deferred[IO, Unit]
   )
 
   private final case class FollowerCursor(
       index: Int,
-      offset: Int,
-      headerSpliced: Boolean,
       splicedCtx: Option[IDContext],
       emittedAny: Boolean
   )
 
   private object FollowerCursor:
-    val Initial: FollowerCursor = FollowerCursor(0, 0, headerSpliced = false, splicedCtx = None, emittedAny = false)
-
-  private enum SpliceResult:
-    case Emit(frame: ResponseFrame, next: FollowerCursor, isLast: Boolean)
-    case Failed
+    val Initial: FollowerCursor = FollowerCursor(index = 0, splicedCtx = None, emittedAny = false)
 
   def create: IO[StreamingFill] =
     for
-      sig <- Deferred[IO, Unit]
-      ref <- Ref.of[IO, FillState](FillState(Vector.empty, 0L, 0, FillStatus.Filling, sig))
-    yield new StreamingFill(ref)
+      sig  <- Deferred[IO, Unit]
+      done <- Deferred[IO, Unit]
+      ref  <- Ref.of[IO, FillState](
+        FillState(Vector.empty, 0L, 0, headerIdFirst = false, FillStatus.Filling, sig)
+      )
+    yield new StreamingFill(ref, done)
 
-  private def spliceFrame(frame: ResponseFrame, id: RequestID, cursor: FollowerCursor): SpliceResult =
+  private[lobster] def validBounds(from: Int, to: Int, size: Int): Boolean =
+    from >= 0 && from <= to && to <= size
+
+  private def hasValidHeaderId(frame: ResponseFrame, expectedId: RequestID): Boolean =
     frame match
-      case ResponseFrame.Header(h, Some(ctx)) if ctx.from >= 0 && ctx.to <= h.size =>
-        val (patched, fCtx) = ResponseFrame.spliceId(h, ctx.from, ctx.to, id)
-        SpliceResult.Emit(
-          ResponseFrame.Header(patched, Some(fCtx)),
-          FollowerCursor(cursor.index + 1, h.size, headerSpliced = true, Some(fCtx), emittedAny = true),
-          isLast = false
-        )
+      case ResponseFrame.Header(h, Some(ctx)) =>
+        ctx.value == expectedId && validBounds(ctx.from, ctx.to, h.size)
+      case _ => false
 
-      case h: ResponseFrame.Header =>
-        SpliceResult.Emit(
-          h,
-          FollowerCursor(cursor.index + 1, h.chunk.size, headerSpliced = false, None, emittedAny = true),
-          isLast = false
-        )
-
-      case b: ResponseFrame.Body =>
-        SpliceResult.Emit(
-          b,
-          cursor.copy(index = cursor.index + 1, offset = cursor.offset + b.chunk.size, emittedAny = true),
-          isLast = false
-        )
-
-      case ResponseFrame.BodyEnd(e, idOpt, meta) =>
-        if cursor.headerSpliced then
-          SpliceResult.Emit(
-            ResponseFrame.BodyEnd(e, cursor.splicedCtx, meta),
-            cursor.copy(index = cursor.index + 1, offset = cursor.offset + e.size, emittedAny = true),
-            isLast = true
-          )
-        else
-          idOpt match
-            case Some(ctx) =>
-              val localFrom = ctx.from - cursor.offset
-              val localTo   = ctx.to - cursor.offset
-              if localFrom >= 0 && localTo <= e.size then
-                val (patched, localCtx) = ResponseFrame.spliceId(e, localFrom, localTo, id)
-                val fullCtx             = IDContext(id, ctx.from, ctx.from + (localCtx.to - localCtx.from))
-                SpliceResult.Emit(
-                  ResponseFrame.BodyEnd(patched, Some(fullCtx), meta),
-                  cursor.copy(index = cursor.index + 1, offset = cursor.offset + e.size, emittedAny = true),
-                  isLast = true
-                )
-              else SpliceResult.Failed
-            case None => SpliceResult.Failed
-
-      case _ => SpliceResult.Failed
+  private def validBodyEndId(idOpt: Option[IDContext], totalBytes: Long, expectedId: RequestID): Option[IDContext] =
+    if totalBytes < 0 || totalBytes > Int.MaxValue then None
+    else idOpt.filter(ctx => ctx.value == expectedId && validBounds(ctx.from, ctx.to, totalBytes.toInt))
 
   private def flattenBytes(frames: Vector[ResponseFrame], size: Int): Array[Byte] =
     val out = new Array[Byte](size)
