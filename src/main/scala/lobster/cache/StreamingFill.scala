@@ -54,6 +54,8 @@ final class StreamingFill private (private val state: Ref[IO, StreamingFill.Fill
    * Appends a `Header` or `Body` frame if within `maxBytes`, waking waiting followers.
    * If `maxBytes` would be exceeded, transitions to `Aborted`, drops buffered frames, and returns
    * `false` (after running `onAbort`).
+   *
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L378 Varnish ObjExtend]]
    */
   def append(frame: ResponseFrame, maxBytes: Long)(onAbort: IO[Unit]): IO[Boolean] =
     Deferred[IO, Unit].flatMap { nextSig =>
@@ -80,6 +82,9 @@ final class StreamingFill private (private val state: Ref[IO, StreamingFill.Fill
    * Finalizes the fill on `BodyEnd`: flattens bytes once, runs `onComplete(flatBytes)` (typically
    * `cache.put`) *before* transitioning to `Done` and running `onRemove` (removing from `inFlight`),
    * so there is zero race window between streaming and cached reads.
+   *
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L378 Varnish ObjExtend (final)]]
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L494 Varnish ObjSetState]]
    */
   def complete(end: ResponseFrame.BodyEnd, maxBytes: Long)(
       onComplete: Array[Byte] => IO[Unit],
@@ -111,6 +116,9 @@ final class StreamingFill private (private val state: Ref[IO, StreamingFill.Fill
 
   /**
    * Idempotently aborts an incomplete fill and wakes all waiting followers.
+   *
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L494 Varnish ObjSetState (BOS_FAILED)]]
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_hash.c#L1090 Varnish HSH_Kill]]
    */
   def abort(onRemove: IO[Unit]): IO[Unit] =
     state
@@ -125,6 +133,9 @@ final class StreamingFill private (private val state: Ref[IO, StreamingFill.Fill
   /**
    * Streams frames to a follower at an independent cursor, splicing `id` into `Header` or
    * `BodyEnd`. If the fill aborts before any frame is emitted, seamlessly runs `fallback`.
+   *
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L173 Varnish ObjIterate]]
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_obj.c#L421 Varnish ObjWaitExtend]]
    */
   def follow(
       id: RequestID,

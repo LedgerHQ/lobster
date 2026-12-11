@@ -119,6 +119,11 @@ class Cached(
       handleSingleMiss(req.withBody(RequestBody.single(wr)), wr, key)
     else handleBatchMisses(req, missList)
 
+  /**
+   * Atomically claims leadership for an in-flight fill or attaches as a follower to an existing one.
+   *
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_hash.c#L429 Varnish HSH_Lookup (busy objcore)]]
+   */
   private def claimFlight(key: ResponseCache.Key): IO[Claim] =
     StreamingFill.create.flatMap { fresh =>
       IO.delay(inFlight.putIfAbsent(key, fresh)).flatMap {
@@ -196,6 +201,12 @@ class Cached(
           }
       }
 
+  /**
+   * Runs the upstream fetch on a detached supervised fiber so a leader client disconnect after TTFB
+   * (or once followers have attached) does not abort live followers or cache population.
+   *
+   * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_fetch.c#L612 Varnish vbf_stp_fetchbody]]
+   */
   private def runLeader(
       req: RPCRequest,
       wr: WireRequest,
