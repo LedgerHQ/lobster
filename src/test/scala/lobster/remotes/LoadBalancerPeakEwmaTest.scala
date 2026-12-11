@@ -198,12 +198,15 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         assertEquals(strat.jrpcErrorCodes, List(-32005, -32603))
         val pred = ErrorContext.failurePredicate(strat.nonErrorHttpStatusCodes.toSet, strat.jrpcErrorCodes.toSet)
         assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(429, "Too Many Requests"))), false)
+        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(401, "Unauthorized"))), true)
+        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(403, "Forbidden"))), true)
+        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(400, "Bad Request"))), true)
         assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(503, "Service Unavailable"))), true)
         assertEquals(pred(ErrorContext(ErrorSource.Node, Some(-32005))), true)
         assertEquals(pred(ErrorContext(ErrorSource.Node, Some(-32000))), false)
-        // JSON-RPC error codes are also honored when returned on a non-2xx HTTP status (e.g. HTTP 400)
-        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(400, "Bad Request"), Some(-32005))), true)
-        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(400, "Bad Request"), Some(-32000))), false)
+        // JSON-RPC error codes are still honored even when the HTTP status is excluded via nonErrorHttpStatusCodes
+        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(429, "Too Many Requests"), Some(-32005))), true)
+        assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(429, "Too Many Requests"), Some(-32000))), false)
       case other => fail(s"unexpected: $other")
   }
 
@@ -384,4 +387,23 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       assert(errConn.head.source match
         case _: ErrorSource.Transport => true
         case _                        => false)
+  }
+
+  test("PeakEwma measures TTFB so slow downstream consumption does not inflate peer latency") {
+    val fastUpstream = new Remote:
+      override val healthCheck: Check                                = Check.always
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.emit(ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")))) ++
+          Stream.emit(okFrame("ok"))
+
+    for
+      strategy <- PeakEwma.make(List(fastUpstream), decay = 10.seconds)
+      lb = LoadBalancer(strategy)
+      // Simulate a slow downstream consumer pausing 80ms between reading the first and second frame
+      _     <- lb(sampleReq).evalTap(_ => IO.sleep(80.millis)).compile.drain
+      state <- strategy.peerStates.map(_.head)
+    yield assert(
+      state.latencyNanos < 40.millis.toNanos.toDouble,
+      s"TTFB should reflect fast upstream (<40ms), not slow consumer (~160ms); got ${state.latencyNanos / 1e6}ms"
+    )
   }

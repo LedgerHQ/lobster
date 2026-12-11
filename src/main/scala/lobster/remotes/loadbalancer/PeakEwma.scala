@@ -20,8 +20,9 @@ import scala.concurrent.duration.*
  * Smoothly steers traffic away from slow or congested peers without fixed latency thresholds or
  * hard 0/1 cutoffs, while respecting each peer's [[Check]].
  *
- * Note: latency is measured until the response stream finishes, so a slow downstream consumer
- * applying backpressure can inflate the measured latency of the selected peer.
+ * Latency is measured as TTFB (time from dispatch to the first response chunk) so slow downstream
+ * consumers applying backpressure do not inflate a peer's latency estimate, while `inFlight` stays
+ * incremented until the response stream completes.
  */
 class PeakEwma private (
     peers: Vector[PeakEwma.ObservedPeer],
@@ -60,7 +61,8 @@ class PeakEwma private (
 
   private def dispatch(peer: PeakEwma.ObservedPeer)(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream.suspend:
-      val failed = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val failed      = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val firstByteNs = new java.util.concurrent.atomic.AtomicLong(Long.MinValue)
       Stream
         .bracketCase(Clock[IO].monotonic.map(_.toNanos).flatTap(_ => peer.acquire)): (startNs, exitCase) =>
           for
@@ -70,13 +72,17 @@ class PeakEwma private (
               case cats.effect.Resource.ExitCase.Errored(_) => PeakEwma.ReleaseOutcome.Failed
               case cats.effect.Resource.ExitCase.Succeeded  =>
                 if failed.get() then PeakEwma.ReleaseOutcome.Failed
-                else PeakEwma.ReleaseOutcome.Succeeded(math.max(1.0, (endNs - startNs).toDouble))
+                else
+                  val ttfbEnd = firstByteNs.get()
+                  val refEnd  = if ttfbEnd != Long.MinValue then ttfbEnd else endNs
+                  PeakEwma.ReleaseOutcome.Succeeded(math.max(1.0, (refEnd - startNs).toDouble))
             _ <- peer.release(outcome, endNs, decayNanos)
           yield ()
         .flatMap: _ =>
           peer
             .remote(req)
             .mapChunks: chunk =>
+              if chunk.nonEmpty then firstByteNs.compareAndSet(Long.MinValue, System.nanoTime())
               if !failed.get() && chunk.exists(isFailureFrame) then failed.set(true)
               chunk
 
@@ -175,9 +181,9 @@ object PeakEwma:
    *   slows down, then gradually drops back over this window as faster responses arrive (or while
    *   the peer is idle, so a recovered peer eventually gets traffic again).
    * @param isFailure
-   *   classifies which error responses should be treated as failures so their latency is ignored
-   *   (defaults to HTTP 429, HTTP 5xx, and transport errors; can also match JSON-RPC error codes
-   *   or messages).
+   *   classifies which error responses should be treated as failures so their latency is penalized
+   *   (defaults to HTTP 4xx/5xx and transport errors; can also match JSON-RPC error codes or
+   *   messages).
    */
   def make(
       remotes: List[Remote],

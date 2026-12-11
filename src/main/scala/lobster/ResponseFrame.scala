@@ -28,17 +28,14 @@ final case class ErrorContext(
 
 object ErrorContext:
   /**
-   * Default upstream failure classifier: HTTP 429, HTTP 5xx, and transport errors.
+   * Default upstream failure classifier: all HTTP 4xx/5xx responses and transport errors.
    */
   val isUpstreamFailure: ErrorContext => Boolean = failurePredicate()
 
   /**
-   * Builds a failure classifier treating HTTP 429, HTTP 5xx (excluding `nonErrorHttpStatusCodes`),
-   * transport errors, and JSON-RPC errors matching `jrpcErrorCodes` as failures.
-   *
-   * Other 4xx statuses (e.g. 400, 401, 403) are not treated as failures by default (matching Envoy
-   * and Linkerd defaults where non-429 4xx responses are considered client errors) unless their
-   * JSON-RPC error code is listed in `jrpcErrorCodes`.
+   * Builds a failure classifier treating all HTTP 4xx/5xx responses (excluding
+   * `nonErrorHttpStatusCodes`), transport errors, and JSON-RPC errors matching `jrpcErrorCodes` as
+   * failures.
    */
   def failurePredicate(
       nonErrorHttpStatusCodes: Set[Int] = Set.empty,
@@ -47,7 +44,7 @@ object ErrorContext:
     err =>
       err.source match
         case ErrorSource.UpstreamHttp(status, _) =>
-          ((status == 429 || status >= 500) && !nonErrorHttpStatusCodes.contains(status)) ||
+          (status >= 400 && !nonErrorHttpStatusCodes.contains(status)) ||
           err.code.exists(jrpcErrorCodes.contains)
         case _: ErrorSource.Transport =>
           true

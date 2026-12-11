@@ -41,7 +41,7 @@ object LoadBalancer:
    *   how long an old latency spike takes to fade out as a peer recovers or sits idle.
    * @param isFailure
    *   classifies which error responses are treated as failures so their latency is ignored
-   *   (defaults to HTTP 429, HTTP 5xx, and transport errors).
+   *   (defaults to HTTP 4xx/5xx and transport errors).
    */
   def peakEwma(
       remotes: List[Remote],
