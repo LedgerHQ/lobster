@@ -43,7 +43,7 @@ serverChecks: {
 		"lobster_remote_request_number",
 		"lobster_incoming_request_number",
 		"lobster_incoming_batch_rejected_number",
-		"lobster_remote_response_bytes_total",
+		"lobster_remote_response_bytes",
 		"lobster_remote_cache_hit_number",
 		"lobster_remote_coalesce_joined_number",
 		"lobster_backpressure_rejected_number",

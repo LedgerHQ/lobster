@@ -41,7 +41,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
         (req, id, bytes) =>
           val methodAttr = methodAttribute(req, id)
           instruments.requestCount.inc(success + methodAttr) *>
-            instruments.responseBytes.add(bytes, base + methodAttr)
+            instruments.responseBytes.record(bytes, base + methodAttr)
       case Layer.Backend =>
         (req, id, _) => instruments.requestCount.inc(success + methodAttribute(req, id))
 
