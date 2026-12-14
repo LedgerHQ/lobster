@@ -10,6 +10,7 @@ import cats.effect.Ref
 import cats.effect.ResourceIO
 import cats.effect.std.Random
 import cats.effect.std.Supervisor
+import fs2.Pull
 import fs2.Stream
 import fs2.concurrent.SignallingRef
 import lobster.Check.*
@@ -45,16 +46,18 @@ class OutlierDetection private (
   override val healthCheck: Check = child.healthCheck && healthySignal.map(_._2)
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    Stream.suspend:
-      val failed = new java.util.concurrent.atomic.AtomicBoolean(false)
-      child(req)
-        .mapChunks: chunk =>
-          if !failed.get() && chunk.exists(isFailureFrame) then failed.set(true)
-          chunk
-        .onFinalizeCase:
-          case cats.effect.Resource.ExitCase.Succeeded  => recordOutcome(failed.get())
-          case cats.effect.Resource.ExitCase.Errored(_) => recordOutcome(failed = true)
-          case cats.effect.Resource.ExitCase.Canceled   => IO.unit
+    def go(s: Stream[IO, ResponseFrame], failed: Boolean): Pull[IO, ResponseFrame, Boolean] =
+      s.pull.uncons.flatMap:
+        case None =>
+          Pull.pure(failed)
+        case Some((chunk, tail)) =>
+          val nextFailed = failed || chunk.exists(isFailureFrame)
+          Pull.output(chunk) >> go(tail, nextFailed)
+
+    go(child(req), failed = false)
+      .flatMap(failed => Pull.eval(recordOutcome(failed)))
+      .handleErrorWith(e => Pull.eval(recordOutcome(failed = true)) >> Pull.raiseError[IO](e))
+      .stream
 
   private def recordOutcome(failed: Boolean): IO[Unit] =
     stateRef
@@ -193,9 +196,9 @@ object OutlierDetection:
       baseEjectionTime = baseEjectionTime,
       maxEjectionTime = maxEjectionTime
     )
-    val random = Random.javaUtilConcurrentThreadLocalRandom[IO]
     for
       supervisor    <- Supervisor[IO](await = false)
+      random        <- Random.scalaUtilRandom[IO].toResource
       stateRef      <- Ref.of[IO, State](State()).toResource
       healthySignal <- SignallingRef.of[IO, (Long, Boolean)]((0L, true)).toResource
     yield new OutlierDetection(
