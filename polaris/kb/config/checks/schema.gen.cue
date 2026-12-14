@@ -115,6 +115,7 @@ configSchemaCatalog: {
 			discriminator: "LoadBalancer"
 			fields: [
 				{name: "remotes", scalaType: "List<WeightedRemote>", required: true},
+				{name: "strategy", scalaType: "LoadBalancerStrategyDesc", required: false},
 			]
 		}
 		"#LobsterConfig": {
@@ -144,6 +145,16 @@ configSchemaCatalog: {
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "mode", scalaType: "MethodFilterMode", required: true},
 				{name: "methods", scalaType: "List<String>", required: true},
+			]
+		}
+		"#PeakEwma": {
+			cueDef:        "#PeakEwma"
+			scalaClass:    "LoadBalancerStrategyDesc.PeakEwma"
+			discriminator: "PeakEwma"
+			fields: [
+				{name: "decay", scalaType: "FiniteDuration", required: false},
+				{name: "nonErrorHttpStatusCodes", scalaType: "List<Int>", required: false},
+				{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
 			]
 		}
 		"#QueryParamBranch": {
@@ -242,6 +253,12 @@ configSchemaCatalog: {
 				{name: "weight", scalaType: "Int", required: true},
 			]
 		}
+		"#WeightedRoundRobin": {
+			cueDef:        "#WeightedRoundRobin"
+			scalaClass:    "LoadBalancerStrategyDesc.WeightedRoundRobin"
+			discriminator: "WeightedRoundRobin"
+			fields:        []
+		}
 		"#WsEndpoint": {
 			cueDef:        "#WsEndpoint"
 			scalaClass:    "RemoteDesc.WsEndpoint"
@@ -269,6 +286,7 @@ configSchemaCatalog: {
 		BackpressureStrategy: ["TokenBucket"]
 		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
+		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
 		Remote:               ["Backpressure", "Cache", "Coalesce", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
 	}
 }
