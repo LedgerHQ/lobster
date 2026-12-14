@@ -106,39 +106,35 @@ class OutlierDetectionTest extends CatsEffectSuite:
     )
 
     // 1st ejection -> 1 * 30s = 30s
-    val (s1, d1) = OutlierDetection.record(OutlierDetection.State(), failed = true, cfg)
-    assertEquals(d1, None)
-    val (s2, d2) = OutlierDetection.record(s1, failed = true, cfg)
-    assertEquals(s2.ejected, true)
-    assertEquals(s2.ejectionCount, 1)
-    assertEquals(d2, Some(30.seconds))
+    val (s1, e1) = OutlierDetection.State.Healthy().onOutcome(failed = true, cfg)
+    assertEquals(e1, None)
+    val (s2, e2) = s1.onOutcome(failed = true, cfg)
+    assertEquals(s2, OutlierDetection.State.Ejected(ejectionCount = 1))
+    assertEquals(e2, Some(OutlierDetection.Ejection(1, 30.seconds)))
 
     // Uneject keeps ejectionCount = 1 until a real request succeeds
-    val (s3, u3) = OutlierDetection.uneject(s2)
-    assertEquals(s3.ejected, false)
-    assertEquals(s3.ejectionCount, 1)
+    val (s3, u3) = s2.uneject
+    assertEquals(s3, OutlierDetection.State.Healthy(consecutiveFailures = 0, ejectionCount = 1))
     assertEquals(u3, true)
 
     // 2nd ejection -> 2 * 30s = 60s
-    val (s4, _)  = OutlierDetection.record(s3, failed = true, cfg)
-    val (s5, d5) = OutlierDetection.record(s4, failed = true, cfg)
-    assertEquals(s5.ejectionCount, 2)
-    assertEquals(d5, Some(60.seconds))
+    val (s4, _)  = s3.onOutcome(failed = true, cfg)
+    val (s5, e5) = s4.onOutcome(failed = true, cfg)
+    assertEquals(s5, OutlierDetection.State.Ejected(ejectionCount = 2))
+    assertEquals(e5, Some(OutlierDetection.Ejection(2, 60.seconds)))
 
     // 3rd ejection -> min(3 * 30s, 75s) = 75s cap
-    val (s6, _)  = OutlierDetection.uneject(s5)
-    val (s7, _)  = OutlierDetection.record(s6, failed = true, cfg)
-    val (s8, d8) = OutlierDetection.record(s7, failed = true, cfg)
-    assertEquals(s8.ejectionCount, 3)
-    assertEquals(d8, Some(75.seconds))
+    val (s6, _)  = s5.uneject
+    val (s7, _)  = s6.onOutcome(failed = true, cfg)
+    val (s8, e8) = s7.onOutcome(failed = true, cfg)
+    assertEquals(s8, OutlierDetection.State.Ejected(ejectionCount = 3))
+    assertEquals(e8, Some(OutlierDetection.Ejection(3, 75.seconds)))
 
     // After uneject, a successful request resets ejectionCount back to 0
-    val (s9, _)    = OutlierDetection.uneject(s8)
-    val (s10, d10) = OutlierDetection.record(s9, failed = false, cfg)
-    assertEquals(d10, None)
-    assertEquals(s10.consecutiveFailures, 0)
-    assertEquals(s10.ejectionCount, 0)
-    assertEquals(s10.ejected, false)
+    val (s9, _)    = s8.uneject
+    val (s10, e10) = s9.onOutcome(failed = false, cfg)
+    assertEquals(e10, None)
+    assertEquals(s10, OutlierDetection.State.Healthy(consecutiveFailures = 0, ejectionCount = 0))
   }
 
   test("OutlierDetection does not count canceled requests as failures") {

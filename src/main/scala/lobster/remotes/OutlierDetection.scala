@@ -41,54 +41,48 @@ class OutlierDetection private (
     instruments: OutlierDetectionInstruments
 ) extends Remote:
 
-  override val healthCheck: Check = child.healthCheck && stateRef.map(!_.ejected)
+  override val healthCheck: Check =
+    child.healthCheck && stateRef.map(_.isHealthy)
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    def go(s: Stream[IO, ResponseFrame], failed: Boolean): Pull[IO, ResponseFrame, Boolean] =
-      s.pull.uncons.flatMap:
-        case None =>
-          Pull.pure(failed)
-        case Some((chunk, tail)) =>
-          val nextFailed = failed || chunk.exists(isFailureFrame)
-          Pull.output(chunk) >> go(tail, nextFailed)
-
-    go(child(req), failed = false)
+    observe(child(req), failed = false)
       .flatMap(failed => Pull.eval(recordOutcome(failed)))
       .handleErrorWith(e => Pull.eval(recordOutcome(failed = true)) >> Pull.raiseError[IO](e))
       .stream
 
+  private def observe(s: Stream[IO, ResponseFrame], failed: Boolean): Pull[IO, ResponseFrame, Boolean] =
+    s.pull.uncons.flatMap:
+      case None                => Pull.pure(failed)
+      case Some((chunk, tail)) => Pull.output(chunk) >> observe(tail, failed || chunk.exists(isFailureFrame))
+
   private def recordOutcome(failed: Boolean): IO[Unit] =
-    stateRef.get.flatMap: st =>
+    stateRef.get.flatMap:
       // Fast path: skip SignallingRef.modify (and discrete subscriber wakeups) when state cannot change.
-      if st.ejected || (!failed && st.isClean) then IO.unit
-      else
+      case OutlierDetection.State.Ejected(_)               => IO.unit
+      case OutlierDetection.State.Healthy(0, 0) if !failed => IO.unit
+      case _                                               =>
         IO.uncancelable: _ =>
           stateRef
-            .modify: current =>
-              val (next, ejected) = OutlierDetection.record(current, failed, config)
-              (next, ejected.map(d => (next.ejectionCount, d)))
-            .flatMap:
-              case Some((count, duration)) =>
-                for
-                  u <- random.nextDouble
-                  sleepDuration = OutlierDetection.applyJitter(duration, u)
-                  _ <- supervisor.supervise(IO.sleep(sleepDuration) *> uneject).attempt.void
-                  _ <- instruments.recordEjection.attempt.void
-                  _ <- warn(
-                    s"[${instruments.name}] outlier detected: ejecting for ${sleepDuration.toMillis}ms (ejection #$count)"
-                  ).attempt.void
-                yield ()
-              case None =>
-                IO.unit
+            .modify(_.onOutcome(failed, config))
+            .flatMap(_.fold(IO.unit)(scheduleReAdmission))
+
+  private def scheduleReAdmission(ejection: OutlierDetection.Ejection): IO[Unit] =
+    for
+      u <- random.nextDouble
+      delay = OutlierDetection.applyJitter(ejection.duration, u)
+      _ <- supervisor.supervise(IO.sleep(delay) *> uneject).attempt.void
+      _ <- instruments.recordEjection.attempt.void
+      _ <- warn(
+        s"[${instruments.name}] outlier detected: ejecting for ${delay.toMillis}ms (ejection #${ejection.count})"
+      ).attempt.void
+    yield ()
 
   private def uneject: IO[Unit] =
     stateRef
-      .modify(OutlierDetection.uneject)
+      .modify(_.uneject)
       .flatMap:
-        case true =>
-          info(s"[${instruments.name}] outlier ejection expired: re-admitting remote").attempt.void
-        case false =>
-          IO.unit
+        case true  => info(s"[${instruments.name}] outlier ejection expired: re-admitting remote").attempt.void
+        case false => IO.unit
 
   private def isFailureFrame(frame: ResponseFrame): Boolean = frame match
     case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
@@ -104,54 +98,50 @@ object OutlierDetection:
       maxEjectionTime: FiniteDuration
   )
 
-  private[remotes] final case class State(
-      consecutiveFailures: Int = 0,
-      ejectionCount: Int = 0,
-      ejected: Boolean = false
-  ):
-    def isClean: Boolean = consecutiveFailures == 0 && ejectionCount == 0 && !ejected
+  private[remotes] final case class Ejection(count: Int, duration: FiniteDuration)
 
-  // Consecutive failure tracking, reset on success, and inline ejection:
+  // Consecutive failure tracking, backoff ejection, and re-admission:
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L79-L106
-  private[remotes] def record(st: State, failed: Boolean, cfg: Config): (State, Option[FiniteDuration]) =
-    if st.ejected then (st, None)
-    else if !failed then (st.copy(consecutiveFailures = 0, ejectionCount = 0), None)
-    else
-      val nextConsecutive = st.consecutiveFailures + 1
-      if nextConsecutive >= math.max(1, cfg.consecutiveFailures) then
-        val nextCount = st.ejectionCount + 1
-        val duration  = ejectionDuration(cfg.baseEjectionTime, cfg.maxEjectionTime, nextCount)
-        (State(consecutiveFailures = 0, ejectionCount = nextCount, ejected = true), Some(duration))
-      else (st.copy(consecutiveFailures = nextConsecutive), None)
-
-  // Re-admit peer after ejection window while keeping ejectionCount until a real request succeeds:
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L432-L441
-  private[remotes] def uneject(st: State): (State, Boolean) =
-    if !st.ejected then (st, false)
-    else (st.copy(consecutiveFailures = 0, ejected = false), true)
+  private[remotes] enum State:
+    case Healthy(consecutiveFailures: Int = 0, ejectionCount: Int = 0)
+    case Ejected(ejectionCount: Int)
+
+    def isHealthy: Boolean = this match
+      case Healthy(_, _) => true
+      case Ejected(_)    => false
+
+    def onOutcome(failed: Boolean, cfg: Config): (State, Option[Ejection]) = this match
+      case Ejected(_) =>
+        (this, None)
+      case Healthy(_, _) if !failed =>
+        (Healthy(), None)
+      case Healthy(failures, ejections) =>
+        val nextFailures = failures + 1
+        if nextFailures >= cfg.consecutiveFailures.max(1) then
+          val nextCount = ejections + 1
+          val duration  = ejectionDuration(cfg.baseEjectionTime, cfg.maxEjectionTime, nextCount)
+          (Ejected(nextCount), Some(Ejection(nextCount, duration)))
+        else (Healthy(nextFailures, ejections), None)
+
+    // Keep ejectionCount until a real request succeeds so repeat ejections back off.
+    def uneject: (State, Boolean) = this match
+      case Ejected(count) => (Healthy(consecutiveFailures = 0, ejectionCount = count), true)
+      case Healthy(_, _)  => (this, false)
 
   // Backoff ejection duration min(base * count, max):
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L395-L404
-  private[remotes] def ejectionDuration(
-      base: FiniteDuration,
-      max: FiniteDuration,
-      count: Int
-  ): FiniteDuration =
-    val maxNs     = math.max(1L, max.toNanos)
-    val baseNs    = math.min(math.max(1L, base.toNanos), maxNs)
-    val safeCount = math.max(1L, count.toLong)
-    val ns        = if safeCount > maxNs / baseNs then maxNs else baseNs * safeCount
-    ns.nanos
+  private[remotes] def ejectionDuration(base: FiniteDuration, max: FiniteDuration, count: Int): FiniteDuration =
+    val capNs  = max.toNanos.max(1L)
+    val stepNs = base.toNanos.max(1L).min(capNs)
+    val n      = count.toLong.max(1L)
+    (if n > capNs / stepNs then capNs else stepNs * n).nanos
 
-  // Spread re-admission across replicas so multiple instances do not stampede a recovering upstream
-  // at the exact same millisecond. Unlike Envoy's additive jitter (which can exceed max_eject_time),
-  // we scale multiplicatively within [90%, 100%] so `maxEjectionTime` remains a hard upper bound:
+  // Multiplicative jitter in [90%, 100%] so replicas do not re-admit in lockstep while keeping maxEjectionTime a hard cap:
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L568-L580
   private[remotes] def applyJitter(duration: FiniteDuration, unitRandom: Double): FiniteDuration =
-    val clamped = math.max(0.0, math.min(1.0, unitRandom))
-    val factor  = 0.9 + 0.1 * clamped
-    val ns      = math.max(1L, math.min(duration.toNanos, (duration.toNanos.toDouble * factor).toLong))
-    ns.nanos
+    val factor = 0.9 + 0.1 * unitRandom.max(0.0).min(1.0)
+    (duration.toNanos * factor).toLong.max(1L).min(duration.toNanos).nanos
 
   /**
    * Wraps `child` with passive consecutive-failure outlier detection.
@@ -180,14 +170,14 @@ object OutlierDetection:
       instruments: OutlierDetectionInstruments = OutlierDetectionInstruments.noop
   ): ResourceIO[OutlierDetection] =
     val config = Config(
-      consecutiveFailures = math.max(1, consecutiveFailures),
+      consecutiveFailures = consecutiveFailures.max(1),
       baseEjectionTime = baseEjectionTime,
       maxEjectionTime = maxEjectionTime
     )
     for
       supervisor <- Supervisor[IO](await = false)
       random     <- Random.scalaUtilRandom[IO].toResource
-      stateRef   <- SignallingRef.of[IO, State](State()).toResource
+      stateRef   <- SignallingRef.of[IO, State](State.Healthy()).toResource
     yield new OutlierDetection(
       child = child,
       stateRef = stateRef,
