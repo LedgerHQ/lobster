@@ -60,46 +60,62 @@ class PeakEwma private (
   override def dependencies: Map[String, Remote] =
     peers.zipWithIndex.map { case (peer, idx) => s"Peer ${idx + 1}" -> peer.remote }.toMap
 
+  private val nowNanos: IO[Long] = Clock[IO].monotonic.map(_.toNanos)
+
   private def dispatch(peer: PeakEwma.ObservedPeer)(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(Ref.of[IO, Option[PeakEwma.ReleaseOutcome]](None))
       .flatMap: outcomeRef =>
         Stream
-          .bracketCase(Clock[IO].monotonic.map(_.toNanos).flatTap(_ => peer.acquire)): (_, exitCase) =>
-            for
-              endNs   <- Clock[IO].monotonic.map(_.toNanos)
-              outcome <- exitCase match
-                case cats.effect.Resource.ExitCase.Canceled   => IO.pure(PeakEwma.ReleaseOutcome.Canceled)
-                case cats.effect.Resource.ExitCase.Errored(_) => IO.pure(PeakEwma.ReleaseOutcome.Failed)
-                case cats.effect.Resource.ExitCase.Succeeded  =>
-                  outcomeRef.get.map(_.getOrElse(PeakEwma.ReleaseOutcome.Failed))
-              _ <- peer.release(outcome, endNs, decayNanos)
-            yield ()
-          .flatMap: startNs =>
-            def go(s: Stream[IO, ResponseFrame], firstByteNs: Long, failed: Boolean): Pull[IO, ResponseFrame, Unit] =
-              s.pull.uncons.flatMap:
-                case None =>
-                  Pull.eval:
-                    if failed then outcomeRef.set(Some(PeakEwma.ReleaseOutcome.Failed))
-                    else
-                      Clock[IO].monotonic
-                        .map(_.toNanos)
-                        .flatMap: endNs =>
-                          val refEnd = if firstByteNs != Long.MinValue then firstByteNs else endNs
-                          val ttfb   = math.max(1.0, (refEnd - startNs).toDouble)
-                          outcomeRef.set(Some(PeakEwma.ReleaseOutcome.Succeeded(ttfb)))
-                case Some((chunk, tail)) if chunk.isEmpty =>
-                  go(tail, firstByteNs, failed)
-                case Some((chunk, tail)) =>
-                  val nextFailed = failed || chunk.exists(isFailureFrame)
-                  if firstByteNs == Long.MinValue then
-                    Pull
-                      .eval(Clock[IO].monotonic.map(_.toNanos))
-                      .flatMap: t =>
-                        Pull.output(chunk) >> go(tail, t, nextFailed)
-                  else Pull.output(chunk) >> go(tail, firstByteNs, nextFailed)
+          .bracketCase(nowNanos.flatTap(_ => peer.acquire))((_, exitCase) => releasePeer(peer, outcomeRef, exitCase))
+          .flatMap(startNs => observeStream(peer.remote(req), startNs, outcomeRef))
 
-            go(peer.remote(req), firstByteNs = Long.MinValue, failed = false).stream
+  private def releasePeer(
+      peer: PeakEwma.ObservedPeer,
+      outcomeRef: Ref[IO, Option[PeakEwma.ReleaseOutcome]],
+      exitCase: cats.effect.Resource.ExitCase
+  ): IO[Unit] =
+    for
+      endNs   <- nowNanos
+      outcome <- exitCase match
+        case cats.effect.Resource.ExitCase.Canceled   => IO.pure(PeakEwma.ReleaseOutcome.Canceled)
+        case cats.effect.Resource.ExitCase.Errored(_) => IO.pure(PeakEwma.ReleaseOutcome.Failed)
+        case cats.effect.Resource.ExitCase.Succeeded  => outcomeRef.get.map(_.getOrElse(PeakEwma.ReleaseOutcome.Failed))
+      _ <- peer.release(outcome, endNs, decayNanos)
+    yield ()
+
+  private def observeStream(
+      stream: Stream[IO, ResponseFrame],
+      startNs: Long,
+      outcomeRef: Ref[IO, Option[PeakEwma.ReleaseOutcome]]
+  ): Stream[IO, ResponseFrame] =
+    def loop(s: Stream[IO, ResponseFrame], firstByteNs: Option[Long], failed: Boolean): Pull[IO, ResponseFrame, Unit] =
+      s.pull.uncons.flatMap:
+        case None =>
+          Pull.eval(recordResult(startNs, firstByteNs, failed, outcomeRef))
+        case Some((chunk, tail)) if chunk.isEmpty =>
+          loop(tail, firstByteNs, failed)
+        case Some((chunk, tail)) =>
+          val nextFailed = failed || chunk.exists(isFailureFrame)
+          firstByteNs match
+            case None    => Pull.eval(nowNanos).flatMap(t => Pull.output(chunk) >> loop(tail, Some(t), nextFailed))
+            case Some(_) => Pull.output(chunk) >> loop(tail, firstByteNs, nextFailed)
+
+    loop(stream, firstByteNs = None, failed = false).stream
+
+  private def recordResult(
+      startNs: Long,
+      firstByteNs: Option[Long],
+      failed: Boolean,
+      outcomeRef: Ref[IO, Option[PeakEwma.ReleaseOutcome]]
+  ): IO[Unit] =
+    if failed then outcomeRef.set(Some(PeakEwma.ReleaseOutcome.Failed))
+    else
+      firstByteNs
+        .fold(nowNanos)(IO.pure)
+        .flatMap: endNs =>
+          val ttfb = math.max(1.0, (endNs - startNs).toDouble)
+          outcomeRef.set(Some(PeakEwma.ReleaseOutcome.Succeeded(ttfb)))
 
   private def isFailureFrame(frame: ResponseFrame): Boolean = frame match
     case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
