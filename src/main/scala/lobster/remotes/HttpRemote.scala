@@ -77,17 +77,11 @@ class HttpRemote(
           case frame => frame
       case Version.V2 => identity
 
-  private def makeError(
-      status: Status,
-      req: HttpRequest,
-      message: String,
-      data: Json,
-      buildFrame: (RequestID, JrpcError) => ResponseFrame.ErrorBodyEnd
-  ) =
+  private def makeError(status: Status, req: HttpRequest, message: String, data: Json, source: ErrorSource) =
     val error = JrpcErrors.internalError(message, data.some)
     HttpResponse(
       status,
-      Stream.emits(req.body.toList).map(r => buildFrame(r.id, error))
+      Stream.emits(req.body.toList).map(r => ResponseFrame.errorResponse(r.id, error, source))
     )
 
   // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
@@ -160,7 +154,7 @@ class HttpRemote(
             req,
             s"Upstream returned ${response.status.code}",
             Json.fromString(response.status.reason),
-            (id, err) => ResponseFrame.upstreamHttpErrorResponse(id, err, response.status.code, response.status.reason)
+            httpSource
           ).body
           // Same rule as below: only the ids not answered yet, and an error inside an object goes on.
           taggedDecoded
@@ -189,7 +183,7 @@ class HttpRemote(
                 req,
                 "Lobster upstream call failed",
                 e.toString.asJson,
-                (id, err) => ResponseFrame.transportErrorResponse(id, err, e.toString)
+                ErrorSource.Transport(e.toString)
               )
             )
           case fatal =>
@@ -200,7 +194,7 @@ class HttpRemote(
                 req,
                 "Lobster internal error",
                 fatal.toString.asJson,
-                ResponseFrame.lobsterErrorResponse
+                ErrorSource.Lobster(fatal.toString)
               )
             )
         Stream.exec(log) ++ failed.body.filter(isPending(answered))

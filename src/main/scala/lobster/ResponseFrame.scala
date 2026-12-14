@@ -80,14 +80,6 @@ object ResponseFrame:
   def lobsterErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Lobster(error.message))
 
-  def upstreamHttpErrorResponse(
-      id: RequestID,
-      error: JrpcError,
-      status: Int,
-      message: String
-  ): ResponseFrame.ErrorBodyEnd =
-    errorResponse(id, error, ErrorSource.UpstreamHttp(status, message))
-
   def transportErrorResponse(id: RequestID, error: JrpcError, message: String): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Transport(message))
 
@@ -114,7 +106,7 @@ object ResponseFrame:
     val (patched, ctx) = spliceId(Chunk.array(bytes), bounds._1, bounds._2, id)
     Chunk(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(ctx), metadata))
 
-  private def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
+  def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
     val idJson = id match
       case RequestID.Num(v) => Json.fromInt(v)
       case RequestID.Txt(v) => Json.fromString(v)
