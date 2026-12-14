@@ -542,17 +542,26 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     val adminPort   = Port.fromInt(nextPort()).get
 
     for
-      calls      <- Ref.of[IO, Int](0)
-      started    <- Deferred[IO, Unit]
-      hangLeader <- Deferred[IO, Unit]
+      calls         <- Ref.of[IO, Int](0)
+      flakyCalls    <- Ref.of[IO, Int](0)
+      cancelMeCalls <- Ref.of[IO, Int](0)
+      flakyStarted  <- Deferred[IO, Unit]
+      flakyRelease  <- Deferred[IO, Unit]
+      started       <- Deferred[IO, Unit]
+      hangLeader    <- Deferred[IO, Unit]
       routes = HttpRoutes.of[IO] { case req @ POST -> Root =>
         req.as[Json].flatMap { json =>
           val id     = json.hcursor.downField("id").focus.getOrElse(1.asJson)
           val method = json.hcursor.get[String]("method").getOrElse("")
           calls.getAndUpdate(_ + 1).flatMap { n =>
-            if method == "flaky" && n == 0 then IO.sleep(40.millis).as(Http4sResponse[IO](Status.InternalServerError))
+            if method == "flaky" then
+              flakyCalls.getAndUpdate(_ + 1).flatMap { fn =>
+                if fn == 0 then
+                  flakyStarted.complete(()) *> flakyRelease.get.as(Http4sResponse[IO](Status.InternalServerError))
+                else IO.pure(okJsonResponse(s"""{"jsonrpc":"2.0","id":${id.noSpaces},"result":"ok-$n"}"""))
+              }
             else if method == "cancel_me" then
-              started.complete(()) *> hangLeader.get.as(
+              cancelMeCalls.update(_ + 1) *> started.complete(()) *> hangLeader.get.as(
                 okJsonResponse(s"""{"jsonrpc":"2.0","id":${id.noSpaces},"result":"late"}""")
               )
             else if method == "cut_mid_stream" then
@@ -582,10 +591,13 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
       _ <- withLobster(desc, List(backendPort -> routes)).use { (client, uri) =>
         for
           // 1. Flaky backend: both concurrent callers get the 500 error (1 upstream call, not cached)
-          flakyRes <- List(
-            postJson(client, uri, rpcCall(1.asJson, "flaky")),
-            IO.sleep(10.millis) *> postJson(client, uri, rpcCall(2.asJson, "flaky"))
-          ).parSequence
+          fFlaky1    <- postJson(client, uri, rpcCall(1.asJson, "flaky")).start
+          _          <- flakyStarted.get
+          fFlaky2    <- postJson(client, uri, rpcCall(2.asJson, "flaky")).start
+          _          <- IO.sleep(40.millis)
+          _          <- flakyRelease.complete(())
+          flakyRes   <- (fFlaky1.joinWithNever, fFlaky2.joinWithNever).mapN(List(_, _))
+          flakyCount <- flakyCalls.get
           flakyAfter <- postJson(client, uri, rpcCall(3.asJson, "flaky"))
           // 2. Leader disconnects mid-flight: producer stays alive for attached follower
           fLeader   <- postJson(client, uri, rpcCall(10.asJson, "cancel_me")).start
@@ -596,14 +608,17 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
           _         <- IO.sleep(20.millis)
           _         <- hangLeader.complete(())
           rFollower <- fFollower.joinWithNever
+          cmCount   <- cancelMeCalls.get
           // 3. Backend crashes mid-object: neither leader nor follower receives truncated valid JSON
           cutRes <- (1 to 4).toList.parTraverse(i => postJson(client, uri, rpcCall(i.asJson, "cut_mid_stream")).attempt)
           // 4. Proxy remains healthy for subsequent calls
           after <- postJson(client, uri, rpcCall(99.asJson, "healthy_after"))
         yield
+          assertEquals(flakyCount, 1)
           assert(flakyRes.forall(_.hcursor.downField("error").succeeded), s"expected errors, got $flakyRes")
           assertEquals(flakyRes.map(_.hcursor.get[Int]("id")), List(Right(1), Right(2)))
           assert(flakyAfter.hcursor.downField("result").succeeded, s"expected uncached recovery, got $flakyAfter")
+          assertEquals(cmCount, 1)
           assertEquals(rFollower.hcursor.get[Int]("id"), Right(11))
           assertEquals(rFollower.hcursor.get[String]("result"), Right("late"))
           assert(
