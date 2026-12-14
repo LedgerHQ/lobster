@@ -16,7 +16,8 @@ import java.io.IOException
  *
  * Subscribers joining mid-stream replay all previously published items from index 0 and
  * seamlessly transition to live delivery without gaps or duplicates. Producers can interrupt
- * automatically when [[subscribers]] drops to 0.
+ * automatically when [[subscribers]] drops to 0, and call [[stopReplay]] to release buffered
+ * items once no new late subscribers are expected (e.g. after evicting an oversized flight).
  */
 final class ReplayTopic[A] private (
     private val topic: Topic[IO, (Int, A)],
@@ -32,8 +33,9 @@ final class ReplayTopic[A] private (
         .modify { st =>
           st.outcome match
             case Outcome.Open =>
-              val idx = st.items.size
-              (st.copy(items = st.items :+ a), Some(idx))
+              val idx       = st.nextIdx
+              val nextItems = if st.retain then st.items :+ a else Vector.empty
+              (st.copy(items = nextItems, nextIdx = idx + 1), Some(idx))
             case _ => (st, None)
         }
         .flatMap {
@@ -41,6 +43,13 @@ final class ReplayTopic[A] private (
           case None      => IO.pure(false)
         }
     }
+
+  /**
+   * Stops retaining published items for future late subscribers and releases the replay buffer.
+   * Already-attached subscribers continue receiving live items uninterrupted.
+   */
+  def stopReplay: IO[Unit] =
+    state.update(st => if st.retain then st.copy(items = Vector.empty, retain = false) else st)
 
   def complete(onClose: IO[Unit] = IO.unit): IO[Unit] =
     closeWith(Outcome.Done, clearItems = false, onClose)
@@ -57,8 +66,8 @@ final class ReplayTopic[A] private (
         .modify { st =>
           st.outcome match
             case Outcome.Open =>
-              val nextItems = if clearItems then Vector.empty else st.items
-              (State(nextItems, outcome), true)
+              val nextItems = if clearItems || !st.retain then Vector.empty else st.items
+              (st.copy(items = nextItems, outcome = outcome), true)
             case _ => (st, false)
         }
         .flatMap { transitioned =>
@@ -71,23 +80,22 @@ final class ReplayTopic[A] private (
    * Registers a subscriber in the underlying [[Topic]] before snapshotting already-published items,
    * guaranteeing zero gaps and zero duplicates between replay and live tail.
    *
-   * Returns `None` if this topic was already aborted (so callers can retry against a fresh flight).
+   * Returns `None` if this topic was already aborted or replay was stopped via [[stopReplay]].
    */
   def subscribeResource: Resource[IO, Option[Stream[IO, A]]] =
     topic.subscribeAwaitUnbounded.evalMap { live =>
       state.get.map { snap =>
-        snap.outcome match
-          case Outcome.Aborted => None
-          case _               =>
-            val replay = Stream.emits(snap.items)
-            val tail   = live.collect { case (idx, a) if idx >= snap.items.size => a }
-            val finish = Stream.eval(state.get).flatMap { end =>
-              end.outcome match
-                case Outcome.Failed(err) => Stream.raiseError[IO](err)
-                case Outcome.Aborted     => Stream.raiseError[IO](new IOException("upstream producer aborted"))
-                case _                   => Stream.empty
-            }
-            Some(replay ++ tail ++ finish)
+        if snap.outcome == Outcome.Aborted || !snap.retain then None
+        else
+          val replay = Stream.emits(snap.items)
+          val tail   = live.collect { case (idx, a) if idx >= snap.items.size => a }
+          val finish = Stream.eval(state.get).flatMap { end =>
+            end.outcome match
+              case Outcome.Failed(err) => Stream.raiseError[IO](err)
+              case Outcome.Aborted     => Stream.raiseError[IO](new IOException("upstream producer aborted"))
+              case _                   => Stream.empty
+          }
+          Some(replay ++ tail ++ finish)
       }
     }
 
@@ -99,10 +107,10 @@ object ReplayTopic:
     case Failed(error: Throwable)
     case Aborted
 
-  private final case class State[A](items: Vector[A], outcome: Outcome)
+  private final case class State[A](items: Vector[A], nextIdx: Int, retain: Boolean, outcome: Outcome)
 
   def create[A]: IO[ReplayTopic[A]] =
     for
       topic <- Topic[IO, (Int, A)]
-      state <- Ref.of[IO, State[A]](State(Vector.empty, Outcome.Open))
+      state <- Ref.of[IO, State[A]](State(Vector.empty, nextIdx = 0, retain = true, Outcome.Open))
     yield new ReplayTopic[A](topic, state)
