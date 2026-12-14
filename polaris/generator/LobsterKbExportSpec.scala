@@ -199,10 +199,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       caDown <- Cached.resource(down, cache, 5.seconds, "c").use(_.healthCheck.get)
       _      <- IO(assertEquals((caUp, caDown), (true, false)))
 
-      coUp   <- Coalesce.make(up, "co").flatMap(_.healthCheck.get)
-      coDown <- Coalesce.make(down, "co").flatMap(_.healthCheck.get)
-      _      <- IO(assertEquals((coUp, coDown), (true, false)))
-
       admitAll = new BackpressureStrategy:
         override def acquire(cost: Long): IO[Admission] = IO.pure(Admission.Admitted)
       bpUp   <- new Backpressure(up, admitAll).healthCheck.get
@@ -342,16 +338,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         true,
         true,
         """{ type = "Cache", name = "c", ttl = "10s", remote = "leaf" }"""
-      ),
-      (
-        "Coalesce",
-        "coalesce",
-        classOf[RemoteDesc.Coalesce],
-        "performance",
-        "DelegatesToChild",
-        false,
-        true,
-        """{ type = "Coalesce", name = "co", remote = "leaf" }"""
       ),
       (
         "Backpressure",
@@ -496,7 +482,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     case rw: RemoteDesc.Rewrite          => rw.copy(remote = inlineRefs(rw.remote, backends))
     case in: RemoteDesc.Instrumented     => in.copy(remote = inlineRefs(in.remote, backends))
     case ca: RemoteDesc.Cache            => ca.copy(remote = inlineRefs(ca.remote, backends))
-    case co: RemoteDesc.Coalesce         => co.copy(remote = inlineRefs(co.remote, backends))
     case bp: RemoteDesc.Backpressure     => bp.copy(remote = inlineRefs(bp.remote, backends))
     case od: RemoteDesc.OutlierDetection => od.copy(remote = inlineRefs(od.remote, backends))
     case mf: RemoteDesc.MethodFilter     => mf.copy(remote = inlineRefs(mf.remote, backends))

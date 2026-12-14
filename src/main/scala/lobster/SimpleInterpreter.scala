@@ -260,21 +260,6 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
           yield cached
         }
 
-      case remote: RemoteDesc.Coalesce =>
-        next(remote.remote).flatMap { child =>
-          for
-            instruments <- Eff.fromIO(CoalesceInstruments.init(meter))
-            coalesce    <- Eff.fromIO(
-              Coalesce.make(
-                child,
-                remote.name,
-                instruments = instruments,
-                batchObjectMaxBytes = remote.batchObjectMaxBytes
-              )
-            )
-          yield coalesce
-        }
-
       case remote: RemoteDesc.Backpressure =>
         next(remote.remote).flatMap { child =>
           val strategyRes = remote.strategy match
