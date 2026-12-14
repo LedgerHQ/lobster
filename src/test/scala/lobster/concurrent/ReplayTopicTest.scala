@@ -1,0 +1,146 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package lobster.concurrent
+
+import cats.effect.Deferred
+import cats.effect.IO
+import cats.effect.Resource.ExitCase
+import cats.effect.std.Supervisor
+import fs2.Stream
+import java.io.IOException
+import munit.CatsEffectSuite
+import scala.concurrent.duration.*
+
+class ReplayTopicTest extends CatsEffectSuite:
+
+  test("late subscriber replays prefix and tails live items with zero gaps or duplicates") {
+    for
+      topic <- ReplayTopic.create[Int]
+      _     <- topic.publish(0)
+      _     <- topic.publish(1)
+      res   <- topic.subscribeResource.use { subOpt =>
+        val sub = subOpt.getOrElse(fail("expected active subscription"))
+        for
+          fiber <- sub.compile.toList.start
+          _     <- topic.publish(2)
+          _     <- topic.publish(3)
+          _     <- topic.complete()
+          out   <- fiber.joinWithNever
+        yield out
+      }
+    yield assertEquals(res, List(0, 1, 2, 3))
+  }
+
+  test("subscriber joining after complete replays all published items") {
+    for
+      topic <- ReplayTopic.create[String]
+      _     <- topic.publish("a")
+      _     <- topic.publish("b")
+      _     <- topic.complete()
+      out   <- topic.subscribeResource.use(_.get.compile.toList)
+    yield assertEquals(out, List("a", "b"))
+  }
+
+  test("producer interrupted via subscribers signal cancels when last subscriber leaves") {
+    Supervisor[IO](await = false).use { sup =>
+      for
+        started  <- Deferred[IO, Unit]
+        canceled <- Deferred[IO, Unit]
+        aborted  <- Deferred[IO, Unit]
+        topic    <- ReplayTopic.create[Int]
+        upstream = Stream.exec(started.complete(()).void *> IO.never.onCancel(canceled.complete(()).void))
+        _ <- topic.subscribeResource.use { _ =>
+          sup.supervise(
+            upstream
+              .onFinalizeCase {
+                case ExitCase.Canceled => topic.abort() *> aborted.complete(()).void
+                case _                 => IO.unit
+              }
+              .interruptWhen(topic.subscribers.map(_ == 0))
+              .compile
+              .drain
+          ) *> started.get
+        }
+        _       <- canceled.get.timeout(2.seconds)
+        _       <- aborted.get.timeout(2.seconds)
+        lateSub <- topic.subscribeResource.use(IO.pure)
+      yield assertEquals(lateSub, None)
+    }
+  }
+
+  test("disconnecting first subscriber keeps producer alive while another subscriber is attached") {
+    Supervisor[IO](await = false).use { sup =>
+      for
+        started  <- Deferred[IO, Unit]
+        release  <- Deferred[IO, Unit]
+        canceled <- Deferred[IO, Unit]
+        topic    <- ReplayTopic.create[String]
+        upstream = Stream.exec(started.complete(()).void *> release.get.onCancel(canceled.complete(()).void)) ++
+          Stream.emit("ok")
+        out <- topic.subscribeResource.use { folOpt =>
+          for
+            _ <- topic.subscribeResource.use { _ =>
+              sup.supervise(
+                upstream
+                  .evalTap(topic.publish)
+                  .onFinalizeCase {
+                    case ExitCase.Succeeded    => topic.complete()
+                    case ExitCase.Errored(err) => topic.fail(err)
+                    case ExitCase.Canceled     => topic.abort()
+                  }
+                  .interruptWhen(topic.subscribers.map(_ == 0))
+                  .compile
+                  .drain
+              ) *> started.get
+            }
+            _   <- release.complete(())
+            res <- folOpt.get.compile.toList.timeout(2.seconds)
+            c   <- canceled.tryGet
+          yield (res, c)
+        }
+      yield
+        assertEquals(out._1, List("ok"))
+        assertEquals(out._2, None)
+    }
+  }
+
+  test("unpulled subscriber Resource release decrements subscribers count cleanly") {
+    for
+      topic <- ReplayTopic.create[Int]
+      _     <- topic.subscribeResource.use(_ => topic.subscribers.head.compile.onlyOrError.map(n => assertEquals(n, 1)))
+      n     <- topic.subscribers.head.compile.onlyOrError
+    yield assertEquals(n, 0)
+  }
+
+  test("fail drains already-published items then raises exact error to all subscribers") {
+    val boom = new IllegalStateException("boom")
+    for
+      topic <- ReplayTopic.create[Int]
+      _     <- topic.publish(10)
+      _     <- topic.publish(20)
+      _     <- topic.fail(boom)
+      seen  <- cats.effect.Ref.of[IO, List[Int]](Nil)
+      res   <- topic.subscribeResource.use(_.get.evalTap(i => seen.update(_ :+ i)).compile.drain.attempt)
+      items <- seen.get
+    yield
+      assertEquals(items, List(10, 20))
+      assertEquals(res, Left(boom))
+  }
+
+  test("abort raises IOException to active subscribers and returns None to late subscribers") {
+    for
+      topic <- ReplayTopic.create[Int]
+      res   <- topic.subscribeResource.use { subOpt =>
+        for
+          fiber <- subOpt.get.compile.toList.attempt.start
+          _     <- topic.abort()
+          r     <- fiber.joinWithNever
+        yield r
+      }
+      late <- topic.subscribeResource.use(IO.pure)
+    yield
+      assert(res.left.exists(_.isInstanceOf[IOException]), s"got $res")
+      assertEquals(late, None)
+  }
