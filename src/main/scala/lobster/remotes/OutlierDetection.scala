@@ -6,7 +6,6 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import cats.effect.Ref
 import cats.effect.ResourceIO
 import cats.effect.std.Random
 import cats.effect.std.Supervisor
@@ -34,8 +33,7 @@ import scribe.cats.io.*
  */
 class OutlierDetection private (
     child: Remote,
-    stateRef: Ref[IO, OutlierDetection.State],
-    healthySignal: SignallingRef[IO, (Long, Boolean)],
+    stateRef: SignallingRef[IO, OutlierDetection.State],
     supervisor: Supervisor[IO],
     random: Random[IO],
     config: OutlierDetection.Config,
@@ -43,7 +41,7 @@ class OutlierDetection private (
     instruments: OutlierDetectionInstruments
 ) extends Remote:
 
-  override val healthCheck: Check = child.healthCheck && healthySignal.map(_._2)
+  override val healthCheck: Check = child.healthCheck && stateRef.map(!_.ejected)
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     def go(s: Stream[IO, ResponseFrame], failed: Boolean): Pull[IO, ResponseFrame, Boolean] =
@@ -60,38 +58,37 @@ class OutlierDetection private (
       .stream
 
   private def recordOutcome(failed: Boolean): IO[Unit] =
-    stateRef
-      .modify: st =>
-        val (next, ejected) = OutlierDetection.record(st, failed, config)
-        (next, ejected.map { case (epoch, duration) => (epoch, next.ejectionCount, duration) })
-      .flatMap:
-        case Some((epoch, count, duration)) =>
-          for
-            u <- random.nextDouble
-            sleepDuration = OutlierDetection.applyJitter(duration, u)
-            _ <- publishHealth(epoch, healthy = false)
-            _ <- supervisor.supervise(IO.sleep(sleepDuration) *> uneject).attempt.void
-            _ <- instruments.recordEjection.attempt.void
-            _ <- warn(
-              s"[${instruments.name}] outlier detected: ejecting for ${sleepDuration.toMillis}ms (ejection #$count)"
-            ).attempt.void
-          yield ()
-        case None =>
-          IO.unit
+    stateRef.get.flatMap: st =>
+      // Fast path: skip SignallingRef.modify (and discrete subscriber wakeups) when state cannot change.
+      if st.ejected || (!failed && st.isClean) then IO.unit
+      else
+        IO.uncancelable: _ =>
+          stateRef
+            .modify: current =>
+              val (next, ejected) = OutlierDetection.record(current, failed, config)
+              (next, ejected.map(d => (next.ejectionCount, d)))
+            .flatMap:
+              case Some((count, duration)) =>
+                for
+                  u <- random.nextDouble
+                  sleepDuration = OutlierDetection.applyJitter(duration, u)
+                  _ <- supervisor.supervise(IO.sleep(sleepDuration) *> uneject).attempt.void
+                  _ <- instruments.recordEjection.attempt.void
+                  _ <- warn(
+                    s"[${instruments.name}] outlier detected: ejecting for ${sleepDuration.toMillis}ms (ejection #$count)"
+                  ).attempt.void
+                yield ()
+              case None =>
+                IO.unit
 
   private def uneject: IO[Unit] =
     stateRef
       .modify(OutlierDetection.uneject)
       .flatMap:
-        case Some(epoch) =>
-          publishHealth(epoch, healthy = true) *>
-            info(s"[${instruments.name}] outlier ejection expired: re-admitting remote").attempt.void
-        case None =>
+        case true =>
+          info(s"[${instruments.name}] outlier ejection expired: re-admitting remote").attempt.void
+        case false =>
           IO.unit
-
-  // Monotonic publish (join-semilattice on epoch): stale transitions arriving out of order are ignored.
-  private def publishHealth(epoch: Long, healthy: Boolean): IO[Unit] =
-    healthySignal.update(OutlierDetection.mergeHealth(_, epoch, healthy))
 
   private def isFailureFrame(frame: ResponseFrame): Boolean = frame match
     case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
@@ -110,37 +107,28 @@ object OutlierDetection:
   private[remotes] final case class State(
       consecutiveFailures: Int = 0,
       ejectionCount: Int = 0,
-      ejected: Boolean = false,
-      epoch: Long = 0L
-  )
+      ejected: Boolean = false
+  ):
+    def isClean: Boolean = consecutiveFailures == 0 && ejectionCount == 0 && !ejected
 
   // Consecutive failure tracking, reset on success, and inline ejection:
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L79-L106
-  private[remotes] def record(st: State, failed: Boolean, cfg: Config): (State, Option[(Long, FiniteDuration)]) =
+  private[remotes] def record(st: State, failed: Boolean, cfg: Config): (State, Option[FiniteDuration]) =
     if st.ejected then (st, None)
     else if !failed then (st.copy(consecutiveFailures = 0, ejectionCount = 0), None)
     else
       val nextConsecutive = st.consecutiveFailures + 1
       if nextConsecutive >= math.max(1, cfg.consecutiveFailures) then
         val nextCount = st.ejectionCount + 1
-        val nextEpoch = st.epoch + 1L
         val duration  = ejectionDuration(cfg.baseEjectionTime, cfg.maxEjectionTime, nextCount)
-        (
-          State(consecutiveFailures = 0, ejectionCount = nextCount, ejected = true, epoch = nextEpoch),
-          Some((nextEpoch, duration))
-        )
+        (State(consecutiveFailures = 0, ejectionCount = nextCount, ejected = true), Some(duration))
       else (st.copy(consecutiveFailures = nextConsecutive), None)
 
   // Re-admit peer after ejection window while keeping ejectionCount until a real request succeeds:
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L432-L441
-  private[remotes] def uneject(st: State): (State, Option[Long]) =
-    if !st.ejected then (st, None)
-    else
-      val nextEpoch = st.epoch + 1L
-      (st.copy(consecutiveFailures = 0, ejected = false, epoch = nextEpoch), Some(nextEpoch))
-
-  private[remotes] def mergeHealth(current: (Long, Boolean), epoch: Long, healthy: Boolean): (Long, Boolean) =
-    if epoch > current._1 then (epoch, healthy) else current
+  private[remotes] def uneject(st: State): (State, Boolean) =
+    if !st.ejected then (st, false)
+    else (st.copy(consecutiveFailures = 0, ejected = false), true)
 
   // Backoff ejection duration min(base * count, max):
   // https://github.com/envoyproxy/envoy/blob/07ab705e83a043e9e5e0a93923be57798760e74d/source/common/upstream/outlier_detection_impl.cc#L395-L404
@@ -197,14 +185,12 @@ object OutlierDetection:
       maxEjectionTime = maxEjectionTime
     )
     for
-      supervisor    <- Supervisor[IO](await = false)
-      random        <- Random.scalaUtilRandom[IO].toResource
-      stateRef      <- Ref.of[IO, State](State()).toResource
-      healthySignal <- SignallingRef.of[IO, (Long, Boolean)]((0L, true)).toResource
+      supervisor <- Supervisor[IO](await = false)
+      random     <- Random.scalaUtilRandom[IO].toResource
+      stateRef   <- SignallingRef.of[IO, State](State()).toResource
     yield new OutlierDetection(
       child = child,
       stateRef = stateRef,
-      healthySignal = healthySignal,
       supervisor = supervisor,
       random = random,
       config = config,
