@@ -20,7 +20,7 @@ import java.io.IOException
  * items once no new late subscribers are expected (e.g. after evicting an oversized flight).
  */
 final class ReplayTopic[A] private (
-    private val topic: Topic[IO, (Int, A)],
+    private val topic: Topic[IO, ReplayTopic.Indexed[A]],
     private val state: Ref[IO, ReplayTopic.State[A]]
 ):
   import ReplayTopic.*
@@ -39,7 +39,7 @@ final class ReplayTopic[A] private (
             case _ => (st, None)
         }
         .flatMap {
-          case Some(idx) => topic.publish1(idx -> a).map(_.isRight)
+          case Some(idx) => topic.publish1(Indexed(idx, a)).map(_.isRight)
           case None      => IO.pure(false)
         }
     }
@@ -88,7 +88,7 @@ final class ReplayTopic[A] private (
         if snap.outcome == Outcome.Aborted || !snap.retain then None
         else
           val replay = Stream.emits(snap.items)
-          val tail   = live.collect { case (idx, a) if idx >= snap.items.size => a }
+          val tail   = live.collect { case Indexed(idx, a) if idx >= snap.items.size => a }
           val finish = Stream.eval(state.get).flatMap { end =>
             end.outcome match
               case Outcome.Failed(err) => Stream.raiseError[IO](err)
@@ -107,10 +107,12 @@ object ReplayTopic:
     case Failed(error: Throwable)
     case Aborted
 
+  private final case class Indexed[A](index: Int, value: A)
+
   private final case class State[A](items: Vector[A], nextIdx: Int, retain: Boolean, outcome: Outcome)
 
   def create[A]: IO[ReplayTopic[A]] =
     for
-      topic <- Topic[IO, (Int, A)]
+      topic <- Topic[IO, Indexed[A]]
       state <- Ref.of[IO, State[A]](State(Vector.empty, nextIdx = 0, retain = true, Outcome.Open))
     yield new ReplayTopic[A](topic, state)
