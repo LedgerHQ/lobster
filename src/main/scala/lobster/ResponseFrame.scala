@@ -95,10 +95,17 @@ enum ResponseFrame:
 
 object ResponseFrame:
 
+  private def validateId(id: Option[IDContext], totalBytes: Long, expectedId: RequestID): Option[IDContext] =
+    if totalBytes < 0 || totalBytes > Int.MaxValue then None
+    else id.filter(ctx => ctx.value == expectedId && ctx.isValidFor(totalBytes.toInt))
+
   extension (end: ResponseFrame.BodyEnd)
     def validId(totalBytes: Long, expectedId: RequestID): Option[IDContext] =
-      if totalBytes < 0 || totalBytes > Int.MaxValue then None
-      else end.id.filter(ctx => ctx.value == expectedId && ctx.isValidFor(totalBytes.toInt))
+      validateId(end.id, totalBytes, expectedId)
+
+  extension (end: ResponseFrame.ErrorBodyEnd)
+    def validId(totalBytes: Long, expectedId: RequestID): Option[IDContext] =
+      validateId(end.id, totalBytes, expectedId)
 
   def lobsterErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Lobster(error.message))
@@ -118,6 +125,8 @@ object ResponseFrame:
     val patched = chunk.take(from) ++ Chunk.array(newId) ++ chunk.drop(to)
     (patched, IDContext(id, from, from + newId.length))
 
+  private final case class SpliceAcc(out: Vector[ResponseFrame], offset: Int, inserted: Boolean)
+
   /**
    * Rewrites the `[from, to)` byte span across `frames` with `"id":<id>` without flattening the
    * entire response into a contiguous `Array[Byte]`. Chunks outside `[from, to)` are preserved
@@ -134,59 +143,48 @@ object ResponseFrame:
     val newIdChunk = Chunk.array(newIdBytes)
     val newCtx     = IDContext(id, from, from + newIdBytes.length)
 
-    val out      = Vector.newBuilder[ResponseFrame]
-    var offset   = 0
-    var inserted = false
+    frames
+      .foldLeft(SpliceAcc(Vector.empty, offset = 0, inserted = false)) { (acc, frame) =>
+        val c        = frame.bytes
+        val fStart   = acc.offset
+        val fEnd     = fStart + c.size
+        val overlaps =
+          if from == to then !acc.inserted && fStart <= from && from <= fEnd
+          else fEnd > from && fStart < to
 
-    frames.foreach { frame =>
-      val c      = frame.bytes
-      val fStart = offset
-      val fEnd   = offset + c.size
-      offset = fEnd
+        val (patched, nextInserted) =
+          if !overlaps then (c, acc.inserted)
+          else
+            val prefix = if fStart < from then c.take(from - fStart) else Chunk.empty
+            val mid    = if !acc.inserted then newIdChunk else Chunk.empty
+            val suffix = if fEnd > to then c.drop(to - fStart) else Chunk.empty
+            (prefix ++ mid ++ suffix, true)
 
-      val overlaps =
-        if from == to then !inserted && fStart <= from && from <= fEnd
-        else fEnd > from && fStart < to
+        val rebuilt: ResponseFrame = frame match
+          case _: ResponseFrame.Header =>
+            val headerCtx = if from >= fStart && to <= fEnd then Some(newCtx) else None
+            ResponseFrame.Header(patched, headerCtx)
+          case _: ResponseFrame.Body =>
+            ResponseFrame.Body(patched)
+          case ResponseFrame.BodyEnd(_, _, meta) =>
+            ResponseFrame.BodyEnd(patched, Some(newCtx), metadata.orElse(meta))
+          case ResponseFrame.ErrorHeader(_, err) =>
+            ResponseFrame.ErrorHeader(patched, err)
+          case ResponseFrame.ErrorBody(_, err) =>
+            ResponseFrame.ErrorBody(patched, err)
+          case ResponseFrame.ErrorBodyEnd(_, _, err) =>
+            ResponseFrame.ErrorBodyEnd(patched, Some(newCtx), err)
 
-      val patched: Chunk[Byte] =
-        if !overlaps then c
-        else
-          val prefix = if fStart < from then c.take(from - fStart) else Chunk.empty
-          val mid    =
-            if !inserted then
-              inserted = true
-              newIdChunk
-            else Chunk.empty
-          val suffix = if fEnd > to then c.drop(to - fStart) else Chunk.empty
-          prefix ++ mid ++ suffix
-
-      val rebuilt: ResponseFrame = frame match
-        case _: ResponseFrame.Header =>
-          val headerCtx = if from >= fStart && to <= fEnd then Some(newCtx) else None
-          ResponseFrame.Header(patched, headerCtx)
-        case _: ResponseFrame.Body =>
-          ResponseFrame.Body(patched)
-        case ResponseFrame.BodyEnd(_, _, meta) =>
-          ResponseFrame.BodyEnd(patched, Some(newCtx), metadata.orElse(meta))
-        case ResponseFrame.ErrorHeader(_, err) =>
-          ResponseFrame.ErrorHeader(patched, err)
-        case ResponseFrame.ErrorBody(_, err) =>
-          ResponseFrame.ErrorBody(patched, err)
-        case ResponseFrame.ErrorBodyEnd(_, _, err) =>
-          ResponseFrame.ErrorBodyEnd(patched, Some(newCtx), err)
-
-      out += rebuilt
-    }
-
-    out.result()
+        SpliceAcc(acc.out :+ rebuilt, fEnd, nextInserted)
+      }
+      .out
 
   def flattenBytes(frames: Vector[ResponseFrame], size: Int): Array[Byte] =
     val out = new Array[Byte](size)
-    var pos = 0
-    frames.foreach { f =>
+    frames.foldLeft(0) { (pos, f) =>
       val c = f.bytes
       c.copyToArray(out, pos)
-      pos += c.size
+      pos + c.size
     }
     out
 
@@ -220,6 +218,8 @@ object ResponseFrame:
         s.pull.uncons1.flatMap:
           case Some((ResponseFrame.BodyEnd(e, _, meta), rest)) =>
             Pull.output1(ResponseFrame.BodyEnd(e, Some(ctx), meta)) >> streamTail(rest, ctx)
+          case Some((ResponseFrame.ErrorBodyEnd(e, _, err), rest)) =>
+            Pull.output1(ResponseFrame.ErrorBodyEnd(e, Some(ctx), err)) >> streamTail(rest, ctx)
           case Some((f, rest)) =>
             Pull.output1(f) >> streamTail(rest, ctx)
           case None => Pull.done
@@ -257,19 +257,15 @@ object ResponseFrame:
       in =>
         in.pull.uncons1
           .flatMap:
-            case Some((ResponseFrame.Header(h, Some(ctx)), rest))
-                if ctx.value == expectedId && ctx.isValidFor(h.size) =>
-              val (patched, fCtx) = spliceId(h, ctx.from, ctx.to, targetId)
-              Pull.output1(ResponseFrame.Header(patched, Some(fCtx))) >> streamTail(rest, fCtx)
             case Some((first, rest)) =>
-              bufferUntilEnd(Stream.emit(first) ++ rest, Vector.empty, 0L)
+              first.validHeaderId(expectedId) match
+                case Some(ctx) =>
+                  val (patched, fCtx) = spliceId(first.bytes, ctx.from, ctx.to, targetId)
+                  Pull.output1(ResponseFrame.Header(patched, Some(fCtx))) >> streamTail(rest, fCtx)
+                case None =>
+                  bufferUntilEnd(Stream.emit(first) ++ rest, Vector.empty, 0L)
             case None => Pull.done
           .stream
-
-  extension (end: ResponseFrame.ErrorBodyEnd)
-    def validId(totalBytes: Long, expectedId: RequestID): Option[IDContext] =
-      if totalBytes < 0 || totalBytes > Int.MaxValue then None
-      else end.id.filter(ctx => ctx.value == expectedId && ctx.isValidFor(totalBytes.toInt))
 
   def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
     val idJson = id match
