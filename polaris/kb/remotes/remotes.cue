@@ -224,7 +224,7 @@ remoteGuides: {
 		behavior: """
 			The cache key is `(nodeId, method, params, metadata)`.
 			On a hit, `Cache` splices the caller `id` into the cached bytes without JSON re-parsing.
-			On concurrent HTTP misses, one supervised upstream producer populates a shared in-flight entry while all callers (initiator and followers) read uniformly via `InFlightEntry.subscribe` (no `TTFB -> BodyEnd` gap, no duplicate buffering or `cache.put`).
+			On concurrent HTTP misses, one supervised upstream producer streams frames into a shared `StreamingCache` flight (backed by `ReplayTopic`) while all callers (initiator and followers) read uniformly (no `TTFB -> BodyEnd` gap, no duplicate buffering or `cache.put`).
 			Set `ttl = "0s"` for pure in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: use `Cache` with `ttl = "0s"`, or point an existing outer `Cache` directly at the former `Coalesce` child and drop `batchObjectMaxBytes`).
 			Errored responses, duplicate-ID batch items, and responses over `cache.maxBytes` (default 64 MiB) are not cached.
 			`Cache` records `lobster_remote_cache_hit_number`, `lobster_remote_coalesce_joined_number`, `lobster_cache_evictions`, and `lobster_cache_eviction_weight`.
@@ -237,7 +237,7 @@ remoteGuides: {
 			ttl = "10s"
 			remote = "eth_node"
 			"""
-		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/cache/InFlightEntry.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
+		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/cache/StreamingCache.scala", "src/main/scala/lobster/concurrent/ReplayTopic.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
 		reviewedAt: "2026-12-11"
 	}
 
