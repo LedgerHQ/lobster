@@ -230,22 +230,26 @@ object ResponseFrame:
           totalBytes: Long
       ): Pull[F, ResponseFrame, Unit] =
         s.pull.uncons1.flatMap:
-          case Some((end: ResponseFrame.BodyEnd, _)) =>
+          case Some((end: ResponseFrame.BodyEnd, rest)) =>
             val all   = acc :+ end
             val total = totalBytes + end.byteSize
             end.validId(total, expectedId) match
               case Some(ctx) =>
-                Stream.emits(spliceIdAcrossFrames(all, ctx.from, ctx.to, targetId, end.metadata)).pull.echo
+                Stream.emits(spliceIdAcrossFrames(all, ctx.from, ctx.to, targetId, end.metadata)).pull.echo >>
+                  rest.drain.pull.echo
               case None =>
                 Pull.raiseError[F](new IOException("cached upstream response has invalid id bounds"))
-          case Some((errEnd: ResponseFrame.ErrorBodyEnd, _)) =>
+          case Some((errEnd: ResponseFrame.ErrorBodyEnd, rest)) =>
             val all   = acc :+ errEnd
             val total = totalBytes + errEnd.byteSize
             errEnd.validId(total, expectedId) match
               case Some(ctx) =>
-                Stream.emits(spliceIdAcrossFrames(all, ctx.from, ctx.to, targetId, None)).pull.echo
+                Stream.emits(spliceIdAcrossFrames(all, ctx.from, ctx.to, targetId, None)).pull.echo >>
+                  rest.drain.pull.echo
+              case None if errEnd.id.isEmpty =>
+                Stream.emits(all).pull.echo >> rest.drain.pull.echo
               case None =>
-                Stream.emits(all).pull.echo
+                Pull.raiseError[F](new IOException("cached upstream error response has invalid id bounds"))
           case Some((f, rest)) =>
             bufferUntilEnd(rest, acc :+ f, totalBytes + f.byteSize)
           case None => Pull.done

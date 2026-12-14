@@ -302,7 +302,25 @@ class ResponseFrameTest extends FunSuite:
     assert(errOut.head.isError)
     assert(bytesOf(errOut).contains(""""id":9"""))
 
-    // 5. Invalid bounds on BodyEnd raises IOException
+    // 5. Invalid bounds on BodyEnd or ErrorBodyEnd raises IOException
     val badEnd = ResponseFrame.BodyEnd(Chunk.array(h1), Some(IDContext(RequestID.Num(1), 0, h1.length + 10)))
     assert(run(List(badEnd), RequestID.Num(1), RequestID.Num(2)).left.exists(_.isInstanceOf[java.io.IOException]))
+    val badErrEnd = errFrame.copy(id = Some(IDContext(RequestID.Num(1), 0, errFrame.bytes.size + 10)))
+    assert(run(List(badErrEnd), RequestID.Num(1), RequestID.Num(2)).left.exists(_.isInstanceOf[java.io.IOException]))
+
+    // 6. Trailing stream error after ID-last BodyEnd is propagated (not swallowed)
+    val boom         = new IllegalStateException("trailing-boom")
+    val withTrailErr = (Stream
+      .emits(
+        List(
+          ResponseFrame.Header(Chunk.array(s0), None),
+          ResponseFrame.Body(Chunk.array(s1)),
+          ResponseFrame.BodyEnd(Chunk.array(s2), Some(sCtx))
+        )
+      )
+      .covary[Fallible] ++ Stream.raiseError[Fallible](boom))
+      .through(ResponseFrame.rewriteId(RequestID.Num(1), RequestID.Num(7)))
+      .compile
+      .toVector
+    assertEquals(withTrailErr, Left(boom))
   }
