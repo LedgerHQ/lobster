@@ -231,6 +231,19 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         |""".stripMargin
     assert(lobster.config.parse(invalidWeighted).isLeft)
 
+    val invalidInlineWeighted =
+      """
+        |[remote.backends.pool_ewma]
+        |type = "LoadBalancer"
+        |strategy = { type = "PeakEwma", decay = "5s" }
+        |remotes = [{ type = "Deny", weight = 50 }]
+        |
+        |[remote.frontends.main]
+        |httpPath = "/rpc"
+        |remote = "pool_ewma"
+        |""".stripMargin
+    assert(lobster.config.parse(invalidInlineWeighted).isLeft)
+
     val invalidDecay =
       """
         |[remote.backends.n1]

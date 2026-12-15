@@ -179,7 +179,12 @@ private def loadBalancerCodec(using Codec[RemoteDesc]): Codec[RemoteDesc.LoadBal
             case Some(Str("WeightedRoundRobin")) => decodeWeighted
             case Some(Str("PeakEwma"))           =>
               for
-                rv      <- remotesValue
+                rv <- remotesValue
+                _  <- rv match
+                  case Arr(items) if items.exists { case Tbl(m) => m.contains("weight"); case _ => false } =>
+                    Left(Nil -> s"PeakEwma does not support 'weight' on remotes at index $index")
+                  case _ =>
+                    Right(())
                 remotes <- Codec.summon[List[RemoteDesc]].apply(rv, Map.empty, index)
                 cfg     <- Codec
                   .summon[PeakEwmaStrategyConfig]
