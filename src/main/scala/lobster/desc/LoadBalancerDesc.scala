@@ -9,8 +9,9 @@ import scala.concurrent.duration.*
 sealed trait LoadBalancerStrategyDesc
 
 object LoadBalancerStrategyDesc:
-  case object WeightedRoundRobin extends LoadBalancerStrategyDesc
+  case class WeightedRoundRobin(remotes: List[WeightedRemote]) extends LoadBalancerStrategyDesc
   case class PeakEwma(
+      remotes: List[RemoteDesc],
       decay: FiniteDuration = 10.seconds,
       nonErrorHttpStatusCodes: List[Int] = Nil,
       jrpcErrorCodes: List[Int] = Nil

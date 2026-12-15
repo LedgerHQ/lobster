@@ -124,7 +124,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#HttpEndpoint", classOf[RemoteDesc.HttpEndpoint], Some("HttpEndpoint")),
       ("#WsEndpoint", classOf[RemoteDesc.WsEndpoint], Some("WsEndpoint")),
       ("#LoadBalancer", classOf[RemoteDesc.LoadBalancer], Some("LoadBalancer")),
-      ("#WeightedRoundRobin", LoadBalancerStrategyDesc.WeightedRoundRobin.getClass, Some("WeightedRoundRobin")),
+      ("#WeightedRoundRobin", classOf[LoadBalancerStrategyDesc.WeightedRoundRobin], Some("WeightedRoundRobin")),
       ("#PeakEwma", classOf[LoadBalancerStrategyDesc.PeakEwma], Some("PeakEwma")),
       ("#FallBack", classOf[RemoteDesc.FallBack], Some("FallBack")),
       ("#JrpcFailover", classOf[RemoteDesc.Failover], Some("JrpcFailover")),
@@ -147,11 +147,23 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
         .stripPrefix("lobster.desc.")
         .replace('$', '.')
         .stripSuffix(".")
+      val fields = cueDef match
+        // In TOML/CUE, `remotes` lives on the parent `#LoadBalancer` table while the Scala ADT
+        // carries strongly-typed `remotes` inside each `LoadBalancerStrategyDesc` subtype.
+        case "#LoadBalancer" =>
+          List(
+            ConfigFieldFact("remotes", "List<WeightedRemote | RemoteDesc>", required = true),
+            ConfigFieldFact("strategy", "LoadBalancerStrategyDesc", required = false)
+          )
+        case "#WeightedRoundRobin" | "#PeakEwma" =>
+          extractFields(cls).filterNot(_.name == "remotes")
+        case _ =>
+          extractFields(cls)
       ConfigStructFact(
         cueDef = cueDef,
         scalaClass = simpleName,
         discriminator = disc,
-        fields = extractFields(cls)
+        fields = fields
       )
     }
 

@@ -141,15 +141,61 @@ given Codec[RemoteDesc.HttpEndpoint] =
     .emap: endpoint =>
       if endpoint.retries >= 0 then Right(endpoint)
       else Left(s"retries must be non-negative, got ${endpoint.retries}")
-given Codec[RemoteDesc.WsEndpoint]             = Codec.derived
-given Codec[LoadBalancerStrategyDesc.PeakEwma] = Codec.derived
-given Codec[LoadBalancerStrategyDesc]          =
-  Codec.discriminated("type"):
-    case "WeightedRoundRobin" => Codec.constant(LoadBalancerStrategyDesc.WeightedRoundRobin)
-    case "PeakEwma"           => Codec.summon[LoadBalancerStrategyDesc.PeakEwma].widen
-given Codec[RemoteDesc.LoadBalancer] = Codec.derived
-given Codec[RemoteDesc.FallBack]     = Codec.derived
-given Codec[FailoverHealthMode]      =
+given Codec[RemoteDesc.WsEndpoint] = Codec.derived
+private case class PeakEwmaStrategyConfig(
+    decay: FiniteDuration = 10.seconds,
+    nonErrorHttpStatusCodes: List[Int] = Nil,
+    jrpcErrorCodes: List[Int] = Nil
+)
+
+private given Codec[PeakEwmaStrategyConfig] =
+  Codec
+    .derived[PeakEwmaStrategyConfig]
+    .emap: cfg =>
+      if cfg.decay > Duration.Zero then Right(cfg)
+      else Left(s"decay must be strictly positive, got ${cfg.decay}")
+
+private def loadBalancerCodec(using Codec[RemoteDesc]): Codec[RemoteDesc.LoadBalancer] = Codec: (value, _, index) =>
+  value match
+    case table: Tbl =>
+      val remotesValue =
+        table.values.get("remotes").toRight(Nil -> s"Missing 'remotes' field for LoadBalancer at index $index")
+
+      def decodeWeighted: Either[Parse.Error, RemoteDesc.LoadBalancer] =
+        remotesValue.flatMap: rv =>
+          Codec
+            .summon[List[WeightedRemote]]
+            .apply(rv, Map.empty, index)
+            .flatMap: remotes =>
+              if remotes.forall(_.weight > 0) then
+                Right(RemoteDesc.LoadBalancer(LoadBalancerStrategyDesc.WeightedRoundRobin(remotes)))
+              else Left(Nil -> s"WeightedRoundRobin requires strictly positive weights at index $index")
+
+      table.values.get("strategy") match
+        case None                => decodeWeighted
+        case Some(stratTbl: Tbl) =>
+          stratTbl.values.get("type") match
+            case Some(Str("WeightedRoundRobin")) => decodeWeighted
+            case Some(Str("PeakEwma"))           =>
+              for
+                rv      <- remotesValue
+                remotes <- Codec.summon[List[RemoteDesc]].apply(rv, Map.empty, index)
+                cfg     <- Codec
+                  .summon[PeakEwmaStrategyConfig]
+                  .apply(stratTbl.copy(values = stratTbl.values - "type"), Map.empty, index)
+              yield RemoteDesc.LoadBalancer(
+                LoadBalancerStrategyDesc.PeakEwma(remotes, cfg.decay, cfg.nonErrorHttpStatusCodes, cfg.jrpcErrorCodes)
+              )
+            case Some(Str(other)) =>
+              Left(Nil -> s"Unknown LoadBalancer strategy '$other' at index $index")
+            case _ =>
+              Left(Nil -> s"Missing 'type' field in LoadBalancer strategy at index $index")
+        case Some(_) =>
+          Left(Nil -> s"Expected a table for LoadBalancer 'strategy' at index $index")
+
+    case _ => Left(Nil -> s"Expected a table for LoadBalancer at index $index")
+given Codec[RemoteDesc.FallBack] = Codec.derived
+given Codec[FailoverHealthMode]  =
   Codec.stringCodec.emap:
     case "All" => Right(FailoverHealthMode.All)
     case "Any" => Right(FailoverHealthMode.Any)
@@ -206,12 +252,12 @@ given Codec[RemoteDesc.OutlierDetection] =
         Left(s"maxEjectionTime must be strictly positive, got ${od.maxEjectionTime}")
       else Right(od)
 
-given Codec[RemoteDesc] =
+given remoteDescCodec: Codec[RemoteDesc] =
   val discriminated = Codec.discriminated("type"):
     case "Ref"              => Codec.summon[RemoteDesc.Ref].widen
     case "HttpEndpoint"     => Codec.summon[RemoteDesc.HttpEndpoint].widen
     case "WsEndpoint"       => Codec.summon[RemoteDesc.WsEndpoint].widen
-    case "LoadBalancer"     => Codec.summon[RemoteDesc.LoadBalancer].widen
+    case "LoadBalancer"     => loadBalancerCodec(using remoteDescCodec).widen
     case "FallBack"         => Codec.summon[RemoteDesc.FallBack].widen
     case "JrpcFailover"     => Codec.summon[RemoteDesc.Failover].widen
     case "Switch"           => Codec.summon[RemoteDesc.Switch].widen
