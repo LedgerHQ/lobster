@@ -45,10 +45,11 @@ object RemoteDesc:
       timeout: Option[FiniteDuration] = None
   ) extends Value
 
-  case class LoadBalancer(
-      remotes: List[WeightedRemote],
-      strategy: LoadBalancerStrategyDesc = LoadBalancerStrategyDesc.WeightedRoundRobin
-  ) extends Value
+  case class LoadBalancer(strategy: LoadBalancerStrategyDesc) extends Value
+
+  object LoadBalancer:
+    def apply(remotes: List[WeightedRemote]): LoadBalancer =
+      LoadBalancer(LoadBalancerStrategyDesc.WeightedRoundRobin(remotes))
 
   case class FallBack(primary: RemoteDesc, fallback: RemoteDesc) extends Value
 

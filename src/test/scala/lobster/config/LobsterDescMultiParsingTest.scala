@@ -112,6 +112,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |node2 = { type = "HttpEndpoint", name = "node2", uri = "http://node2:8545" }
         |loadBalanced = {
         |  type = "LoadBalancer",
+        |  strategy = { type = "WeightedRoundRobin" },
         |  remotes = [
         |    { remote = { type = "Ref", name = "node1" }, weight = 3 },
         |    { remote = { type = "Ref", name = "node2" }, weight = 1 }
@@ -289,6 +290,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |
         |mainnet_balanced = {
         |  type = "LoadBalancer",
+        |  strategy = { type = "WeightedRoundRobin" },
         |  remotes = [
         |    { remote = { type = "Ref", name = "mainnet_fast" }, weight = 2 },
         |    { remote = { type = "Ref", name = "mainnet_archive" }, weight = 1 }

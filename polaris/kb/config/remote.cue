@@ -53,9 +53,13 @@ package config
 #LoadBalancerStrategy: #WeightedRoundRobin | #PeakEwma
 
 #LoadBalancer: {
-	type:      "LoadBalancer"
-	remotes:   [...#WeightedRemote]
-	strategy?: #LoadBalancerStrategy
+	type:     "LoadBalancer"
+	strategy: #WeightedRoundRobin
+	remotes:  [...#WeightedRemote]
+} | {
+	type:     "LoadBalancer"
+	strategy: #PeakEwma
+	remotes:  [...#Remote]
 }
 
 #FallBack: {

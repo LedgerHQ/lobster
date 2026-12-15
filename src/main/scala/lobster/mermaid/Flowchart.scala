@@ -170,9 +170,9 @@ object Flowchart {
 
         Context.define(desc, repr)
 
-      case RemoteDesc.LoadBalancer(remotes, strategy) =>
+      case RemoteDesc.LoadBalancer(strategy) =>
         strategy match
-          case LoadBalancerStrategyDesc.WeightedRoundRobin =>
+          case LoadBalancerStrategyDesc.WeightedRoundRobin(remotes) =>
             val label        = "Load Balancer ⚖️"
             val sumOfWeights = remotes.map(_._2).sum.toDouble
             remotes.foldLeft(Context.define(desc, node(label))) { case (previous, WeightedRemote(branch, weight)) =>
@@ -180,13 +180,12 @@ object Flowchart {
                 .andThen(run(branch))
                 .andThen(Context.addRelation(desc, branch, s"${(weight / sumOfWeights) * 100}%"))
             }
-          case LoadBalancerStrategyDesc.PeakEwma(decay, _, _) =>
+          case LoadBalancerStrategyDesc.PeakEwma(remotes, decay, _, _) =>
             val label = s"Load Balancer ⚖️ (PeakEwma decay=$decay)"
-            remotes.zipWithIndex.foldLeft(Context.define(desc, node(label))) {
-              case (previous, (WeightedRemote(branch, _), idx)) =>
-                previous
-                  .andThen(run(branch))
-                  .andThen(Context.addRelation(desc, branch, s"Peer ${idx + 1}"))
+            remotes.zipWithIndex.foldLeft(Context.define(desc, node(label))) { case (previous, (branch, idx)) =>
+              previous
+                .andThen(run(branch))
+                .andThen(Context.addRelation(desc, branch, s"Peer ${idx + 1}"))
             }
 
       case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>

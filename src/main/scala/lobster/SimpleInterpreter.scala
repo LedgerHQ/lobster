@@ -189,12 +189,12 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
 
       case remote: RemoteDesc.LoadBalancer =>
         remote.strategy match
-          case LoadBalancerStrategyDesc.WeightedRoundRobin =>
-            val branches = remote.remotes.traverse(branch => next(branch.remote).tupleRight(branch.weight))
+          case LoadBalancerStrategyDesc.WeightedRoundRobin(weighted) =>
+            val branches = weighted.traverse(branch => next(branch.remote).tupleRight(branch.weight))
             branches.flatMap(remotes => Eff.fromIO(LoadBalancer.weightedRoundRobin(remotes.toMap)))
           case d: LoadBalancerStrategyDesc.PeakEwma =>
             val isFailure = ErrorContext.failurePredicate(d.nonErrorHttpStatusCodes.toSet, d.jrpcErrorCodes.toSet)
-            val branches  = remote.remotes.traverse(branch => next(branch.remote))
+            val branches  = d.remotes.traverse(next)
             branches.flatMap(remotes =>
               Eff.fromIO(LoadBalancer.peakEwma(remotes, decay = d.decay, isFailure = isFailure))
             )

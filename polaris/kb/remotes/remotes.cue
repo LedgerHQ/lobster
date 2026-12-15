@@ -85,6 +85,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.lb]
 			type = "LoadBalancer"
+			strategy = { type = "WeightedRoundRobin" }
 			remotes = [
 			  { remote = "node1", weight = 2 },
 			  { remote = "node2", weight = 1 },

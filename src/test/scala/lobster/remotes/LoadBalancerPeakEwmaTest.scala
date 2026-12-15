@@ -158,7 +158,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     yield ()
   }
 
-  test("TOML config parses LoadBalancer PeakEwma strategy with defaults and custom error codes") {
+  test("TOML config parses LoadBalancer PeakEwma strategy without weights and rejects weights or non-positive decay") {
     val toml =
       """
         |[remote.backends.n1]
@@ -173,12 +173,13 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         |
         |[remote.backends.pool_default]
         |type = "LoadBalancer"
+        |strategy = { type = "WeightedRoundRobin" }
         |remotes = [{ remote = "n1", weight = 1 }, { remote = "n2", weight = 1 }]
         |
         |[remote.backends.pool_ewma]
         |type = "LoadBalancer"
         |strategy = { type = "PeakEwma", decay = "5s", nonErrorHttpStatusCodes = [429], jrpcErrorCodes = [-32005, -32603] }
-        |remotes = [{ remote = "n1", weight = 1 }, { remote = "n2", weight = 1 }]
+        |remotes = ["n1", "n2"]
         |
         |[remote.frontends.main]
         |httpPath = "/rpc"
@@ -187,12 +188,15 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
 
     val desc = lobster.config.parse(toml).fold(e => fail(s"parse failed: $e"), identity)
     desc.remote.backends("pool_default") match
-      case lobster.desc.RemoteDesc.LoadBalancer(_, strat) =>
-        assertEquals(strat, lobster.desc.LoadBalancerStrategyDesc.WeightedRoundRobin)
+      case lobster.desc.RemoteDesc.LoadBalancer(
+            lobster.desc.LoadBalancerStrategyDesc.WeightedRoundRobin(remotes)
+          ) =>
+        assertEquals(remotes.size, 2)
       case other => fail(s"unexpected: $other")
 
     desc.remote.backends("pool_ewma") match
-      case lobster.desc.RemoteDesc.LoadBalancer(_, strat: lobster.desc.LoadBalancerStrategyDesc.PeakEwma) =>
+      case lobster.desc.RemoteDesc.LoadBalancer(strat: lobster.desc.LoadBalancerStrategyDesc.PeakEwma) =>
+        assertEquals(strat.remotes, List(lobster.desc.RemoteDesc.Ref("n1"), lobster.desc.RemoteDesc.Ref("n2")))
         assertEquals(strat.decay, 5.seconds)
         assertEquals(strat.nonErrorHttpStatusCodes, List(429))
         assertEquals(strat.jrpcErrorCodes, List(-32005, -32603))
@@ -208,6 +212,72 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(429, "Too Many Requests"), Some(-32005))), true)
         assertEquals(pred(ErrorContext(ErrorSource.UpstreamHttp(429, "Too Many Requests"), Some(-32000))), false)
       case other => fail(s"unexpected: $other")
+
+    val invalidWeighted =
+      """
+        |[remote.backends.n1]
+        |type = "HttpEndpoint"
+        |name = "n1"
+        |uri = "http://n1.local"
+        |
+        |[remote.backends.pool_ewma]
+        |type = "LoadBalancer"
+        |strategy = { type = "PeakEwma", decay = "5s" }
+        |remotes = [{ remote = "n1", weight = 50 }]
+        |
+        |[remote.frontends.main]
+        |httpPath = "/rpc"
+        |remote = "pool_ewma"
+        |""".stripMargin
+    assert(lobster.config.parse(invalidWeighted).isLeft)
+
+    val invalidInlineWeighted =
+      """
+        |[remote.backends.pool_ewma]
+        |type = "LoadBalancer"
+        |strategy = { type = "PeakEwma", decay = "5s" }
+        |remotes = [{ type = "Deny", weight = 50 }]
+        |
+        |[remote.frontends.main]
+        |httpPath = "/rpc"
+        |remote = "pool_ewma"
+        |""".stripMargin
+    assert(lobster.config.parse(invalidInlineWeighted).isLeft)
+
+    val invalidDecay =
+      """
+        |[remote.backends.n1]
+        |type = "HttpEndpoint"
+        |name = "n1"
+        |uri = "http://n1.local"
+        |
+        |[remote.backends.pool_ewma]
+        |type = "LoadBalancer"
+        |strategy = { type = "PeakEwma", decay = "0s" }
+        |remotes = ["n1"]
+        |
+        |[remote.frontends.main]
+        |httpPath = "/rpc"
+        |remote = "pool_ewma"
+        |""".stripMargin
+    assert(lobster.config.parse(invalidDecay).isLeft)
+
+    val missingStrategy =
+      """
+        |[remote.backends.n1]
+        |type = "HttpEndpoint"
+        |name = "n1"
+        |uri = "http://n1.local"
+        |
+        |[remote.backends.pool]
+        |type = "LoadBalancer"
+        |remotes = [{ remote = "n1", weight = 1 }]
+        |
+        |[remote.frontends.main]
+        |httpPath = "/rpc"
+        |remote = "pool"
+        |""".stripMargin
+    assert(lobster.config.parse(missingStrategy).isLeft)
   }
 
   test("failed cold probe does not leave peer at zero cost and starve healthy peers") {

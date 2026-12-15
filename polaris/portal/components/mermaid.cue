@@ -64,8 +64,10 @@ import "strings"
 	_beEdges: [
 		for k, b in #topology.backends if b.type == "LoadBalancer" for br in b.remotes {
 			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
-			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(br.remote, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
-			"\(From) -->|\"weight \(br.weight)\"| \(To)"
+			let Target = [try {br.remote}, br][0]
+			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(Target, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
+			let Edge = [try {"\(From) -->|\"weight \(br.weight)\"| \(To)"}, "\(From) --> \(To)"][0]
+			Edge
 		},
 		for k, b in #topology.backends if b.type == "Switch" for br in b.remotes {
 			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)

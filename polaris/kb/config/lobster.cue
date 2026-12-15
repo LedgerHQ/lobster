@@ -75,7 +75,11 @@ _#refsIn: {
 			if (in.primary & _) != _|_ {in.primary},
 			if (in.fallback & _) != _|_ {in.fallback},
 			if (in.default & _) != _|_ {in.default},
-			if (in.remotes & _) != _|_ for e in in.remotes {e.remote},
+			if (in.remotes & _) != _|_ for e in in.remotes {
+				if (e & string) != _|_ {e}
+				if (e & string) == _|_ && (e.type & string) != _|_ {e}
+				if (e & string) == _|_ && (e.type & string) == _|_ {e.remote}
+			},
 		]
 		out: [for k in _kids for r in (_#refsIn & {in: k}).out {r}]
 	}

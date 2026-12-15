@@ -15,7 +15,7 @@ examples: "mev-protection": lobster.#LobsterConfig & {
 			mev_merkle:         {type: "HttpEndpoint", name: "mev_merkle", uri: "http://mev-merkle:8545", path: "/v1/jsonrpc"}
 			mev_blink_rewrite:  {type: "Rewrite", remote: "mev_blink", mapping: ledger_sendMevProtectedTransaction: "eth_sendRawTransaction"}
 			mev_merkle_rewrite: {type: "Rewrite", remote: "mev_merkle", mapping: ledger_sendMevProtectedTransaction: "eth_sendRawTransaction"}
-			mev_pool: {type: "LoadBalancer", remotes: [
+			mev_pool: {type: "LoadBalancer", strategy: {type: "WeightedRoundRobin"}, remotes: [
 				{remote: "mev_blink_rewrite", weight: 1},
 				{remote: "mev_merkle_rewrite", weight: 1},
 			]}

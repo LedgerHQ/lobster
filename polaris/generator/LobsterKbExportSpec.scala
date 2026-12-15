@@ -271,7 +271,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "AnyOfChildren",
         true,
         true,
-        """{ type = "LoadBalancer", remotes = [{ remote = "leaf", weight = 1 }] }"""
+        """{ type = "LoadBalancer", strategy = { type = "WeightedRoundRobin" }, remotes = [{ remote = "leaf", weight = 1 }] }"""
       ),
       (
         "FallBack",
@@ -468,8 +468,16 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     case RemoteDesc.Ref(name) =>
       val target = backends.getOrElse(name, throw new IllegalStateException(s"Undefined backend ref: $name"))
       inlineRefs(target, backends)
-    case lb: RemoteDesc.LoadBalancer =>
-      lb.copy(remotes = lb.remotes.map(w => w.copy(remote = inlineRefs(w.remote, backends))))
+    case RemoteDesc.LoadBalancer(strategy) =>
+      strategy match
+        case LoadBalancerStrategyDesc.WeightedRoundRobin(remotes) =>
+          RemoteDesc.LoadBalancer(
+            LoadBalancerStrategyDesc.WeightedRoundRobin(
+              remotes.map(w => w.copy(remote = inlineRefs(w.remote, backends)))
+            )
+          )
+        case pe: LoadBalancerStrategyDesc.PeakEwma =>
+          RemoteDesc.LoadBalancer(pe.copy(remotes = pe.remotes.map(inlineRefs(_, backends))))
     case fb: RemoteDesc.FallBack =>
       fb.copy(primary = inlineRefs(fb.primary, backends), fallback = inlineRefs(fb.fallback, backends))
     case fo: RemoteDesc.Failover =>
