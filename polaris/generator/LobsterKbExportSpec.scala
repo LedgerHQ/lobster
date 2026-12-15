@@ -212,6 +212,10 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       inUp   <- Instrumented("i", Layer.Backend, Instruments.noop, up).healthCheck.get
       inDown <- Instrumented("i", Layer.Backend, Instruments.noop, down).healthCheck.get
       _      <- IO(assertEquals((inUp, inDown), (true, false)))
+
+      odUp   <- OutlierDetection.make(up).use(_.healthCheck.get)
+      odDown <- OutlierDetection.make(down).use(_.healthCheck.get)
+      _      <- IO(assertEquals((odUp, odDown), (true, false)))
     yield ()
 
   private def verifyTomlRoundTrip(tomlType: String, sampleBackendToml: String): Unit =

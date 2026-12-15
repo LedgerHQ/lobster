@@ -59,7 +59,7 @@ class OutlierDetectionTest extends CatsEffectSuite:
             _ <- od.healthCheck.get.map(assertEquals(_, false))
 
             // After baseEjectionTime, supervised timer re-admits the peer automatically
-            _ <- IO.sleep(320.millis)
+            _ <- od.healthCheck.discrete.find(identity).compile.drain.timeout(2.seconds)
             _ <- od.healthCheck.get.map(assertEquals(_, true))
           yield ()
     yield ()
@@ -239,4 +239,112 @@ class OutlierDetectionTest extends CatsEffectSuite:
     assertEquals(OutlierDetection.applyJitter(30.seconds, 0.5), 28500.millis)
     assertEquals(OutlierDetection.applyJitter(30.seconds, 1.0), 30.seconds)
     assertEquals(OutlierDetection.applyJitter(1.nanos, 0.0), 1.nanos)
+  }
+
+  test("OutlierDetection ejects on stream errors and re-raises the original exception") {
+    val boom     = new RuntimeException("upstream connection reset")
+    val errChild = stubRemote(_ => Stream.raiseError[IO](boom))
+
+    OutlierDetection
+      .make(errChild, consecutiveFailures = 2, baseEjectionTime = 200.millis)
+      .use: od =>
+        for
+          e1 <- od(sampleReq).compile.drain.attempt
+          _  <- IO(assertEquals(e1, Left(boom)))
+          _  <- od.healthCheck.get.map(assertEquals(_, true))
+          e2 <- od(sampleReq).compile.drain.attempt
+          _  <- IO(assertEquals(e2, Left(boom)))
+          _  <- od.healthCheck.get.map(assertEquals(_, false))
+        yield ()
+  }
+
+  test("OutlierDetection resets consecutive failure streak on an interleaved success") {
+    val okFrame = ResponseFrame.BodyEnd(
+      Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"0x1"}""".getBytes("UTF-8")),
+      Some(IDContext(RequestID.Num(1), 0, 0))
+    )
+    val errFrame = errorFrame(ErrorSource.UpstreamHttp(503, "Service Unavailable"))
+
+    for
+      frameRef <- Ref.of[IO, ResponseFrame](errFrame)
+      child = stubRemote(_ => Stream.eval(frameRef.get))
+      _ <- OutlierDetection
+        .make(child, consecutiveFailures = 3, baseEjectionTime = 200.millis)
+        .use: od =>
+          for
+            // 2 failures, then 1 success resets streak back to 0
+            _ <- od(sampleReq).compile.drain
+            _ <- od(sampleReq).compile.drain
+            _ <- frameRef.set(okFrame)
+            _ <- od(sampleReq).compile.drain
+            // 2 more failures still below threshold of 3
+            _ <- frameRef.set(errFrame)
+            _ <- od(sampleReq).compile.drain
+            _ <- od(sampleReq).compile.drain
+            _ <- od.healthCheck.get.map(assertEquals(_, true))
+            // 3rd consecutive failure ejects
+            _ <- od(sampleReq).compile.drain
+            _ <- od.healthCheck.get.map(assertEquals(_, false))
+          yield ()
+    yield ()
+  }
+
+  test("OutlierDetection composes child healthCheck with ejection state") {
+    for
+      childHealth <- fs2.concurrent.SignallingRef.of[IO, Boolean](false)
+      child = stubRemote(_ => Stream.empty, check = childHealth)
+      _ <- OutlierDetection
+        .make(child, consecutiveFailures = 2, baseEjectionTime = 200.millis)
+        .use: od =>
+          for
+            _ <- od.healthCheck.get.map(assertEquals(_, false))
+            _ <- childHealth.set(true)
+            _ <- od.healthCheck.get.map(assertEquals(_, true))
+          yield ()
+    yield ()
+  }
+
+  test("OutlierDetection triggers a single ejection and OTEL counter increment under concurrent failures") {
+    import cats.syntax.parallel.*
+
+    val failingChild = stubRemote(_ => Stream.emit(errorFrame(ErrorSource.UpstreamHttp(503, "Service Unavailable"))))
+    for
+      metrics <- MetricsProbe.collect: meter =>
+        for
+          instruments <- OutlierDetectionInstruments.init("eth-node-1", meter)
+          _           <- OutlierDetection
+            .make(failingChild, consecutiveFailures = 3, baseEjectionTime = 500.millis, instruments = instruments)
+            .use: od =>
+              for
+                _ <- List.fill(20)(od(sampleReq).compile.drain).parSequence_
+                _ <- od.healthCheck.get.map(assertEquals(_, false))
+              yield ()
+        yield ()
+      points = MetricsProbe.counterPoints(metrics, "lobster_outlier_detection_ejections_number")
+      _ <- IO(assertEquals(points, List(MetricsProbe.Point(Map("remote.name" -> "eth-node-1"), 1L))))
+    yield ()
+  }
+
+  test("TOML config rejects non-positive consecutiveFailures, baseEjectionTime, and maxEjectionTime") {
+    def mkToml(extra: String): String =
+      s"""
+         |[remote.backends.n1]
+         |type = "HttpEndpoint"
+         |name = "n1"
+         |uri = "http://n1.local"
+         |
+         |[remote.backends.od]
+         |type = "OutlierDetection"
+         |remote = "n1"
+         |$extra
+         |
+         |[remote.frontends.main]
+         |httpPath = "/rpc"
+         |remote = "od"
+         |""".stripMargin
+
+    assert(lobster.config.parse(mkToml("consecutiveFailures = 0")).isLeft)
+    assert(lobster.config.parse(mkToml("consecutiveFailures = -2")).isLeft)
+    assert(lobster.config.parse(mkToml("""baseEjectionTime = "0s"""")).isLeft)
+    assert(lobster.config.parse(mkToml("""maxEjectionTime = "0s"""")).isLeft)
   }

@@ -102,9 +102,9 @@ class AdaptiveRoutingLoadTest extends CatsEffectSuite:
       backup <- makeNode("backup", 5.millis)
 
       _ <- (
-        OutlierDetection.make(fast1.remote, consecutiveFailures = 5, baseEjectionTime = 600.millis),
-        OutlierDetection.make(fast2.remote, consecutiveFailures = 5, baseEjectionTime = 600.millis),
-        OutlierDetection.make(slow.remote, consecutiveFailures = 5, baseEjectionTime = 600.millis)
+        OutlierDetection.make(fast1.remote, consecutiveFailures = 5, baseEjectionTime = 1.second),
+        OutlierDetection.make(fast2.remote, consecutiveFailures = 5, baseEjectionTime = 1.second),
+        OutlierDetection.make(slow.remote, consecutiveFailures = 5, baseEjectionTime = 1.second)
       ).tupled.use: (odFast1, odFast2, odSlow) =>
         for
           ewmaLb <- LoadBalancer.peakEwma(List(odFast1, odFast2, odSlow), decay = 2.seconds)
@@ -162,7 +162,7 @@ class AdaptiveRoutingLoadTest extends CatsEffectSuite:
 
           // Phase 3: Recovery — fast2 heals, ejection window expires, traffic resumes
           _              <- fast2.failing.set(false)
-          _              <- IO.sleep(700.millis)
+          _              <- odFast2.healthCheck.discrete.find(identity).compile.drain.timeout(3.seconds)
           _              <- (fast1.hits.set(0), fast2.hits.set(0), slow.hits.set(0), backup.hits.set(0)).tupled
           (p3Lat, p3Err) <- runBurst(router, 600, concurrency)
           p3Hits         <- (fast1.hits.get, fast2.hits.get, slow.hits.get, backup.hits.get).tupled

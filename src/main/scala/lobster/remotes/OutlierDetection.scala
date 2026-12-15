@@ -88,7 +88,7 @@ class OutlierDetection private (
     case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
     case _                                     => false
 
-  override def dependencies: Map[String, Remote] = Map("OutlierDetection" -> child)
+  override def dependencies: Map[String, Remote] = Map("guards" -> child)
 
 object OutlierDetection:
 
@@ -119,7 +119,7 @@ object OutlierDetection:
       case Healthy(failures, ejections) =>
         val nextFailures = failures + 1
         if nextFailures >= cfg.consecutiveFailures.max(1) then
-          val nextCount = ejections + 1
+          val nextCount = if ejections < Int.MaxValue then ejections + 1 else ejections
           val duration  = ejectionDuration(cfg.baseEjectionTime, cfg.maxEjectionTime, nextCount)
           (Ejected(nextCount), Some(Ejection(nextCount, duration)))
         else (Healthy(nextFailures, ejections), None)

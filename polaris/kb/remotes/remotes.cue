@@ -284,7 +284,7 @@ remoteGuides: {
 	OutlierDetection: {
 		summary: "Temporarily ejects a failing remote via its `Check` after consecutive upstream errors."
 		behavior: """
-			`OutlierDetection` watches each response chunk for upstream failures (HTTP `429`, HTTP `5xx`, transport errors, and optional `jrpcErrorCodes`, minus `nonErrorHttpStatusCodes`).
+			`OutlierDetection` watches each response chunk for upstream failures (HTTP `4xx`/`5xx`, transport errors, and optional `jrpcErrorCodes`, minus `nonErrorHttpStatusCodes`).
 			After `consecutiveFailures` errors in a row, `OutlierDetection` sets `healthCheck` to `false` for `min(baseEjectionTime * ejectionCount, maxEjectionTime)`.
 			A single supervised timer re-admits the child after the ejection window, and any successful response resets the backoff count.
 			"""

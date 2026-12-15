@@ -111,6 +111,7 @@ object Flowchart {
       case _: remotes.Rewrite          => "📝 Rewrite"
       case remotes.Deny                => "⛔ Deny"
       case _: remotes.MethodFilter     => "🚧 Method Filter"
+      case _: remotes.OutlierDetection => "🛡️ Outlier Detection"
       case _                           => ""
 
   def apply(desc: RemoteDesc): String =
