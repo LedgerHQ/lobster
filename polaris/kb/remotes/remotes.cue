@@ -288,7 +288,7 @@ remoteGuides: {
 			After `consecutiveFailures` errors in a row, `OutlierDetection` sets `healthCheck` to `false` for `min(baseEjectionTime * ejectionCount, maxEjectionTime)`.
 			A single supervised timer re-admits the child after the ejection window, and any successful response resets the backoff count.
 			"""
-		whenToUse: "Wrap each peer inside a `LoadBalancer` or `JrpcFailover` to stop routing traffic to an unhealthy upstream node."
+		whenToUse: "Place `OutlierDetection` around each upstream peer of a `LoadBalancer`, `FallBack`, or `JrpcFailover` so failing nodes are temporarily excluded from routing."
 		minimalToml: """
 			[remote.backends.node1_guarded]
 			type = "OutlierDetection"
