@@ -46,6 +46,7 @@ import "strings"
 			if T == "Cache" {"Cache (\(b.ttl))"},
 			if T == "Coalesce" {"Coalesce"},
 			if T == "Backpressure" {"Backpressure (\(b.strategy.capacity) / \(b.strategy.refresh.interval))"},
+			if T == "OutlierDetection" {"OutlierDetection"},
 			if T == "MethodFilter" {"MethodFilter (\(b.mode))"},
 			if T == "Deny" {"Deny (-32601)"},
 			k,
@@ -108,7 +109,7 @@ import "strings"
 			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(b.remote, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			"\(From) -->|\"coalesces\"| \(To)"
 		},
-		for k, b in #topology.backends if b.type == "Backpressure" {
+		for k, b in #topology.backends if b.type == "Backpressure" || b.type == "OutlierDetection" {
 			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(b.remote, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			"\(From) -->|\"guards\"| \(To)"

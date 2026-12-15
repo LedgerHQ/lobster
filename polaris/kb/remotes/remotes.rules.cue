@@ -21,6 +21,7 @@ _knownRemoteTypes: [
 	"JrpcFailover",
 	"LoadBalancer",
 	"MethodFilter",
+	"OutlierDetection",
 	"QueryParamSwitch",
 	"Ref",
 	"Rewrite",

@@ -281,6 +281,23 @@ remoteGuides: {
 		reviewedAt: "2026-12-03"
 	}
 
+	OutlierDetection: {
+		summary: "Temporarily ejects a failing remote via its `Check` after consecutive upstream errors."
+		behavior: """
+			`OutlierDetection` watches each response chunk for upstream failures (HTTP `4xx`/`5xx`, transport errors, and optional `jrpcErrorCodes`, minus `nonErrorHttpStatusCodes`).
+			After `consecutiveFailures` errors in a row, `OutlierDetection` sets `healthCheck` to `false` for `min(baseEjectionTime * ejectionCount, maxEjectionTime)`.
+			A single supervised timer re-admits the child after the ejection window, and any successful response resets the backoff count.
+			"""
+		whenToUse: "Place `OutlierDetection` around each upstream peer of a `LoadBalancer`, `FallBack`, or `JrpcFailover` so failing nodes are temporarily excluded from routing."
+		minimalToml: """
+			[remote.backends.node1_guarded]
+			type = "OutlierDetection"
+			remote = "node1"
+			"""
+		about:      ["src/main/scala/lobster/remotes/OutlierDetection.scala", "src/test/scala/lobster/remotes/OutlierDetectionTest.scala"]
+		reviewedAt: "2026-12-10"
+	}
+
 	Deny: {
 		summary: "Rejects every JSON-RPC call with `-32601 Method not found`."
 		behavior: """

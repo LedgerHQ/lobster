@@ -111,6 +111,7 @@ object Flowchart {
       case _: remotes.Rewrite          => "📝 Rewrite"
       case remotes.Deny                => "⛔ Deny"
       case _: remotes.MethodFilter     => "🚧 Method Filter"
+      case _: remotes.OutlierDetection => "🛡️ Outlier Detection"
       case _                           => ""
 
   def apply(desc: RemoteDesc): String =
@@ -259,6 +260,11 @@ object Flowchart {
             s"Backpressure 🚦 (TokenBucket $capacity / ${refresh.interval})"
         run(childDesc)
           .andThen(Context.define(desc, node(label)))
+          .andThen(Context.addRelation(desc, childDesc, "guards"))
+
+      case RemoteDesc.OutlierDetection(childDesc, consecutiveFailures, baseEjectionTime, _, _, _) =>
+        run(childDesc)
+          .andThen(Context.define(desc, node(s"OutlierDetection 🛡️ ($consecutiveFailures / $baseEjectionTime)")))
           .andThen(Context.addRelation(desc, childDesc, "guards"))
 
   }

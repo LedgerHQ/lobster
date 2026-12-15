@@ -193,7 +193,18 @@ given Codec[BackpressureStrategyDesc]             =
   Codec.discriminated("type"):
     case "TokenBucket" => Codec.summon[BackpressureStrategyDesc.TokenBucket].widen
 
-given Codec[RemoteDesc.Backpressure] = Codec.derived
+given Codec[RemoteDesc.Backpressure]     = Codec.derived
+given Codec[RemoteDesc.OutlierDetection] =
+  Codec
+    .derived[RemoteDesc.OutlierDetection]
+    .emap: od =>
+      if od.consecutiveFailures <= 0 then
+        Left(s"consecutiveFailures must be strictly positive, got ${od.consecutiveFailures}")
+      else if od.baseEjectionTime <= Duration.Zero then
+        Left(s"baseEjectionTime must be strictly positive, got ${od.baseEjectionTime}")
+      else if od.maxEjectionTime <= Duration.Zero then
+        Left(s"maxEjectionTime must be strictly positive, got ${od.maxEjectionTime}")
+      else Right(od)
 
 given Codec[RemoteDesc] =
   val discriminated = Codec.discriminated("type"):
@@ -210,6 +221,7 @@ given Codec[RemoteDesc] =
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
     case "Coalesce"         => Codec.summon[RemoteDesc.Coalesce].widen
     case "Backpressure"     => Codec.summon[RemoteDesc.Backpressure].widen
+    case "OutlierDetection" => Codec.summon[RemoteDesc.OutlierDetection].widen
     case "Deny"             => Codec.constant(RemoteDesc.Deny)
     case "MethodFilter"     => Codec.summon[RemoteDesc.MethodFilter].widen
 
