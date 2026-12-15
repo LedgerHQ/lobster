@@ -13,7 +13,7 @@ examples: "multiple-endpoints": lobster.#LobsterConfig & {
 			ethereum_node: {type: "HttpEndpoint", name: "ethereum", uri: "http://eth-node:8545"}
 			polygon_node:  {type: "HttpEndpoint", name: "polygon", uri: "http://polygon-node:8545"}
 			bsc_node:      {type: "HttpEndpoint", name: "bsc", uri: "http://bsc-node:8545"}
-			multi_chain_lb: {type: "LoadBalancer", remotes: [
+			multi_chain_lb: {type: "LoadBalancer", strategy: {type: "WeightedRoundRobin"}, remotes: [
 				{remote: "ethereum_node", weight: 2},
 				{remote: "polygon_node", weight: 1},
 				{remote: "bsc_node", weight: 1},

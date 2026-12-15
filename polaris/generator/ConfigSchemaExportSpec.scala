@@ -153,7 +153,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
         case "#LoadBalancer" =>
           List(
             ConfigFieldFact("remotes", "List<WeightedRemote | RemoteDesc>", required = true),
-            ConfigFieldFact("strategy", "LoadBalancerStrategyDesc", required = false)
+            ConfigFieldFact("strategy", "LoadBalancerStrategyDesc", required = true)
           )
         case "#WeightedRoundRobin" | "#PeakEwma" =>
           extractFields(cls).filterNot(_.name == "remotes")

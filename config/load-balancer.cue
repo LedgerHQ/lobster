@@ -13,7 +13,7 @@ examples: "load-balancer": lobster.#LobsterConfig & {
 			node1: {type: "HttpEndpoint", name: "node1", uri: "http://node1:8545"}
 			node2: {type: "HttpEndpoint", name: "node2", uri: "http://node2:8545"}
 			node3: {type: "HttpEndpoint", name: "node3", uri: "http://node3:8545"}
-			lb: {type: "LoadBalancer", remotes: [
+			lb: {type: "LoadBalancer", strategy: {type: "WeightedRoundRobin"}, remotes: [
 				{remote: "node1", weight: 1},
 				{remote: "node2", weight: 1},
 				{remote: "node3", weight: 1},

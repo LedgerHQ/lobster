@@ -115,7 +115,7 @@ configSchemaCatalog: {
 			discriminator: "LoadBalancer"
 			fields: [
 				{name: "remotes", scalaType: "List<WeightedRemote | RemoteDesc>", required: true},
-				{name: "strategy", scalaType: "LoadBalancerStrategyDesc", required: false},
+				{name: "strategy", scalaType: "LoadBalancerStrategyDesc", required: true},
 			]
 		}
 		"#LobsterConfig": {

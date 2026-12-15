@@ -172,7 +172,8 @@ private def loadBalancerCodec(using Codec[RemoteDesc]): Codec[RemoteDesc.LoadBal
               else Left(Nil -> s"WeightedRoundRobin requires strictly positive weights at index $index")
 
       table.values.get("strategy") match
-        case None                => decodeWeighted
+        case None =>
+          Left(Nil -> s"Missing 'strategy' field for LoadBalancer at index $index")
         case Some(stratTbl: Tbl) =>
           stratTbl.values.get("type") match
             case Some(Str("WeightedRoundRobin")) => decodeWeighted

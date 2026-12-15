@@ -271,7 +271,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "AnyOfChildren",
         true,
         true,
-        """{ type = "LoadBalancer", remotes = [{ remote = "leaf", weight = 1 }] }"""
+        """{ type = "LoadBalancer", strategy = { type = "WeightedRoundRobin" }, remotes = [{ remote = "leaf", weight = 1 }] }"""
       ),
       (
         "FallBack",

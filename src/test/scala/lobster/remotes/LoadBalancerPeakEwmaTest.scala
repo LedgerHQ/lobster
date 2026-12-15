@@ -173,6 +173,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         |
         |[remote.backends.pool_default]
         |type = "LoadBalancer"
+        |strategy = { type = "WeightedRoundRobin" }
         |remotes = [{ remote = "n1", weight = 1 }, { remote = "n2", weight = 1 }]
         |
         |[remote.backends.pool_ewma]
@@ -247,6 +248,23 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         |remote = "pool_ewma"
         |""".stripMargin
     assert(lobster.config.parse(invalidDecay).isLeft)
+
+    val missingStrategy =
+      """
+        |[remote.backends.n1]
+        |type = "HttpEndpoint"
+        |name = "n1"
+        |uri = "http://n1.local"
+        |
+        |[remote.backends.pool]
+        |type = "LoadBalancer"
+        |remotes = [{ remote = "n1", weight = 1 }]
+        |
+        |[remote.frontends.main]
+        |httpPath = "/rpc"
+        |remote = "pool"
+        |""".stripMargin
+    assert(lobster.config.parse(missingStrategy).isLeft)
   }
 
   test("failed cold probe does not leave peer at zero cost and starve healthy peers") {

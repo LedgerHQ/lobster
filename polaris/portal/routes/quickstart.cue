@@ -80,6 +80,7 @@ import (
 
 										[remote.backends.lb]
 										type = "LoadBalancer"
+										strategy = { type = "WeightedRoundRobin" }
 										remotes = [
 										  { remote = "node1", weight = 1 },
 										  { remote = "node2", weight = 1 },
