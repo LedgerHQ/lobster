@@ -428,13 +428,10 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 | `lobster_incoming_batch_rejected_number` | counter | `method`, `user_agent.name` | JSON-RPC calls in batches over `maxIncomingBatchSize` |
 | `lobster_remote_response_bytes` | histogram | `method` | Distribution of JSON-RPC response sizes in bytes (`frontend` layer only; 7 compact buckets up to 8 MiB) |
 | `lobster_remote_cache_hit_number` | counter | `method`, `hit` | `Cache` lookups, split by hit and miss |
-| `lobster_cache_evictions` | gauge | — | Entries evicted from a `Cache` since startup |
-| `lobster_cache_eviction_weight` | gauge | — | Bytes evicted from a `Cache` since startup |
 | `lobster_remote_coalesce_joined_number` | counter | `method` | Calls deduplicated by joining an in-flight call |
 | `lobster_backpressure_tokens_available` | gauge | — | Tokens left in a `Backpressure` bucket |
 | `lobster_backpressure_rejected_number` | counter | `method` | JSON-RPC calls rejected by `Backpressure` |
 | `lobster_remote_http_ttfb` | histogram | — | Time to first byte from the remote |
-| `lobster_remote_http_pool_connections` | gauge | — | Connections in the HTTP pool |
 | `lobster_remote_http_inflight` | upDownCounter | — | Connections checked out of the pool |
 | `lobster_ws_clients` | gauge | `user_agent.name` | Connected WebSocket clients |
 | `lobster_ws_connection_duration` | histogram | `user_agent.name`, `close_reason` | WebSocket connection duration in seconds, recorded on close |

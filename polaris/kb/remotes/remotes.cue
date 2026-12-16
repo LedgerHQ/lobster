@@ -34,7 +34,7 @@ remoteGuides: {
 			`HttpEndpoint` uses an http4s Ember client with up to 400 connections per host and GZip support.
 			If a connection attempt fails, Lobster retries up to 2 times by default (configurable via `retries`) with a 50 ms delay.
 			If `version` is `"V1"`, Lobster adds `"jsonrpc":"2.0"` to each response.
-			`HttpEndpoint` records `lobster_remote_http_ttfb`, `lobster_remote_http_pool_connections`, and `lobster_remote_http_inflight`.
+			`HttpEndpoint` records `lobster_remote_http_ttfb` and `lobster_remote_http_inflight`.
 			"""
 		whenToUse: "Use `HttpEndpoint` for every HTTP or HTTPS JSON-RPC node."
 		minimalToml: """
@@ -226,7 +226,7 @@ remoteGuides: {
 			On a hit, `Cache` splices the caller `id` into the cached bytes without JSON re-parsing.
 			Only misses go upstream.
 			Errored responses, duplicate-ID batch items, and responses over `cache.maxBytes` (default 64 MiB) are not cached.
-			`Cache` records `lobster_remote_cache_hit_number`, `lobster_cache_evictions`, and `lobster_cache_eviction_weight`.
+			`Cache` records `lobster_remote_cache_hit_number`.
 			"""
 		whenToUse: "Put `Cache` in front of read methods and outside `Backpressure` so hits do not spend tokens."
 		minimalToml: """

@@ -64,3 +64,21 @@ run = "polaris portal build"
 [tasks."portal:serve"]
 description = "Serve the Polaris documentation portal with live reload."
 run = "polaris portal serve"
+
+[tasks."dashboards:datadog:list"]
+description = "List the Datadog dashboards defined in CUE under polaris/datadog (keys of `dashboards`)."
+run = """
+set -euo pipefail
+cue export ./polaris/datadog -e rendered --out json | jq -r 'to_entries[] | "\\(.key)\\t\\(.value.title)"'
+"""
+
+[tasks."dashboards:datadog:copy"]
+description = "Export one Datadog dashboard from polaris/datadog (CUE) as JSON to the clipboard. Paste it in Datadog: Dashboard > gear > Import dashboard JSON."
+usage = '''
+arg "[name]" default="lobster" help="Key under `dashboards` in polaris/datadog (see dashboards:datadog:list)"
+'''
+run = """
+set -euo pipefail
+cue export ./polaris/datadog -e "rendered.${usage_name}" --out json | pbcopy
+echo "copied rendered.${usage_name} ($(pbpaste | wc -c | tr -d ' ') bytes) to the clipboard"
+"""

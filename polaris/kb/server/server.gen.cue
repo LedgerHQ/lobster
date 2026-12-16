@@ -29,8 +29,6 @@ serverCatalog: {
 	metrics: [
 		{name: "lobster_backpressure_rejected_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls rejected by backpressure"},
 		{name: "lobster_backpressure_tokens_available", kind: "observableGauge", unit: "{token}", description: "Tokens currently available in the backpressure bucket"},
-		{name: "lobster_cache_eviction_weight", kind: "observableGauge", unit: "B", description: "Cumulative evicted weight in bytes since process start"},
-		{name: "lobster_cache_evictions", kind: "observableGauge", unit: "{entry}", description: "Cumulative evicted entries since process start"},
 		{name: "lobster_incoming_batch_rejected_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls in incoming batches rejected for exceeding the maximum batch size"},
 		{name: "lobster_incoming_request_number", kind: "counter", unit: "{request}", description: "Number of HTTP requests received by the server before routing"},
 		{name: "lobster_outlier_detection_ejections_number", kind: "counter", unit: "{ejection}", description: "Number of times a remote was ejected by outlier detection"},
@@ -40,7 +38,6 @@ serverCatalog: {
 		{name: "lobster_remote_coalesce_joined_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC requests deduplicated by joining an identical in-flight upstream call"},
 		{name: "lobster_remote_health", kind: "gauge", unit: "{health}", description: "Health of the remote service"},
 		{name: "lobster_remote_http_inflight", kind: "upDownCounter", unit: "{connection}", description: "client.run connections checked out (acquired but not released) per remote. A floor ratcheting up at low traffic = leaked connections/permits."},
-		{name: "lobster_remote_http_pool_connections", kind: "observableGauge", unit: "{connection}", description: "Total number of connections currently held in the ember pool per remote"},
 		{name: "lobster_remote_http_ttfb", kind: "histogram", unit: "ms", description: "Time from request dispatch to HTTP response headers received (includes pool wait, TCP, server processing)"},
 		{name: "lobster_remote_request_number", kind: "counter", unit: "{request}", description: "Number of requests made by the http remote across all batches"},
 		{name: "lobster_remote_response_bytes", kind: "histogram", unit: "By", description: "Distribution of JSON-RPC response object sizes in bytes"},

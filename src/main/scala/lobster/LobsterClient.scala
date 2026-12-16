@@ -19,7 +19,6 @@ import javax.net.ssl.X509ExtendedTrustManager
 import org.http4s.client.Client
 import org.http4s.client.middleware.GZip
 import org.http4s.client.websocket.WSClient
-import org.http4s.ember.client.EmberClient
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.jdkhttpclient.JdkWSClient
 import org.typelevel.otel4s.Attribute
@@ -64,14 +63,7 @@ object LobsterClient {
     // released). Healthy pools return this to ~0 at low traffic; a floor that ratchets up = leaked
     // connections/permits for this backend (the data-plane-wedge precursor). Pure instrumentation.
     for
-      client <- rawClient
-      _      <- meter
-        .observableGauge[Long]("lobster_remote_http_pool_connections")
-        .withDescription("Total number of connections currently held in the ember pool per remote")
-        .withUnit("{connection}")
-        .createWithCallback(m =>
-          client.asInstanceOf[EmberClient[IO]].state.flatMap { (total, _) => m.record(total.toLong, nameAttr) }
-        )
+      client   <- rawClient
       inflight <- Resource.eval(
         meter
           .upDownCounter[Long]("lobster_remote_http_inflight")

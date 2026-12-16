@@ -15,7 +15,6 @@ import io.circe.Json
 import java.time.Duration
 import lobster.RequestID
 import lobster.desc.CacheDesc
-import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.FiniteDuration
 
@@ -95,52 +94,29 @@ object ResponseCache:
     build(desc, name, ticker, meter)
 
   private def build(desc: CacheDesc, name: String, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
+    val _                          = (name, meter)
     val expiry: Expiry[Key, Entry] = Expiry.writing((_, value) => value.ttlNanos)
-    Resource
-      .eval(IO.delay {
-        Caffeine
-          .newBuilder()
-          .ticker(ticker)
-          .expireAfter(expiry)
-          .maximumWeight(desc.maxBytes)
-          .weigher(weigher)
-          .recordStats()
-          .build[Key, Entry]()
-      })
-      .flatMap { underlying =>
-        val cache: ResponseCache = new ResponseCache:
-          val maxBytes: Long                   = desc.maxBytes
-          def get(key: Key): IO[Option[Entry]] = IO.delay(Option(underlying.getIfPresent(key)))
-          def put(
-              key: Key,
-              bytes: Array[Byte],
-              id: RequestID,
-              bounds: (Int, Int),
-              ttl: FiniteDuration,
-              metadata: Option[Chunk[Byte]] = None
-          ): IO[Unit] =
-            IO.delay {
-              underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length, metadata))
-            }
-          def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
-
-        // Hits and misses are reported per method by lobster_remote_cache_hit_number, in Cached.
-        for
-          _ <- meter
-            .observableGauge[Long]("lobster_cache_evictions")
-            .withDescription("Cumulative evicted entries since process start")
-            .withUnit("{entry}")
-            .createWithCallback(obs =>
-              IO.delay(underlying.stats().evictionCount())
-                .flatMap(obs.record(_, Attribute("remote.name", name), Attribute("layer", "backend")))
-            )
-          _ <- meter
-            .observableGauge[Long]("lobster_cache_eviction_weight")
-            .withDescription("Cumulative evicted weight in bytes since process start")
-            .withUnit("B")
-            .createWithCallback(obs =>
-              IO.delay(underlying.stats().evictionWeight())
-                .flatMap(obs.record(_, Attribute("remote.name", name), Attribute("layer", "backend")))
-            )
-        yield cache
-      }
+    Resource.eval(IO.delay {
+      val underlying = Caffeine
+        .newBuilder()
+        .ticker(ticker)
+        .expireAfter(expiry)
+        .maximumWeight(desc.maxBytes)
+        .weigher(weigher)
+        .build[Key, Entry]()
+      new ResponseCache:
+        val maxBytes: Long                   = desc.maxBytes
+        def get(key: Key): IO[Option[Entry]] = IO.delay(Option(underlying.getIfPresent(key)))
+        def put(
+            key: Key,
+            bytes: Array[Byte],
+            id: RequestID,
+            bounds: (Int, Int),
+            ttl: FiniteDuration,
+            metadata: Option[Chunk[Byte]] = None
+        ): IO[Unit] =
+          IO.delay {
+            underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length, metadata))
+          }
+        def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
+    })
