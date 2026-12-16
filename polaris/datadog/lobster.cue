@@ -15,10 +15,11 @@ let M = {for m in server.serverCatalog.metrics {(m.name): m.name}}
 
 // @what: Shared template-variable scopes matching Datadog tag prefixes.
 let Base = "$instance_name,$datacenter"
-let Remote = "\(Base),$remote.name"
-let Full = "\(Remote),$method,$layer"
+let Remote = "\(Base),$remote_name"
 let Frontend = "\(Base),$method,layer:frontend"
 let FrontendRemote = "\(Remote),$method,layer:frontend"
+let Backend = "\(Remote),layer:backend"
+let BackendRemote = "\(Remote),$method,layer:backend"
 
 let Green = #Threshold & {palette: "white_on_green"}
 let Yellow = #Threshold & {palette: "white_on_yellow"}
@@ -26,7 +27,7 @@ let Red = #Threshold & {palette: "white_on_red"}
 
 dashboards: lobster: #Dashboard & {
 	title:             "Lobster"
-	description:       "JSON-RPC proxy observability: Golden Signals, Frontend traffic & payload sizes, Backend latency & HTTP pool, Cache & Coalesce, Resilience, WebSockets, Monitors & WARN/ERROR logs. Source: lobster polaris/datadog/lobster.cue"
+	description:       "JSON-RPC proxy observability: Golden Signals, Frontend traffic & payload sizes, Backend latency & errors, Cache & Coalesce, Resilience, WebSockets, Monitors & WARN/ERROR logs. Source: lobster polaris/datadog/lobster.cue"
 	default_timeframe: {type: "live", unit: "hour", value: 4}
 	#humanize: {
 		_header:   "Lobster Observability Dashboard"
@@ -37,9 +38,9 @@ dashboards: lobster: #Dashboard & {
 		{name: "instance_name", prefix: "instance_name"},
 		{name: "datacenter", prefix: "datacenter"},
 		{name: "layer", prefix: "layer", available_values: ["frontend", "backend"]},
-		{name: "remote.name", prefix: "remote.name"},
+		{name: "remote_name", prefix: "remote.name"},
 		{name: "method", prefix: "method"},
-		{name: "user_agent.name", prefix: "user_agent.name"},
+		{name: "user_agent_name", prefix: "user_agent.name"},
 	]
 	template_variable_presets: [
 		{
@@ -66,14 +67,14 @@ dashboards: lobster: #Dashboard & {
 			panels: [
 				#Value & {
 					title: "Incoming RPS"
-					queries: query1: "sum:\(M.lobster_incoming_request_number){\(Remote),$layer,$user_agent.name}.as_rate()"
+					queries: query1: "sum:\(M.lobster_incoming_request_number){\(Remote),layer:frontend,$user_agent_name}.as_rate()"
 					aggregator: "avg"
 					unit:       #RequestsPerSec
 					precision:  1
 					layout:     {x: 0, y: 0, width: 2, height: 2}
 					#humanize: {
-						_header:    "Incoming HTTP RPS"
-						purpose:    "Total HTTP request rate hitting Lobster before routing."
+						_header:    "Incoming Frontend RPS"
+						purpose:    "Total frontend request rate (HTTP & WebSocket JSON-RPC, after oversized-batch rejection)."
 						firefight:  "Sudden spike = traffic surge or client retry storm; sudden drop to 0 = ingress/LB outage or caller cut off."
 						check_next: "Top Callers by User-Agent & Method Volume Change vs 1 Day Ago."
 					}
@@ -84,7 +85,7 @@ dashboards: lobster: #Dashboard & {
 						ok:    "sum:\(M.lobster_remote_request_number){\(FrontendRemote),success:true}.as_count()"
 						total: "sum:\(M.lobster_remote_request_number){\(FrontendRemote)}.as_count()"
 					}
-					formula:    "100 * ok / total"
+					formula:    "100 * default_zero(ok) / total"
 					aggregator: "sum"
 					unit:       #Percent
 					precision:  2
@@ -103,8 +104,8 @@ dashboards: lobster: #Dashboard & {
 				},
 				#Value & {
 					title: "p95 Request Latency"
-					queries: query1: "p95:\(M.lobster_remote_batch_duration){\(Remote),$layer}"
-					aggregator: "avg"
+					queries: query1: "p95:\(M.lobster_remote_batch_duration){\(Remote),layer:frontend}"
+					aggregator: "percentile"
 					unit:       #Millis
 					precision:  0
 					thresholds: [
@@ -126,7 +127,7 @@ dashboards: lobster: #Dashboard & {
 						hits:   "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:true}.as_count()"
 						misses: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:false}.as_count()"
 					}
-					formula:    "100 * hits / (hits + misses)"
+					formula:    "100 * default_zero(hits) / (default_zero(hits) + default_zero(misses))"
 					aggregator: "sum"
 					unit:       #Percent
 					precision:  1
@@ -162,7 +163,7 @@ dashboards: lobster: #Dashboard & {
 				},
 				#Value & {
 					title: "Connected WS Clients"
-					queries: query1: "sum:\(M.lobster_ws_clients){\(Base),$user_agent.name}"
+					queries: query1: "sum:\(M.lobster_ws_clients){\(Base),$user_agent_name}"
 					aggregator: "last"
 					precision:  0
 					layout:     {x: 10, y: 0, width: 2, height: 2}
@@ -176,11 +177,11 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Request Handling Breakdown (Upstream / Cache / Coalesce / Rejected)"
 					queries: {
-						upstream:     "sum:\(M.lobster_remote_request_number){\(FrontendRemote)}.as_rate()"
+						upstream:     "sum:\(M.lobster_remote_request_number){\(BackendRemote)}.as_rate()"
 						cache_hit:    "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:true}.as_rate()"
 						coalesced:    "sum:\(M.lobster_remote_coalesce_joined_number){\(Remote),$method}.as_rate()"
 						backpressure: "sum:\(M.lobster_backpressure_rejected_number){\(Remote),$method}.as_rate()"
-						oversized:    "sum:\(M.lobster_incoming_batch_rejected_number){\(Base),$method,$user_agent.name}.as_rate()"
+						oversized:    "sum:\(M.lobster_incoming_batch_rejected_number){\(Base),$method}.as_rate()"
 					}
 					formulas: [
 						{formula: "default_zero(upstream)", alias: "upstream"},
@@ -194,8 +195,8 @@ dashboards: lobster: #Dashboard & {
 					unit:    #RequestsPerSec
 					layout:  {x: 0, y: 2, width: 6, height: 3}
 					#humanize: {
-						_header:    "Request Handling Breakdown (Disjoint Parts)"
-						purpose:    "Stacked RPS split across every disjoint outcome: answered by upstream, served by Cache, deduplicated by Coalesce, or rejected (Backpressure 429 / oversized batch)."
+						_header:    "Request Handling Breakdown"
+						purpose:    "Stacked RPS split across backend attempts (`layer:backend`, including failover/retries), Cache hits, Coalesce deduplications, and rejections (Backpressure 429 / oversized batch)."
 						firefight:  "Shows at a glance whether a spike is hitting upstream nodes, being absorbed by Cache/Coalesce, or getting shed by protective limits."
 						check_next: "Group 4 (Cache & Coalescing) or Group 5 (Resilience)."
 					}
@@ -203,16 +204,22 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Frontend RPC Outcomes — Success vs Failure"
 					queries: {
-						ok:   "sum:\(M.lobster_remote_request_number){\(FrontendRemote),success:true} by {instance_name,datacenter}.as_count()"
-						fail: "sum:\(M.lobster_remote_request_number){\(FrontendRemote),success:false} by {instance_name,datacenter}.as_count()"
+						ok: "sum:\(M.lobster_remote_request_number){\(FrontendRemote),success:true} by {instance_name,datacenter}.as_count()"
 					}
-					formulas: [
-						{formula: "ok", alias: "success"},
-						{formula: "fail", alias: "error"},
+					formulas: [{formula: "ok", alias: "success"}]
+					display:  "bars"
+					palette:  "green"
+					extra_requests: [
+						{
+							queries: {
+								fail: "sum:\(M.lobster_remote_request_number){\(FrontendRemote),success:false} by {instance_name,datacenter}.as_count()"
+							}
+							formulas: [{formula: "fail", alias: "error"}]
+							display:  "bars"
+							palette:  "warm"
+						},
 					]
-					display: "bars"
-					palette: "warm"
-					layout:  {x: 6, y: 2, width: 6, height: 3}
+					layout: {x: 6, y: 2, width: 6, height: 3}
 					#humanize: {
 						_header:    "Frontend RPC Outcomes Over Time"
 						purpose:    "Absolute volume of succeeded vs failed frontend JSON-RPC calls."
@@ -247,7 +254,7 @@ dashboards: lobster: #Dashboard & {
 				},
 				#Toplist & {
 					title:   "Top Callers by User-Agent"
-					query:   "sum:\(M.lobster_incoming_request_number){\(Remote),layer:frontend,$user_agent.name} by {user_agent.name}.as_count()"
+					query:   "sum:\(M.lobster_incoming_request_number){\(Remote),layer:frontend,$user_agent_name} by {user_agent.name}.as_count()"
 					limit:   15
 					palette: "cool"
 					layout:  {x: 4, y: 0, width: 4, height: 3}
@@ -255,12 +262,12 @@ dashboards: lobster: #Dashboard & {
 						_header:    "Top Callers by User-Agent"
 						purpose:    "Breaks down incoming HTTP requests by configured `userAgents` classification."
 						firefight:  "Identifies which downstream service or client is causing a traffic surge or retry storm."
-						check_next: "Filter `$user_agent.name` template variable to isolate that caller."
+						check_next: "Filter `$user_agent_name` template variable to isolate that caller."
 					}
 				},
 				#Sunburst & {
 					title:  "RPC Breakdown (Remote -> Method -> Success)"
-					query:  "sum:\(M.lobster_remote_request_number){\(Full)} by {remote.name,method,success}.as_count()"
+					query:  "sum:\(M.lobster_remote_request_number){\(FrontendRemote)} by {remote.name,method,success}.as_count()"
 					layout: {x: 8, y: 0, width: 4, height: 3}
 					#humanize: {
 						_header:    "RPC Breakdown Sunburst"
@@ -272,9 +279,9 @@ dashboards: lobster: #Dashboard & {
 				#Table & {
 					title: "Response Size per Method (p50 / p95 / p99)"
 					queries: {
-						p50_sz: {query: "p50:\(M.lobster_remote_response_bytes){\(Remote),$method} by {method}", aggregator: "avg"}
-						p95_sz: {query: "p95:\(M.lobster_remote_response_bytes){\(Remote),$method} by {method}", aggregator: "avg"}
-						p99_sz: {query: "p99:\(M.lobster_remote_response_bytes){\(Remote),$method} by {method}", aggregator: "avg"}
+						p50_sz: {query: "p50:\(M.lobster_remote_response_bytes){\(Remote),$method} by {method}", aggregator: "percentile"}
+						p95_sz: {query: "p95:\(M.lobster_remote_response_bytes){\(Remote),$method} by {method}", aggregator: "percentile"}
+						p99_sz: {query: "p99:\(M.lobster_remote_response_bytes){\(Remote),$method} by {method}", aggregator: "percentile"}
 					}
 					columns: [
 						{formula: "p50_sz", alias: "p50", number_format: unit: #Bytes},
@@ -322,8 +329,8 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Avg Batch Size (RPC calls / HTTP req)"
 					queries: {
-						reqs:    "sum:\(M.lobster_remote_request_number){\(Full)} by {remote.name}.rollup(sum, 10)"
-						batches: "sum:\(M.lobster_remote_batch_number){\(Remote),$layer} by {remote.name}.rollup(sum, 10)"
+						reqs:    "sum:\(M.lobster_remote_request_number){\(Remote),$layer} by {remote.name}.as_count()"
+						batches: "sum:\(M.lobster_remote_batch_number){\(Remote),$layer} by {remote.name}.as_count()"
 					}
 					formulas: [{formula: "reqs / batches", alias: "calls / HTTP req"}]
 					yaxis:    {include_zero: true, label: "calls / HTTP req"}
@@ -337,7 +344,7 @@ dashboards: lobster: #Dashboard & {
 				},
 				#Timeseries & {
 					title: "Rejected Oversized Incoming Batches (calls)"
-					queries: query1: "sum:\(M.lobster_incoming_batch_rejected_number){\(Base),$method,$user_agent.name} by {method,user_agent.name,datacenter,instance_name}.as_count()"
+					queries: query1: "sum:\(M.lobster_incoming_batch_rejected_number){\(Base),$method,$user_agent_name} by {method,user_agent.name,datacenter,instance_name}.as_count()"
 					formulas: [{formula: "query1", alias: "rejected calls"}]
 					display:  "bars"
 					palette:  "warm"
@@ -364,13 +371,13 @@ dashboards: lobster: #Dashboard & {
 				#Table & {
 					title: "Remote Summary (Health, Volume, Error %, Latency p50/p95/p99, TTFB p95)"
 					queries: {
-						health: {query: "min:\(M.lobster_remote_health){\(Remote),$layer} by {remote.name,instance_name}", aggregator: "last"}
-						calls:  {query: "sum:\(M.lobster_remote_request_number){\(Full)} by {remote.name,instance_name}.as_count()", aggregator: "sum"}
-						failed: {query: "sum:\(M.lobster_remote_request_number){\(Full),success:false} by {remote.name,instance_name}.as_count()", aggregator: "sum"}
-						p50_ms: {query: "p50:\(M.lobster_remote_batch_duration){\(Remote),$layer} by {remote.name,instance_name}", aggregator: "avg"}
-						p95_ms: {query: "p95:\(M.lobster_remote_batch_duration){\(Remote),$layer} by {remote.name,instance_name}", aggregator: "avg"}
-						p99_ms: {query: "p99:\(M.lobster_remote_batch_duration){\(Remote),$layer} by {remote.name,instance_name}", aggregator: "avg"}
-						ttfb:   {query: "p95:\(M.lobster_remote_http_ttfb){\(Remote)} by {remote.name,instance_name}", aggregator: "avg"}
+						health: {query: "min:\(M.lobster_remote_health){\(Backend)} by {remote.name,instance_name}", aggregator: "last"}
+						calls:  {query: "sum:\(M.lobster_remote_request_number){\(BackendRemote)} by {remote.name,instance_name}.as_count()", aggregator: "sum"}
+						failed: {query: "sum:\(M.lobster_remote_request_number){\(BackendRemote),success:false} by {remote.name,instance_name}.as_count()", aggregator: "sum"}
+						p50_ms: {query: "p50:\(M.lobster_remote_batch_duration){\(Backend)} by {remote.name,instance_name}", aggregator: "percentile"}
+						p95_ms: {query: "p95:\(M.lobster_remote_batch_duration){\(Backend)} by {remote.name,instance_name}", aggregator: "percentile"}
+						p99_ms: {query: "p99:\(M.lobster_remote_batch_duration){\(Backend)} by {remote.name,instance_name}", aggregator: "percentile"}
+						ttfb:   {query: "p95:\(M.lobster_remote_http_ttfb){\(Remote)} by {remote.name,instance_name}", aggregator: "percentile"}
 					}
 					columns: [
 						{
@@ -403,12 +410,12 @@ dashboards: lobster: #Dashboard & {
 						_header:    "Per-Remote Health & Performance Table"
 						purpose:    "Side-by-side comparison of every backend remote: health, volume, error %, p50/p95/p99 latency, and p95 TTFB."
 						firefight:  "Instantly pinpoints a single bad upstream node in a LoadBalancer or Failover pool."
-						check_next: "Filter `$remote.name` to that node and inspect TTFB + WARN/ERROR Logs."
+						check_next: "Filter `$remote_name` to that node and inspect TTFB + WARN/ERROR Logs."
 					}
 				},
 				#Timeseries & {
 					title: "Request Round-Trip Duration — p95 by Remote (ms)"
-					queries: query1: "top(p95:\(M.lobster_remote_batch_duration){\(Remote),$layer} by {remote.name}, 8, 'mean', 'desc')"
+					queries: query1: "top(p95:\(M.lobster_remote_batch_duration){\(Backend)} by {remote.name}, 8, 'mean', 'desc')"
 					formulas: [{formula: "query1", alias: "p95"}]
 					unit:     #Millis
 					layout:   {x: 0, y: 3, width: 6, height: 3}
@@ -450,7 +457,7 @@ dashboards: lobster: #Dashboard & {
 						hits:   "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:true} by {instance_name,datacenter,remote.name}.as_count()"
 						misses: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:false} by {instance_name,datacenter,remote.name}.as_count()"
 					}
-					formulas: [{formula: "100 * hits / (hits + misses)", alias: "hit rate %"}]
+					formulas: [{formula: "100 * default_zero(hits) / (default_zero(hits) + default_zero(misses))", alias: "hit rate %"}]
 					unit:     #Percent
 					palette:  "green"
 					yaxis:    {include_zero: true, max: "100"}
@@ -468,7 +475,7 @@ dashboards: lobster: #Dashboard & {
 						hits:   "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:true} by {method,remote.name}.as_count()"
 						misses: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:false} by {method,remote.name}.as_count()"
 					}
-					formulas:    [{formula: "100 * hits / (hits + misses)", alias: "hit rate %"}]
+					formulas:    [{formula: "100 * default_zero(hits) / (default_zero(hits) + default_zero(misses))", alias: "hit rate %"}]
 					unit:        #Percent
 					palette:     "green"
 					yaxis:       {include_zero: true, max: "100"}
@@ -486,7 +493,7 @@ dashboards: lobster: #Dashboard & {
 						joined: "sum:\(M.lobster_remote_coalesce_joined_number){\(Remote),$method} by {instance_name,datacenter}.as_count()"
 						total:  "sum:\(M.lobster_remote_request_number){\(Frontend)} by {instance_name,datacenter}.as_count()"
 					}
-					formulas: [{formula: "100 * joined / (total + joined)", alias: "dedup %"}]
+					formulas: [{formula: "100 * default_zero(joined) / total", alias: "dedup %"}]
 					unit:     #Percent
 					palette:  "purple"
 					yaxis:    {include_zero: true, max: "100"}
@@ -574,7 +581,7 @@ dashboards: lobster: #Dashboard & {
 			panels: [
 				#Timeseries & {
 					title: "Connected WebSocket Clients"
-					queries: query1: "sum:\(M.lobster_ws_clients){\(Base),$user_agent.name} by {user_agent.name,datacenter,instance_name}"
+					queries: query1: "sum:\(M.lobster_ws_clients){\(Base),$user_agent_name} by {user_agent.name,datacenter,instance_name}"
 					formulas: [{formula: "query1", alias: "clients"}]
 					display:  "area"
 					palette:  "purple"
@@ -588,8 +595,8 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "WS Connection Duration — avg & max (s)"
 					queries: {
-						avg_s: "avg:\(M.lobster_ws_connection_duration){\(Base),$user_agent.name} by {user_agent.name,close_reason}"
-						max_s: "max:\(M.lobster_ws_connection_duration){\(Base),$user_agent.name} by {user_agent.name,close_reason}"
+						avg_s: "avg:\(M.lobster_ws_connection_duration){\(Base),$user_agent_name} by {user_agent.name,close_reason}"
+						max_s: "max:\(M.lobster_ws_connection_duration){\(Base),$user_agent_name} by {user_agent.name,close_reason}"
 					}
 					formulas: [
 						{formula: "avg_s", alias: "avg"},
@@ -606,8 +613,8 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "WS Notifications per Connection — avg & max"
 					queries: {
-						avg_n: "avg:\(M.lobster_ws_connection_notifications){\(Base),$user_agent.name} by {user_agent.name,close_reason}"
-						max_n: "max:\(M.lobster_ws_connection_notifications){\(Base),$user_agent.name} by {user_agent.name,close_reason}"
+						avg_n: "avg:\(M.lobster_ws_connection_notifications){\(Base),$user_agent_name} by {user_agent.name,close_reason}"
+						max_n: "max:\(M.lobster_ws_connection_notifications){\(Base),$user_agent_name} by {user_agent.name,close_reason}"
 					}
 					formulas: [
 						{formula: "avg_n", alias: "avg"},

@@ -21,10 +21,11 @@ rendered: {for n, d in dashboards {
 // ---------------------------------------------------------------------------
 
 #Layout: {
-	x:      int & >=0 & <=11
-	y:      int & >=0
-	width:  int & >=1 & <=12
-	height: int & >=1
+	x:           int & >=0 & <=11
+	y:           int & >=0
+	width:       int & >=1 & <=12
+	height:      int & >=1
+	_withinGrid: true & (x+width <= 12)
 }
 
 #Palette: *"dog_classic" | "cool" | "warm" | "purple" | "orange" | "green" | "grey" | "datadog16" | "datadog32" | "semantic" | "classic" | "dog_classic_area" | "cool_line" | "warm_line" | "purple_line" | "orange_line" | "green_line" | "grey_line"
@@ -57,7 +58,7 @@ rendered: {for n, d in dashboards {
 }
 
 #Bytes:          #Unit & {unit_name: "byte"}
-#BinaryBytes:    #Unit & {unit_name: "byte_in_binary_bytes_family"}
+#BinaryBytes:    #Unit & {unit_name: "bibyte"}
 #BytesPerSec:    #Bytes & {per_unit_name: "second"}
 #Percent:        #Unit & {unit_name: "percent"}
 #Millis:         #Unit & {unit_name: "millisecond"}
@@ -200,7 +201,6 @@ rendered: {for n, d in dashboards {
 	}
 
 	out: {
-		"description": description
 		if yaxis != null {"yaxis": yaxis}
 		if right_yaxis != null {"right_yaxis": right_yaxis}
 		if time != null {"time": time}
@@ -240,7 +240,6 @@ rendered: {for n, d in dashboards {
 	#humanize:    #PanelHumanize
 
 	out: {
-		"description": description
 		if time != null {"time": time}
 		if custom_unit != null {"custom_unit": custom_unit}
 		if len(custom_links) > 0 {"custom_links": custom_links}
@@ -283,7 +282,6 @@ rendered: {for n, d in dashboards {
 	layout:         *null | #Layout
 	#humanize:      #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":          title
@@ -315,7 +313,6 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -353,7 +350,6 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -388,7 +384,6 @@ rendered: {for n, d in dashboards {
 	layout:        *null | #Layout
 	#humanize:     #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -420,7 +415,6 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
-		"description": description
 		if yaxis != null {"yaxis": yaxis}
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
@@ -450,7 +444,6 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
-		"description": description
 		if xaxis != null {"xaxis": xaxis}
 		if yaxis != null {"yaxis": yaxis}
 		if time != null {"time": time}
@@ -483,7 +476,6 @@ rendered: {for n, d in dashboards {
 	layout:          *null | #Layout
 	#humanize:       #PanelHumanize
 	out: {
-		"description": description
 		if xaxis != null {"xaxis": xaxis}
 		if yaxis != null {"yaxis": yaxis}
 		if time != null {"time": time}
@@ -512,8 +504,8 @@ rendered: {for n, d in dashboards {
 	custom_links: *[] | [...#CustomLink]
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
+	let _limit = limit
 	out: {
-		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -522,10 +514,9 @@ rendered: {for n, d in dashboards {
 		type:        "sunburst"
 		legend:      {type: "automatic"}
 		requests: [{
-			formulas:        [{formula: "query1"}]
+			formulas:        [{formula: "query1", limit: {count: _limit, order: "desc"}}]
 			queries:         [{name: "query1", data_source: "metrics", "query": query, "aggregator": aggregator}]
 			response_format: "scalar"
-			sort:            {count: limit, order_by: [{type: "formula", index: 0, order: "desc"}]}
 			style:           {"palette": palette}
 		}]
 	}
@@ -541,7 +532,6 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title": title
@@ -567,7 +557,6 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -637,7 +626,6 @@ rendered: {for n, d in dashboards {
 	layout:    *null | #Layout
 	#humanize: #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		"title": title
 		type:    "list_stream"
@@ -669,7 +657,6 @@ rendered: {for n, d in dashboards {
 	layout:         *null | #Layout
 	#humanize:      #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		"title":          title
 		title_size:       "16"
@@ -690,7 +677,6 @@ rendered: {for n, d in dashboards {
 	layout:         *null | #Layout
 	#humanize:      #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		"title":          title
 		title_size:       "16"
@@ -744,7 +730,6 @@ rendered: {for n, d in dashboards {
 	layout:      *null | #Layout
 	#humanize:   #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		"title":     title
 		title_size:  "16"
@@ -765,7 +750,6 @@ rendered: {for n, d in dashboards {
 	layout:      *null | #Layout
 	#humanize:   #PanelHumanize
 	out: {
-		"description": description
 		if unit != null {"unit": unit}
 		"title":      title
 		title_size:   "16"
@@ -789,7 +773,6 @@ rendered: {for n, d in dashboards {
 	layout:      *null | #Layout
 	#humanize:   #PanelHumanize
 	out: {
-		"description": description
 		if group != null {"group": group}
 		if len(group_by) > 0 {"group_by": group_by}
 		if len(tags) > 0 {"tags": tags}
@@ -815,7 +798,6 @@ rendered: {for n, d in dashboards {
 	layout:                   *null | #Layout
 	#humanize:                #PanelHumanize
 	out: {
-		"description": description
 		if additional_query_filters != null {"additional_query_filters": additional_query_filters}
 		"title":             title
 		title_size:          "16"
@@ -837,11 +819,10 @@ rendered: {for n, d in dashboards {
 	layout:      *null | #Layout
 	#humanize:   #PanelHumanize
 	out: {
-		"description": description
-		"title":       title
-		title_size:    "16"
-		title_align:   "left"
-		type:          "slo_list"
+		"title":     title
+		title_size:  "16"
+		title_align: "left"
+		type:        "slo_list"
 		requests: [{
 			request_type: "slo_list"
 			"query": {
@@ -871,7 +852,6 @@ rendered: {for n, d in dashboards {
 	layout:          *null | #Layout
 	#humanize:       #PanelHumanize
 	out: {
-		"description": description
 		if len(group) > 0 {"group": group}
 		if len(scope) > 0 {"scope": scope}
 		"title":           title
@@ -898,7 +878,6 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
-		"description": description
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
 		title_size:  "16"
@@ -927,7 +906,6 @@ rendered: {for n, d in dashboards {
 	layout:             *null | #Layout
 	#humanize:          #PanelHumanize
 	out: {
-		"description": description
 		if time != null {"time": time}
 		"title":              title
 		title_size:           "16"
@@ -957,7 +935,6 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
-		"description": description
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
 		title_size:  "16"
@@ -1075,7 +1052,6 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
-		"description": description
 		if len(inputs) > 0 {"inputs": inputs}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":       title
@@ -1104,6 +1080,10 @@ rendered: {for n, d in dashboards {
 	#humanize:  #PanelHumanize
 
 	let PerRow = div(12, grid.w)
+
+	// @invariant: A group must use either all-explicit or all-automatic panel layouts; mixing them would cause automatic placement to overlap explicit rectangles.
+	let _explicitCount = len([for p in panels if p.layout != null {1}])
+	_noMixedLayouts: true & (_explicitCount == 0 || _explicitCount == len(panels))
 	widgets: [for i, p in panels {
 		definition: p.out
 		layout: {
@@ -1136,11 +1116,12 @@ rendered: {for n, d in dashboards {
 // ---------------------------------------------------------------------------
 
 #TemplateVariable: {
-	name:             string
-	prefix:           string
-	available_values: *[] | [...string]
-	defaults:         *["*"] | [...string]
-	type?:            "filter" | "group"
+	// @invariant: Datadog variable names must be alphanumeric/underscore; dots are property accessors (e.g. `$var.value`).
+	name:              string & =~"^[a-zA-Z0-9_]+$"
+	prefix:            string
+	available_values?: [...string]
+	defaults:          *["*"] | [...string]
+	type?:             "filter" | "group"
 }
 
 #TemplateVariablePreset: {
@@ -1175,7 +1156,7 @@ rendered: {for n, d in dashboards {
 	tags:                      [...string]
 	notify_list:               *[] | [...string]
 	restricted_roles:          *[] | [...string]
-	pause_auto_refresh:        *false | bool
+	pause_auto_refresh:        *null | bool
 	#humanize:                 #PanelHumanize
 
 	let HasHeader = header != null
@@ -1215,9 +1196,11 @@ rendered: {for n, d in dashboards {
 			},
 			for i, g in groups {
 				definition: g.out
-				layout: {x: 0, y: HeaderHeight + list.Sum([for j, h in Heights if j < i {
-					h
-				}]), width: 12, height: g.height}
+				if layout_type == "free" || reflow_type == "fixed" {
+					layout: {x: 0, y: HeaderHeight + list.Sum([for j, h in Heights if j < i {
+						h
+					}]), width: 12, height: g.height}
+				}
 			},
 		]
 		if len(tabs) > 0 {"tabs": tabs}
@@ -1228,7 +1211,7 @@ rendered: {for n, d in dashboards {
 		"layout_type": layout_type
 		"notify_list": notify_list
 		if len(restricted_roles) > 0 {"restricted_roles": restricted_roles}
-		"pause_auto_refresh": pause_auto_refresh
+		if pause_auto_refresh != null {"pause_auto_refresh": pause_auto_refresh}
 		if layout_type == "ordered" {"reflow_type": reflow_type}
 		"tags": tags
 	}
