@@ -49,7 +49,6 @@ serverChecks: {
 		"lobster_backpressure_rejected_number",
 		"lobster_backpressure_tokens_available",
 		"lobster_remote_http_ttfb",
-		"lobster_remote_http_pool_connections",
 		"lobster_remote_http_inflight",
 		"lobster_ws_clients",
 	] {

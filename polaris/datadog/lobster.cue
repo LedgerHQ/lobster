@@ -418,7 +418,7 @@ dashboards: lobster: #Dashboard & {
 					queries: query1: "top(p95:\(M.lobster_remote_batch_duration){\(Backend)} by {remote.name}, 8, 'mean', 'desc')"
 					formulas: [{formula: "query1", alias: "p95"}]
 					unit:     #Millis
-					layout:   {x: 0, y: 3, width: 6, height: 3}
+					layout:   {x: 0, y: 3, width: 4, height: 3}
 					#humanize: {
 						_header:    "Request Round-Trip Duration (p95 by Remote)"
 						purpose:    "p95 HTTP round-trip time over time (1 clean curve per remote, top 8 slowest)."
@@ -431,7 +431,7 @@ dashboards: lobster: #Dashboard & {
 					queries: query1: "top(p95:\(M.lobster_remote_http_ttfb){\(Remote)} by {remote.name}, 8, 'mean', 'desc')"
 					formulas: [{formula: "query1", alias: "p95 TTFB"}]
 					unit:     #Millis
-					layout:   {x: 6, y: 3, width: 6, height: 3}
+					layout:   {x: 4, y: 3, width: 4, height: 3}
 					#humanize: {
 						_header:    "HTTP Time-To-First-Byte (p95 by Remote)"
 						purpose:    "p95 time from request dispatch to HTTP response headers received over time (1 clean curve per remote, top 8 slowest)."
@@ -440,29 +440,16 @@ dashboards: lobster: #Dashboard & {
 					}
 				},
 				#Timeseries & {
-					title: "HTTP Pool Connections by Remote"
-					queries: query1: "sum:\(M.lobster_remote_http_pool_connections){\(Remote)} by {remote.name,instance_name}"
-					formulas: [{formula: "query1", alias: "pool conns"}]
-					palette:  "cool"
-					layout:   {x: 0, y: 6, width: 6, height: 3}
-					#humanize: {
-						_header:    "HTTP Pool Open Connections"
-						purpose:    "Total connections currently held in the HTTP client pool per backend remote."
-						firefight:  "Hitting pool ceiling causes TTFB spikes from connection wait queues; sudden drop to 0 means upstream reset all idle connections."
-						check_next: "HTTP In-Flight Connections & HTTP TTFB."
-					}
-				},
-				#Timeseries & {
 					title: "HTTP In-Flight Connections by Remote"
 					queries: query1: "sum:\(M.lobster_remote_http_inflight){\(Remote)} by {remote.name,instance_name}"
 					formulas: [{formula: "query1", alias: "in-flight"}]
 					palette:  "orange"
-					layout:   {x: 6, y: 6, width: 6, height: 3}
+					layout:   {x: 8, y: 3, width: 4, height: 3}
 					#humanize: {
 						_header:    "HTTP In-Flight Checked-Out Connections"
 						purpose:    "Active `client.run` connections currently checked out per remote."
 						firefight:  "A floor ratcheting upward at low traffic signals leaked HTTP connections or unreleased permits; spikes mean slow upstream responses piling up."
-						check_next: "HTTP Pool Connections & Request Round-Trip Duration."
+						check_next: "Request Round-Trip Duration & HTTP TTFB."
 					}
 				},
 			]
@@ -470,7 +457,7 @@ dashboards: lobster: #Dashboard & {
 		{
 			title: "4. Cache & In-Flight Coalescing"
 			color: "green"
-			grid:  {w: 6, h: 3}
+			grid:  {w: 4, h: 3}
 			#humanize: {
 				_header:   "Group 4: Cache & Coalescing"
 				purpose:   "Monitors response cache hit rates and in-flight request deduplication percentages."
@@ -528,34 +515,6 @@ dashboards: lobster: #Dashboard & {
 						purpose:    "Share of concurrent identical calls deduplicated onto a single upstream request."
 						firefight:  "A spike confirms a thundering herd was absorbed; a sudden drop to 0 during a herd means coalescing is bypassed or request keys stopped matching."
 						check_next: "Request Handling Breakdown."
-					}
-				},
-				#Timeseries & {
-					title: "Cache Eviction Rate (entries/s & bytes/s)"
-					queries: {
-						entries: "per_second(sum:\(M.lobster_cache_evictions){\(Remote)} by {remote.name,instance_name})"
-					}
-					formulas:    [{formula: "entries", alias: "evictions/s"}]
-					palette:     "orange"
-					yaxis:       {include_zero: true, label: "entries/s"}
-					right_yaxis: {include_zero: true, label: "bytes/s"}
-					extra_requests: [
-						{
-							queries: {
-								weight: "per_second(sum:\(M.lobster_cache_eviction_weight){\(Remote)} by {remote.name,instance_name})"
-							}
-							formulas:       [{formula: "weight", alias: "evicted bytes/s"}]
-							palette:        "purple"
-							line_type:      "dashed"
-							unit:           #BytesPerSec
-							on_right_yaxis: true
-						},
-					]
-					#humanize: {
-						_header:    "Cache Eviction Rate (Entries & Weight)"
-						purpose:    "Rate of cache entries and payload bytes evicted per second (`per_second` over cumulative gauges)."
-						firefight:  "High sustained eviction rate with dropping Cache Hit Rate = cache thrashing (`cache.maxBytes` too small or oversized uncacheable responses)."
-						check_next: "Cache Hit Rate (%) by Method & Response Size per Method."
 					}
 				},
 			]
