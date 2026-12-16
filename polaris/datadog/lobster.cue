@@ -490,7 +490,7 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Coalesce Deduplication Rate (%)"
 					queries: {
-						joined: "sum:\(M.lobster_remote_coalesce_joined_number){\(Remote),$method} by {instance_name,datacenter}.as_count()"
+						joined: "sum:\(M.lobster_remote_coalesce_joined_number){\(Base),$method} by {instance_name,datacenter}.as_count()"
 						total:  "sum:\(M.lobster_remote_request_number){\(Frontend)} by {instance_name,datacenter}.as_count()"
 					}
 					formulas: [{formula: "100 * default_zero(joined) / total", alias: "dedup %"}]

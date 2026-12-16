@@ -37,6 +37,7 @@ rendered: {for n, d in dashboards {
 #WidgetTime: {
 	live_span: #LiveSpan
 } | {
+	type: "fixed"
 	from: int
 	to:   int
 }
@@ -1197,7 +1198,9 @@ rendered: {for n, d in dashboards {
 		widgets: [
 			if HasHeader && HasLogo {
 				definition: {type: "image", url: header.logo, sizing: "contain", has_background: false, has_border: false}
-				layout:     {x: 0, y: 0, width: 2, height: HeaderHeight}
+				if layout_type == "free" || reflow_type == "fixed" {
+					layout: {x: 0, y: 0, width: 2, height: HeaderHeight}
+				}
 			},
 			if HasHeader {
 				definition: {
@@ -1212,11 +1215,13 @@ rendered: {for n, d in dashboards {
 					tick_edge:        "left"
 					has_padding:      true
 				}
-				layout: {
-					if HasLogo {x: 2, width: 10}
-					if !HasLogo {x: 0, width: 12}
-					y:      0
-					height: HeaderHeight
+				if layout_type == "free" || reflow_type == "fixed" {
+					layout: {
+						if HasLogo {x: 2, width: 10}
+						if !HasLogo {x: 0, width: 12}
+						y:      0
+						height: HeaderHeight
+					}
 				}
 			},
 			for i, g in groups {
