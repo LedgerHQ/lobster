@@ -222,7 +222,7 @@ class ReplayTopicTest extends CatsEffectSuite:
       IO.delay(ref.get() == null).flatMap {
         case true                   => IO.pure(true)
         case false if attempts <= 1 => IO.pure(false)
-        case false                  => IO.delay(System.gc()) *> IO.sleep(20.millis) *> awaitCleared(ref, attempts - 1)
+        case false => IO.blocking(System.gc()) *> IO.sleep(20.millis) *> awaitCleared(ref, attempts - 1)
       }
 
     for
@@ -232,8 +232,8 @@ class ReplayTopicTest extends CatsEffectSuite:
       res           <- topic.subscribeResource.use { subOpt =>
         for
           fiber <- subOpt.get
-            .evalTap(_ => firstConsumed.complete(()).void)
             .map(_.length)
+            .evalTap(_ => firstConsumed.complete(()).void)
             .compile
             .toList
             .start
@@ -267,4 +267,43 @@ class ReplayTopicTest extends CatsEffectSuite:
       assert(res.left.exists(_.isInstanceOf[IOException]), s"got $res")
       assertEquals(lateAndCount._1, None)
       assertEquals(lateAndCount._2, 0)
+  }
+
+  test("onClose runs at most once and subscribers still terminate when onClose fails") {
+    val closeErr = new RuntimeException("onClose failure")
+    for
+      calls <- Ref.of[IO, Int](0)
+      topic <- ReplayTopic.create[Int]
+      out   <- topic.subscribeResource.use { subOpt =>
+        for
+          fiber  <- subOpt.get.compile.toList.start
+          _      <- topic.publish(1)
+          res1   <- topic.complete(calls.update(_ + 1) *> IO.raiseError(closeErr)).attempt
+          _      <- topic.abort(calls.update(_ + 1))
+          _      <- topic.fail(new IllegalStateException("ignored"), calls.update(_ + 1))
+          items  <- fiber.joinWithNever.timeout(2.seconds)
+          nCalls <- calls.get
+        yield (res1, items, nCalls)
+      }
+    yield
+      assertEquals(out._1, Left(closeErr))
+      assertEquals(out._2, List(1))
+      assertEquals(out._3, 1)
+  }
+
+  test("publish returns false after terminal transition") {
+    for
+      t1 <- ReplayTopic.create[Int]
+      _  <- t1.complete()
+      p1 <- t1.publish(1)
+      t2 <- ReplayTopic.create[Int]
+      _  <- t2.fail(new RuntimeException("boom"))
+      p2 <- t2.publish(2)
+      t3 <- ReplayTopic.create[Int]
+      _  <- t3.abort()
+      p3 <- t3.publish(3)
+    yield
+      assertEquals(p1, false)
+      assertEquals(p2, false)
+      assertEquals(p3, false)
   }

@@ -15,7 +15,7 @@ import java.io.IOException
 
 /**
  * Single-producer, multi-consumer replayable broadcast backed by a linked chain of [[Deferred]]
- * nodes and a single [[SignallingRef]].
+ * nodes.
  *
  * Subscribers joining mid-stream traverse the chain from its head and seamlessly transition to
  * live delivery without gaps, duplicates, or per-subscriber queues. Producers can interrupt
@@ -23,11 +23,17 @@ import java.io.IOException
  * head once no new late subscribers are expected (e.g. after exceeding a replay size threshold).
  */
 final class ReplayTopic[A] private (
-    private val state: SignallingRef[IO, ReplayTopic.State[A]]
+    private val state: Ref[IO, ReplayTopic.State[A]],
+    private val subs: SignallingRef[IO, Int]
 ):
   import ReplayTopic.*
 
-  def subscribers: Stream[IO, Int] = state.discrete.map(_.subs).changes
+  /**
+   * Emits the current active subscriber count immediately (starting at `0`) and whenever it
+   * changes. When wiring `.interruptWhen(topic.subscribers.map(_ == 0))`, attach the initial
+   * subscriber before starting the producer (or drop the initial `0` with `.dropWhile(_ == 0)`).
+   */
+  def subscribers: Stream[IO, Int] = subs.discrete
 
   def publish(a: A): IO[Boolean] =
     IO.uncancelable { _ =>
@@ -53,12 +59,24 @@ final class ReplayTopic[A] private (
   def stopReplay: IO[Unit] =
     state.update(st => if st.head.isDefined then st.copy(head = None) else st)
 
+  /**
+   * Transitions the topic to completed. `onClose` runs at most once, uncancelably, before
+   * subscribers observe completion, and must not wait for subscribers to drain.
+   */
   def complete(onClose: IO[Unit] = IO.unit): IO[Unit] =
     closeWith(Step.Done(), clearHead = false, onClose)
 
+  /**
+   * Transitions the topic to failed with `err`. `onClose` runs at most once, uncancelably, before
+   * subscribers observe the error, and must not wait for subscribers to drain.
+   */
   def fail(err: Throwable, onClose: IO[Unit] = IO.unit): IO[Unit] =
     closeWith(Step.Failed(err), clearHead = false, onClose)
 
+  /**
+   * Aborts the topic and drops the replay head. `onClose` runs at most once, uncancelably, before
+   * active subscribers observe an [[IOException]], and must not wait for subscribers to drain.
+   */
   def abort(onClose: IO[Unit] = IO.unit): IO[Unit] =
     closeWith(Step.Aborted(), clearHead = true, onClose)
 
@@ -79,31 +97,27 @@ final class ReplayTopic[A] private (
     }
 
   /**
-   * Atomically snapshots the chain head and increments the active subscriber count.
+   * Snapshots the chain head and increments [[subscribers]] for the lifetime of the [[Resource]].
    *
    * Returns `None` without incrementing [[subscribers]] if this topic was already aborted or
    * replay was stopped via [[stopReplay]].
    *
-   * Uses an advancing per-subscriber cursor so neither the [[Resource]] finalizer nor the
-   * returned [[Stream]] retains the initial chain head after items are consumed.
+   * The returned [[Stream]] is single-use and backed by an advancing cursor so neither the
+   * [[Resource]] finalizer nor the stream retains the initial chain head after items are consumed.
    */
   def subscribeResource: Resource[IO, Option[Stream[IO, A]]] =
     Resource.apply(
-      state
-        .modify { st =>
-          st.head match
-            case Some(start) => (st.copy(subs = st.subs + 1), Some(start))
-            case None        => (st, None)
-        }
-        .flatMap {
+      state.get.flatMap { st =>
+        st.head match
           case Some(start) =>
-            Ref.of[IO, Option[Deferred[IO, Step[A]]]](Some(start)).map { cursor =>
-              val release = cursor.set(None) *> state.update(st => st.copy(subs = st.subs - 1))
-              (Some(streamFrom(cursor)), release)
-            }
+            for
+              _      <- subs.update(_ + 1)
+              cursor <- Ref.of[IO, Option[Deferred[IO, Step[A]]]](Some(start))
+              release = cursor.set(None) *> subs.update(_ - 1)
+            yield (Some(streamFrom(cursor)), release)
           case None =>
             IO.pure((None, IO.unit))
-        }
+      }
     )
 
   private def streamFrom(cursor: Ref[IO, Option[Deferred[IO, Step[A]]]]): Stream[IO, A] =
@@ -113,7 +127,17 @@ final class ReplayTopic[A] private (
         case Some(node) =>
           Pull.eval(node.get).flatMap {
             case Step.Cons(a, next) =>
-              Pull.eval(cursor.set(Some(next))) >> Pull.output1(a) >> loop
+              Pull
+                .eval(
+                  cursor.modify {
+                    case Some(_) => (Some(next), true)
+                    case None    => (None, false)
+                  }
+                )
+                .flatMap {
+                  case true  => Pull.output1(a) >> loop
+                  case false => Pull.done
+                }
             case Step.Done() =>
               Pull.eval(cursor.set(None)) >> Pull.done
             case Step.Failed(err) =>
@@ -134,12 +158,12 @@ object ReplayTopic:
 
   private final case class State[A](
       head: Option[Deferred[IO, Step[A]]],
-      tail: Option[Deferred[IO, Step[A]]],
-      subs: Int
+      tail: Option[Deferred[IO, Step[A]]]
   )
 
   def create[A]: IO[ReplayTopic[A]] =
     for
       head  <- Deferred[IO, Step[A]]
-      state <- SignallingRef[IO].of(State[A](head = Some(head), tail = Some(head), subs = 0))
-    yield new ReplayTopic[A](state)
+      state <- Ref.of[IO, State[A]](State[A](head = Some(head), tail = Some(head)))
+      subs  <- SignallingRef[IO].of(0)
+    yield new ReplayTopic[A](state, subs)
