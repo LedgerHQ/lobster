@@ -27,7 +27,7 @@ let Red = #Threshold & {palette: "white_on_red"}
 
 dashboards: lobster: #Dashboard & {
 	title:             "Lobster"
-	description:       "JSON-RPC proxy observability: Golden Signals, Frontend traffic & payload sizes, Backend latency & errors, Cache & Coalesce, Resilience, WebSockets, Monitors & WARN/ERROR logs. Source: lobster polaris/datadog/lobster.cue"
+	description:       "JSON-RPC proxy observability: Golden Signals, Frontend traffic & payload sizes, Backend latency & HTTP pool, Cache & Coalesce, Resilience, WebSockets, Monitors & WARN/ERROR logs. Source: lobster polaris/datadog/lobster.cue"
 	default_timeframe: {type: "live", unit: "hour", value: 4}
 	#humanize: {
 		_header:   "Lobster Observability Dashboard"
@@ -439,12 +439,38 @@ dashboards: lobster: #Dashboard & {
 						check_next: "Remote Summary Table & WARN/ERROR Logs."
 					}
 				},
+				#Timeseries & {
+					title: "HTTP Pool Connections by Remote"
+					queries: query1: "sum:\(M.lobster_remote_http_pool_connections){\(Remote)} by {remote.name,instance_name}"
+					formulas: [{formula: "query1", alias: "pool conns"}]
+					palette:  "cool"
+					layout:   {x: 0, y: 6, width: 6, height: 3}
+					#humanize: {
+						_header:    "HTTP Pool Open Connections"
+						purpose:    "Total connections currently held in the HTTP client pool per backend remote."
+						firefight:  "Hitting pool ceiling causes TTFB spikes from connection wait queues; sudden drop to 0 means upstream reset all idle connections."
+						check_next: "HTTP In-Flight Connections & HTTP TTFB."
+					}
+				},
+				#Timeseries & {
+					title: "HTTP In-Flight Connections by Remote"
+					queries: query1: "sum:\(M.lobster_remote_http_inflight){\(Remote)} by {remote.name,instance_name}"
+					formulas: [{formula: "query1", alias: "in-flight"}]
+					palette:  "orange"
+					layout:   {x: 6, y: 6, width: 6, height: 3}
+					#humanize: {
+						_header:    "HTTP In-Flight Checked-Out Connections"
+						purpose:    "Active `client.run` connections currently checked out per remote."
+						firefight:  "A floor ratcheting upward at low traffic signals leaked HTTP connections or unreleased permits; spikes mean slow upstream responses piling up."
+						check_next: "HTTP Pool Connections & Request Round-Trip Duration."
+					}
+				},
 			]
 		},
 		{
 			title: "4. Cache & In-Flight Coalescing"
 			color: "green"
-			grid:  {w: 4, h: 3}
+			grid:  {w: 6, h: 3}
 			#humanize: {
 				_header:   "Group 4: Cache & Coalescing"
 				purpose:   "Monitors response cache hit rates and in-flight request deduplication percentages."
@@ -502,6 +528,34 @@ dashboards: lobster: #Dashboard & {
 						purpose:    "Share of concurrent identical calls deduplicated onto a single upstream request."
 						firefight:  "A spike confirms a thundering herd was absorbed; a sudden drop to 0 during a herd means coalescing is bypassed or request keys stopped matching."
 						check_next: "Request Handling Breakdown."
+					}
+				},
+				#Timeseries & {
+					title: "Cache Eviction Rate (entries/s & bytes/s)"
+					queries: {
+						entries: "per_second(sum:\(M.lobster_cache_evictions){\(Remote)} by {remote.name,instance_name})"
+					}
+					formulas:    [{formula: "entries", alias: "evictions/s"}]
+					palette:     "orange"
+					yaxis:       {include_zero: true, label: "entries/s"}
+					right_yaxis: {include_zero: true, label: "bytes/s"}
+					extra_requests: [
+						{
+							queries: {
+								weight: "per_second(sum:\(M.lobster_cache_eviction_weight){\(Remote)} by {remote.name,instance_name})"
+							}
+							formulas:       [{formula: "weight", alias: "evicted bytes/s"}]
+							palette:        "purple"
+							line_type:      "dashed"
+							unit:           #BytesPerSec
+							on_right_yaxis: true
+						},
+					]
+					#humanize: {
+						_header:    "Cache Eviction Rate (Entries & Weight)"
+						purpose:    "Rate of cache entries and payload bytes evicted per second (`per_second` over cumulative gauges)."
+						firefight:  "High sustained eviction rate with dropping Cache Hit Rate = cache thrashing (`cache.maxBytes` too small or oversized uncacheable responses)."
+						check_next: "Cache Hit Rate (%) by Method & Response Size per Method."
 					}
 				},
 			]

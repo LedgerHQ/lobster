@@ -379,6 +379,7 @@ rendered: {for n, d in dashboards {
 	title:         string
 	description:   *"\(#humanize.purpose) — Firefight: \(#humanize.firefight)" | string
 	query:         string
+	aggregator:    *"sum" | #Aggregator
 	compare_to:    *"day_before" | "hour_before" | "week_before" | "month_before"
 	change_type:   *"relative" | "absolute"
 	increase_good: *true | bool
@@ -389,6 +390,12 @@ rendered: {for n, d in dashboards {
 	custom_links:  *[] | [...#CustomLink]
 	layout:        *null | #Layout
 	#humanize:     #PanelHumanize
+	let _shift = {
+		hour_before:  "-1h"
+		day_before:   "-1d"
+		week_before:  "-1w"
+		month_before: "-1mo"
+	}[compare_to]
 	out: {
 		"description": description
 		if time != null {"time": time}
@@ -398,7 +405,12 @@ rendered: {for n, d in dashboards {
 		title_align: "left"
 		type:        "change"
 		requests: [{
-			q:               query
+			queries: [{name: "query1", data_source: "metrics", "query": query, "aggregator": aggregator}]
+			formulas: [
+				{formula: "calendar_shift(query1, \"\(_shift)\", \"UTC\")"},
+				{formula: "query1"},
+			]
+			response_format: "scalar"
 			"compare_to":    compare_to
 			"change_type":   change_type
 			"increase_good": increase_good
