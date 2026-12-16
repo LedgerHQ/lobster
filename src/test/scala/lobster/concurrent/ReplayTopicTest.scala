@@ -12,6 +12,7 @@ import cats.effect.std.Supervisor
 import cats.syntax.parallel.*
 import fs2.Stream
 import java.io.IOException
+import java.lang.ref.WeakReference
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
 
@@ -117,32 +118,25 @@ class ReplayTopicTest extends CatsEffectSuite:
   }
 
   test("concurrent publish and subscribeResource deliver ordered duplicate-free items without gaps") {
-    val prefixCount = 50
-    val totalCount  = 200
-    val numSubs     = 8
+    val totalCount = 200
+    val numSubs    = 8
     for
-      topic      <- ReplayTopic.create[Int]
-      prefixDone <- Deferred[IO, Unit]
-      allSubbed  <- Deferred[IO, Unit]
-      subCount   <- Ref.of[IO, Int](0)
-      pub        <- (
-        (0 until prefixCount).foldLeft(IO.unit)((acc, i) => acc *> topic.publish(i).void) *>
-          prefixDone.complete(()).void *>
-          allSubbed.get *>
-          (prefixCount until totalCount).foldLeft(IO.unit)((acc, i) => acc *> topic.publish(i).void)
+      topic <- ReplayTopic.create[Int]
+      gate  <- Deferred[IO, Unit]
+      pub   <- (
+        gate.get *>
+          (0 until totalCount).foldLeft(IO.unit) { (acc, i) =>
+            acc *> topic.publish(i).void *> IO.whenA(i % 5 == 0)(IO.cede)
+          }
       ).guarantee(topic.complete()).start
-      _    <- prefixDone.get
-      subs <- (1 to numSubs).toList.parTraverse { _ =>
-        topic.subscribeResource.use { subOpt =>
-          val sub = subOpt.getOrElse(fail("expected active subscription"))
-          for
-            n   <- subCount.updateAndGet(_ + 1)
-            _   <- IO.whenA(n == numSubs)(allSubbed.complete(()).void)
-            out <- sub.compile.toList
-          yield out
-        }
+      subFibers <- (1 to numSubs).toList.parTraverse { idx =>
+        (gate.get *>
+          IO.whenA(idx % 2 == 0)(IO.cede) *>
+          topic.subscribeResource.use(_.get.compile.toList)).start
       }
-      _ <- pub.joinWithNever
+      _    <- gate.complete(())
+      subs <- subFibers.parTraverse(_.joinWithNever)
+      _    <- pub.joinWithNever
     yield subs.foreach(out => assertEquals(out, (0 until totalCount).toList))
   }
 
@@ -215,6 +209,45 @@ class ReplayTopicTest extends CatsEffectSuite:
       assertEquals(res._2._1, None)
       assertEquals(res._2._2, 1)
       assertEquals(afterCount, 0)
+  }
+
+  test("stopReplay allows consumed chunks to be garbage-collected while subscriber remains attached") {
+    def publishWeak(topic: ReplayTopic[Array[Byte]]): IO[WeakReference[Array[Byte]]] =
+      IO.delay(new Array[Byte](1024)).flatMap { buf =>
+        val ref = new WeakReference(buf)
+        topic.publish(buf).as(ref)
+      }
+
+    def awaitCleared(ref: WeakReference[Array[Byte]], attempts: Int = 30): IO[Boolean] =
+      IO.delay(ref.get() == null).flatMap {
+        case true                   => IO.pure(true)
+        case false if attempts <= 1 => IO.pure(false)
+        case false                  => IO.delay(System.gc()) *> IO.sleep(20.millis) *> awaitCleared(ref, attempts - 1)
+      }
+
+    for
+      topic         <- ReplayTopic.create[Array[Byte]]
+      firstConsumed <- Deferred[IO, Unit]
+      weakFirst     <- publishWeak(topic)
+      res           <- topic.subscribeResource.use { subOpt =>
+        for
+          fiber <- subOpt.get
+            .evalTap(_ => firstConsumed.complete(()).void)
+            .map(_.length)
+            .compile
+            .toList
+            .start
+          _       <- firstConsumed.get.timeout(2.seconds)
+          _       <- topic.stopReplay
+          cleared <- awaitCleared(weakFirst)
+          _       <- topic.publish(new Array[Byte](2048))
+          _       <- topic.complete()
+          lengths <- fiber.joinWithNever
+        yield (cleared, lengths)
+      }
+    yield
+      assert(res._1, "expected consumed chunk to be garbage-collected while subscriber is still attached")
+      assertEquals(res._2, List(1024, 2048))
   }
 
   test("abort raises IOException to active subscribers and returns None to late subscribers without inflating count") {

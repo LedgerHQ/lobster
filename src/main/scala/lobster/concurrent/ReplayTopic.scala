@@ -6,6 +6,7 @@ package lobster.concurrent
 
 import cats.effect.Deferred
 import cats.effect.IO
+import cats.effect.Ref
 import cats.effect.Resource
 import fs2.Pull
 import fs2.Stream
@@ -82,30 +83,46 @@ final class ReplayTopic[A] private (
    *
    * Returns `None` without incrementing [[subscribers]] if this topic was already aborted or
    * replay was stopped via [[stopReplay]].
+   *
+   * Uses an advancing per-subscriber cursor so neither the [[Resource]] finalizer nor the
+   * returned [[Stream]] retains the initial chain head after items are consumed.
    */
   def subscribeResource: Resource[IO, Option[Stream[IO, A]]] =
-    Resource
-      .make(
-        state.modify { st =>
+    Resource.apply(
+      state
+        .modify { st =>
           st.head match
             case Some(start) => (st.copy(subs = st.subs + 1), Some(start))
             case None        => (st, None)
         }
-      ) {
-        case Some(_) => state.update(st => st.copy(subs = st.subs - 1))
-        case None    => IO.unit
-      }
-      .map(_.map(streamFrom))
+        .flatMap {
+          case Some(start) =>
+            Ref.of[IO, Option[Deferred[IO, Step[A]]]](Some(start)).map { cursor =>
+              val release = cursor.set(None) *> state.update(st => st.copy(subs = st.subs - 1))
+              (Some(streamFrom(cursor)), release)
+            }
+          case None =>
+            IO.pure((None, IO.unit))
+        }
+    )
 
-  private def streamFrom(start: Deferred[IO, Step[A]]): Stream[IO, A] =
-    def loop(node: Deferred[IO, Step[A]]): Pull[IO, A, Unit] =
-      Pull.eval(node.get).flatMap {
-        case Step.Cons(a, next) => Pull.output1(a) >> loop(next)
-        case Step.Done()        => Pull.done
-        case Step.Failed(err)   => Pull.raiseError[IO](err)
-        case Step.Aborted()     => Pull.raiseError[IO](new IOException("upstream producer aborted"))
+  private def streamFrom(cursor: Ref[IO, Option[Deferred[IO, Step[A]]]]): Stream[IO, A] =
+    def loop: Pull[IO, A, Unit] =
+      Pull.eval(cursor.get).flatMap {
+        case None       => Pull.done
+        case Some(node) =>
+          Pull.eval(node.get).flatMap {
+            case Step.Cons(a, next) =>
+              Pull.eval(cursor.set(Some(next))) >> Pull.output1(a) >> loop
+            case Step.Done() =>
+              Pull.eval(cursor.set(None)) >> Pull.done
+            case Step.Failed(err) =>
+              Pull.eval(cursor.set(None)) >> Pull.raiseError[IO](err)
+            case Step.Aborted() =>
+              Pull.eval(cursor.set(None)) >> Pull.raiseError[IO](new IOException("upstream producer aborted"))
+          }
       }
-    loop(start).stream
+    loop.stream
 
 object ReplayTopic:
 
