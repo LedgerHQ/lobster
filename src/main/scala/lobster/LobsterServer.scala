@@ -8,6 +8,7 @@ import cats.data.Kleisli
 import cats.data.OptionT
 import cats.effect.Deferred
 import cats.effect.IO
+import cats.effect.SyncIO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
 import com.comcast.ip4s.Host
@@ -20,6 +21,7 @@ import fs2.io.net.SocketOption
 import io.circe.Json
 import io.circe.JsonObject
 import io.circe.syntax.*
+import java.util.concurrent.atomic.AtomicBoolean
 import lobster.*
 import lobster.circe.given
 import lobster.mermaid.Flowchart
@@ -32,6 +34,7 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
+import org.typelevel.vault.Key
 import scala.io.Source
 import scala.util.matching.Regex
 import scribe.cats.io.*
@@ -218,7 +221,7 @@ object LobsterServer {
       .eval(IO.delay {
         Json.obj(
           "fingerprint" -> Json.fromString(body.fingerprint),
-          "message"     -> Json.fromString(error.getMessage),
+          "message"     -> Json.fromString(Option(error.getMessage).getOrElse(error.getClass.getSimpleName)),
           "stack"       -> Json.fromValues(error.getStackTrace.take(10).map(t => Json.fromString(t.toString)))
         )
       })
@@ -230,6 +233,62 @@ object LobsterServer {
   private val jsonBytesEncoder = EntityEncoder
     .streamEncoder[IO, Chunk[Byte]]
     .withContentType(`Content-Type`(MediaType.application.json))
+
+  // Attached to deferred-header responses so Ember's `onWriteFailure` still releases the upstream
+  // fs2 scope if writing the HTTP status/headers fails (e.g. Broken pipe) before `body` is pulled.
+  private[lobster] val ReleaseScopeKey: Key[Resource.ExitCase => IO[Unit]] =
+    Key.newKey[SyncIO, Resource.ExitCase => IO[Unit]].unsafeRunSync()
+
+  /**
+   * Pulls the first chunk of `stream` before returning the remaining `Stream`, keeping upstream
+   * fs2 scopes (such as HTTP client connection permits) open until the returned stream finishes or
+   * is canceled.
+   *
+   * This prevents Ember from flushing `HTTP/1.1 200 OK` headers before the upstream has produced
+   * any bytes: if a front proxy times out while waiting, it can still return a proper 504 instead
+   * of truncating an already-started 200 response with an empty body.
+   *
+   * Note: because `tail` runs under Ember's root scope while child scopes opened during `uncons1`
+   * belong to the `compile.resource` root scope, any intermediate `CloseScope` for those initial
+   * child scopes is deferred until the returned stream finalizes (single release, no double-close).
+   */
+  private[lobster] def pullFirstChunk(
+      stream: Stream[IO, Chunk[Byte]]
+  ): IO[(Stream[IO, Chunk[Byte]], Resource.ExitCase => IO[Unit])] =
+    IO.uncancelable { poll =>
+      poll(
+        stream.pull.uncons1
+          .flatMap(Pull.output1)
+          .streamNoScope
+          .compile
+          .resource
+          .lastOrError
+          .allocatedCase
+      ).flatMap {
+        case (None, release) =>
+          release(Resource.ExitCase.Succeeded).as((Stream.empty, _ => IO.unit))
+        case (Some((head, tail)), release) =>
+          val released                                   = new AtomicBoolean(false)
+          val releaseOnce: Resource.ExitCase => IO[Unit] =
+            ec => IO.defer(if released.compareAndSet(false, true) then release(ec) else IO.unit)
+          IO.pure(((Stream.emit(head) ++ tail).onFinalizeCase(releaseOnce), releaseOnce))
+      }
+    }
+
+  /**
+   * Defers returning `200 OK` until the first chunk is ready and attaches `ReleaseScopeKey` so
+   * `EmberServerBuilder.withOnWriteFailure` releases the upstream scope if writing headers fails.
+   *
+   * Callers mounting `routes`/`branch` must wire `withOnWriteFailure` to `ReleaseScopeKey` (as
+   * `multiEntrypoint` does) and must not wrap them in cancellation-based middleware (e.g.
+   * `Timeout`) without releasing `ReleaseScopeKey` on cancel.
+   */
+  private[lobster] def deferOkResponse(stream: Stream[IO, Chunk[Byte]]): IO[Response[IO]] =
+    pullFirstChunk(stream).map { (deferredBody, releaseOnce) =>
+      Response[IO](Status.Ok)
+        .withEntity(deferredBody)(using jsonBytesEncoder)
+        .withAttribute(ReleaseScopeKey, releaseOnce)
+    }
 
   def routes(
       frontends: Map[Uri.Path, Frontend],
@@ -288,38 +347,38 @@ object LobsterServer {
         val userAgent = userAgents.fromHeaders(req.headers)
         logUnlistedUserAgent(req.headers, userAgent) *> req
           .as[WireBody]
-          .flatMap { wireBody =>
-            val request = wireBody.parsed
-            val uri     = req.uri.renderString
-
-            if request.values.size > maxBatchSize then
-              (logOversizedBatchWarn(uri, request, maxBatchSize, userAgent) *>
-                oversizedBatchInstruments.recordRejected(request, userAgent)).as(
-                Response[IO](Status.PayloadTooLarge).withEmptyBody
-              )
-            else
-              val rpcReq = RPCRequest(wireBody, req.params, userAgent)
-              val body   = frontend
-                .remote(rpcReq)
-                .through(tapLogResponseChunk(uri, rpcReq, frontend.logMethodPattern, userAgent))
-                .through(
-                  streams
-                    .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))
+          .attempt
+          .flatMap {
+            // Catch decoding errors for RequestBody and return a Bad Request empty response
+            case Left(e) =>
+              warn(
+                withUserAgent(userAgent)(
+                  s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}"
                 )
-                .through(streams.encode(request.shape))
-                .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
-              logRequestBodyDebug(uri, request, userAgent).as(
-                Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
-              )
-          }
-          // Catch decoding errors for RequestBody and return a Bad Request empty response
-          .handleErrorWith { e =>
-            warn(
-              withUserAgent(userAgent)(
-                s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}"
-              )
-            ) *>
-              Response[IO](Status.BadRequest).withEmptyBody.pure
+              ) *>
+                Response[IO](Status.BadRequest).withEmptyBody.pure
+            case Right(wireBody) =>
+              val request = wireBody.parsed
+              val uri     = req.uri.renderString
+
+              if request.values.size > maxBatchSize then
+                (logOversizedBatchWarn(uri, request, maxBatchSize, userAgent) *>
+                  oversizedBatchInstruments.recordRejected(request, userAgent)).as(
+                  Response[IO](Status.PayloadTooLarge).withEmptyBody
+                )
+              else
+                val rpcReq = RPCRequest(wireBody, req.params, userAgent)
+                val body   = frontend
+                  .remote(rpcReq)
+                  .through(tapLogResponseChunk(uri, rpcReq, frontend.logMethodPattern, userAgent))
+                  .through(
+                    streams
+                      .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))
+                  )
+                  .through(streams.encode(request.shape))
+                  .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
+                logRequestBodyDebug(uri, request, userAgent) *>
+                  deferOkResponse(body)
           }
     }
 
@@ -476,6 +535,9 @@ object LobsterServer {
         .withHost(host)
         .withPort(port)
         .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
+        .withOnWriteFailure { (_, resp, err) =>
+          resp.attributes.lookup(ReleaseScopeKey).fold(IO.unit)(_(Resource.ExitCase.Errored(err)))
+        }
         .withHttpWebSocketApp { wsb =>
           (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, requestIdMode) <+>
             wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, requestIdMode)).orNotFound
