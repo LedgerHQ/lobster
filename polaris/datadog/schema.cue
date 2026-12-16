@@ -201,6 +201,7 @@ rendered: {for n, d in dashboards {
 	}
 
 	out: {
+		"description": description
 		if yaxis != null {"yaxis": yaxis}
 		if right_yaxis != null {"right_yaxis": right_yaxis}
 		if time != null {"time": time}
@@ -240,6 +241,7 @@ rendered: {for n, d in dashboards {
 	#humanize:    #PanelHumanize
 
 	out: {
+		"description": description
 		if time != null {"time": time}
 		if custom_unit != null {"custom_unit": custom_unit}
 		if len(custom_links) > 0 {"custom_links": custom_links}
@@ -282,6 +284,7 @@ rendered: {for n, d in dashboards {
 	layout:         *null | #Layout
 	#humanize:      #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":          title
@@ -313,6 +316,7 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -350,6 +354,7 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -384,6 +389,7 @@ rendered: {for n, d in dashboards {
 	layout:        *null | #Layout
 	#humanize:     #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -415,6 +421,7 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
+		"description": description
 		if yaxis != null {"yaxis": yaxis}
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
@@ -444,6 +451,7 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
+		"description": description
 		if xaxis != null {"xaxis": xaxis}
 		if yaxis != null {"yaxis": yaxis}
 		if time != null {"time": time}
@@ -476,6 +484,7 @@ rendered: {for n, d in dashboards {
 	layout:          *null | #Layout
 	#humanize:       #PanelHumanize
 	out: {
+		"description": description
 		if xaxis != null {"xaxis": xaxis}
 		if yaxis != null {"yaxis": yaxis}
 		if time != null {"time": time}
@@ -506,6 +515,7 @@ rendered: {for n, d in dashboards {
 	#humanize:    #PanelHumanize
 	let _limit = limit
 	out: {
+		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -532,6 +542,7 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title": title
@@ -557,6 +568,7 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
@@ -626,6 +638,7 @@ rendered: {for n, d in dashboards {
 	layout:    *null | #Layout
 	#humanize: #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		"title": title
 		type:    "list_stream"
@@ -657,6 +670,7 @@ rendered: {for n, d in dashboards {
 	layout:         *null | #Layout
 	#humanize:      #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		"title":          title
 		title_size:       "16"
@@ -677,6 +691,7 @@ rendered: {for n, d in dashboards {
 	layout:         *null | #Layout
 	#humanize:      #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		"title":          title
 		title_size:       "16"
@@ -730,6 +745,7 @@ rendered: {for n, d in dashboards {
 	layout:      *null | #Layout
 	#humanize:   #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		"title":     title
 		title_size:  "16"
@@ -750,6 +766,7 @@ rendered: {for n, d in dashboards {
 	layout:      *null | #Layout
 	#humanize:   #PanelHumanize
 	out: {
+		"description": description
 		if unit != null {"unit": unit}
 		"title":      title
 		title_size:   "16"
@@ -773,6 +790,7 @@ rendered: {for n, d in dashboards {
 	layout:      *null | #Layout
 	#humanize:   #PanelHumanize
 	out: {
+		"description": description
 		if group != null {"group": group}
 		if len(group_by) > 0 {"group_by": group_by}
 		if len(tags) > 0 {"tags": tags}
@@ -798,6 +816,7 @@ rendered: {for n, d in dashboards {
 	layout:                   *null | #Layout
 	#humanize:                #PanelHumanize
 	out: {
+		"description": description
 		if additional_query_filters != null {"additional_query_filters": additional_query_filters}
 		"title":             title
 		title_size:          "16"
@@ -819,10 +838,11 @@ rendered: {for n, d in dashboards {
 	layout:      *null | #Layout
 	#humanize:   #PanelHumanize
 	out: {
-		"title":     title
-		title_size:  "16"
-		title_align: "left"
-		type:        "slo_list"
+		"description": description
+		"title":       title
+		title_size:    "16"
+		title_align:   "left"
+		type:          "slo_list"
 		requests: [{
 			request_type: "slo_list"
 			"query": {
@@ -852,6 +872,7 @@ rendered: {for n, d in dashboards {
 	layout:          *null | #Layout
 	#humanize:       #PanelHumanize
 	out: {
+		"description": description
 		if len(group) > 0 {"group": group}
 		if len(scope) > 0 {"scope": scope}
 		"title":           title
@@ -878,6 +899,7 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
+		"description": description
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
 		title_size:  "16"
@@ -906,6 +928,7 @@ rendered: {for n, d in dashboards {
 	layout:             *null | #Layout
 	#humanize:          #PanelHumanize
 	out: {
+		"description": description
 		if time != null {"time": time}
 		"title":              title
 		title_size:           "16"
@@ -935,6 +958,7 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
+		"description": description
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":     title
 		title_size:  "16"
@@ -1052,6 +1076,7 @@ rendered: {for n, d in dashboards {
 	layout:       *null | #Layout
 	#humanize:    #PanelHumanize
 	out: {
+		"description": description
 		if len(inputs) > 0 {"inputs": inputs}
 		if len(custom_links) > 0 {"custom_links": custom_links}
 		"title":       title
