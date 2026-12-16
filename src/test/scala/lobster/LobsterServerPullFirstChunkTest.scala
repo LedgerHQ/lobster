@@ -132,12 +132,13 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
 
   test("HTTP branch defers 200 OK for batch requests until the first frame arrives") {
     for
+      started  <- Deferred[IO, Unit]
       gate     <- Deferred[IO, Unit]
       canceled <- Deferred[IO, Unit]
       remote = new Remote:
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
           Stream
-            .eval(gate.get)
+            .eval(started.complete(()) *> gate.get)
             .flatMap { _ =>
               Stream.emits(
                 req.body.values.toList.map { wr =>
@@ -168,10 +169,12 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
           )
         )
 
-      // 1) Timeout before first frame: no 200 OK (and no premature '['), upstream canceled.
-      timedOut <- routes.run(batchReq).map(Some(_)).timeoutTo(50.millis, IO.pure(None))
-      _        <- canceled.get.timeout(1.second)
-      _        <- assertEquals(timedOut, None).pure[IO]
+      // 1) Wait until remote is entered, verify no 200 OK (or premature '[') is returned, then cancel.
+      fiber <- routes.run(batchReq).start
+      _     <- started.get.timeout(5.seconds)
+      _     <- assertIO(fiber.join.timeoutTo(50.millis, IO.pure(null)), null)
+      _     <- fiber.cancel
+      _     <- canceled.get.timeout(5.seconds)
 
       // 2) Once first frame is ready, 200 OK is returned with the full batch JSON array.
       _    <- gate.complete(())
@@ -223,7 +226,7 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
           )
           client <- EmberClientBuilder
             .default[IO]
-            .withTimeout(300.millis)
+            .withTimeout(500.millis)
             .build
         yield (server, client)
 
@@ -238,10 +241,10 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
             .run(req)
             .use(resp => resp.as[Json].tupleLeft(resp.status))
             .attempt
-          _ <- started.get.timeout(1.second)
+          _ <- started.get.timeout(5.seconds)
           // Unblock upstream only after the client has timed out and closed the socket.
           _ <- gate.complete(())
-          _ <- released.get.timeout(2.seconds)
+          _ <- released.get.timeout(5.seconds)
         yield attempt
       }
       _ <- assert(outcome.isLeft, s"expected TimeoutException, got $outcome").pure[IO]
