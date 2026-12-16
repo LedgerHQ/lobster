@@ -218,7 +218,7 @@ object LobsterServer {
       .eval(IO.delay {
         Json.obj(
           "fingerprint" -> Json.fromString(body.fingerprint),
-          "message"     -> Json.fromString(error.getMessage),
+          "message"     -> Json.fromString(Option(error.getMessage).getOrElse(error.getClass.getSimpleName)),
           "stack"       -> Json.fromValues(error.getStackTrace.take(10).map(t => Json.fromString(t.toString)))
         )
       })
@@ -288,38 +288,38 @@ object LobsterServer {
         val userAgent = userAgents.fromHeaders(req.headers)
         logUnlistedUserAgent(req.headers, userAgent) *> req
           .as[WireBody]
-          .flatMap { wireBody =>
-            val request = wireBody.parsed
-            val uri     = req.uri.renderString
-
-            if request.values.size > maxBatchSize then
-              (logOversizedBatchWarn(uri, request, maxBatchSize, userAgent) *>
-                oversizedBatchInstruments.recordRejected(request, userAgent)).as(
-                Response[IO](Status.PayloadTooLarge).withEmptyBody
-              )
-            else
-              val rpcReq = RPCRequest(wireBody, req.params, userAgent)
-              val body   = frontend
-                .remote(rpcReq)
-                .through(tapLogResponseChunk(uri, rpcReq, frontend.logMethodPattern, userAgent))
-                .through(
-                  streams
-                    .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))
+          .attempt
+          .flatMap {
+            // Catch decoding errors for RequestBody and return a Bad Request empty response
+            case Left(e) =>
+              warn(
+                withUserAgent(userAgent)(
+                  s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}"
                 )
-                .through(streams.encode(request.shape))
-                .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
-              logRequestBodyDebug(uri, request, userAgent).as(
-                Response[IO](Status.Ok).withEntity(body)(using jsonBytesEncoder)
-              )
-          }
-          // Catch decoding errors for RequestBody and return a Bad Request empty response
-          .handleErrorWith { e =>
-            warn(
-              withUserAgent(userAgent)(
-                s"[HTTP] ${req.method} ${req.uri.path.renderString} → 400: ${e.getClass.getSimpleName}: ${e.getMessage}"
-              )
-            ) *>
-              Response[IO](Status.BadRequest).withEmptyBody.pure
+              ) *>
+                Response[IO](Status.BadRequest).withEmptyBody.pure
+            case Right(wireBody) =>
+              val request = wireBody.parsed
+              val uri     = req.uri.renderString
+
+              if request.values.size > maxBatchSize then
+                (logOversizedBatchWarn(uri, request, maxBatchSize, userAgent) *>
+                  oversizedBatchInstruments.recordRejected(request, userAgent)).as(
+                  Response[IO](Status.PayloadTooLarge).withEmptyBody
+                )
+              else
+                val rpcReq = RPCRequest(wireBody, req.params, userAgent)
+                val body   = frontend
+                  .remote(rpcReq)
+                  .through(tapLogResponseChunk(uri, rpcReq, frontend.logMethodPattern, userAgent))
+                  .through(
+                    streams
+                      .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))
+                  )
+                  .through(streams.encode(request.shape))
+                  .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
+                logRequestBodyDebug(uri, request, userAgent) *>
+                  DeferredResponse.ok(body)(using jsonBytesEncoder)
           }
     }
 
@@ -476,6 +476,7 @@ object LobsterServer {
         .withHost(host)
         .withPort(port)
         .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
+        .withOnWriteFailure(DeferredResponse.onWriteFailure)
         .withHttpWebSocketApp { wsb =>
           (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, requestIdMode) <+>
             wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, requestIdMode)).orNotFound
