@@ -15,18 +15,26 @@ import com.comcast.ip4s.Port
 import fs2.Chunk
 import fs2.Stream
 import io.circe.Json
+import java.io.IOException
 import java.util.concurrent.TimeoutException
 import lobster.circe.given
+import org.http4s.EntityEncoder
+import org.http4s.MediaType
 import org.http4s.Method
 import org.http4s.Request
 import org.http4s.Status
 import org.http4s.Uri
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.ember.client.EmberClientBuilder
+import org.http4s.headers.`Content-Type`
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
 class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
+
+  private val jsonBytesEncoder = EntityEncoder
+    .streamEncoder[IO, Chunk[Byte]]
+    .withContentType(`Content-Type`(MediaType.application.json))
 
   private def bytes(s: String): Chunk[Byte] = Chunk.array(s.getBytes("UTF-8"))
 
@@ -44,7 +52,7 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
             Stream.eval(pulled3.complete(()).as(bytes("third")))
         }
       // pullFirstChunk must not complete until gate1 opens
-      fiber    <- LobsterServer.pullFirstChunk(upstream).start
+      fiber    <- DeferredResponse.pullFirstChunk(upstream).start
       _        <- IO.sleep(30.millis)
       _        <- assertIO(fiber.join.timeoutTo(20.millis, IO.pure(null)), null)
       _        <- gate1.complete(())
@@ -68,7 +76,7 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
       upstream = Stream
         .eval(started.complete(()) *> IO.never[Chunk[Byte]])
         .onFinalizeCase(ec => exitCase.complete(ec).void)
-      fiber <- LobsterServer.pullFirstChunk(upstream).start
+      fiber <- DeferredResponse.pullFirstChunk(upstream).start
       _     <- started.get
       _     <- fiber.cancel
       ec    <- exitCase.get.timeout(1.second)
@@ -82,7 +90,7 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
       exitCase    <- Deferred[IO, Resource.ExitCase]
       upstream = (Stream.emit(bytes("one")) ++ Stream.eval(enteredTail.complete(()) *> IO.never[Chunk[Byte]]))
         .onFinalizeCase(ec => exitCase.complete(ec).void)
-      (out, _) <- LobsterServer.pullFirstChunk(upstream)
+      (out, _) <- DeferredResponse.pullFirstChunk(upstream)
       fiber    <- out.compile.drain.start
       _        <- enteredTail.get.timeout(1.second)
       _        <- fiber.cancel
@@ -97,13 +105,29 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
       upstream = Stream
         .bracket(IO.unit)(_ => releaseCount.update(_ + 1))
         .flatMap(_ => Stream.emit(bytes("one")) ++ Stream.emit(bytes("two")))
-      resp    <- LobsterServer.deferOkResponse(upstream)
-      release <- IO.fromOption(resp.attributes.lookup(LobsterServer.ReleaseScopeKey))(
+      resp    <- DeferredResponse.ok(upstream)(using jsonBytesEncoder)
+      release <- IO.fromOption(resp.attributes.lookup(DeferredResponse.ReleaseScopeKey))(
         new AssertionError("ReleaseScopeKey missing")
       )
       _ <- release(Resource.ExitCase.Canceled)
+      _ <- assertIO(releaseCount.get, 1)
       _ <- resp.body.compile.drain
       _ <- assertIO(releaseCount.get, 1)
+    yield ()
+  }
+
+  test("DeferredResponse.onWriteFailure releases upstream scope without draining body") {
+    val err = new IOException("Broken pipe")
+    for
+      exitCase <- Deferred[IO, Resource.ExitCase]
+      upstream = Stream
+        .bracketCase(IO.unit)((_, ec) => exitCase.complete(ec).void)
+        .flatMap(_ => Stream.emit(bytes("one")) ++ Stream.emit(bytes("two")))
+      resp <- DeferredResponse.ok(upstream)(using jsonBytesEncoder)
+      _    <- assertIO(exitCase.tryGet, None)
+      _    <- DeferredResponse.onWriteFailure(None, resp, err)
+      ec   <- exitCase.get.timeout(1.second)
+      _    <- assertEquals(ec, Resource.ExitCase.Errored(err)).pure[IO]
     yield ()
   }
 
@@ -111,7 +135,7 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
     for
       released <- Ref.of[IO, Boolean](false)
       upstream = Stream.empty.covaryAll[IO, Chunk[Byte]].onFinalize(released.set(true))
-      (out, _) <- LobsterServer.pullFirstChunk(upstream)
+      (out, _) <- DeferredResponse.pullFirstChunk(upstream)
       res      <- out.compile.toList
       _        <- assertEquals(res, Nil).pure[IO]
       _        <- assertIO(released.get, true)
@@ -121,9 +145,9 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
   test("pullFirstChunk propagates error before first chunk and after first chunk") {
     val boom = new RuntimeException("boom")
     for
-      before <- LobsterServer.pullFirstChunk(Stream.raiseError[IO](boom)).attempt
+      before <- DeferredResponse.pullFirstChunk(Stream.raiseError[IO](boom)).attempt
       _      <- assertEquals(before.left.map(_.getMessage), Left("boom")).pure[IO]
-      after  <- LobsterServer
+      after  <- DeferredResponse
         .pullFirstChunk(Stream.emit(bytes("ok")) ++ Stream.raiseError[IO](boom))
         .flatMap { case (s, _) => s.compile.toList.attempt }
       _ <- assertEquals(after.left.map(_.getMessage), Left("boom")).pure[IO]
