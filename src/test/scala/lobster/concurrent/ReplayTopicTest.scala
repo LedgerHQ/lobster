@@ -6,8 +6,10 @@ package lobster.concurrent
 
 import cats.effect.Deferred
 import cats.effect.IO
+import cats.effect.Ref
 import cats.effect.Resource.ExitCase
 import cats.effect.std.Supervisor
+import cats.syntax.parallel.*
 import fs2.Stream
 import java.io.IOException
 import munit.CatsEffectSuite
@@ -114,39 +116,74 @@ class ReplayTopicTest extends CatsEffectSuite:
     yield assertEquals(n, 0)
   }
 
-  test("concurrent publish during subscribeResource deduplicates overlap without gaps") {
-    val count = 200
+  test("concurrent publish and subscribeResource deliver ordered duplicate-free items without gaps") {
+    val prefixCount = 50
+    val totalCount  = 200
+    val numSubs     = 8
     for
-      topic <- ReplayTopic.create[Int]
-      pub   <- (0 until count)
-        .foldLeft(IO.unit)((acc, i) => acc *> topic.publish(i).void)
-        .guarantee(topic.complete())
-        .start
-      subs <- (1 to 8).toList.foldLeft(IO.pure(List.empty[List[Int]])) { (acc, _) =>
-        acc.flatMap(results => topic.subscribeResource.use(_.get.compile.toList).map(_ :: results))
+      topic      <- ReplayTopic.create[Int]
+      prefixDone <- Deferred[IO, Unit]
+      allSubbed  <- Deferred[IO, Unit]
+      subCount   <- Ref.of[IO, Int](0)
+      pub        <- (
+        (0 until prefixCount).foldLeft(IO.unit)((acc, i) => acc *> topic.publish(i).void) *>
+          prefixDone.complete(()).void *>
+          allSubbed.get *>
+          (prefixCount until totalCount).foldLeft(IO.unit)((acc, i) => acc *> topic.publish(i).void)
+      ).guarantee(topic.complete()).start
+      _    <- prefixDone.get
+      subs <- (1 to numSubs).toList.parTraverse { _ =>
+        topic.subscribeResource.use { subOpt =>
+          val sub = subOpt.getOrElse(fail("expected active subscription"))
+          for
+            n   <- subCount.updateAndGet(_ + 1)
+            _   <- IO.whenA(n == numSubs)(allSubbed.complete(()).void)
+            out <- sub.compile.toList
+          yield out
+        }
       }
       _ <- pub.joinWithNever
-    yield subs.foreach(out => assertEquals(out, (0 until count).toList))
+    yield subs.foreach(out => assertEquals(out, (0 until totalCount).toList))
   }
 
-  test("fail drains already-published items then raises exact error to both attached and late subscribers") {
+  test("concurrent publish and complete never diverge between attached and late subscribers") {
+    val rounds = 50
+    (1 to rounds).toList.foldLeft(IO.unit) { (acc, _) =>
+      acc *> (for
+        topic       <- ReplayTopic.create[Int]
+        attachedOut <- topic.subscribeResource.use { subOpt =>
+          for
+            fiber        <- subOpt.get.compile.toList.start
+            pubAndClose  <- (topic.publish(1), topic.complete()).parTupled
+            attachedList <- fiber.joinWithNever
+          yield (pubAndClose._1, attachedList)
+        }
+        lateList <- topic.subscribeResource.use(_.get.compile.toList)
+      yield
+        val (published, attachedList) = attachedOut
+        val expected                  = if published then List(1) else Nil
+        assertEquals(attachedList, expected)
+        assertEquals(lateList, expected))
+    }
+  }
+
+  test("fail drains queued items for an unpulled attached subscriber and replays for a late subscriber") {
     val boom = new IllegalStateException("boom")
     for
       topic <- ReplayTopic.create[Int]
-      // Attached subscriber receives live items before fail, drains them, then observes boom
+      // Attached subscriber does not start pulling until after items are published and fail is called
       attachedOut <- topic.subscribeResource.use { subOpt =>
         for
-          seen  <- cats.effect.Ref.of[IO, List[Int]](Nil)
-          fiber <- subOpt.get.evalTap(i => seen.update(_ :+ i)).compile.drain.attempt.start
           _     <- topic.publish(10)
           _     <- topic.publish(20)
           _     <- topic.fail(boom)
-          res   <- fiber.joinWithNever
+          seen  <- Ref.of[IO, List[Int]](Nil)
+          res   <- subOpt.get.evalTap(i => seen.update(_ :+ i)).compile.drain.attempt
           items <- seen.get
         yield (items, res)
       }
       // Late subscriber joining after fail replays snapshot then observes boom
-      lateSeen  <- cats.effect.Ref.of[IO, List[Int]](Nil)
+      lateSeen  <- Ref.of[IO, List[Int]](Nil)
       lateRes   <- topic.subscribeResource.use(_.get.evalTap(i => lateSeen.update(_ :+ i)).compile.drain.attempt)
       lateItems <- lateSeen.get
     yield
@@ -155,27 +192,32 @@ class ReplayTopicTest extends CatsEffectSuite:
       assertEquals(lateRes, Left(boom))
   }
 
-  test("stopReplay releases replay buffer for late joiners while keeping attached subscribers live") {
+  test("stopReplay releases replay buffer for late joiners without inflating subscribers count") {
     for
       topic <- ReplayTopic.create[Int]
       _     <- topic.publish(1)
       res   <- topic.subscribeResource.use { subOpt =>
         for
-          fiber <- subOpt.get.compile.toList.start
-          _     <- topic.stopReplay
-          late  <- topic.subscribeResource.use(IO.pure)
-          _     <- topic.publish(2)
-          _     <- topic.publish(3)
-          _     <- topic.complete()
-          out   <- fiber.joinWithNever
-        yield (out, late)
+          fiber        <- subOpt.get.compile.toList.start
+          _            <- topic.stopReplay
+          lateAndCount <- topic.subscribeResource.use { lateOpt =>
+            topic.subscribers.head.compile.onlyOrError.map(n => (lateOpt, n))
+          }
+          _   <- topic.publish(2)
+          _   <- topic.publish(3)
+          _   <- topic.complete()
+          out <- fiber.joinWithNever
+        yield (out, lateAndCount)
       }
+      afterCount <- topic.subscribers.head.compile.onlyOrError
     yield
       assertEquals(res._1, List(1, 2, 3))
-      assertEquals(res._2, None)
+      assertEquals(res._2._1, None)
+      assertEquals(res._2._2, 1)
+      assertEquals(afterCount, 0)
   }
 
-  test("abort raises IOException to active subscribers and returns None to late subscribers") {
+  test("abort raises IOException to active subscribers and returns None to late subscribers without inflating count") {
     for
       topic <- ReplayTopic.create[Int]
       res   <- topic.subscribeResource.use { subOpt =>
@@ -185,8 +227,11 @@ class ReplayTopicTest extends CatsEffectSuite:
           r     <- fiber.joinWithNever
         yield r
       }
-      late <- topic.subscribeResource.use(IO.pure)
+      lateAndCount <- topic.subscribeResource.use { lateOpt =>
+        topic.subscribers.head.compile.onlyOrError.map(n => (lateOpt, n))
+      }
     yield
       assert(res.left.exists(_.isInstanceOf[IOException]), s"got $res")
-      assertEquals(late, None)
+      assertEquals(lateAndCount._1, None)
+      assertEquals(lateAndCount._2, 0)
   }

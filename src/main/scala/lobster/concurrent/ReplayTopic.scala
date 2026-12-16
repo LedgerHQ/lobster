@@ -4,115 +4,125 @@
 
 package lobster.concurrent
 
+import cats.effect.Deferred
 import cats.effect.IO
-import cats.effect.Ref
 import cats.effect.Resource
+import fs2.Pull
 import fs2.Stream
-import fs2.concurrent.Topic
+import fs2.concurrent.SignallingRef
 import java.io.IOException
 
 /**
- * Single-producer, multi-consumer replayable broadcast built on [[fs2.concurrent.Topic]].
+ * Single-producer, multi-consumer replayable broadcast backed by a linked chain of [[Deferred]]
+ * nodes and a single [[SignallingRef]].
  *
- * Subscribers joining mid-stream replay all previously published items from index 0 and
- * seamlessly transition to live delivery without gaps or duplicates. Producers can interrupt
- * automatically when [[subscribers]] drops to 0, and call [[stopReplay]] to release buffered
- * items once no new late subscribers are expected (e.g. after evicting an oversized flight).
+ * Subscribers joining mid-stream traverse the chain from its head and seamlessly transition to
+ * live delivery without gaps, duplicates, or per-subscriber queues. Producers can interrupt
+ * automatically when [[subscribers]] drops to 0, and call [[stopReplay]] to release the chain
+ * head once no new late subscribers are expected (e.g. after exceeding a replay size threshold).
  */
 final class ReplayTopic[A] private (
-    private val topic: Topic[IO, ReplayTopic.Indexed[A]],
-    private val state: Ref[IO, ReplayTopic.State[A]]
+    private val state: SignallingRef[IO, ReplayTopic.State[A]]
 ):
   import ReplayTopic.*
 
-  def subscribers: Stream[IO, Int] = topic.subscribers
+  def subscribers: Stream[IO, Int] = state.discrete.map(_.subs).changes
 
   def publish(a: A): IO[Boolean] =
     IO.uncancelable { _ =>
-      state
-        .modify { st =>
-          st.outcome match
-            case Outcome.Open =>
-              val idx       = st.nextIdx
-              val nextItems = if st.retain then st.items :+ a else Vector.empty
-              (st.copy(items = nextItems, nextIdx = idx + 1), Some(idx))
-            case _ => (st, None)
-        }
-        .flatMap {
-          case Some(idx) => topic.publish1(Indexed(idx, a)).map(_.isRight)
-          case None      => IO.pure(false)
-        }
-    }
-
-  /**
-   * Stops retaining published items for future late subscribers and releases the replay buffer.
-   * Already-attached subscribers continue receiving live items uninterrupted.
-   */
-  def stopReplay: IO[Unit] =
-    state.update(st => if st.retain then st.copy(items = Vector.empty, retain = false) else st)
-
-  def complete(onClose: IO[Unit] = IO.unit): IO[Unit] =
-    closeWith(Outcome.Done, clearItems = false, onClose)
-
-  def fail(err: Throwable, onClose: IO[Unit] = IO.unit): IO[Unit] =
-    closeWith(Outcome.Failed(err), clearItems = false, onClose)
-
-  def abort(onClose: IO[Unit] = IO.unit): IO[Unit] =
-    closeWith(Outcome.Aborted, clearItems = true, onClose)
-
-  private def closeWith(outcome: Outcome, clearItems: Boolean, onClose: IO[Unit]): IO[Unit] =
-    IO.uncancelable { _ =>
-      state
-        .modify { st =>
-          st.outcome match
-            case Outcome.Open =>
-              val nextItems = if clearItems || !st.retain then Vector.empty else st.items
-              (st.copy(items = nextItems, outcome = outcome), true)
-            case _ => (st, false)
-        }
-        .flatMap { transitioned =>
-          if transitioned then onClose.guarantee(topic.close.void)
-          else IO.unit
-        }
-    }
-
-  /**
-   * Registers a subscriber in the underlying [[Topic]] before snapshotting already-published items,
-   * guaranteeing zero gaps and zero duplicates between replay and live tail.
-   *
-   * Returns `None` if this topic was already aborted or replay was stopped via [[stopReplay]].
-   */
-  def subscribeResource: Resource[IO, Option[Stream[IO, A]]] =
-    topic.subscribeAwaitUnbounded.evalMap { live =>
-      state.get.map { snap =>
-        if snap.outcome == Outcome.Aborted || !snap.retain then None
-        else
-          val replay = Stream.emits(snap.items)
-          val tail   = live.collect { case Indexed(idx, a) if idx >= snap.items.size => a }
-          val finish = Stream.eval(state.get).flatMap { end =>
-            end.outcome match
-              case Outcome.Failed(err) => Stream.raiseError[IO](err)
-              case Outcome.Aborted     => Stream.raiseError[IO](new IOException("upstream producer aborted"))
-              case _                   => Stream.empty
+      Deferred[IO, Step[A]].flatMap { next =>
+        state
+          .modify { st =>
+            st.tail match
+              case Some(cur) => (st.copy(tail = Some(next)), Some(cur))
+              case None      => (st, None)
           }
-          Some(replay ++ tail ++ finish)
+          .flatMap {
+            case Some(cur) => cur.complete(Step.Cons(a, next)).as(true)
+            case None      => IO.pure(false)
+          }
       }
     }
 
+  /**
+   * Drops the replay head for future late subscribers so chunks already consumed by all attached
+   * subscribers can be garbage-collected. Already-attached subscribers continue receiving live
+   * items uninterrupted.
+   */
+  def stopReplay: IO[Unit] =
+    state.update(st => if st.head.isDefined then st.copy(head = None) else st)
+
+  def complete(onClose: IO[Unit] = IO.unit): IO[Unit] =
+    closeWith(Step.Done(), clearHead = false, onClose)
+
+  def fail(err: Throwable, onClose: IO[Unit] = IO.unit): IO[Unit] =
+    closeWith(Step.Failed(err), clearHead = false, onClose)
+
+  def abort(onClose: IO[Unit] = IO.unit): IO[Unit] =
+    closeWith(Step.Aborted(), clearHead = true, onClose)
+
+  private def closeWith(step: Step[A], clearHead: Boolean, onClose: IO[Unit]): IO[Unit] =
+    IO.uncancelable { _ =>
+      state
+        .modify { st =>
+          st.tail match
+            case Some(cur) =>
+              val nextHead = if clearHead then None else st.head
+              (st.copy(head = nextHead, tail = None), Some(cur))
+            case None => (st, None)
+        }
+        .flatMap {
+          case Some(cur) => onClose.guarantee(cur.complete(step).void)
+          case None      => IO.unit
+        }
+    }
+
+  /**
+   * Atomically snapshots the chain head and increments the active subscriber count.
+   *
+   * Returns `None` without incrementing [[subscribers]] if this topic was already aborted or
+   * replay was stopped via [[stopReplay]].
+   */
+  def subscribeResource: Resource[IO, Option[Stream[IO, A]]] =
+    Resource
+      .make(
+        state.modify { st =>
+          st.head match
+            case Some(start) => (st.copy(subs = st.subs + 1), Some(start))
+            case None        => (st, None)
+        }
+      ) {
+        case Some(_) => state.update(st => st.copy(subs = st.subs - 1))
+        case None    => IO.unit
+      }
+      .map(_.map(streamFrom))
+
+  private def streamFrom(start: Deferred[IO, Step[A]]): Stream[IO, A] =
+    def loop(node: Deferred[IO, Step[A]]): Pull[IO, A, Unit] =
+      Pull.eval(node.get).flatMap {
+        case Step.Cons(a, next) => Pull.output1(a) >> loop(next)
+        case Step.Done()        => Pull.done
+        case Step.Failed(err)   => Pull.raiseError[IO](err)
+        case Step.Aborted()     => Pull.raiseError[IO](new IOException("upstream producer aborted"))
+      }
+    loop(start).stream
+
 object ReplayTopic:
 
-  private enum Outcome:
-    case Open
-    case Done
-    case Failed(error: Throwable)
-    case Aborted
+  private enum Step[A]:
+    case Cons(value: A, next: Deferred[IO, Step[A]])
+    case Done[A]()                   extends Step[A]
+    case Failed[A](error: Throwable) extends Step[A]
+    case Aborted[A]()                extends Step[A]
 
-  private final case class Indexed[A](index: Int, value: A)
-
-  private final case class State[A](items: Vector[A], nextIdx: Int, retain: Boolean, outcome: Outcome)
+  private final case class State[A](
+      head: Option[Deferred[IO, Step[A]]],
+      tail: Option[Deferred[IO, Step[A]]],
+      subs: Int
+  )
 
   def create[A]: IO[ReplayTopic[A]] =
     for
-      topic <- Topic[IO, Indexed[A]]
-      state <- Ref.of[IO, State[A]](State(Vector.empty, nextIdx = 0, retain = true, Outcome.Open))
-    yield new ReplayTopic[A](topic, state)
+      head  <- Deferred[IO, Step[A]]
+      state <- SignallingRef[IO].of(State[A](head = Some(head), tail = Some(head), subs = 0))
+    yield new ReplayTopic[A](state)
