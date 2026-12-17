@@ -41,6 +41,7 @@ import "strings"
 			if T == "JrpcFailover" {"JrpcFailover"},
 			if T == "Switch" {"Switch"},
 			if T == "QueryParamSwitch" {"QueryParamSwitch: \(b.key)"},
+			if T == "ParamSwitch" {"ParamSwitch: \(b.path)"},
 			if T == "Rewrite" {"Rewrite"},
 			if T == "Instrumented" {"Instrumented: \(b.name)"},
 			if T == "Cache" {"Cache (\(b.ttl))"},
@@ -53,7 +54,7 @@ import "strings"
 		][0]
 		let L = strings.Replace(strings.Replace(Raw, "\"", "'", -1), "|", " / ", -1)
 		let Shape = [
-			if T == "LoadBalancer" || T == "Switch" || T == "QueryParamSwitch" || T == "FallBack" || T == "JrpcFailover" {
+			if T == "LoadBalancer" || T == "Switch" || T == "QueryParamSwitch" || T == "ParamSwitch" || T == "FallBack" || T == "JrpcFailover" {
 				"\(Id){\"\(L)\"}"
 			},
 			"\(Id)[\"\(L)\"]",
@@ -87,6 +88,17 @@ import "strings"
 			"\(From) -->|\"\(L)\"| \(To)"
 		},
 		for k, b in #topology.backends if b.type == "QueryParamSwitch" {
+			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
+			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(b.default, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
+			"\(From) -->|\"default\"| \(To)"
+		},
+		for k, b in #topology.backends if b.type == "ParamSwitch" for br in b.remotes {
+			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
+			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(br.remote, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
+			let L = strings.Replace(strings.Replace("\(b.path)=\(br.value)", "\"", "'", -1), "|", " / ", -1)
+			"\(From) -->|\"\(L)\"| \(To)"
+		},
+		for k, b in #topology.backends if b.type == "ParamSwitch" {
 			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(b.default, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			"\(From) -->|\"default\"| \(To)"

@@ -716,22 +716,24 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
   }
 
   test("Parsing TopologyDesc: ParamSwitch rejects invalid JSONPath") {
-    val toml =
-      """
-        |[remote.backends]
-        |a = { type = "HttpEndpoint", name = "a", uri = "http://a:8899" }
-        |
-        |[remote.backends.router]
-        |type = "ParamSwitch"
-        |path = "1.commitment"
-        |default = "a"
-        |remotes = []
-        |
-        |[remote.frontends]
-        |"/" = { httpPath = "/", remote = "router" }
-      """.stripMargin
+    List("1.commitment", "$.*", "$.foo bar", "$..commitment").foreach { invalidPath =>
+      val toml =
+        s"""
+          |[remote.backends]
+          |a = { type = "HttpEndpoint", name = "a", uri = "http://a:8899" }
+          |
+          |[remote.backends.router]
+          |type = "ParamSwitch"
+          |path = "$invalidPath"
+          |default = "a"
+          |remotes = []
+          |
+          |[remote.frontends]
+          |"/" = { httpPath = "/", remote = "router" }
+        """.stripMargin
 
-    assert(parse(toml).isLeft)
+      assert(parse(toml).isLeft, s"Expected $invalidPath to be rejected")
+    }
   }
 
   test("Parsing FrontendDesc: logRpcError defaults to None") {

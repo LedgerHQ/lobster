@@ -101,13 +101,19 @@ class SwitchOnParamTest extends CatsEffectSuite {
     } yield ()
   }
 
-  test("rejects malformed JSONPath expressions") {
+  test("rejects malformed and unsupported JSONPath expressions") {
     assert(ParamSwitch.parsePath("").isLeft)
     assert(ParamSwitch.parsePath("$").isLeft)
     assert(ParamSwitch.parsePath("1.commitment").isLeft)
     assert(ParamSwitch.parsePath("$[-1]").isLeft)
     assert(ParamSwitch.parsePath("$[abc]").isLeft)
     assert(ParamSwitch.parsePath("$[1].").isLeft)
+    assert(ParamSwitch.parsePath("$.*").isLeft)
+    assert(ParamSwitch.parsePath("$[0].*").isLeft)
+    assert(ParamSwitch.parsePath("$[*]").isLeft)
+    assert(ParamSwitch.parsePath("$.foo bar").isLeft)
+    assert(ParamSwitch.parsePath("$..commitment").isLeft)
+    assert(ParamSwitch.parsePath("$.123").isLeft)
   }
 
   test("splits a batch across branches based on each item's params") {

@@ -117,7 +117,7 @@ package config
 // Route by a JSONPath expression inside the JSON-RPC `params` field (e.g. "$[1].commitment", "$[0]").
 #ParamSwitch: {
 	type:        "ParamSwitch"
-	path:        string & =~"^\\$(\\[[0-9]+\\]|\\.[^.\\[\\]]+)+$"
+	path:        string & =~"^\\$(\\[[0-9]+\\]|\\.[A-Za-z_][A-Za-z0-9_-]*)+$"
 	remotes:     [...#ParamBranch]
 	default:     #Remote
 	healthMode?: #SwitchHealthMode
