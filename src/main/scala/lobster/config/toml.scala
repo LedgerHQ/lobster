@@ -110,6 +110,7 @@ given Codec[HealthCheckDesc] =
 given Codec[WeightedRemote]   = Codec.derived
 given Codec[SwitchBranch]     = Codec.derived
 given Codec[QueryParamBranch] = Codec.derived
+given Codec[ParamBranch]      = Codec.derived
 
 given Codec[Version] =
   Codec.stringCodec.emap:
@@ -224,10 +225,15 @@ given Codec[RemoteDesc.MethodFilter] =
         .collectFirst { case pattern if Try(pattern.r).isFailure => s"Invalid MethodFilter pattern: $pattern" }
         .toLeft(filter)
 given Codec[RemoteDesc.QueryParamSwitch] = Codec.derived
-given Codec[RemoteDesc.Rewrite]          = Codec.derived
-given Codec[RemoteDesc.Instrumented]     = Codec.derived
-given Codec[RemoteDesc.Cache]            = Codec.derived
-given Codec[RemoteDesc.Coalesce]         =
+given Codec[RemoteDesc.ParamSwitch]      =
+  Codec
+    .derived[RemoteDesc.ParamSwitch]
+    .emap: ps =>
+      lobster.remotes.ParamSwitch.parsePath(ps.path).as(ps)
+given Codec[RemoteDesc.Rewrite]      = Codec.derived
+given Codec[RemoteDesc.Instrumented] = Codec.derived
+given Codec[RemoteDesc.Cache]        = Codec.derived
+given Codec[RemoteDesc.Coalesce]     =
   Codec
     .derived[RemoteDesc.Coalesce]
     .emap: coalesce =>
@@ -268,6 +274,7 @@ given remoteDescCodec: Codec[RemoteDesc] =
     case "JrpcFailover"     => Codec.summon[RemoteDesc.Failover].widen
     case "Switch"           => Codec.summon[RemoteDesc.Switch].widen
     case "QueryParamSwitch" => Codec.summon[RemoteDesc.QueryParamSwitch].widen
+    case "ParamSwitch"      => Codec.summon[RemoteDesc.ParamSwitch].widen
     case "Rewrite"          => Codec.summon[RemoteDesc.Rewrite].widen
     case "Instrumented"     => Codec.summon[RemoteDesc.Instrumented].widen
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen

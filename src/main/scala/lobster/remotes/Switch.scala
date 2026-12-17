@@ -13,6 +13,7 @@ import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
+import io.circe.Json
 import scala.annotation.tailrec
 import scala.util.matching.Regex
 
@@ -71,9 +72,9 @@ private[remotes] def rpcObjectSyncPipe(sem: Semaphore[IO]): Pipe[IO, ResponseFra
       go(stream, inObj = false).stream.onFinalize(release)
     }
 
-private def dispatchBatch(req: RPCRequest)(resolve: RpcMethod => Remote): Stream[IO, ResponseFrame] =
+private def dispatchBatch(req: RPCRequest)(resolve: WireRequest => Remote): Stream[IO, ResponseFrame] =
   val groups: Map[Remote, RequestBody] = req.body.values.foldl(Map.empty): (acc, r) =>
-    val remote = resolve(r.method)
+    val remote = resolve(r)
     acc.updatedWith(remote):
       case None       => Some(RequestBody.single(r))
       case Some(body) => Some(body.prepend(r))
@@ -97,7 +98,7 @@ class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Che
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.body.values.tail.isEmpty then onSingleRequest(req)
-    else dispatchBatch(req)(m => dispatch.getOrElse(m, default))
+    else dispatchBatch(req)(r => dispatch.getOrElse(r.method, default))
 
   override def healthCheck: Check = check
 
@@ -114,6 +115,73 @@ class QueryParamSwitch(key: String, dispatch: Map[String, Remote], default: Remo
   override def dependencies: Map[String, Remote] =
     dispatch.map((v, r) => s"$key=$v" -> r) + ("default" -> default)
 
+class ParamSwitch(
+    path: String,
+    segments: List[ParamSwitch.PathSegment],
+    dispatch: Map[String, Remote],
+    default: Remote,
+    check: Check
+) extends Remote:
+
+  private def resolve(wr: WireRequest): Remote =
+    ParamSwitch.extractValue(wr.params, segments).flatMap(dispatch.get).getOrElse(default)
+
+  def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    if req.body.values.tail.isEmpty then resolve(req.body.values.head)(req)
+    else dispatchBatch(req)(resolve)
+
+  override def healthCheck: Check = check
+
+  override def dependencies: Map[String, Remote] =
+    dispatch.map((v, r) => s"$path=$v" -> r) + ("default" -> default)
+
+object ParamSwitch:
+
+  enum PathSegment:
+    case Index(value: Int)
+    case Field(name: String)
+
+  private val validPathPattern = """^\$(?:\[[0-9]+\]|\.[^.\[\]]+)+$""".r
+  private val segmentPattern   = """\[([0-9]+)\]|\.([^.\[\]]+)""".r
+
+  def parsePath(raw: String): Either[String, List[PathSegment]] =
+    if !validPathPattern.matches(raw) then
+      Left(s"Invalid ParamSwitch JSONPath '$raw': expected syntax like '$$[1].commitment', '$$[0]', or '$$.field'")
+    else
+      segmentPattern
+        .findAllMatchIn(raw.drop(1))
+        .toList
+        .traverse { m =>
+          Option(m.group(1)) match
+            case Some(idx) =>
+              idx.toIntOption
+                .toRight(s"Invalid array index '$idx' in ParamSwitch path '$raw'")
+                .map(PathSegment.Index.apply)
+            case None =>
+              Right(PathSegment.Field(m.group(2)))
+        }
+
+  private[remotes] def extractValue(params: Option[Json], segments: List[PathSegment]): Option[String] =
+    @tailrec
+    def step(current: Json, remaining: List[PathSegment]): Option[Json] =
+      remaining match
+        case Nil                            => Some(current)
+        case PathSegment.Index(idx) :: tail =>
+          current.asArray.flatMap(_.lift(idx)) match
+            case Some(child) => step(child, tail)
+            case None        => None
+        case PathSegment.Field(field) :: tail =>
+          current.asObject.flatMap(_.apply(field)) match
+            case Some(child) => step(child, tail)
+            case None        => None
+
+    params.flatMap(step(_, segments)).flatMap { leaf =>
+      leaf.asString
+        .orElse(leaf.asBoolean.map(_.toString))
+        .orElse(leaf.asNumber.map(_.toString))
+        .orElse(Option.when(leaf.isNull)("null"))
+    }
+
 class RegexpMethodSwitch(
     branches: IndexedSeq[(Regex, Remote)],
     default: Remote,
@@ -126,7 +194,7 @@ class RegexpMethodSwitch(
 
   def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.body.values.tail.isEmpty then resolve(req.body.values.head.method)(req)
-    else dispatchBatch(req)(resolve)
+    else dispatchBatch(req)(r => resolve(r.method))
 
   override def healthCheck: Check = check
 
@@ -146,6 +214,17 @@ object Switch:
   ): Remote =
     val check = compileHealthCheck(branches.values.toSeq, default, healthMode)
     QueryParamSwitch(key, branches, default, check)
+
+  def param(
+      path: String,
+      branches: Map[String, Remote],
+      default: Remote,
+      healthMode: SwitchHealthMode
+  ): Either[String, Remote] =
+    ParamSwitch.parsePath(path).map { segments =>
+      val check = compileHealthCheck(branches.values.toSeq, default, healthMode)
+      ParamSwitch(path, segments, branches, default, check)
+    }
 
   def method(
       switch: IndexedSeq[(RpcMethod, Remote)],

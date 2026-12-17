@@ -109,6 +109,20 @@ package config
 	healthMode?: #SwitchHealthMode
 }
 
+#ParamBranch: {
+	value:  string
+	remote: #Remote
+}
+
+// Route by a JSONPath expression inside the JSON-RPC `params` field (e.g. "$[1].commitment", "$[0]").
+#ParamSwitch: {
+	type:        "ParamSwitch"
+	path:        string & =~"^\\$(\\[[0-9]+\\]|\\.[^.\\[\\]]+)+$"
+	remotes:     [...#ParamBranch]
+	default:     #Remote
+	healthMode?: #SwitchHealthMode
+}
+
 #Rewrite: {
 	type:    "Rewrite"
 	remote:  #Remote
@@ -198,6 +212,7 @@ package config
 		#JrpcFailover |
 		#Switch |
 		#QueryParamSwitch |
+		#ParamSwitch |
 		#Rewrite |
 		#Instrumented |
 		#Cache |

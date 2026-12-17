@@ -160,6 +160,25 @@ configSchemaCatalog: {
 				{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
 			]
 		}
+		"#ParamBranch": {
+			cueDef:     "#ParamBranch"
+			scalaClass: "ParamBranch"
+			fields: [
+				{name: "value", scalaType: "String", required: true},
+				{name: "remote", scalaType: "RemoteDesc", required: true},
+			]
+		}
+		"#ParamSwitch": {
+			cueDef:        "#ParamSwitch"
+			scalaClass:    "RemoteDesc.ParamSwitch"
+			discriminator: "ParamSwitch"
+			fields: [
+				{name: "path", scalaType: "String", required: true},
+				{name: "remotes", scalaType: "List<ParamBranch>", required: true},
+				{name: "default", scalaType: "RemoteDesc", required: true},
+				{name: "healthMode", scalaType: "SwitchHealthMode", required: false},
+			]
+		}
 		"#PeakEwma": {
 			cueDef:        "#PeakEwma"
 			scalaClass:    "LoadBalancerStrategyDesc.PeakEwma"
@@ -300,6 +319,6 @@ configSchemaCatalog: {
 		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
-		Remote:               ["Backpressure", "Cache", "Coalesce", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
+		Remote:               ["Backpressure", "Cache", "Coalesce", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
 	}
 }

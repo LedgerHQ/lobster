@@ -108,6 +108,7 @@ object Flowchart {
       case _: remotes.Failover         => "🔁 Jrpc Failover"
       case _: remotes.MethodSwitch     => "🔀 Method Switch"
       case _: remotes.QueryParamSwitch => "🔀 QueryParam Switch"
+      case _: remotes.ParamSwitch      => "🔀 Param Switch"
       case _: remotes.Rewrite          => "📝 Rewrite"
       case remotes.Deny                => "⛔ Deny"
       case _: remotes.MethodFilter     => "🚧 Method Filter"
@@ -217,6 +218,14 @@ object Flowchart {
           .foldLeft(Context.define(desc, node("QueryParam Switch 🔀"))) {
             case (previous, QueryParamBranch(value, branch)) =>
               previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"$key=$value"))
+          }
+          .andThen(run(defaultDesc))
+          .andThen(Context.addRelation(desc, defaultDesc, "Default"))
+
+      case RemoteDesc.ParamSwitch(path, branches, defaultDesc, _) =>
+        branches
+          .foldLeft(Context.define(desc, node("Param Switch 🔀"))) { case (previous, ParamBranch(value, branch)) =>
+            previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"$path=$value"))
           }
           .andThen(run(defaultDesc))
           .andThen(Context.addRelation(desc, defaultDesc, "Default"))

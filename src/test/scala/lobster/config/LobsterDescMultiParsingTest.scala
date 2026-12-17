@@ -680,6 +680,60 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     }
   }
 
+  test("Parsing TopologyDesc: with ParamSwitch backend") {
+    val toml =
+      """
+        |[remote.backends]
+        |cached = { type = "HttpEndpoint", name = "cached", uri = "http://localhost:8899" }
+        |direct = { type = "HttpEndpoint", name = "direct", uri = "http://direct:8899" }
+        |
+        |[remote.backends.router]
+        |type = "ParamSwitch"
+        |path = "$[1].commitment"
+        |default = "cached"
+        |healthMode = "AnyHealthy"
+        |remotes = [
+        |  { value = "confirmed", remote = "direct" },
+        |  { value = "processed", remote = "direct" }
+        |]
+        |
+        |[remote.frontends]
+        |"/" = { httpPath = "/", remote = "router" }
+      """.stripMargin
+
+    parse(toml) match {
+      case Right(desc) =>
+        desc.remote.backends("router") match {
+          case RemoteDesc.ParamSwitch(path, remotes, default, healthMode) =>
+            assertEquals(path, "$[1].commitment")
+            assertEquals(remotes.map(_.value), List("confirmed", "processed"))
+            assertEquals(default, RemoteDesc.Ref("cached"))
+            assertEquals(healthMode, SwitchHealthMode.AnyHealthy)
+          case other => fail(s"Expected ParamSwitch, got: $other")
+        }
+      case Left(err) => fail(s"Failed to parse TOML: $err")
+    }
+  }
+
+  test("Parsing TopologyDesc: ParamSwitch rejects invalid JSONPath") {
+    val toml =
+      """
+        |[remote.backends]
+        |a = { type = "HttpEndpoint", name = "a", uri = "http://a:8899" }
+        |
+        |[remote.backends.router]
+        |type = "ParamSwitch"
+        |path = "1.commitment"
+        |default = "a"
+        |remotes = []
+        |
+        |[remote.frontends]
+        |"/" = { httpPath = "/", remote = "router" }
+      """.stripMargin
+
+    assert(parse(toml).isLeft)
+  }
+
   test("Parsing FrontendDesc: logRpcError defaults to None") {
     val toml =
       """
