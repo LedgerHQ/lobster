@@ -146,7 +146,7 @@ final class ReplayTopic[A] private (
               Pull.eval(cursor.set(None)) >> Pull.raiseError[IO](new IOException("upstream producer aborted"))
           }
       }
-    loop.stream
+    loop.stream.onFinalize(cursor.set(None))
 
 object ReplayTopic:
 

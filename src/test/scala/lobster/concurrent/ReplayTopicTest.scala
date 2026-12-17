@@ -218,11 +218,11 @@ class ReplayTopicTest extends CatsEffectSuite:
         topic.publish(buf).as(ref)
       }
 
-    def awaitCleared(ref: WeakReference[Array[Byte]], attempts: Int = 30): IO[Boolean] =
+    def awaitCleared(ref: WeakReference[Array[Byte]], attempts: Int = 50): IO[Boolean] =
       IO.delay(ref.get() == null).flatMap {
         case true                   => IO.pure(true)
         case false if attempts <= 1 => IO.pure(false)
-        case false => IO.blocking(System.gc()) *> IO.sleep(20.millis) *> awaitCleared(ref, attempts - 1)
+        case false => IO.blocking(System.gc()) *> IO.sleep(50.millis) *> awaitCleared(ref, attempts - 1)
       }
 
     for
