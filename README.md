@@ -346,7 +346,7 @@ maxBytes = 1073741824  # per-cache byte budget for cached responses (default: 64
 
 Each `Cache` remote sets its own `name` and `ttl`. The cache key is `(method, params, metadata)`, where `metadata` holds the query parameters. Each `Cache` node namespaces its own entries. Lobster does not cache error responses or responses larger than `maxBytes`. It also skips calls with duplicate JSON-RPC IDs in a batch.
 
-Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstream fetch (`StreamingCache` backed by `ReplayTopic`) and populate Caffeine once at `BodyEnd`, eliminating both duplicate upstream bursts and duplicate response buffering. Set `ttl = "0s"` for standalone in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: replace `type = "Coalesce"` with `type = "Cache"` + `ttl = "0s"`, or point an existing outer `Cache` directly at the inner remote and drop `batchObjectMaxBytes`). WebSocket requests pass through without coalescing.
+Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstream fetch (`Singleflight` backed by `ReplayTopic`) and populate Caffeine once at `BodyEnd`, eliminating both duplicate upstream bursts and duplicate response buffering. Set `ttl = "0s"` for standalone in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: replace `type = "Coalesce"` with `type = "Cache"` + `ttl = "0s"`, or point an existing outer `Cache` directly at the inner remote and drop `batchObjectMaxBytes`). WebSocket requests pass through without coalescing.
 
 #### Backpressure
 
