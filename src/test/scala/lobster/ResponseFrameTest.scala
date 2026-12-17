@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: 2025 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package lobster
+
+import fs2.Chunk
+import fs2.Fallible
+import fs2.Stream
+import java.io.IOException
+import munit.FunSuite
+
+class ResponseFrameTest extends FunSuite:
+
+  private def bytesOf(frames: Vector[ResponseFrame]): String =
+    new String(Chunk.concat(frames.map(_.bytes)).toArray, "UTF-8")
+
+  private def runRewrite(
+      frames: List[ResponseFrame],
+      from: RequestID,
+      to: RequestID
+  ): Either[Throwable, Vector[ResponseFrame]] =
+    Stream.emits(frames).covary[Fallible].through(ResponseFrame.rewriteId(from, to)).compile.toVector
+
+  test("IDContext.validBounds rejects negative, inverted, and out-of-range spans") {
+    assert(IDContext.validBounds(0, 5, 10))
+    assert(IDContext.validBounds(5, 5, 10))
+    assert(IDContext.validBounds(0, 10, 10))
+    assert(!IDContext.validBounds(-1, 5, 10))
+    assert(!IDContext.validBounds(6, 5, 10))
+    assert(!IDContext.validBounds(0, 11, 10))
+  }
+
+  test("validHeaderId and BodyEnd.validId reject mismatched id, bad bounds, and overflowed totalBytes") {
+    val h    = """{"jsonrpc":"2.0","id":1,"result":1}""".getBytes("UTF-8")
+    val good = Fixtures.idContextOf(h, RequestID.Num(1))
+
+    assertEquals(ResponseFrame.Header(Chunk.array(h), Some(good)).validHeaderId(RequestID.Num(1)), Some(good))
+    assertEquals(ResponseFrame.Header(Chunk.array(h), Some(good)).validHeaderId(RequestID.Num(2)), None)
+    assertEquals(
+      ResponseFrame.Header(Chunk.array(h), Some(IDContext(RequestID.Num(1), -1, 5))).validHeaderId(RequestID.Num(1)),
+      None
+    )
+    assertEquals(
+      ResponseFrame.Header(Chunk.array(h), Some(IDContext(RequestID.Num(1), 10, 5))).validHeaderId(RequestID.Num(1)),
+      None
+    )
+    assertEquals(
+      ResponseFrame
+        .Header(Chunk.array(h), Some(IDContext(RequestID.Num(1), 0, h.length + 1)))
+        .validHeaderId(RequestID.Num(1)),
+      None
+    )
+    assertEquals(ResponseFrame.Body(Chunk.array(h)).validHeaderId(RequestID.Num(1)), None)
+
+    val end: ResponseFrame.BodyEnd = ResponseFrame.BodyEnd(Chunk.array(h), Some(good))
+    assertEquals(end.validId(h.length.toLong, RequestID.Num(1)), Some(good))
+    assertEquals(end.validId(h.length.toLong, RequestID.Num(2)), None)
+    assertEquals(end.validId(-1L, RequestID.Num(1)), None)
+    assertEquals(end.validId(Int.MaxValue.toLong + 1L, RequestID.Num(1)), None)
+  }
+
+  test("errorResponse computes valid IDContext bounds for Num and escaped Txt IDs") {
+    val err = JrpcError(-32603, "internal", None)
+
+    val numFrame = ResponseFrame.lobsterErrorResponse(RequestID.Num(42), err)
+    val numCtx   = numFrame.id.getOrElse(fail("expected IDContext"))
+    val numBytes = numFrame.bytes.toArray
+    assert(numCtx.isValidFor(numBytes.length))
+    assertEquals(new String(numBytes.slice(numCtx.from, numCtx.to), "UTF-8"), """"id":42""")
+
+    val txtId    = RequestID.Txt("""x"y\z""")
+    val txtFrame = ResponseFrame.policyErrorResponse(txtId, err)
+    val txtCtx   = txtFrame.id.getOrElse(fail("expected IDContext"))
+    val txtBytes = txtFrame.bytes.toArray
+    assert(txtCtx.isValidFor(txtBytes.length))
+    assertEquals(new String(txtBytes.slice(txtCtx.from, txtCtx.to), "UTF-8"), """"id":"x\"y\\z"""")
+  }
+
+  test("rewriteId identity returns exact frames untouched") {
+    val h1   = """{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")
+    val b1   = Chunk.array("hello".getBytes("UTF-8"))
+    val e1   = """"}""".getBytes("UTF-8")
+    val hCtx = Fixtures.idContextOf(h1, RequestID.Num(1))
+    val eCtx = Fixtures.idContextOf(h1 ++ b1.toArray ++ e1, RequestID.Num(1))
+    val in   = List(
+      ResponseFrame.Header(Chunk.array(h1), Some(hCtx)),
+      ResponseFrame.Body(b1),
+      ResponseFrame.BodyEnd(Chunk.array(e1), Some(eCtx))
+    )
+    assertEquals(runRewrite(in, RequestID.Num(1), RequestID.Num(1)).toTry.get, in.toVector)
+  }
+
+  test("rewriteId streams ID-first responses with Body chunks preserved zero-copy") {
+    val h1   = """{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")
+    val b1   = Chunk.array(("x" * 64).getBytes("UTF-8"))
+    val e1   = """"}""".getBytes("UTF-8")
+    val hCtx = Fixtures.idContextOf(h1, RequestID.Num(1))
+    val eCtx = Fixtures.idContextOf(h1 ++ b1.toArray ++ e1, RequestID.Num(1))
+    val in   = List(
+      ResponseFrame.Header(Chunk.array(h1), Some(hCtx)),
+      ResponseFrame.Body(b1),
+      ResponseFrame.BodyEnd(Chunk.array(e1), Some(eCtx))
+    )
+    val out = runRewrite(in, RequestID.Num(1), RequestID.Txt("req-99")).toTry.get
+    assertEquals(bytesOf(out), s"""{"jsonrpc":"2.0","id":"req-99","result":"${"x" * 64}"}""")
+    assert(out(1).bytes eq b1)
+  }
+
+  test("rewriteId splices ID split across 2, 3, and 1-byte frames") {
+    // 3 frames (Header + Body + BodyEnd)
+    val s0   = """{"jsonrpc":"2.0","result":"ok","i""".getBytes("UTF-8")
+    val s1   = """d":12""".getBytes("UTF-8")
+    val s2   = """3}""".getBytes("UTF-8")
+    val sCtx = Fixtures.idContextOf(s0 ++ s1 ++ s2, RequestID.Num(123))
+    val out3 = runRewrite(
+      List(
+        ResponseFrame.Header(Chunk.array(s0), None),
+        ResponseFrame.Body(Chunk.array(s1)),
+        ResponseFrame.BodyEnd(Chunk.array(s2), Some(sCtx))
+      ),
+      RequestID.Num(123),
+      RequestID.Num(9999)
+    ).toTry.get
+    assertEquals(bytesOf(out3), """{"jsonrpc":"2.0","result":"ok","id":9999}""")
+
+    // 1-byte chunks
+    val full = """{"jsonrpc":"2.0","result":1,"id":"abc-123"}""".getBytes("UTF-8")
+    val bCtx = Fixtures.idContextOf(full, RequestID.Txt("abc-123"))
+    val oneB =
+      List(ResponseFrame.Header(Chunk.array(full.take(1)), None)) ++
+        full.slice(1, full.length - 1).toList.map(b => ResponseFrame.Body(Chunk.singleton(b))) :+
+        ResponseFrame.BodyEnd(Chunk.array(full.takeRight(1)), Some(bCtx))
+    val out1B = runRewrite(oneB, RequestID.Txt("abc-123"), RequestID.Num(7)).toTry.get
+    assertEquals(bytesOf(out1B), """{"jsonrpc":"2.0","result":1,"id":7}""")
+  }
+
+  test("rewriteId handles empty chunks, BodyEnd metadata, and escaped string IDs") {
+    val body = """{"jsonrpc":"2.0","id":1,"result":"ok"}""".getBytes("UTF-8")
+    val ctx  = Fixtures.idContextOf(body, RequestID.Num(1))
+    val meta = Chunk.array(""", "__meta": 1""".getBytes("UTF-8"))
+
+    val frames = List(
+      ResponseFrame.Header(Chunk.empty, None),
+      ResponseFrame.Body(Chunk.empty),
+      ResponseFrame.Body(Chunk.array(body)),
+      ResponseFrame.Body(Chunk.empty),
+      ResponseFrame.BodyEnd(Chunk.empty, Some(ctx), Some(meta))
+    )
+    val special = RequestID.Txt("""a"b\c""")
+    val out     = runRewrite(frames, RequestID.Num(1), special).toTry.get
+    assertEquals(bytesOf(out), """{"jsonrpc":"2.0","id":"a\"b\\c","result":"ok"}""")
+    out.last match
+      case ResponseFrame.BodyEnd(_, Some(outCtx), outMeta) =>
+        assertEquals(outCtx.value, special)
+        assertEquals(outMeta, Some(meta))
+      case other => fail(s"expected BodyEnd, got $other")
+  }
+
+  test("rewriteId handles single-frame and multi-frame errors and ErrorBodyEnd with id = None") {
+    val errFrame = ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(-32000, "err", None))
+    val errOut   = runRewrite(List(errFrame), RequestID.Num(1), RequestID.Num(9)).toTry.get
+    assert(errOut.head.isError)
+    assert(bytesOf(errOut).contains(""""id":9"""))
+
+    val errCtx = ErrorContext(ErrorSource.Node, Some(-32000), Some("boom"))
+    val eh     = """{"jsonrpc":"2.0","error":{"code":-32000,""".getBytes("UTF-8")
+    val eb     = """"message":"boom"},"i""".getBytes("UTF-8")
+    val ee     = """d":1}""".getBytes("UTF-8")
+    val idCtx  = Fixtures.idContextOf(eh ++ eb ++ ee, RequestID.Num(1))
+
+    val multiErr = runRewrite(
+      List(
+        ResponseFrame.ErrorHeader(Chunk.array(eh), errCtx),
+        ResponseFrame.ErrorBody(Chunk.array(eb), errCtx),
+        ResponseFrame.ErrorBodyEnd(Chunk.array(ee), Some(idCtx), errCtx)
+      ),
+      RequestID.Num(1),
+      RequestID.Txt("err-9")
+    ).toTry.get
+    assert(multiErr.forall(_.isError))
+    assertEquals(bytesOf(multiErr), """{"jsonrpc":"2.0","error":{"code":-32000,"message":"boom"},"id":"err-9"}""")
+
+    val nullIdBytes = """{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse"}}""".getBytes("UTF-8")
+    val nullIdEnd   = ResponseFrame.ErrorBodyEnd(Chunk.array(nullIdBytes), None, errCtx)
+    assertEquals(runRewrite(List(nullIdEnd), RequestID.Num(1), RequestID.Num(2)).toTry.get, Vector(nullIdEnd))
+  }
+
+  test("rewriteId rejects invalid bounds, propagates trailing errors, and handles empty/truncated streams") {
+    val h1       = """{"jsonrpc":"2.0","id":1,"result":1}""".getBytes("UTF-8")
+    val badEnd   = ResponseFrame.BodyEnd(Chunk.array(h1), Some(IDContext(RequestID.Num(1), 0, h1.length + 10)))
+    val errFrame = ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(-32000, "err", None))
+    val badErr   = errFrame.copy(id = Some(IDContext(RequestID.Num(1), 0, errFrame.bytes.size + 10)))
+
+    assert(runRewrite(List(badEnd), RequestID.Num(1), RequestID.Num(2)).left.exists(_.isInstanceOf[IOException]))
+    assert(runRewrite(List(badErr), RequestID.Num(1), RequestID.Num(2)).left.exists(_.isInstanceOf[IOException]))
+
+    // Empty and truncated streams
+    assertEquals(runRewrite(Nil, RequestID.Num(1), RequestID.Num(2)), Right(Vector.empty))
+    val truncated = List(
+      ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","result":1""".getBytes("UTF-8")), None),
+      ResponseFrame.Body(Chunk.array(""","more":2""".getBytes("UTF-8")))
+    )
+    assertEquals(runRewrite(truncated, RequestID.Num(1), RequestID.Num(2)), Right(Vector.empty))
+
+    // Trailing stream error after ID-last BodyEnd is propagated
+    val s0           = """{"jsonrpc":"2.0","result":"ok","id":1}""".getBytes("UTF-8")
+    val sCtx         = Fixtures.idContextOf(s0, RequestID.Num(1))
+    val boom         = new IllegalStateException("trailing-boom")
+    val withTrailErr = (Stream
+      .emits(List(ResponseFrame.Header(Chunk.empty, None), ResponseFrame.BodyEnd(Chunk.array(s0), Some(sCtx))))
+      .covary[Fallible] ++ Stream.raiseError[Fallible](boom))
+      .through(ResponseFrame.rewriteId(RequestID.Num(1), RequestID.Num(7)))
+      .compile
+      .toVector
+    assertEquals(withTrailErr, Left(boom))
+  }
