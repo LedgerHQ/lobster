@@ -359,13 +359,13 @@ dashboards: lobster: #Dashboard & {
 			]
 		},
 		{
-			title: "3. Backend — Latency & Errors"
+			title: "3. Backend — Traffic, Latency & Errors"
 			color: "orange"
 			grid:  {w: 6, h: 3}
 			#humanize: {
-				_header:   "Group 3: Backend Latency & Errors"
-				purpose:   "Isolates upstream node performance, error rates, and HTTP TTFB per remote."
-				firefight: "Use when p95 latency climbs, timeouts appear, or one upstream node degrades."
+				_header:   "Group 3: Backend Traffic, Latency & Errors"
+				purpose:   "Tracks upstream request volume per provider and isolates node performance, error rates, and HTTP TTFB per remote."
+				firefight: "Use to monitor provider request counts over time or when p95 latency climbs, timeouts appear, or one upstream node degrades."
 			}
 			panels: [
 				#Table & {
@@ -414,11 +414,43 @@ dashboards: lobster: #Dashboard & {
 					}
 				},
 				#Timeseries & {
+					title: "Backend RPC Requests Sent to Provider (count)"
+					queries: query1: "sum:\(M.lobster_remote_request_number){\(BackendRemote)} by {remote.name}.as_count()"
+					formulas: [{formula: "query1", alias: "RPC calls"}]
+					display:  "bars"
+					palette:  "dog_classic"
+					layout:   {x: 0, y: 3, width: 6, height: 3}
+					#humanize: {
+						_header:    "Backend RPC Requests Sent to Provider Over Time"
+						purpose:    "Total JSON-RPC calls sent to each backend provider over time (both succeeded and failed, regardless of outcome)."
+						firefight:  "Tracks upstream provider consumption and quota burn over time, or verifies traffic shifts during failover and load-balancer changes."
+						check_next: "Backend RPC Methods by Provider & Remote Summary Table."
+					}
+				},
+				#Table & {
+					title: "Backend RPC Methods by Provider"
+					queries: {
+						calls: {query: "sum:\(M.lobster_remote_request_number){\(BackendRemote)} by {remote.name,method}.as_count()", aggregator: "sum"}
+					}
+					columns: [
+						{formula: "calls", alias: "RPC calls", cell_display_mode: "bar"},
+					]
+					sort_by: 0
+					limit:   50
+					layout:  {x: 6, y: 3, width: 6, height: 3}
+					#humanize: {
+						_header:    "Backend RPC Methods Sent to Each Provider"
+						purpose:    "Breakdown of JSON-RPC methods sent to each backend provider (total calls regardless of outcome), ranked by volume."
+						firefight:  "Shows which RPC methods drive traffic to each provider, e.g. verifying Switch method routing or spotting costly methods hitting a paid provider."
+						check_next: "Backend RPC Requests Sent to Provider & Remote Summary Table."
+					}
+				},
+				#Timeseries & {
 					title: "Request Round-Trip Duration — p95 by Remote (ms)"
 					queries: query1: "top(p95:\(M.lobster_remote_batch_duration){\(Backend)} by {remote.name}, 8, 'mean', 'desc')"
 					formulas: [{formula: "query1", alias: "p95"}]
 					unit:     #Millis
-					layout:   {x: 0, y: 3, width: 4, height: 3}
+					layout:   {x: 0, y: 6, width: 4, height: 3}
 					#humanize: {
 						_header:    "Request Round-Trip Duration (p95 by Remote)"
 						purpose:    "p95 HTTP round-trip time over time (1 clean curve per remote, top 8 slowest)."
@@ -431,7 +463,7 @@ dashboards: lobster: #Dashboard & {
 					queries: query1: "top(p95:\(M.lobster_remote_http_ttfb){\(Remote)} by {remote.name}, 8, 'mean', 'desc')"
 					formulas: [{formula: "query1", alias: "p95 TTFB"}]
 					unit:     #Millis
-					layout:   {x: 4, y: 3, width: 4, height: 3}
+					layout:   {x: 4, y: 6, width: 4, height: 3}
 					#humanize: {
 						_header:    "HTTP Time-To-First-Byte (p95 by Remote)"
 						purpose:    "p95 time from request dispatch to HTTP response headers received over time (1 clean curve per remote, top 8 slowest)."
@@ -444,7 +476,7 @@ dashboards: lobster: #Dashboard & {
 					queries: query1: "sum:\(M.lobster_remote_http_inflight){\(Remote)} by {remote.name,instance_name}"
 					formulas: [{formula: "query1", alias: "in-flight"}]
 					palette:  "orange"
-					layout:   {x: 8, y: 3, width: 4, height: 3}
+					layout:   {x: 8, y: 6, width: 4, height: 3}
 					#humanize: {
 						_header:    "HTTP In-Flight Checked-Out Connections"
 						purpose:    "Active `client.run` connections currently checked out per remote."
