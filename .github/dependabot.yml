@@ -13,5 +13,8 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+    cooldown:
+      # Wait two weeks after an action release before opening its update PR.
+      default-days: 14
     commit-message:
       prefix: "build(deps): "
