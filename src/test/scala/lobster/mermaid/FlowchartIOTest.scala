@@ -193,7 +193,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
       """flowchart LR
         |id1[📝 Rewrite 💚]
         |id2[🌏 Parent 💚]
-        |id1 --eth_call => eth_call_v2--> id2""".stripMargin
+        |id1 --"eth_call => eth_call_v2"--> id2""".stripMargin
 
     sut(rewrite).map { actual =>
       assertEquals(actual, expected)
@@ -343,7 +343,7 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
       assert(actual.contains("id15[🌏 quicknode 💚]"))
 
       // Check relations
-      assert(actual.contains("id1 --ledger_sendMevProtectedTransaction => eth_sendRawTransaction--> id2"))
+      assert(actual.contains("""id1 --"ledger_sendMevProtectedTransaction => eth_sendRawTransaction"--> id2"""))
       assert(actual.contains("id2 --Primary 1️⃣--> id3"))
       assert(actual.contains("id2 --Fallback ⚠--> id6"))
       assert(actual.contains("id3 --50%--> id4") || actual.contains("id3 --50%\u200B--> id4"))
@@ -354,7 +354,9 @@ class FlowchartIOTest extends munit.CatsEffectSuite {
       assert(actual.contains("id7 --Fallback ⚠--> id14"))
       assert(actual.contains("id8 --Primary 1️⃣--> id9"))
       assert(actual.contains("id8 --Fallback ⚠--> id10"))
-      assert(actual.contains("id10 --historical_debug_traceBlockByNumber => debug_traceBlockByNumber--> id11"))
+      assert(
+        actual.contains("""id10 --"historical_debug_traceBlockByNumber => debug_traceBlockByNumber"--> id11""")
+      )
       assert(actual.contains("id11 --50%--> id12") || actual.contains("id11--50%\u200B--> id12"))
       assert(actual.contains("id11 --50%--> id13") || actual.contains("id11 --50%\u200B--> id13"))
     }
