@@ -141,8 +141,8 @@ object ParamSwitch:
     case Index(value: Int)
     case Field(name: String)
 
-  private val validPathPattern = """^\$(?:\[[0-9]+\]|\.[^.\[\]]+)+$""".r
-  private val segmentPattern   = """\[([0-9]+)\]|\.([^.\[\]]+)""".r
+  private val validPathPattern = """^\$(?:\[[0-9]+\]|\.[A-Za-z_][A-Za-z0-9_-]*)+$""".r
+  private val segmentPattern   = """\[([0-9]+)\]|\.([A-Za-z_][A-Za-z0-9_-]*)""".r
 
   def parsePath(raw: String): Either[String, List[PathSegment]] =
     if !validPathPattern.matches(raw) then

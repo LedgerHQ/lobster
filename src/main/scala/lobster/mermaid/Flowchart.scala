@@ -98,7 +98,8 @@ object Flowchart {
       ctx => ctx.define(remote, render)
 
     def addRelation(from: Remote, to: Remote, label: String): RemoteContext => RemoteContext =
-      ctx => ctx.addRelation(from, to, (a, b) => s"${ctx.id(a).show} --$label--> ${ctx.id(b).show}")
+      ctx =>
+        ctx.addRelation(from, to, (a, b) => s"${ctx.id(a).show} --${escapeRelationLabel(label)}--> ${ctx.id(b).show}")
 
   private def extractRemoteName(remote: Remote): String =
     remote match
@@ -284,8 +285,24 @@ object Flowchart {
              |  ${state.id(child).show}
              |end""".stripMargin
 
+  private val mermaidUnsafeLabelChars = Set('"', '|', '\n', '\r', '<', '>', '[', ']')
+
+  private def escapeRelationLabel(label: String): String =
+    val needsQuoting =
+      label.exists(mermaidUnsafeLabelChars.contains) ||
+        label.contains("--") ||
+        label.contains("==") ||
+        label.contains("-.")
+    if !needsQuoting then label
+    else
+      val escaped = label
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\"", "&quot;")
+      s""""$escaped""""
+
   private def -->(state: Context, label: String)(x: RemoteDesc, y: RemoteDesc): String =
-    s"${state.id(x).show} --$label--> ${state.id(y).show}"
+    s"${state.id(x).show} --${escapeRelationLabel(label)}--> ${state.id(y).show}"
 
   private case class Id(i: Int):
     def next: Id = Id(i + 1)

@@ -131,4 +131,49 @@ class FlowchartTest extends munit.CatsEffectSuite {
         |id1 --Default()--> id3""".stripMargin
     )
   }
+
+  test("param switch quotes and escapes special characters in descriptor diagram") {
+    val branchEndpoint = RemoteDesc.HttpEndpoint("branch.com", "http://branch.com")
+    val paramSwitch    = RemoteDesc.ParamSwitch(
+      path = "$[1].commitment",
+      remotes = List(
+        ParamBranch("a-->b", branchEndpoint),
+        ParamBranch("""a"b|c""", branchEndpoint)
+      ),
+      default = endpoint
+    )
+    val actual = sut(paramSwitch)
+    assertEquals(
+      actual,
+      """flowchart LR
+        |id1[Param Switch 🔀]
+        |id2[🌏 branch.com]
+        |id3[🌏 localhost:8080]
+        |id1 --"$[1].commitment=a-->b"--> id2
+        |id1 --"$[1].commitment=a&quot;b|c"--> id2
+        |id1 --Default--> id3""".stripMargin
+    )
+  }
+
+  test("param switch quotes and escapes special characters in live diagram") {
+    import lobster.Fixtures.RemoteMock
+    import lobster.SwitchHealthMode
+    import lobster.remotes.Switch
+
+    val branch      = RemoteMock(1, false)
+    val default     = RemoteMock(2, false)
+    val paramSwitch = Switch
+      .param(
+        "$[1].commitment",
+        Map("a-->b" -> branch, """a"b|c""" -> branch),
+        default,
+        SwitchHealthMode.AlwaysEnabled
+      )
+      .fold(err => fail(err), identity)
+
+    Flowchart.applyIO(paramSwitch).map { actual =>
+      assert(actual.contains("""--"$[1].commitment=a-->b"-->"""), actual)
+      assert(actual.contains("""--"$[1].commitment=a&quot;b|c"-->"""), actual)
+    }
+  }
 }
