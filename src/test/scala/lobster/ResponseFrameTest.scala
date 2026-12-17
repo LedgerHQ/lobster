@@ -324,3 +324,81 @@ class ResponseFrameTest extends FunSuite:
       .toVector
     assertEquals(withTrailErr, Left(boom))
   }
+
+  test("flattenBytes concatenates frame chunks accurately including empty chunks") {
+    val frames = Vector[ResponseFrame](
+      ResponseFrame.Header(Chunk.empty, None),
+      ResponseFrame.Body(Chunk.array("abc".getBytes("UTF-8"))),
+      ResponseFrame.Body(Chunk.empty),
+      ResponseFrame.BodyEnd(Chunk.array("defg".getBytes("UTF-8")), None)
+    )
+    val flat = ResponseFrame.flattenBytes(frames, 7)
+    assertEquals(new String(flat, "UTF-8"), "abcdefg")
+  }
+
+  test("errorResponse computes valid IDContext bounds for Num and escaped Txt IDs") {
+    val err = JrpcError(-32603, "internal", None)
+
+    val numFrame = ResponseFrame.lobsterErrorResponse(RequestID.Num(42), err)
+    val numCtx   = numFrame.id.getOrElse(fail("expected IDContext"))
+    val numBytes = numFrame.bytes.toArray
+    assert(numCtx.isValidFor(numBytes.length))
+    assertEquals(new String(numBytes.slice(numCtx.from, numCtx.to), "UTF-8"), """"id":42""")
+
+    val txtId    = RequestID.Txt("""x"y\z""")
+    val txtFrame = ResponseFrame.policyErrorResponse(txtId, err)
+    val txtCtx   = txtFrame.id.getOrElse(fail("expected IDContext"))
+    val txtBytes = txtFrame.bytes.toArray
+    assert(txtCtx.isValidFor(txtBytes.length))
+    assertEquals(new String(txtBytes.slice(txtCtx.from, txtCtx.to), "UTF-8"), """"id":"x\"y\\z"""")
+  }
+
+  test("rewriteId handles multi-frame errors and ErrorBodyEnd with id = None") {
+    import fs2.Fallible
+    import fs2.Stream
+
+    def run(frames: List[ResponseFrame], from: RequestID, to: RequestID): Either[Throwable, Vector[ResponseFrame]] =
+      Stream.emits(frames).covary[Fallible].through(ResponseFrame.rewriteId(from, to)).compile.toVector
+
+    val errCtx = ErrorContext(ErrorSource.Node, Some(-32000), Some("boom"))
+    val eh     = """{"jsonrpc":"2.0","error":{"code":-32000,""".getBytes("UTF-8")
+    val eb     = """"message":"boom"},"i""".getBytes("UTF-8")
+    val ee     = """d":1}""".getBytes("UTF-8")
+    val idCtx  = Fixtures.idContextOf(eh ++ eb ++ ee, RequestID.Num(1))
+
+    val multiErr = run(
+      List(
+        ResponseFrame.ErrorHeader(Chunk.array(eh), errCtx),
+        ResponseFrame.ErrorBody(Chunk.array(eb), errCtx),
+        ResponseFrame.ErrorBodyEnd(Chunk.array(ee), Some(idCtx), errCtx)
+      ),
+      RequestID.Num(1),
+      RequestID.Txt("err-9")
+    ).toTry.get
+    assertEquals(multiErr.size, 3)
+    assert(multiErr.forall(_.isError))
+    assertEquals(bytesOf(multiErr), """{"jsonrpc":"2.0","error":{"code":-32000,"message":"boom"},"id":"err-9"}""")
+
+    // ErrorBodyEnd with id = None (e.g. JSON-RPC "id": null) passes through untouched
+    val nullIdBytes = """{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse"}}""".getBytes("UTF-8")
+    val nullIdEnd   = ResponseFrame.ErrorBodyEnd(Chunk.array(nullIdBytes), None, errCtx)
+    val nullIdOut   = run(List(nullIdEnd), RequestID.Num(1), RequestID.Num(2)).toTry.get
+    assertEquals(nullIdOut, Vector(nullIdEnd))
+  }
+
+  test("rewriteId handles empty and truncated streams without BodyEnd") {
+    import fs2.Fallible
+    import fs2.Stream
+
+    def run(frames: List[ResponseFrame], from: RequestID, to: RequestID): Either[Throwable, Vector[ResponseFrame]] =
+      Stream.emits(frames).covary[Fallible].through(ResponseFrame.rewriteId(from, to)).compile.toVector
+
+    assertEquals(run(Nil, RequestID.Num(1), RequestID.Num(2)), Right(Vector.empty))
+
+    // Truncated ID-last stream (Header + Body, no BodyEnd) terminates empty without throwing
+    val truncated = List(
+      ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","result":1""".getBytes("UTF-8")), None),
+      ResponseFrame.Body(Chunk.array(""","more":2""".getBytes("UTF-8")))
+    )
+    assertEquals(run(truncated, RequestID.Num(1), RequestID.Num(2)), Right(Vector.empty))
+  }
