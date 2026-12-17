@@ -32,6 +32,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
 import org.typelevel.otel4s.metrics.Meter
+import org.typelevel.otel4s.sdk.testkit.metrics.MetricsTestkit
 import scala.concurrent.duration.*
 
 /**
@@ -58,14 +59,25 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
 
   private def withLobster(
       desc: LobsterDesc,
-      backends: List[(Int, HttpRoutes[IO])]
+      backends: List[(Int, HttpRoutes[IO])],
+      meter: Meter[IO] = Meter.noop[IO]
   ): Resource[IO, (Client[IO], Uri)] =
     for
       _       <- backends.traverse_((p, r) => startBackend(p, r))
-      remotes <- MultiInterpreter(Meter.noop[IO], desc.cache).runA(desc.remote)
-      _       <- LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, Meter.noop[IO])
+      remotes <- MultiInterpreter(meter, desc.cache).runA(desc.remote)
+      _       <- LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, meter)
       client  <- EmberClientBuilder.default[IO].withMaxTotal(200).withMaxPerKey(_ => 200).build
     yield (client, Uri.unsafeFromString(s"http://localhost:${desc.port.value}/"))
+
+  private def awaitJoined(testkit: MetricsTestkit[IO], method: String): IO[Unit] =
+    def loop: IO[Unit] =
+      testkit.collectMetrics.flatMap { metrics =>
+        val joined = MetricsProbe
+          .counterPoints(metrics.toList, "lobster_remote_coalesce_joined_number")
+          .exists(p => p.attributes.get("method").contains(method) && p.value >= 1L)
+        if joined then IO.unit else IO.sleep(5.millis) *> loop
+      }
+    loop.timeout(5.seconds)
 
   private def postJson(client: Client[IO], uri: Uri, body: Json): IO[Json] =
     client
@@ -588,44 +600,50 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
       )
-      _ <- withLobster(desc, List(backendPort -> routes)).use { (client, uri) =>
+      _ <- MetricsTestkit.inMemory[IO]().use { testkit =>
         for
-          // 1. Flaky backend: both concurrent callers get the 500 error (1 upstream call, not cached)
-          fFlaky1    <- postJson(client, uri, rpcCall(1.asJson, "flaky")).start
-          _          <- flakyStarted.get
-          fFlaky2    <- postJson(client, uri, rpcCall(2.asJson, "flaky")).start
-          _          <- IO.sleep(40.millis)
-          _          <- flakyRelease.complete(())
-          flakyRes   <- (fFlaky1.joinWithNever, fFlaky2.joinWithNever).mapN(List(_, _))
-          flakyCount <- flakyCalls.get
-          flakyAfter <- postJson(client, uri, rpcCall(3.asJson, "flaky"))
-          // 2. Leader disconnects mid-flight: producer stays alive for attached follower
-          fLeader   <- postJson(client, uri, rpcCall(10.asJson, "cancel_me")).start
-          _         <- started.get
-          fFollower <- postJson(client, uri, rpcCall(11.asJson, "cancel_me")).start
-          _         <- IO.sleep(40.millis)
-          _         <- fLeader.cancel.start
-          _         <- IO.sleep(20.millis)
-          _         <- hangLeader.complete(())
-          rFollower <- fFollower.joinWithNever
-          cmCount   <- cancelMeCalls.get
-          // 3. Backend crashes mid-object: neither leader nor follower receives truncated valid JSON
-          cutRes <- (1 to 4).toList.parTraverse(i => postJson(client, uri, rpcCall(i.asJson, "cut_mid_stream")).attempt)
-          // 4. Proxy remains healthy for subsequent calls
-          after <- postJson(client, uri, rpcCall(99.asJson, "healthy_after"))
-        yield
-          assertEquals(flakyCount, 1)
-          assert(flakyRes.forall(_.hcursor.downField("error").succeeded), s"expected errors, got $flakyRes")
-          assertEquals(flakyRes.map(_.hcursor.get[Int]("id")), List(Right(1), Right(2)))
-          assert(flakyAfter.hcursor.downField("result").succeeded, s"expected uncached recovery, got $flakyAfter")
-          assertEquals(cmCount, 1)
-          assertEquals(rFollower.hcursor.get[Int]("id"), Right(11))
-          assertEquals(rFollower.hcursor.get[String]("result"), Right("late"))
-          assert(
-            cutRes.forall(r => r.isLeft || r.exists(_.hcursor.downField("error").succeeded)),
-            s"expected mid-stream cut to fail or return JSON-RPC error, got $cutRes"
-          )
-          assertEquals(after.hcursor.get[Int]("id"), Right(99))
+          meter <- testkit.meterProvider.get("test")
+          _     <- withLobster(desc, List(backendPort -> routes), meter).use { (client, uri) =>
+            for
+              // 1. Flaky backend: both concurrent callers get the 500 error (1 upstream call, not cached)
+              fFlaky1    <- postJson(client, uri, rpcCall(1.asJson, "flaky")).start
+              _          <- flakyStarted.get
+              fFlaky2    <- postJson(client, uri, rpcCall(2.asJson, "flaky")).start
+              _          <- awaitJoined(testkit, "flaky")
+              _          <- flakyRelease.complete(())
+              flakyRes   <- (fFlaky1.joinWithNever, fFlaky2.joinWithNever).mapN(List(_, _))
+              flakyCount <- flakyCalls.get
+              flakyAfter <- postJson(client, uri, rpcCall(3.asJson, "flaky"))
+              // 2. Leader disconnects mid-flight: producer stays alive for attached follower
+              fLeader   <- postJson(client, uri, rpcCall(10.asJson, "cancel_me")).start
+              _         <- started.get
+              fFollower <- postJson(client, uri, rpcCall(11.asJson, "cancel_me")).start
+              _         <- awaitJoined(testkit, "cancel_me")
+              _         <- fLeader.cancel.start
+              _         <- IO.sleep(20.millis)
+              _         <- hangLeader.complete(())
+              rFollower <- fFollower.joinWithNever
+              cmCount   <- cancelMeCalls.get
+              // 3. Backend crashes mid-object: neither leader nor follower receives truncated valid JSON
+              cutRes <- (1 to 4).toList
+                .parTraverse(i => postJson(client, uri, rpcCall(i.asJson, "cut_mid_stream")).attempt)
+              // 4. Proxy remains healthy for subsequent calls
+              after <- postJson(client, uri, rpcCall(99.asJson, "healthy_after"))
+            yield
+              assertEquals(flakyCount, 1)
+              assert(flakyRes.forall(_.hcursor.downField("error").succeeded), s"expected errors, got $flakyRes")
+              assertEquals(flakyRes.map(_.hcursor.get[Int]("id")), List(Right(1), Right(2)))
+              assert(flakyAfter.hcursor.downField("result").succeeded, s"expected uncached recovery, got $flakyAfter")
+              assertEquals(cmCount, 1)
+              assertEquals(rFollower.hcursor.get[Int]("id"), Right(11))
+              assertEquals(rFollower.hcursor.get[String]("result"), Right("late"))
+              assert(
+                cutRes.forall(r => r.isLeft || r.exists(_.hcursor.downField("error").succeeded)),
+                s"expected mid-stream cut to fail or return JSON-RPC error, got $cutRes"
+              )
+              assertEquals(after.hcursor.get[Int]("id"), Right(99))
+          }
+        yield ()
       }
     yield ()
   }
