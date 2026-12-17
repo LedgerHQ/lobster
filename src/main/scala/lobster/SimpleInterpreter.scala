@@ -280,7 +280,6 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
           case d: RemoteDesc.WsEndpoint   => d.name
           case d: RemoteDesc.Instrumented => d.name
           case d: RemoteDesc.Cache        => d.name
-          case d: RemoteDesc.Coalesce     => d.name
           case d: RemoteDesc.Backpressure => d.name
           case _                          => "outlier_detection"
         next(remote.remote).flatMap { child =>
