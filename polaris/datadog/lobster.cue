@@ -424,21 +424,25 @@ dashboards: lobster: #Dashboard & {
 						_header:    "Backend RPC Requests Sent to Provider Over Time"
 						purpose:    "Total JSON-RPC calls sent to each backend provider over time (both succeeded and failed, regardless of outcome)."
 						firefight:  "Tracks upstream provider consumption and quota burn over time, or verifies traffic shifts during failover and load-balancer changes."
-						check_next: "Backend HTTP Requests (Batches) Sent to Provider & Remote Summary Table."
+						check_next: "Backend RPC Methods by Provider & Remote Summary Table."
 					}
 				},
-				#Timeseries & {
-					title: "Backend HTTP Requests (Batches) Sent to Provider (count)"
-					queries: query1: "sum:\(M.lobster_remote_batch_number){\(Backend)} by {remote.name}.as_count()"
-					formulas: [{formula: "query1", alias: "HTTP requests"}]
-					display:  "bars"
-					palette:  "cool"
-					layout:   {x: 6, y: 3, width: 6, height: 3}
+				#Table & {
+					title: "Backend RPC Methods by Provider"
+					queries: {
+						calls: {query: "sum:\(M.lobster_remote_request_number){\(BackendRemote)} by {remote.name,method}.as_count()", aggregator: "sum"}
+					}
+					columns: [
+						{formula: "calls", alias: "RPC calls", cell_display_mode: "bar"},
+					]
+					sort_by: 0
+					limit:   50
+					layout:  {x: 6, y: 3, width: 6, height: 3}
 					#humanize: {
-						_header:    "Backend HTTP Requests (Batches) Sent to Provider Over Time"
-						purpose:    "Total HTTP requests (batches / network round trips) sent to each backend provider over time across all exit statuses (success, error, canceled)."
-						firefight:  "Shows raw HTTP request volume hitting each provider regardless of batch size or failure/cancellation, useful for HTTP-level provider quotas."
-						check_next: "Avg Batch Size (RPC calls / HTTP req) & Remote Summary Table."
+						_header:    "Backend RPC Methods Sent to Each Provider"
+						purpose:    "Breakdown of JSON-RPC methods sent to each backend provider (total calls regardless of outcome), ranked by volume."
+						firefight:  "Shows which RPC methods drive traffic to each provider, e.g. verifying Switch method routing or spotting costly methods hitting a paid provider."
+						check_next: "Backend RPC Requests Sent to Provider & Remote Summary Table."
 					}
 				},
 				#Timeseries & {
