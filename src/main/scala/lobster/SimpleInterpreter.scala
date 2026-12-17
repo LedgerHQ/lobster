@@ -225,6 +225,17 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
           Switch.queryParam(remote.key, branches.toMap, default, remote.healthMode)
         }
 
+      case remote: RemoteDesc.ParamSwitch =>
+        val branches = remote.remotes.traverse { branch =>
+          next(branch.remote).tupleLeft(branch.value)
+        }
+        val default = next(remote.default)
+        (branches, default).tupled.flatMap { (branches, default) =>
+          Switch.param(remote.path, branches.toMap, default, remote.healthMode) match
+            case Right(sw) => sw.pure
+            case Left(err) => IllegalArgumentException(err).raiseError
+        }
+
       case RemoteDesc.Deny => Eff.fromIO(IO.pure(Deny))
 
       case remote: RemoteDesc.MethodFilter =>

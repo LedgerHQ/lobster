@@ -25,6 +25,7 @@ _cueConfigDefs: {
 	"#WeightedRemote":     cfg.#WeightedRemote
 	"#SwitchBranch":       cfg.#SwitchBranch
 	"#QueryParamBranch":   cfg.#QueryParamBranch
+	"#ParamBranch":        cfg.#ParamBranch
 	"#HttpEndpoint":       cfg.#HttpEndpoint
 	"#WsEndpoint":         cfg.#WsEndpoint
 	"#LoadBalancer":       cfg.#LoadBalancer
@@ -34,6 +35,7 @@ _cueConfigDefs: {
 	"#JrpcFailover":       cfg.#JrpcFailover
 	"#Switch":             cfg.#Switch
 	"#QueryParamSwitch":   cfg.#QueryParamSwitch
+	"#ParamSwitch":        cfg.#ParamSwitch
 	"#Rewrite":            cfg.#Rewrite
 	"#Instrumented":       cfg.#Instrumented
 	"#Cache":              cfg.#Cache
