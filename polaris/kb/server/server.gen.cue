@@ -17,7 +17,7 @@ serverCatalog: {
 		telemetry:            "Yes"
 		parsing:              "Strict"
 		cacheMaxBytes:        67108864
-		maxIncomingBatchSize: 100
+		maxIncomingBatchSize: 1000
 	}
 	errorCodes: [
 		{name: "ParseError", code: -32700, origin: "jsonrpc-2.0"},

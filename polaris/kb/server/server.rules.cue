@@ -16,7 +16,7 @@ serverChecks: {
 	"S1a: default host is 0.0.0.0":             serverCatalog.defaults.host == "0.0.0.0"
 	"S1b: default port is 8082":                serverCatalog.defaults.port == 8082
 	"S1c: default adminPort is 18082":          serverCatalog.defaults.adminPort == 18082
-	"S1d: default maxIncomingBatchSize is 100": serverCatalog.defaults.maxIncomingBatchSize == 100
+	"S1d: default maxIncomingBatchSize is 1000": serverCatalog.defaults.maxIncomingBatchSize == 1000
 	"S1e: default cache budget is 64 MiB":      serverCatalog.defaults.cacheMaxBytes == 67108864
 	"S1f: default parser mode is Strict":       serverCatalog.defaults.parsing == "Strict"
 
