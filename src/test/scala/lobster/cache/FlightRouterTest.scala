@@ -11,6 +11,7 @@ import cats.effect.Ref
 import fs2.Chunk
 import fs2.Stream
 import fs2.concurrent.SignallingRef
+import io.circe.parser.parse
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import lobster.*
@@ -54,6 +55,22 @@ class FlightRouterTest extends CatsEffectSuite:
     val ctx = id.map(n => Fixtures.idContextOf(bytes, RequestID.Num(n)))
     ResponseFrame.BodyEnd(Chunk.array(bytes), ctx, None)
 
+  /**
+   * Closing fragment for [[headerWithId]] carrying the assembled object's [[IDContext]].
+   */
+  private def bodyEndForHeader(id: Int): ResponseFrame.BodyEnd =
+    val bytes = """"0x1"}""".getBytes(UTF_8)
+    val full  = headerWithId(id).bytes.toArray ++ bytes
+    ResponseFrame.BodyEnd(Chunk.array(bytes), Some(Fixtures.idContextOf(full, RequestID.Num(id))), None)
+
+  /**
+   * Closing fragment for [[headerWithoutId]] carrying an ID-last field with bounds over the assembled object.
+   */
+  private def bodyEndFragment(id: Int): ResponseFrame.BodyEnd =
+    val bytes = s""""0x1","id":$id}""".getBytes(UTF_8)
+    val full  = headerWithoutId.bytes.toArray ++ bytes
+    ResponseFrame.BodyEnd(Chunk.array(bytes), Some(Fixtures.idContextOf(full, RequestID.Num(id))), None)
+
   private val errCtx = ErrorContext(ErrorSource.Node, Some(-32700), Some("parse error"))
 
   private val errorHeader: ResponseFrame.ErrorHeader =
@@ -68,6 +85,25 @@ class FlightRouterTest extends CatsEffectSuite:
       case None    => """{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}""".getBytes(UTF_8)
     val ctx = id.map(n => Fixtures.idContextOf(bytes, RequestID.Num(n)))
     ResponseFrame.ErrorBodyEnd(Chunk.array(bytes), ctx, errCtx)
+
+  /**
+   * Closing fragment for [[errorHeader]] (or [[errorHeader]] + [[errorBody]]).
+   */
+  private def errorBodyEndFragment(id: Option[Int], afterBody: Boolean = false): ResponseFrame.ErrorBodyEnd =
+    val prefix = if afterBody then "" else """"code":-32000,"message":"boom"}"""
+    val bytes  = id match
+      case Some(n) => s"""$prefix,"id":$n}""".getBytes(UTF_8)
+      case None    => s"""$prefix,"id":null}""".getBytes(UTF_8)
+    val full =
+      errorHeader.bytes.toArray ++ (if afterBody then errorBody.bytes.toArray else Array.emptyByteArray) ++ bytes
+    val ctx = id.map(n => Fixtures.idContextOf(full, RequestID.Num(n)))
+    ResponseFrame.ErrorBodyEnd(Chunk.array(bytes), ctx, errCtx)
+
+  private def assertValidJsonWithId(bytes: Array[Byte], expectedId: Int): Unit =
+    val raw  = new String(bytes, UTF_8)
+    val json = parse(raw).fold(err => fail(s"invalid JSON '$raw': $err"), identity)
+    assert(json.isObject, s"expected JSON object, got: $raw")
+    assertEquals(json.hcursor.downField("id").as[Int], Right(expectedId), s"unexpected id in $raw")
 
   private def runAll(
       targets: List[Target],
@@ -253,6 +289,7 @@ class FlightRouterTest extends CatsEffectSuite:
       Event.UpstreamError(new IOException("upstream boom"))
     )
 
+    // Structural framing invariant (not JSON syntax): completed objects must follow valid frame sequences.
     def isWellFormedObject(frames: List[ResponseFrame]): Boolean =
       frames match
         case Nil                                 => false
@@ -385,14 +422,14 @@ class FlightRouterTest extends CatsEffectSuite:
         def subscribers: Stream[IO, Int]        = subs.discrete
       (Target(RequestID.Num(id), writer), log)
 
-  test("route: publishes frames, invokes store, and completes targets") {
+  test("route: publishes valid JSON frames, invokes store with valid JSON, and completes targets") {
     for
       subs      <- SignallingRef[IO].of(1)
       (t1, l1)  <- recordingTarget(1, subs)
       (t2, l2)  <- recordingTarget(2, subs)
-      storedRef <- Ref.of[IO, List[RequestID]](Nil)
-      store: StoreFn = (id, _, _, _) => storedRef.update(_ :+ id)
-      upstream       = Stream.emits(List(headerWithId(1), bodyEnd(Some(1)), headerWithId(2), bodyEnd(Some(2))))
+      storedRef <- Ref.of[IO, List[(RequestID, Array[Byte])]](Nil)
+      store: StoreFn = (id, bytes, _, _) => storedRef.update(_ :+ (id -> bytes))
+      upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1), headerWithoutId, bodyEndFragment(2)))
       _      <- FlightRouter.route(NonEmptyList.of(t1, t2), upstream, maxBytes = 4096L, shouldStore = true, store)
       e1     <- l1.get
       e2     <- l2.get
@@ -400,7 +437,13 @@ class FlightRouterTest extends CatsEffectSuite:
     yield
       assertEquals(e1.last, WriterEvent.Completed)
       assertEquals(e2.last, WriterEvent.Completed)
-      assertEquals(stored, List(RequestID.Num(1), RequestID.Num(2)))
+      val pub1 = e1.collect { case WriterEvent.Published(f) => f.bytes.toArray }.flatten.toArray
+      val pub2 = e2.collect { case WriterEvent.Published(f) => f.bytes.toArray }.flatten.toArray
+      assertValidJsonWithId(pub1, 1)
+      assertValidJsonWithId(pub2, 2)
+      assertEquals(stored.map(_._1), List(RequestID.Num(1), RequestID.Num(2)))
+      assertValidJsonWithId(stored(0)._2, 1)
+      assertValidJsonWithId(stored(1)._2, 2)
   }
 
   test("route: isolates Action.Store failures without failing the target") {
@@ -408,7 +451,7 @@ class FlightRouterTest extends CatsEffectSuite:
       subs     <- SignallingRef[IO].of(1)
       (t1, l1) <- recordingTarget(1, subs)
       store: StoreFn = (_, _, _, _) => IO.raiseError(new RuntimeException("store boom"))
-      upstream       = Stream.emits(List(headerWithId(1), bodyEnd(Some(1))))
+      upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1)))
       _  <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = true, store)
       e1 <- l1.get
     yield
@@ -465,7 +508,7 @@ class FlightRouterTest extends CatsEffectSuite:
       (t1, l1) <- recordingTarget(1, subs)
       inStore  <- Deferred[IO, Unit]
       store: StoreFn = (_, _, _, _) => inStore.complete(()) *> IO.never
-      upstream       = Stream.emits(List(headerWithId(1), bodyEnd(Some(1))))
+      upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1)))
       fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = true, store).start
       _   <- inStore.get
       _   <- fib.cancel.timeout(2.seconds)
@@ -580,7 +623,7 @@ class FlightRouterTest extends CatsEffectSuite:
     assertEquals(bOver.asInstanceOf[RouterState.Active].phase, ObjectPhase.Oversized)
 
     // BufferingResult + BodyEnd exact boundary (== maxBufferBytes succeeds, -1 fails target)
-    val end1        = bodyEnd(Some(1))
+    val end1        = bodyEndFragment(1)
     val resTotal    = hLen + end1.byteSize.toLong
     val (_, rEndOk) = FlightRouter.transition(
       hOk,
@@ -612,6 +655,7 @@ class FlightRouterTest extends CatsEffectSuite:
     )
     assert(rEndOk.exists(_.isInstanceOf[Action.Store]))
     assert(rEndOk.contains(Action.Complete(t1)))
+    assertValidJsonWithId(rEndOk.collect { case Action.Publish(_, f) => f.bytes.toArray }.flatten.toArray, 1)
     assert(!rEndNoSt.exists(_.isInstanceOf[Action.Store]))
     assert(!rEndNoSt.contains(Action.Evict(t1)))
     assert(rEndEvict.contains(Action.Evict(t1)))
@@ -626,11 +670,12 @@ class FlightRouterTest extends CatsEffectSuite:
     assertEquals(ebOver.asInstanceOf[RouterState.Active].phase, ObjectPhase.Oversized)
 
     // BufferingError + ErrorBodyEnd exact boundary
-    val errEnd2       = errorBodyEnd(Some(2))
+    val errEnd2       = errorBodyEndFragment(Some(2))
     val errTotal      = ehLen + errEnd2.byteSize.toLong
     val (_, eEndOk)   = FlightRouter.transition(ehOk, Event.Frame(errEnd2), 1024L, true, maxBufferBytes = errTotal)
     val (_, eEndOver) = FlightRouter.transition(ehOk, Event.Frame(errEnd2), 1024L, true, maxBufferBytes = errTotal - 1)
     assert(eEndOk.contains(Action.Complete(t2)))
+    assertValidJsonWithId(eEndOk.collect { case Action.Publish(_, f) => f.bytes.toArray }.flatten.toArray, 2)
     assert(eEndOver.exists { case Action.Fail(t, _) => t == t2; case _ => false })
 
     // Idle + ErrorBodyEnd(None) fallback exact boundary
@@ -683,8 +728,10 @@ class FlightRouterTest extends CatsEffectSuite:
     val (s1, a1) = FlightRouter.transition(single, Event.Frame(errorHeader), 1024L, shouldStore = true)
     assertEquals(s1.asInstanceOf[RouterState.Active].phase, ObjectPhase.StreamingError(t1))
     assert(a1.contains(Action.Evict(t1)))
-    val (_, a2) = FlightRouter.transition(s1, Event.Frame(errorBodyEnd(None)), 1024L, shouldStore = true)
+    val (_, a2) = FlightRouter.transition(s1, Event.Frame(errorBodyEndFragment(None)), 1024L, shouldStore = true)
     assert(a2.contains(Action.Complete(t1)))
+    val assembledErr = (a1 ++ a2).collect { case Action.Publish(_, f) => f.bytes.toArray }.flatten.toArray
+    assert(parse(new String(assembledErr, UTF_8)).exists(_.isObject))
 
     // Multi-target: after target 1 finishes (1 remaining), Header(None) must STILL buffer, not stream
     val t2      = targetFor(2)
@@ -722,7 +769,13 @@ class FlightRouterTest extends CatsEffectSuite:
       w2       = Target(RequestID.Num(2), mkWriter(sub2))
       upstream = Stream.exec(gate.complete(()) *> IO.never)
       fib <- FlightRouter
-        .route(NonEmptyList.of(w1, w2), upstream, maxBytes = 1024L, shouldStore = false, store = (_, _, _, _) => IO.unit)
+        .route(
+          NonEmptyList.of(w1, w2),
+          upstream,
+          maxBytes = 1024L,
+          shouldStore = false,
+          store = (_, _, _, _) => IO.unit
+        )
         .start
       _ <- gate.get.timeout(2.seconds)
       _ <- sub1.set(0)
