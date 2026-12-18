@@ -23,7 +23,7 @@ class SingleflightTest extends CatsEffectSuite:
     for
       store <- Ref.of[IO, Map[String, String]](Map.empty)
       _     <- makeSingleflight(k => store.get.map(_.get(k))).use { sf =>
-        sf.reserve("k1", 1, (v, _) => Some(List(v))).use {
+        sf.reserve("k1", 1).use {
           case Singleflight.Lease.Fill(s1, writer) =>
             for
               gate <- Deferred[IO, Unit]
@@ -38,7 +38,7 @@ class SingleflightTest extends CatsEffectSuite:
               )
               _ <- gate.get
               // Concurrent caller joins the in-flight stream
-              joined <- sf.reserve("k1", 2, (v, _) => Some(List(v))).use {
+              joined <- sf.reserve("k1", 2).use {
                 case Singleflight.Lease.Joined(meta, s2) =>
                   for
                     f1 <- s1.compile.toList.start
@@ -50,7 +50,7 @@ class SingleflightTest extends CatsEffectSuite:
                 case other => fail(s"expected Joined, got $other")
               }
               // Immediately after complete, next caller sees Hit directly from backing cache
-              after <- sf.reserve("k1", 3, (v, _) => Some(List(v))).use(IO.pure)
+              after <- sf.reserve("k1", 3).use(IO.pure)
             yield
               assertEquals(joined, (1, List("chunk-1", "chunk-2"), List("chunk-1", "chunk-2")))
               assertEquals(after, Singleflight.Lease.Hit("chunk-1+chunk-2"))
@@ -60,18 +60,75 @@ class SingleflightTest extends CatsEffectSuite:
     yield ()
   }
 
+  test(
+    "backing hit during readBacking delivers Hit directly to both leader and waiting follower without creating a channel"
+  ) {
+    for
+      inRead       <- Deferred[IO, Unit]
+      releaseRead  <- Deferred[IO, Option[String]]
+      channelCount <- Ref.of[IO, Int](0)
+      countingChan = channelCount.update(_ + 1) *> ReplayTopic.create[String]
+      _ <- Singleflight
+        .resource[String, Int, String, String](_ => inRead.complete(()) *> releaseRead.get, countingChan)
+        .use { sf =>
+          for
+            leaderFib <- sf.reserve("k-race", 1).use(IO.pure).start
+            _         <- inRead.get
+            // Follower arrives while leader is inside readBacking
+            followerFib <- sf.reserve("k-race", 2).use(IO.pure).start
+            _           <- IO.sleep(20.millis)
+            _           <- releaseRead.complete(Some("cached-value"))
+            leaderRes   <- leaderFib.joinWithNever.timeout(2.seconds)
+            followerRes <- followerFib.joinWithNever.timeout(2.seconds)
+            created     <- channelCount.get
+          yield
+            assertEquals(leaderRes, Singleflight.Lease.Hit("cached-value"))
+            assertEquals(followerRes, Singleflight.Lease.Hit("cached-value"))
+            assertEquals(created, 0)
+        }
+    yield ()
+  }
+
+  test("leader canceled during readBacking wakes waiting follower cleanly and evicts key") {
+    for
+      inRead      <- Deferred[IO, Unit]
+      blockLeader <- Ref.of[IO, Boolean](true)
+      readBacking = (_: String) =>
+        blockLeader.getAndSet(false).flatMap {
+          case true  => inRead.complete(()) *> IO.never
+          case false => IO.pure(None)
+        }
+      _ <- makeSingleflight(readBacking).use { sf =>
+        for
+          leaderFib   <- sf.reserve("k-cancel", 1).use(IO.pure).start
+          _           <- inRead.get
+          followerFib <- sf.reserve("k-cancel", 2).use(IO.pure).start
+          _           <- IO.sleep(20.millis)
+          _           <- leaderFib.cancel
+          followerRes <- followerFib.joinWithNever.timeout(2.seconds)
+          nextRes     <- sf.reserve("k-cancel", 3).use {
+            case Singleflight.Lease.Fill(_, _) => IO.pure(true)
+            case _                             => IO.pure(false)
+          }
+        yield
+          assertEquals(followerRes, Singleflight.Lease.Bypass())
+          assert(nextRes)
+      }
+    yield ()
+  }
+
   test("unstarted reservation unwinds cleanly on cancel so next caller gets a fresh Fill") {
     makeSingleflight(_ => IO.pure(None)).use { sf =>
       for
         entered <- Deferred[IO, Unit]
         fiber   <- sf
-          .reserve("k", 1, (v, _) => Some(List(v)))
+          .reserve("k", 1)
           .use(_ => entered.complete(()) *> IO.never)
           .start
         _ <- entered.get
         _ <- fiber.cancel
         // Next caller must observe a fresh Fill (reservation was aborted and evicted)
-        next <- sf.reserve("k", 2, (v, _) => Some(List(v))).use {
+        next <- sf.reserve("k", 2).use {
           case Singleflight.Lease.Fill(_, _) => IO.pure(true)
           case _                             => IO.pure(false)
         }
@@ -81,7 +138,7 @@ class SingleflightTest extends CatsEffectSuite:
 
   test("evictAndStopReplay lets attached follower finish while late caller starts a fresh flight") {
     makeSingleflight(_ => IO.pure(None)).use { sf =>
-      sf.reserve("big", 1, (v, _) => Some(List(v))).use {
+      sf.reserve("big", 1).use {
         case Singleflight.Lease.Fill(s1, writer) =>
           for
             p1Sent <- Deferred[IO, Unit]
@@ -94,13 +151,13 @@ class SingleflightTest extends CatsEffectSuite:
                 writer.complete
             )
             _   <- p1Sent.get
-            res <- sf.reserve("big", 2, (v, _) => Some(List(v))).use {
+            res <- sf.reserve("big", 2).use {
               case Singleflight.Lease.Joined(_, s2) =>
                 for
                   f1   <- s1.compile.toList.start
                   f2   <- s2.compile.toList.start
                   _    <- writer.evictAndStopReplay
-                  late <- sf.reserve("big", 3, (v, _) => Some(List(v))).use {
+                  late <- sf.reserve("big", 3).use {
                     case Singleflight.Lease.Fill(_, _) => IO.pure("new-flight")
                     case Singleflight.Lease.Bypass()   => IO.pure("bypass")
                     case other                         => IO.pure(other.toString)
@@ -123,24 +180,16 @@ class SingleflightTest extends CatsEffectSuite:
   test("launch guarantees abort and inFlight eviction even when supervised program exits without closing") {
     makeSingleflight(_ => IO.pure(None)).use { sf =>
       for
-        _ <- sf.reserve("k-leak", 1, (v, _) => Some(List(v))).use {
+        _ <- sf.reserve("k-leak", 1).use {
           case Singleflight.Lease.Fill(s, writer) =>
             sf.launch(List(writer))(IO.unit) *> s.compile.drain.attempt.void
           case other => fail(s"expected Fill, got $other")
         }
-        next <- sf.reserve("k-leak", 2, (v, _) => Some(List(v))).use {
+        next <- sf.reserve("k-leak", 2).use {
           case Singleflight.Lease.Fill(_, _) => IO.pure(true)
           case _                             => IO.pure(false)
         }
       yield assert(next)
-    }
-  }
-
-  test("reserve returns Bypass to leader when onBackingHit returns None") {
-    makeSingleflight(_ => IO.pure(Some("corrupt"))).use { sf =>
-      sf.reserve("bad", 1, (_, _) => None).use { lease =>
-        IO(assertEquals(lease, Singleflight.Lease.Bypass()))
-      }
     }
   }
 
@@ -159,7 +208,7 @@ class SingleflightTest extends CatsEffectSuite:
           Resource.pure(Some(Stream.evalSeq(closed.get *> published.get)))
 
     Singleflight.resource[String, Int, String, String](_ => IO.pure(None), stubChannel).use { sf =>
-      sf.reserve("custom", 1, (v, _) => Some(List(v))).use {
+      sf.reserve("custom", 1).use {
         case Singleflight.Lease.Fill(stream, writer) =>
           for
             _      <- sf.launch(List(writer))(writer.publish("hello") *> writer.complete)
