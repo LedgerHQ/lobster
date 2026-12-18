@@ -551,3 +551,188 @@ class FlightRouterTest extends CatsEffectSuite:
     )
     assert(errEndActs.exists { case Action.Fail(t, _) => t == t2; case _ => false })
   }
+
+  test("maxBufferBytes exact boundaries for buffered result, error, and fallback error") {
+    val t1   = targetFor(1)
+    val t2   = targetFor(2)
+    val init = RouterState.initial(Map(t1.id -> t1, t2.id -> t2))
+
+    // Header exact boundary == maxBufferBytes stays BufferingResult; -1 goes Oversized
+    val hLen       = headerWithoutId.byteSize.toLong
+    val (hOk, _)   = FlightRouter.transition(init, Event.Frame(headerWithoutId), 1024L, true, maxBufferBytes = hLen)
+    val (hOver, _) = FlightRouter.transition(init, Event.Frame(headerWithoutId), 1024L, true, maxBufferBytes = hLen - 1)
+    assert(hOk.asInstanceOf[RouterState.Active].phase.isInstanceOf[ObjectPhase.BufferingResult])
+    assertEquals(hOver.asInstanceOf[RouterState.Active].phase, ObjectPhase.Oversized)
+
+    // ErrorHeader exact boundary == maxBufferBytes stays BufferingError; -1 goes Oversized
+    val ehLen       = errorHeader.byteSize.toLong
+    val (ehOk, _)   = FlightRouter.transition(init, Event.Frame(errorHeader), 1024L, true, maxBufferBytes = ehLen)
+    val (ehOver, _) = FlightRouter.transition(init, Event.Frame(errorHeader), 1024L, true, maxBufferBytes = ehLen - 1)
+    assert(ehOk.asInstanceOf[RouterState.Active].phase.isInstanceOf[ObjectPhase.BufferingError])
+    assertEquals(ehOver.asInstanceOf[RouterState.Active].phase, ObjectPhase.Oversized)
+
+    // BufferingResult + Body exact boundary
+    val bFrame     = body("\"0x1\"")
+    val hbLen      = hLen + bFrame.byteSize.toLong
+    val (bOk, _)   = FlightRouter.transition(hOk, Event.Frame(bFrame), 1024L, true, maxBufferBytes = hbLen)
+    val (bOver, _) = FlightRouter.transition(hOk, Event.Frame(bFrame), 1024L, true, maxBufferBytes = hbLen - 1)
+    assert(bOk.asInstanceOf[RouterState.Active].phase.isInstanceOf[ObjectPhase.BufferingResult])
+    assertEquals(bOver.asInstanceOf[RouterState.Active].phase, ObjectPhase.Oversized)
+
+    // BufferingResult + BodyEnd exact boundary (== maxBufferBytes succeeds, -1 fails target)
+    val end1        = bodyEnd(Some(1))
+    val resTotal    = hLen + end1.byteSize.toLong
+    val (_, rEndOk) = FlightRouter.transition(
+      hOk,
+      Event.Frame(end1),
+      maxBytes = resTotal,
+      shouldStore = true,
+      maxBufferBytes = resTotal
+    )
+    val (_, rEndNoSt) = FlightRouter.transition(
+      hOk,
+      Event.Frame(end1),
+      maxBytes = resTotal,
+      shouldStore = false,
+      maxBufferBytes = resTotal
+    )
+    val (_, rEndEvict) = FlightRouter.transition(
+      hOk,
+      Event.Frame(end1),
+      maxBytes = resTotal - 1,
+      shouldStore = true,
+      maxBufferBytes = resTotal
+    )
+    val (_, rEndOver) = FlightRouter.transition(
+      hOk,
+      Event.Frame(end1),
+      maxBytes = resTotal,
+      shouldStore = true,
+      maxBufferBytes = resTotal - 1
+    )
+    assert(rEndOk.exists(_.isInstanceOf[Action.Store]))
+    assert(rEndOk.contains(Action.Complete(t1)))
+    assert(!rEndNoSt.exists(_.isInstanceOf[Action.Store]))
+    assert(!rEndNoSt.contains(Action.Evict(t1)))
+    assert(rEndEvict.contains(Action.Evict(t1)))
+    assert(!rEndEvict.exists(_.isInstanceOf[Action.Store]))
+    assert(rEndOver.exists { case Action.Fail(t, _) => t == t1; case _ => false })
+
+    // BufferingError + ErrorBody exact boundary
+    val ebLen       = ehLen + errorBody.byteSize.toLong
+    val (ebOk, _)   = FlightRouter.transition(ehOk, Event.Frame(errorBody), 1024L, true, maxBufferBytes = ebLen)
+    val (ebOver, _) = FlightRouter.transition(ehOk, Event.Frame(errorBody), 1024L, true, maxBufferBytes = ebLen - 1)
+    assert(ebOk.asInstanceOf[RouterState.Active].phase.isInstanceOf[ObjectPhase.BufferingError])
+    assertEquals(ebOver.asInstanceOf[RouterState.Active].phase, ObjectPhase.Oversized)
+
+    // BufferingError + ErrorBodyEnd exact boundary
+    val errEnd2       = errorBodyEnd(Some(2))
+    val errTotal      = ehLen + errEnd2.byteSize.toLong
+    val (_, eEndOk)   = FlightRouter.transition(ehOk, Event.Frame(errEnd2), 1024L, true, maxBufferBytes = errTotal)
+    val (_, eEndOver) = FlightRouter.transition(ehOk, Event.Frame(errEnd2), 1024L, true, maxBufferBytes = errTotal - 1)
+    assert(eEndOk.contains(Action.Complete(t2)))
+    assert(eEndOver.exists { case Action.Fail(t, _) => t == t2; case _ => false })
+
+    // Idle + ErrorBodyEnd(None) fallback exact boundary
+    val fbErr       = errorBodyEnd(None)
+    val fbLen       = fbErr.byteSize.toLong
+    val (fbOk, _)   = FlightRouter.transition(init, Event.Frame(fbErr), 1024L, true, maxBufferBytes = fbLen)
+    val (fbOver, _) = FlightRouter.transition(init, Event.Frame(fbErr), 1024L, true, maxBufferBytes = fbLen - 1)
+    assert(fbOk.asInstanceOf[RouterState.Active].eofFallback.isInstanceOf[EofFallback.UncorrelatedError])
+    assertEquals(fbOver.asInstanceOf[RouterState.Active].eofFallback, EofFallback.Truncated)
+  }
+
+  test("streaming maxBytes exact boundaries for Header, Body, BodyEnd, and shouldStore=false") {
+    val t1   = targetFor(1)
+    val init = RouterState.initial(Map(t1.id -> t1))
+    val h    = headerWithId(1)
+    val b    = body("\"0x1\"")
+    val e    = bodyEnd(None)
+    val hLen = h.byteSize.toLong
+    val bLen = hLen + b.byteSize.toLong
+    val tot  = bLen + e.byteSize.toLong
+
+    // Exact == maxBytes stores at BodyEnd without evicting
+    val (s1, a1) = FlightRouter.transition(init, Event.Frame(h), maxBytes = tot, shouldStore = true)
+    val (s2, a2) = FlightRouter.transition(s1, Event.Frame(b), maxBytes = tot, shouldStore = true)
+    val (_, a3)  = FlightRouter.transition(s2, Event.Frame(e), maxBytes = tot, shouldStore = true)
+    assert(!a1.contains(Action.Evict(t1)))
+    assert(!a2.contains(Action.Evict(t1)))
+    assert(a3.exists(_.isInstanceOf[Action.Store]))
+    assert(a3.contains(Action.Complete(t1)))
+
+    // Header > maxBytes evicts immediately; Body > maxBytes evicts on Body
+    val (_, hEvict) = FlightRouter.transition(init, Event.Frame(h), maxBytes = hLen - 1, shouldStore = true)
+    assert(hEvict.contains(Action.Evict(t1)))
+    val (sb1, _)    = FlightRouter.transition(init, Event.Frame(h), maxBytes = bLen - 1, shouldStore = true)
+    val (_, bEvict) = FlightRouter.transition(sb1, Event.Frame(b), maxBytes = bLen - 1, shouldStore = true)
+    assert(bEvict.contains(Action.Evict(t1)))
+
+    // shouldStore = false never stores even when total <= maxBytes
+    val (n1, _) = FlightRouter.transition(init, Event.Frame(h), maxBytes = tot, shouldStore = false)
+    val (n2, _) = FlightRouter.transition(n1, Event.Frame(b), maxBytes = tot, shouldStore = false)
+    val (_, n3) = FlightRouter.transition(n2, Event.Frame(e), maxBytes = tot, shouldStore = false)
+    assert(!n3.exists(_.isInstanceOf[Action.Store]))
+    assert(n3.contains(Action.Complete(t1)))
+  }
+
+  test("singleTarget streams ErrorHeader+ErrorBodyEnd(None) while multi-target keeps buffering even with 1 remaining") {
+    // Single target: ErrorHeader + ErrorBodyEnd(None) streams directly and completes
+    val t1       = targetFor(1)
+    val single   = RouterState.initial(Map(t1.id -> t1))
+    val (s1, a1) = FlightRouter.transition(single, Event.Frame(errorHeader), 1024L, shouldStore = true)
+    assertEquals(s1.asInstanceOf[RouterState.Active].phase, ObjectPhase.StreamingError(t1))
+    assert(a1.contains(Action.Evict(t1)))
+    val (_, a2) = FlightRouter.transition(s1, Event.Frame(errorBodyEnd(None)), 1024L, shouldStore = true)
+    assert(a2.contains(Action.Complete(t1)))
+
+    // Multi-target: after target 1 finishes (1 remaining), Header(None) must STILL buffer, not stream
+    val t2      = targetFor(2)
+    val multi   = RouterState.initial(Map(t1.id -> t1, t2.id -> t2))
+    val (m1, _) = FlightRouter.transition(multi, Event.Frame(bodyEnd(Some(1))), 1024L, shouldStore = true)
+    val (m2, a) = FlightRouter.transition(m1, Event.Frame(headerWithoutId), 1024L, shouldStore = true)
+    assert(m2.asInstanceOf[RouterState.Active].phase.isInstanceOf[ObjectPhase.BufferingResult])
+    assertEquals(a, Nil)
+  }
+
+  test("scan emits EOF abort actions and route waits until ALL targets reach 0 subscribers before interrupting") {
+    val t1         = targetFor(1)
+    val eofActions = Stream.empty
+      .through(FlightRouter.scan(Map(t1.id -> t1), maxBytes = 1024L, shouldStore = false))
+      .compile
+      .toList
+
+    for
+      acts <- eofActions
+      _    <- IO(assert(acts.flatten.exists { case Action.Fail(t, _) => t == t1; case _ => false }))
+      // Multi-target allIdle: target 1 drops to 0, target 2 stays at 1 -> upstream must NOT be interrupted yet
+      sub1    <- SignallingRef[IO, Int](1)
+      sub2    <- SignallingRef[IO, Int](1)
+      gate    <- Deferred[IO, Unit]
+      aborted <- Ref.of[IO, Int](0)
+      mkWriter = (sig: SignallingRef[IO, Int]) =>
+        new FlightWriter[ResponseFrame]:
+          def publish(a: ResponseFrame): IO[Unit] = IO.unit
+          def evict: IO[Unit]                     = IO.unit
+          def complete: IO[Unit]                  = IO.unit
+          def fail(err: Throwable): IO[Unit]      = IO.unit
+          def abort: IO[Unit]                     = aborted.update(_ + 1)
+          def subscribers: Stream[IO, Int]        = sig.discrete
+      w1       = Target(RequestID.Num(1), mkWriter(sub1))
+      w2       = Target(RequestID.Num(2), mkWriter(sub2))
+      upstream = Stream.exec(gate.complete(()) *> IO.never)
+      fib <- FlightRouter
+        .route(NonEmptyList.of(w1, w2), upstream, maxBytes = 1024L, shouldStore = false, store = (_, _, _, _) => IO.unit)
+        .start
+      _ <- gate.get.timeout(2.seconds)
+      _ <- sub1.set(0)
+      _ <- IO.sleep(100.millis)
+      // Must still be running because sub2 is still 1
+      stillRunning <- fib.join.timeoutTo(50.millis, IO.pure(null))
+      _            <- IO(assertEquals(stillRunning, null))
+      // Now drop sub2 to 0 -> must interrupt and abort both targets
+      _        <- sub2.set(0)
+      _        <- fib.joinWithNever.timeout(2.seconds)
+      nAborted <- aborted.get
+    yield assert(nAborted >= 2)
+  }
