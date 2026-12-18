@@ -18,7 +18,6 @@ import lobster.cache.FlightRouter
 import lobster.cache.ResponseCache
 import lobster.core.ReplayTopic
 import lobster.core.Singleflight
-import lobster.core.Singleflight.FlightWriter
 import lobster.core.Singleflight.Result
 import org.typelevel.otel4s.Attribute
 import scala.concurrent.duration.Duration
@@ -128,22 +127,24 @@ class Cached private (
       wr: WireRequest,
       key: ResponseCache.Key
   ): Stream[IO, ResponseFrame] =
-    Stream.resource(singleflight.reserve(key, wr.id)).flatMap {
-      case Result.Fill(stream, writer) =>
-        val launch = FlightRouter.launch(
-          singleflight,
-          Map(wr.id -> FlightRouter.Target(wr, key, writer)),
-          inner(singleReq),
-          cache.maxBytes,
-          shouldStore,
-          storeTarget
-        )
-        Stream.exec(launch) ++ stream
-
-      case Result.Joined(expectedId, stream) => joinedStream(wr, expectedId, stream)
-      case Result.Hit(entry)                 => coalescedHitStream(wr, entry)
-      case Result.Bypass()                   => writeThrough(singleReq)
-    }
+    Stream
+      .resource(
+        singleflight.runOne(key, wr.id) { writer =>
+          FlightRouter.route(
+            Map(wr.id -> FlightRouter.Target(wr, key, writer)),
+            inner(singleReq),
+            cache.maxBytes,
+            shouldStore,
+            storeTarget
+          )
+        }
+      )
+      .flatMap {
+        case Result.Fill(stream)               => stream
+        case Result.Joined(expectedId, stream) => joinedStream(wr, expectedId, stream)
+        case Result.Hit(entry)                 => coalescedHitStream(wr, entry)
+        case Result.Bypass                     => writeThrough(singleReq)
+      }
 
   private def handleBatchMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): Stream[IO, ResponseFrame] =
     val items = missList.toList
@@ -153,56 +154,34 @@ class Cached private (
       val batchReq = if missList.size == req.body.values.size then req else req.withBody(RequestBody.multiple(missList))
       writeThrough(batchReq)
     else
-      val acquireAll: Resource[IO, List[ReservedItem]] =
-        items.traverse { wr =>
-          val k = keyFor(wr, req.metadata)
-          singleflight.reserve(k, wr.id).map(ReservedItem(wr, k, _))
-        }
-
-      Stream.resource(acquireAll).flatMap { reserved =>
-        val fills    = reserved.collect { case ReservedItem(wr, k, Result.Fill(_, w)) => FlightRouter.Target(wr, k, w) }
-        val bypasses = reserved.collect { case ReservedItem(wr, k, Result.Bypass()) => BypassItem(wr, k) }
-
-        val acquirePrivate: Resource[IO, Map[RequestID, PrivateFlight]] =
-          bypasses.traverse(item => privateFlight.map(item.wr.id -> _)).map(_.toMap)
-
-        Stream.resource(acquirePrivate).flatMap { privateMap =>
-          val startUpstream: IO[Unit] =
-            val upstreamWrs = fills.map(_.wr) ++ bypasses.map(_.wr)
-            NonEmptyList.fromList(upstreamWrs) match
-              case None      => IO.unit
-              case Some(nel) =>
-                val allTargets =
-                  fills.map(t => t.wr.id -> t).toMap ++
-                    bypasses.map(b => b.wr.id -> FlightRouter.Target(b.wr, b.key, privateMap(b.wr.id).writer))
-                val body = if nel.tail.isEmpty then RequestBody.single(nel.head) else RequestBody.multiple(nel)
-                FlightRouter.launch(
-                  singleflight,
-                  allTargets,
-                  inner(req.withBody(body)),
-                  cache.maxBytes,
-                  shouldStore,
-                  storeTarget
-                )
-
-          val itemStreams: List[Stream[IO, ResponseFrame]] = reserved.map {
-            case ReservedItem(_, _, Result.Fill(stream, _))            => stream
-            case ReservedItem(w, _, Result.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
-            case ReservedItem(w, _, Result.Hit(entry))                 => coalescedHitStream(w, entry)
-            case ReservedItem(w, _, Result.Bypass())                   => privateMap(w.id).stream
+      Stream
+        .resource(
+          singleflight.run(items)(keyFor(_, req.metadata), _.id) { claimed =>
+            val targets = claimed.map { (wr, writer) =>
+              wr.id -> FlightRouter.Target(wr, keyFor(wr, req.metadata), writer)
+            }.toMap
+            val body = NonEmptyList.fromListUnsafe(claimed.map(_._1)) match
+              case NonEmptyList(one, Nil) => RequestBody.single(one)
+              case many                   => RequestBody.multiple(many)
+            FlightRouter.route(targets, inner(req.withBody(body)), cache.maxBytes, shouldStore, storeTarget)
+          }
+        )
+        .flatMap { resolved =>
+          val itemStreams: List[Stream[IO, ResponseFrame]] = resolved.map {
+            case (_, Result.Fill(stream))               => stream
+            case (w, Result.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
+            case (w, Result.Hit(entry))                 => coalescedHitStream(w, entry)
+            case (w, Result.Bypass)                     => writeThrough(req.withBody(RequestBody.single(w)))
           }
 
-          val merged = itemStreams match
+          itemStreams match
             case Nil      => Stream.empty
             case s :: Nil => s
             case many     =>
               Stream.eval(Semaphore[IO](1)).flatMap { sem =>
                 Stream.emits(many.map(_.through(rpcObjectSyncPipe(sem)))).parJoinUnbounded
               }
-
-          Stream.exec(startUpstream) ++ merged
         }
-      }
 
   /**
    * Accumulate frame bytes per response object up to `cache.maxBytes`; on BodyEnd, store the flat
@@ -234,22 +213,6 @@ class Cached private (
 object Cached:
 
   private val nextNodeId = new AtomicInteger(0)
-
-  private final case class ReservedItem(
-      wr: WireRequest,
-      key: ResponseCache.Key,
-      result: Result[RequestID, ResponseCache.Entry, ResponseFrame]
-  )
-
-  private final case class BypassItem(wr: WireRequest, key: ResponseCache.Key)
-
-  private final case class PrivateFlight(stream: Stream[IO, ResponseFrame], writer: FlightWriter[ResponseFrame])
-
-  private def privateFlight: Resource[IO, PrivateFlight] =
-    for
-      topic     <- Resource.eval(ReplayTopic.create[ResponseFrame])
-      streamOpt <- topic.subscribeResource
-    yield PrivateFlight(streamOpt.getOrElse(Stream.empty), FlightWriter.fromBroadcast(topic))
 
   private final case class InterceptAcc(acc: Chunk[Byte], tooLarge: Boolean)
   private object InterceptAcc:
