@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Ledger SAS
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Mutation tests (Stryker4s)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 1'
+
+jobs:
+  stryker:
+    name: Stryker4s mutation testing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/sbt
+        with:
+          command: stryker
+      - name: Upload mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stryker4s-report
+          path: target/stryker4s-report-*
+          if-no-files-found: ignore

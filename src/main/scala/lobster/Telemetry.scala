@@ -61,7 +61,7 @@ object Telemetry:
   private def jvmMetrics(meter: Meter[IO]): Resource[IO, Unit] =
     val memory = ManagementFactory.getMemoryMXBean
     val os     = ManagementFactory.getOperatingSystemMXBean
-      .asInstanceOf[com.sun.management.OperatingSystemMXBean]
+      .asInstanceOf[com.sun.management.OperatingSystemMXBean] // scalafix:ok DisableSyntax.asInstanceOf
     for
       _ <- meter
         .observableGauge[Long]("jvm.memory.heap.used")

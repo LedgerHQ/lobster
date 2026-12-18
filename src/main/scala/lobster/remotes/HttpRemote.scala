@@ -85,7 +85,7 @@ class HttpRemote(
     )
 
   // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
-  // every exit incl. cancellation — unlike `client.run(_).allocated`, whose release was lost on a
+  // every exit incl. cancellation — unlike manual allocation, whose release was lost on a
   // mid-stream client disconnect, leaking the pool permit until the keypool exhausted (:8082 wedge).
   // Bounded retry on connection failures (`handleErrorWith`); a failed acquire holds no connection.
   private val rawJsonEncoder: EntityEncoder[IO, scodec.bits.ByteVector] =

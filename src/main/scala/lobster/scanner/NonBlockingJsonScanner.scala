@@ -74,7 +74,8 @@ object NonBlockingJsonScanner:
   ):
 
     private val parser          = jsonFactory.createNonBlockingByteArrayParser(ObjectReadContext.empty())
-    val feeder: ByteArrayFeeder = parser.nonBlockingInputFeeder().asInstanceOf[ByteArrayFeeder]
+    val feeder: ByteArrayFeeder =
+      parser.nonBlockingInputFeeder().asInstanceOf[ByteArrayFeeder] // scalafix:ok DisableSyntax.asInstanceOf
 
     val initialState: CutResult.Continue = CutResult.Continue(AwaitTopLevel, Acc(), DepthToSkip.zero)
 
@@ -99,7 +100,9 @@ object NonBlockingJsonScanner:
       ): CutResult =
         val token =
           try parser.nextToken
-          catch case NonFatal(e) => return CutResult.Error(JsonScanException(e.getMessage))
+          catch
+            case NonFatal(e) =>
+              return CutResult.Error(JsonScanException(e.getMessage)) // scalafix:ok DisableSyntax.return
 
         inline def tokenStartParserOffset = parser.currentTokenLocation().getByteOffset() - 1
 

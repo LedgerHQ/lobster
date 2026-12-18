@@ -52,7 +52,7 @@ final class WsSession private (
         }
         .flatten
         .rethrow
-        .map(_.asInstanceOf[A])
+        .map(_.asInstanceOf[A]) // scalafix:ok DisableSyntax.asInstanceOf
     }
 
 object WsSession:

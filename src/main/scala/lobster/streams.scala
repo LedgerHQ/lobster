@@ -137,7 +137,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
         ): Pull[IO, ResponseFrame, Unit] =
           val cut =
             try session.computeCut(state)
-            catch case NonFatal(e) => return emit(out) >> Pull.raiseError[IO](e)
+            catch case NonFatal(e) => return emit(out) >> Pull.raiseError[IO](e) // scalafix:ok DisableSyntax.return
           (phase, cut) match
 
             case (_, CutResult.Error(e)) =>

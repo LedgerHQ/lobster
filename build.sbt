@@ -4,9 +4,10 @@
 import com.typesafe.sbt.packager.docker.ExecCmd
 import scala.sys.process.Process
 
-ThisBuild / scalaVersion  := "3.10.1"
-ThisBuild / versionScheme := Some("semver-spec")
-ThisBuild / organization  := "co.ledger"
+ThisBuild / scalaVersion      := "3.10.1"
+ThisBuild / versionScheme     := Some("semver-spec")
+ThisBuild / organization      := "co.ledger"
+ThisBuild / semanticdbEnabled := true
 
 //turn warnings into errors
 lazy val scalacFromEnv = Seq.concat(

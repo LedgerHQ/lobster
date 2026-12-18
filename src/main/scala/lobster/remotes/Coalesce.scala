@@ -310,7 +310,7 @@ class Coalesce(
           // Fast-path: complete single-chunk object (Header + BodyEnd adjacent in the same chunk).
           case (BatchObjState.Idle, ResponseFrame.Header(h, None))
               if idx + 1 < chunk.size && chunk(idx + 1).isInstanceOf[ResponseFrame.BodyEnd] =>
-            val end = chunk(idx + 1).asInstanceOf[ResponseFrame.BodyEnd]
+            val end = chunk(idx + 1).asInstanceOf[ResponseFrame.BodyEnd] // scalafix:ok DisableSyntax.asInstanceOf
             end.id.flatMap(ctx => active.get(ctx.value).map((ctx, _))) match
               case Some((ctx, (flight, fs))) =>
                 val totalLen = h.size + end.chunk.size
