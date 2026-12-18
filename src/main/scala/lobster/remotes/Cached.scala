@@ -121,19 +121,19 @@ class Cached private (
 
       Stream
         .resource(
-          singleflight.run(items.map(wr => Singleflight.Request(keyFor(wr, req.metadata), wr.id))) { misses =>
-            misses
-              .traverse { miss =>
-                readCache(miss.key).flatMap {
+          singleflight.run(items.map(wr => Singleflight.Request(keyFor(wr, req.metadata), wr.id))) { jobs =>
+            jobs
+              .traverse { job =>
+                readCache(job.key).flatMap {
                   case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
-                    val frames = ResponseFrame.withId(entry.bytes, entry.bounds, miss.meta, entry.metadata).toList
-                    (frames.traverse_(miss.writer.publish) *> miss.writer.complete).as(None)
+                    val frames = ResponseFrame.withId(entry.bytes, entry.bounds, job.meta, entry.metadata).toList
+                    (frames.traverse_(job.writer.publish) *> job.writer.complete).as(None)
                   case _ =>
-                    IO.pure(Some(FlightRouter.Target(byId(miss.meta), miss.key, miss.writer)))
+                    IO.pure(Some(FlightRouter.Target(byId(job.meta), job.key, job.writer)))
                 }
               }
               .flatMap { maybeTargets =>
-                NonEmptyList.fromList(maybeTargets.flatten) match
+                NonEmptyList.fromList(maybeTargets.toList.flatten) match
                   case None          => IO.unit
                   case Some(targets) =>
                     val targetsById = targets.toList.map(t => t.wr.id -> t).toMap
