@@ -32,6 +32,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
 import org.typelevel.otel4s.metrics.Meter
+import org.typelevel.otel4s.sdk.testkit.metrics.MetricsTestkit
 import scala.concurrent.duration.*
 
 /**
@@ -58,14 +59,25 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
 
   private def withLobster(
       desc: LobsterDesc,
-      backends: List[(Int, HttpRoutes[IO])]
+      backends: List[(Int, HttpRoutes[IO])],
+      meter: Meter[IO] = Meter.noop[IO]
   ): Resource[IO, (Client[IO], Uri)] =
     for
       _       <- backends.traverse_((p, r) => startBackend(p, r))
-      remotes <- MultiInterpreter(Meter.noop[IO], desc.cache).runA(desc.remote)
-      _       <- LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, Meter.noop[IO])
+      remotes <- MultiInterpreter(meter, desc.cache).runA(desc.remote)
+      _       <- LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, meter)
       client  <- EmberClientBuilder.default[IO].withMaxTotal(200).withMaxPerKey(_ => 200).build
     yield (client, Uri.unsafeFromString(s"http://localhost:${desc.port.value}/"))
+
+  private def awaitJoined(testkit: MetricsTestkit[IO], method: String): IO[Unit] =
+    def loop: IO[Unit] =
+      testkit.collectMetrics.flatMap { metrics =>
+        val joined = MetricsProbe
+          .counterPoints(metrics.toList, "lobster_remote_coalesce_joined_number")
+          .exists(p => p.attributes.get("method").contains(method) && p.value >= 1L)
+        if joined then IO.unit else IO.sleep(5.millis) *> loop
+      }
+    loop.timeout(5.seconds)
 
   private def postJson(client: Client[IO], uri: Uri, body: Json): IO[Json] =
     client
@@ -118,7 +130,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -173,7 +185,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -258,8 +270,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
             "secondary" -> RemoteDesc.HttpEndpoint("secondary", s"http://localhost:$secondaryPort"),
             "archive"   -> RemoteDesc.HttpEndpoint("archive", s"http://localhost:$archivePort"),
             "failover"  -> RemoteDesc.Failover(RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary")),
-            "coalesced" -> RemoteDesc.Coalesce(RemoteDesc.Ref("failover"), "coalesced"),
-            "cached"    -> RemoteDesc.Cache(RemoteDesc.Ref("coalesced"), 30.seconds, "cached"),
+            "cached"    -> RemoteDesc.Cache(RemoteDesc.Ref("failover"), 30.seconds, "cached"),
             "router"    -> RemoteDesc.Switch(
               remotes = List(
                 SwitchBranch(RpcMethod("getSlot"), RemoteDesc.Ref("cached")),
@@ -382,7 +393,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
               ),
               default = RemoteDesc.Ref("lb")
             ),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("qswitch"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("qswitch"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -444,7 +455,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "btc"  -> RemoteDesc.HttpEndpoint("btc", s"http://localhost:$btcPort", version = Version.V1),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("btc"), "coal"),
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("btc"), 0.seconds, "coal"),
             "bp"   -> RemoteDesc.Backpressure(
               RemoteDesc.Ref("coal"),
               BackpressureStrategyDesc.TokenBucket(capacity = 50, refresh = RefreshConfig(1.second)),
@@ -513,7 +524,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -543,17 +554,26 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     val adminPort   = Port.fromInt(nextPort()).get
 
     for
-      calls      <- Ref.of[IO, Int](0)
-      started    <- Deferred[IO, Unit]
-      hangLeader <- Deferred[IO, Unit]
+      calls         <- Ref.of[IO, Int](0)
+      flakyCalls    <- Ref.of[IO, Int](0)
+      cancelMeCalls <- Ref.of[IO, Int](0)
+      flakyStarted  <- Deferred[IO, Unit]
+      flakyRelease  <- Deferred[IO, Unit]
+      started       <- Deferred[IO, Unit]
+      hangLeader    <- Deferred[IO, Unit]
       routes = HttpRoutes.of[IO] { case req @ POST -> Root =>
         req.as[Json].flatMap { json =>
           val id     = json.hcursor.downField("id").focus.getOrElse(1.asJson)
           val method = json.hcursor.get[String]("method").getOrElse("")
           calls.getAndUpdate(_ + 1).flatMap { n =>
-            if method == "flaky" && n == 0 then IO.sleep(40.millis).as(Http4sResponse[IO](Status.InternalServerError))
-            else if method == "cancel_me" && n == 2 then
-              started.complete(()) *> hangLeader.get.as(
+            if method == "flaky" then
+              flakyCalls.getAndUpdate(_ + 1).flatMap { fn =>
+                if fn == 0 then
+                  flakyStarted.complete(()) *> flakyRelease.get.as(Http4sResponse[IO](Status.InternalServerError))
+                else IO.pure(okJsonResponse(s"""{"jsonrpc":"2.0","id":${id.noSpaces},"result":"ok-$n"}"""))
+              }
+            else if method == "cancel_me" then
+              cancelMeCalls.update(_ + 1) *> started.complete(()) *> hangLeader.get.as(
                 okJsonResponse(s"""{"jsonrpc":"2.0","id":${id.noSpaces},"result":"late"}""")
               )
             else if method == "cut_mid_stream" then
@@ -575,36 +595,55 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort", timeout = Some(1.second)),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
       )
-      _ <- withLobster(desc, List(backendPort -> routes)).use { (client, uri) =>
+      _ <- MetricsTestkit.inMemory[IO]().use { testkit =>
         for
-          // 1. Flaky backend: leader gets 500, follower falls back and succeeds
-          flakyRes <- List(
-            postJson(client, uri, rpcCall(1.asJson, "flaky")),
-            IO.sleep(10.millis) *> postJson(client, uri, rpcCall(2.asJson, "flaky"))
-          ).parSequence
-          // 2. Leader disconnects mid-flight: follower wakes up and succeeds
-          fLeader   <- postJson(client, uri, rpcCall(10.asJson, "cancel_me")).start
-          _         <- started.get
-          fFollower <- postJson(client, uri, rpcCall(11.asJson, "cancel_me")).start
-          _         <- IO.sleep(40.millis)
-          _         <- fLeader.cancel
-          rFollower <- fFollower.joinWithNever
-          _         <- hangLeader.complete(())
-          // 3. Backend crashes mid-object: neither leader nor follower receives truncated valid JSON
-          cutRes <- (1 to 4).toList.parTraverse(i => postJson(client, uri, rpcCall(i.asJson, "cut_mid_stream")).attempt)
-          // 4. Proxy remains healthy for subsequent calls
-          after <- postJson(client, uri, rpcCall(99.asJson, "healthy_after"))
-        yield
-          assert(flakyRes.exists(_.hcursor.downField("result").succeeded), s"expected follower recovery, got $flakyRes")
-          assertEquals(rFollower.hcursor.get[Int]("id"), Right(11))
-          assert(rFollower.hcursor.get[String]("result").exists(_.startsWith("ok-")), s"unexpected $rFollower")
-          assert(cutRes.forall(_.isLeft), s"expected mid-stream cut to fail cleanly, got $cutRes")
-          assertEquals(after.hcursor.get[Int]("id"), Right(99))
+          meter <- testkit.meterProvider.get("test")
+          _     <- withLobster(desc, List(backendPort -> routes), meter).use { (client, uri) =>
+            for
+              // 1. Flaky backend: both concurrent callers get the 500 error (1 upstream call, not cached)
+              fFlaky1    <- postJson(client, uri, rpcCall(1.asJson, "flaky")).start
+              _          <- flakyStarted.get
+              fFlaky2    <- postJson(client, uri, rpcCall(2.asJson, "flaky")).start
+              _          <- awaitJoined(testkit, "flaky")
+              _          <- flakyRelease.complete(())
+              flakyRes   <- (fFlaky1.joinWithNever, fFlaky2.joinWithNever).mapN(List(_, _))
+              flakyCount <- flakyCalls.get
+              flakyAfter <- postJson(client, uri, rpcCall(3.asJson, "flaky"))
+              // 2. Leader disconnects mid-flight: producer stays alive for attached follower
+              fLeader   <- postJson(client, uri, rpcCall(10.asJson, "cancel_me")).start
+              _         <- started.get
+              fFollower <- postJson(client, uri, rpcCall(11.asJson, "cancel_me")).start
+              _         <- awaitJoined(testkit, "cancel_me")
+              _         <- fLeader.cancel.start
+              _         <- IO.sleep(20.millis)
+              _         <- hangLeader.complete(())
+              rFollower <- fFollower.joinWithNever
+              cmCount   <- cancelMeCalls.get
+              // 3. Backend crashes mid-object: neither leader nor follower receives truncated valid JSON
+              cutRes <- (1 to 4).toList
+                .parTraverse(i => postJson(client, uri, rpcCall(i.asJson, "cut_mid_stream")).attempt)
+              // 4. Proxy remains healthy for subsequent calls
+              after <- postJson(client, uri, rpcCall(99.asJson, "healthy_after"))
+            yield
+              assertEquals(flakyCount, 1)
+              assert(flakyRes.forall(_.hcursor.downField("error").succeeded), s"expected errors, got $flakyRes")
+              assertEquals(flakyRes.map(_.hcursor.get[Int]("id")), List(Right(1), Right(2)))
+              assert(flakyAfter.hcursor.downField("result").succeeded, s"expected uncached recovery, got $flakyAfter")
+              assertEquals(cmCount, 1)
+              assertEquals(rFollower.hcursor.get[Int]("id"), Right(11))
+              assertEquals(rFollower.hcursor.get[String]("result"), Right("late"))
+              assert(
+                cutRes.forall(r => r.isLeft || r.exists(_.hcursor.downField("error").succeeded)),
+                s"expected mid-stream cut to fail or return JSON-RPC error, got $cutRes"
+              )
+              assertEquals(after.hcursor.get[Int]("id"), Right(99))
+          }
+        yield ()
       }
     yield ()
   }
@@ -630,7 +669,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Coalesce(RemoteDesc.Ref("node"), "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
