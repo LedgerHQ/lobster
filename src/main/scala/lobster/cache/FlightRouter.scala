@@ -33,7 +33,7 @@ private[lobster] object FlightRouter:
   enum StreamAcc:
     case Accumulating(frames: Vector[ResponseFrame], bytes: Long)
     case CountingReplay(bytes: Long)
-    case ReplayStopped
+    case Evicted
 
   object StreamAcc:
     def initial(shouldStore: Boolean): StreamAcc =
@@ -86,7 +86,6 @@ private[lobster] object FlightRouter:
    */
   enum Action:
     case Evict(target: Target)
-    case EvictAndStopReplay(target: Target)
     case Store(target: Target, frames: Vector[ResponseFrame], totalBytes: Long, end: ResponseFrame.BodyEnd)
     case Publish(target: Target, frame: ResponseFrame)
     case Complete(target: Target)
@@ -106,7 +105,7 @@ private[lobster] object FlightRouter:
     val (nextAcc, preActions) = acc match
       case StreamAcc.Accumulating(frames, bytes) =>
         val nextBytes = bytes + frame.byteSize
-        if nextBytes > maxBytes then (StreamAcc.ReplayStopped, List(Action.EvictAndStopReplay(t)))
+        if nextBytes > maxBytes then (StreamAcc.Evicted, List(Action.Evict(t)))
         else
           val nextFrames  = frames :+ frame
           val storeAction = frame match
@@ -117,11 +116,11 @@ private[lobster] object FlightRouter:
 
       case StreamAcc.CountingReplay(bytes) =>
         val nextBytes = bytes + frame.byteSize
-        if nextBytes > maxBytes then (StreamAcc.ReplayStopped, List(Action.EvictAndStopReplay(t)))
+        if nextBytes > maxBytes then (StreamAcc.Evicted, List(Action.Evict(t)))
         else (StreamAcc.CountingReplay(nextBytes), Nil)
 
-      case StreamAcc.ReplayStopped =>
-        (StreamAcc.ReplayStopped, Nil)
+      case StreamAcc.Evicted =>
+        (StreamAcc.Evicted, Nil)
 
     val completeAction = if isEnd then List(Action.Complete(t)) else Nil
     (nextAcc, preActions ++ List(Action.Publish(t, frame)) ++ completeAction)
@@ -229,7 +228,7 @@ private[lobster] object FlightRouter:
         end: ResponseFrame.BodyEnd
     ): (RouterState.Active, List[Action]) =
       val pre =
-        if total > maxBytes then List(Action.EvictAndStopReplay(t))
+        if total > maxBytes then List(Action.Evict(t))
         else if shouldStore then List(Action.Store(t, frames, total, end))
         else Nil
       val actions = pre ++ frames.map(Action.Publish(t, _)) :+ Action.Complete(t)
@@ -350,7 +349,6 @@ private[lobster] object FlightRouter:
   private def runActions(actions: List[Action], store: StoreFn): IO[Unit] =
     actions.traverse_ {
       case Action.Evict(t)                   => t.writer.evict
-      case Action.EvictAndStopReplay(t)      => t.writer.evictAndStopReplay
       case Action.Store(t, frames, bytes, e) =>
         e.validId(bytes, t.wr.id).traverse_ { ctx =>
           store(t, Chunk.concat(frames.map(_.bytes)).toArray, ctx, e.metadata).attempt.void
