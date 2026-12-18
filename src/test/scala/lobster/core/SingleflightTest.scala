@@ -23,7 +23,7 @@ class SingleflightTest extends CatsEffectSuite:
       key: String,
       meta: Int
   )(produce: Singleflight.FlightWriter[String] => IO[Unit]): Resource[IO, Singleflight.Result[Int, String]] =
-    sf.run(List((key, meta)))(_.headOption.traverse_((_, _, w) => produce(w))).map(_.head)
+    sf.run(List(Singleflight.Request(key, meta)))(_.headOption.traverse_(m => produce(m.writer))).map(_.head)
 
   test("concurrent follower joins in-flight broadcast and receives all items with leader meta") {
     for
@@ -75,9 +75,12 @@ class SingleflightTest extends CatsEffectSuite:
       }
       _ <- Singleflight.resource[String, Int, String](slowChan).use { sf =>
         for
-          fib <- sf.run(List(("k1", 1), ("k2", 2)))(_ => IO.unit).use(_ => IO.unit).start
-          _   <- inSecond.get
-          _   <- fib.cancel
+          fib <- sf
+            .run(List(Singleflight.Request("k1", 1), Singleflight.Request("k2", 2)))(_ => IO.unit)
+            .use(_ => IO.unit)
+            .start
+          _ <- inSecond.get
+          _ <- fib.cancel
           // k1 must have been aborted and evicted so a fresh caller gets Fill
           _    <- count.set(0)
           next <- runSingle(sf, "k1", 3)(_.complete).use {
@@ -177,9 +180,9 @@ class SingleflightTest extends CatsEffectSuite:
     for
       producedKeys <- Ref.of[IO, List[String]](Nil)
       _            <- makeSingleflight.use { sf =>
-        sf.run(List(("dup", 1), ("dup", 2))) { claimed =>
-          producedKeys.set(claimed.map(_._1)) *>
-            claimed.traverse_ { case (_, _, w) => w.publish("val") *> w.complete }
+        sf.run(List(Singleflight.Request("dup", 1), Singleflight.Request("dup", 2))) { misses =>
+          producedKeys.set(misses.map(_.key)) *>
+            misses.traverse_(m => m.writer.publish("val") *> m.writer.complete)
         }.use { results =>
           val s1 = results(0) match
             case Singleflight.Result.Fill(s) => s.compile.toList
@@ -261,8 +264,8 @@ class SingleflightTest extends CatsEffectSuite:
             for
               _ <- gate.get
               _ <- sf
-                .run(List(("k-join", 2), ("k-fill", 3))) { claimed =>
-                  claimed.traverse_ { case (_, _, w) => w.publish("filled-val") *> w.complete }
+                .run(List(Singleflight.Request("k-join", 2), Singleflight.Request("k-fill", 3))) { misses =>
+                  misses.traverse_(m => m.writer.publish("filled-val") *> m.writer.complete)
                 }
                 .use { results =>
                   val joinF = results(0) match

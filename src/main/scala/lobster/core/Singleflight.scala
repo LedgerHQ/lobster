@@ -26,7 +26,10 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
   import Singleflight.*
 
   private final case class Flight(meta: LeaderMeta, channel: Broadcast[StreamItem])
-  private type Entry = (Result[LeaderMeta, StreamItem], Option[FlightWriter[StreamItem]])
+  private final case class Acquired(
+      result: Result[LeaderMeta, StreamItem],
+      miss: Option[Miss[DedupKey, LeaderMeta, StreamItem]] = None
+  )
 
   private val inFlight = new ConcurrentHashMap[DedupKey, Flight]()
 
@@ -35,50 +38,53 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
    * keys that claimed a fresh flight. When using a backpressuring [[Broadcast]], returned streams
    * should be consumed concurrently to avoid blocking on unpulled subscribers.
    */
-  def run(requests: List[(DedupKey, LeaderMeta)])(
-      produce: List[(DedupKey, LeaderMeta, FlightWriter[StreamItem])] => IO[Unit]
+  def run(requests: List[Request[DedupKey, LeaderMeta]])(
+      produce: List[Miss[DedupKey, LeaderMeta, StreamItem]] => IO[Unit]
   ): Resource[IO, List[Result[LeaderMeta, StreamItem]]] =
     for
-      pendingRef <- Resource.eval(Ref.of[IO, List[FlightWriter[StreamItem]]](Nil))
-      _          <- Resource.make(IO.unit)(_ => pendingRef.getAndSet(Nil).flatMap(_.traverse_(_.abort.attempt.void)))
-      entries    <- requests.traverse { case (k, m) => acquireOne(k, m, pendingRef).map(e => (k, m, e)) }
-      claimed = entries.collect { case (k, m, (_, Some(w))) => (k, m, w) }
-      _ <- Resource.eval(
-        if claimed.isEmpty then pendingRef.set(Nil)
-        else
-          IO.uncancelable { _ =>
-            val writers = claimed.map(_._3)
-            supervisor.supervise(IO.defer(produce(claimed)).guarantee(writers.traverse_(_.abort.attempt.void))).void *>
-              pendingRef.set(Nil)
-          }
-      )
-    yield entries.map(_._3._1)
+      pending  <- Resource.eval(Ref.of[IO, List[FlightWriter[StreamItem]]](Nil))
+      _        <- Resource.make(IO.unit)(_ => pending.getAndSet(Nil).flatMap(_.traverse_(_.abort.attempt.void)))
+      acquired <- requests.traverse(acquireOne(_, pending))
+      _        <- Resource.eval(startProducer(acquired.flatMap(_.miss), pending, produce))
+    yield acquired.map(_.result)
+
+  private def startProducer(
+      misses: List[Miss[DedupKey, LeaderMeta, StreamItem]],
+      pending: Ref[IO, List[FlightWriter[StreamItem]]],
+      produce: List[Miss[DedupKey, LeaderMeta, StreamItem]] => IO[Unit]
+  ): IO[Unit] =
+    if misses.isEmpty then pending.set(Nil)
+    else
+      val abortAll = misses.traverse_(_.writer.abort.attempt.void)
+      IO.uncancelable { _ =>
+        supervisor.supervise(IO.defer(produce(misses)).guarantee(abortAll)).void *>
+          pending.set(Nil)
+      }
 
   private def remove(key: DedupKey, flight: Flight): IO[Unit] =
     IO.delay(inFlight.remove(key, flight)).void
 
-  private def join(flight: Flight): Resource[IO, Entry] =
+  private def join(flight: Flight): Resource[IO, Acquired] =
     flight.channel.subscribeResource.map {
-      case Some(stream) => (Result.Joined(flight.meta, stream), None)
-      case None         => (Result.Bypass, None)
+      case Some(stream) => Acquired(Result.Joined(flight.meta, stream))
+      case None         => Acquired(Result.Bypass)
     }
 
   private def acquireOne(
-      key: DedupKey,
-      meta: LeaderMeta,
-      pendingRef: Ref[IO, List[FlightWriter[StreamItem]]]
-  ): Resource[IO, Entry] =
-    Resource.eval(IO.delay(inFlight.get(key))).flatMap {
+      req: Request[DedupKey, LeaderMeta],
+      pending: Ref[IO, List[FlightWriter[StreamItem]]]
+  ): Resource[IO, Acquired] =
+    Resource.eval(IO.delay(inFlight.get(req.key))).flatMap {
       case existing if existing != null => join(existing)
       case _                            =>
         Resource
           .eval(IO.uncancelable { poll =>
             poll(newChannel).flatMap { ch =>
-              val fresh = Flight(meta, ch)
-              IO.delay(inFlight.putIfAbsent(key, fresh)).flatMap {
+              val fresh = Flight(req.meta, ch)
+              IO.delay(inFlight.putIfAbsent(req.key, fresh)).flatMap {
                 case null =>
-                  val writer = new ChannelWriter(ch, remove(key, fresh))
-                  pendingRef.update(writer :: _).as(Right((ch, writer)))
+                  val writer = new ChannelWriter(ch, remove(req.key, fresh))
+                  pending.update(writer :: _).as(Right((ch, writer)))
                 case prev =>
                   ch.abort(IO.unit).attempt.as(Left(prev))
               }
@@ -88,13 +94,23 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
             case Left(prev)          => join(prev)
             case Right((ch, writer)) =>
               ch.subscribeResource.flatMap {
-                case Some(stream) => Resource.pure((Result.Fill(stream), Some(writer)))
-                case None         => Resource.eval(writer.abort.as((Result.Bypass, None)))
+                case Some(stream) =>
+                  Resource.pure(Acquired(Result.Fill(stream), Some(Miss(req.key, req.meta, writer))))
+                case None =>
+                  Resource.eval(writer.abort.as(Acquired(Result.Bypass)))
               }
           }
     }
 
 object Singleflight:
+
+  final case class Request[+DedupKey, +LeaderMeta](key: DedupKey, meta: LeaderMeta)
+
+  final case class Miss[+DedupKey, +LeaderMeta, StreamItem](
+      key: DedupKey,
+      meta: LeaderMeta,
+      writer: FlightWriter[StreamItem]
+  )
 
   enum Result[+LeaderMeta, +StreamItem]:
     case Joined(meta: LeaderMeta, stream: Stream[IO, StreamItem])
