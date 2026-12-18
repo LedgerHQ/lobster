@@ -7,6 +7,7 @@ package lobster.core
 import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.Ref
+import cats.effect.std.Supervisor
 import cats.syntax.all.*
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
@@ -58,17 +59,21 @@ trait BroadcastContractSuite extends CatsEffectSuite:
   test("contract: seal rejects late subscribers without disrupting active subscribers") {
     for
       ch  <- createBroadcast
-      out <- ch.subscribeResource.use { subOpt =>
-        assert(subOpt.isDefined)
-        for
-          fib  <- subOpt.get.compile.toList.start
-          _    <- ch.publish(1)
-          _    <- ch.seal
-          late <- ch.subscribeResource.use(IO.pure)
-          _    <- ch.publish(2)
-          _    <- ch.complete()
-          res  <- fib.joinWithNever.timeout(2.seconds)
-        yield (res, late)
+      out <- Supervisor[IO].use { sup =>
+        ch.subscribeResource
+          .use { subOpt =>
+            assert(subOpt.isDefined)
+            for
+              fib  <- sup.supervise(subOpt.get.compile.toList)
+              _    <- ch.publish(1)
+              _    <- ch.seal
+              late <- ch.subscribeResource.use(IO.pure)
+              _    <- ch.publish(2)
+              _    <- ch.complete()
+              res  <- fib.joinWithNever.timeout(2.seconds)
+            yield (res, late)
+          }
+          .guarantee(ch.complete())
       }
       subs <- ch.subscribers.head.compile.onlyOrError
     yield
@@ -81,15 +86,19 @@ trait BroadcastContractSuite extends CatsEffectSuite:
     for
       ch  <- createBroadcast
       got <- Deferred[IO, Unit]
-      _   <- ch.subscribeResource.use { subOpt =>
-        assert(subOpt.isDefined)
-        for
-          fib       <- subOpt.get.evalTap(_ => got.complete(()).void).compile.drain.start
-          _         <- ch.publish(1)
-          _         <- got.get.timeout(2.seconds)
-          cancelFib <- fib.cancel.start
-          _         <- cancelFib.joinWithNever.timeout(2.seconds).guarantee(ch.complete())
-        yield ()
+      _   <- Supervisor[IO].use { sup =>
+        ch.subscribeResource
+          .use { subOpt =>
+            assert(subOpt.isDefined)
+            for
+              fib       <- sup.supervise(subOpt.get.evalTap(_ => got.complete(()).void).compile.drain)
+              _         <- ch.publish(1)
+              _         <- got.get.timeout(2.seconds)
+              cancelFib <- sup.supervise(fib.cancel)
+              _         <- cancelFib.joinWithNever.timeout(2.seconds)
+            yield ()
+          }
+          .guarantee(ch.complete())
       }
       _    <- ch.complete()
       subs <- ch.subscribers.head.compile.onlyOrError

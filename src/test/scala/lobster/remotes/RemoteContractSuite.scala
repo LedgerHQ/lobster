@@ -8,10 +8,10 @@ import cats.data.NonEmptyList
 import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.Resource
+import cats.effect.std.Supervisor
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Stream
-import io.circe.parser.parse
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import lobster.*
@@ -62,12 +62,14 @@ trait RemoteContractSuite extends CatsEffectSuite:
           Stream.emit(hdr) ++ Stream.exec(started.complete(()) *> release.get)
         override val healthCheck: Check = Check(true)
       _ <- wrapRemote(blockingInner).use { remote =>
-        for
-          fib       <- remote(singleReq()).compile.drain.start
-          _         <- started.get.timeout(2.seconds)
-          cancelFib <- fib.cancel.start
-          _         <- cancelFib.joinWithNever.timeout(2.seconds).guarantee(release.complete(()).void)
-        yield ()
+        Supervisor[IO].use { sup =>
+          (for
+            fib       <- sup.supervise(remote(singleReq()).compile.drain)
+            _         <- started.get.timeout(2.seconds)
+            cancelFib <- sup.supervise(fib.cancel)
+            _         <- cancelFib.joinWithNever.timeout(2.seconds)
+          yield ()).guarantee(release.complete(()).void)
+        }
       }
     yield ()
   }
@@ -83,7 +85,7 @@ trait RemoteContractSuite extends CatsEffectSuite:
 
     wrapRemote(failingInner).use { remote =>
       remote(singleReq()).compile.drain.attempt.timeout(2.seconds).map { res =>
-        assert(res.isLeft, s"expected upstream error to propagate, got $res")
+        assertEquals(res, Left(boom))
       }
     }
   }
@@ -91,15 +93,21 @@ trait RemoteContractSuite extends CatsEffectSuite:
   test(s"[$contractName] contract: single and out-of-order batch preserve valid JSON for all IDs") {
     wrapRemote(okRemote(reverseBatch = true)).use { remote =>
       for
-        sFrames <- remote(singleReq(method = "eth_blockNumber", id = 7)).compile.toList.timeout(2.seconds)
-        bFrames <- remote(batchReq(NonEmptyList.of(1, 2, 3), method = "eth_chainId")).compile.toList.timeout(2.seconds)
+        sJsons <- remote(singleReq(method = "eth_blockNumber", id = 7))
+          .through(ResponseFrameTestSupport.toJson[IO])
+          .compile
+          .toList
+          .timeout(2.seconds)
+        bJsons <- remote(batchReq(NonEmptyList.of(1, 2, 3), method = "eth_chainId"))
+          .through(ResponseFrameTestSupport.toJson[IO])
+          .compile
+          .toList
+          .timeout(2.seconds)
       yield
-        val sJson = new String(Chunk.concat(sFrames.map(_.bytes)).toArray, UTF_8)
-        assert(parse(sJson).isRight, s"invalid single JSON: $sJson")
-        val ids = bFrames.collect { case e: ResponseFrame.BodyEnd =>
-          val str  = new String(e.bytes.toArray, UTF_8)
-          val json = parse(str).fold(err => fail(s"invalid batch item JSON: $str ($err)"), identity)
-          json.hcursor.downField("id").as[Int].fold(err => fail(s"missing/invalid id in $str ($err)"), identity)
+        assertEquals(sJsons.size, 1)
+        assertEquals(sJsons.head.hcursor.downField("id").as[Int], Right(7))
+        val ids = bJsons.map { json =>
+          json.hcursor.downField("id").as[Int].fold(err => fail(s"missing/invalid id in $json ($err)"), identity)
         }
         assertEquals(ids.sorted, List(1, 2, 3))
     }

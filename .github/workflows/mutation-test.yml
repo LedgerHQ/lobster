@@ -28,7 +28,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Collect changed Scala main files
+      - name: Scope Stryker4s to changed Scala main files
         id: changed
         if: github.event_name == 'pull_request'
         shell: bash
@@ -37,22 +37,20 @@ jobs:
           if [ "${#files[@]}" -eq 0 ]; then
             echo "has_files=false" >> "$GITHUB_OUTPUT"
           else
-            args=""
-            for f in "${files[@]}"; do
-              args="$args -m $f"
-            done
+            mv stryker4s.conf stryker4s.base.conf
+            {
+              echo 'include "stryker4s.base.conf"'
+              echo 'stryker4s.mutate = ['
+              for f in "${files[@]}"; do
+                printf '  "%s",\n' "$f"
+              done
+              echo ']'
+            } > stryker4s.conf
             echo "has_files=true" >> "$GITHUB_OUTPUT"
-            echo "mutate_args=$args" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Run Stryker4s on changed files
-        if: github.event_name == 'pull_request' && steps.changed.outputs.has_files == 'true'
-        uses: ./.github/actions/sbt
-        with:
-          command: "stryker${{ steps.changed.outputs.mutate_args }}"
-
-      - name: Run Stryker4s on default scope
-        if: github.event_name == 'workflow_dispatch'
+      - name: Run Stryker4s
+        if: github.event_name == 'workflow_dispatch' || steps.changed.outputs.has_files == 'true'
         uses: ./.github/actions/sbt
         with:
           command: "stryker"
