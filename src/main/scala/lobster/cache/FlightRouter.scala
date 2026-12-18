@@ -13,7 +13,6 @@ import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Stream
 import java.io.IOException
-import lobster.core.Singleflight
 import lobster.core.Singleflight.FlightWriter
 
 /**
@@ -362,8 +361,7 @@ private[lobster] object FlightRouter:
       case Action.Abort(t)          => t.writer.abort
     }
 
-  def launch(
-      singleflight: Singleflight[ResponseCache.Key, RequestID, ResponseCache.Entry, ResponseFrame],
+  def route(
       targetsById: Map[RequestID, Target],
       upstream: Stream[IO, ResponseFrame],
       maxBytes: Long,
@@ -380,25 +378,22 @@ private[lobster] object FlightRouter:
           .scan(Map.empty[Int, Int])(_ + _)
           .collect { case counts if counts.size == targets.size => counts.values.forall(_ == 0) }
 
-    val program =
-      Ref.of[IO, RouterState](RouterState.initial(targetsById)).flatMap { stateRef =>
-        def drive(ev: Event): IO[Unit] =
-          IO.uncancelable { _ =>
-            stateRef
-              .modify(st => transition(st, ev, maxBytes, shouldStore))
-              .flatMap(runActions(_, store))
-          }
+    Ref.of[IO, RouterState](RouterState.initial(targetsById)).flatMap { stateRef =>
+      def drive(ev: Event): IO[Unit] =
+        IO.uncancelable { _ =>
+          stateRef
+            .modify(st => transition(st, ev, maxBytes, shouldStore))
+            .flatMap(runActions(_, store))
+        }
 
-        upstream
-          .evalTap(f => drive(Event.Frame(f)))
-          .onFinalizeCase {
-            case ExitCase.Succeeded    => drive(Event.Eof)
-            case ExitCase.Errored(err) => drive(Event.UpstreamError(err))
-            case ExitCase.Canceled     => drive(Event.Canceled)
-          }
-          .interruptWhen(allIdle)
-          .compile
-          .drain
-      }
-
-    singleflight.launch(targets.map(_.writer))(program)
+      upstream
+        .evalTap(f => drive(Event.Frame(f)))
+        .onFinalizeCase {
+          case ExitCase.Succeeded    => drive(Event.Eof)
+          case ExitCase.Errored(err) => drive(Event.UpstreamError(err))
+          case ExitCase.Canceled     => drive(Event.Canceled)
+        }
+        .interruptWhen(allIdle)
+        .compile
+        .drain
+    }
