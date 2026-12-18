@@ -195,8 +195,8 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       _      <- IO(assertEquals((mfUp, mfDown), (true, false)))
 
       cache = ResponseCache.make(CacheDesc(1024L))
-      caUp   <- new Cached(up, cache, 5.seconds, "c").healthCheck.get
-      caDown <- new Cached(down, cache, 5.seconds, "c").healthCheck.get
+      caUp   <- Cached.resource(up, cache, 5.seconds, "c").use(_.healthCheck.get)
+      caDown <- Cached.resource(down, cache, 5.seconds, "c").use(_.healthCheck.get)
       _      <- IO(assertEquals((caUp, caDown), (true, false)))
 
       coUp   <- Coalesce.make(up, "co").flatMap(_.healthCheck.get)
@@ -437,6 +437,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
           )
         }
       }
+      .distinct
       .sortBy(_.name)
 
   private def extractExamples(): List[ExampleConfigFact] =
