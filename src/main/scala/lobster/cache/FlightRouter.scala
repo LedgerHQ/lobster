@@ -18,7 +18,7 @@ import lobster.core.Singleflight.FlightWriter
 /**
  * Total, pure Mealy state machine and fs2 interpreter that routes an upstream [[ResponseFrame]]
  * stream into one or more [[FlightWriter]] targets (single or batched), bounded by `maxBytes` for
- * both Caffeine storage and [[lobster.core.ReplayTopic]] replay-head retention.
+ * both cache storage and flight eviction.
  *
  * Every lifecycle signal ([[Event.Frame]], [[Event.Eof]], [[Event.UpstreamError]],
  * [[Event.Canceled]]) is modeled as an explicit event handled exhaustively by [[transition]].
@@ -32,12 +32,12 @@ private[lobster] object FlightRouter:
    */
   enum StreamAcc:
     case Accumulating(frames: Vector[ResponseFrame], bytes: Long)
-    case CountingReplay(bytes: Long)
+    case Counting(bytes: Long)
     case Evicted
 
   object StreamAcc:
     def initial(shouldStore: Boolean): StreamAcc =
-      if shouldStore then Accumulating(Vector.empty, 0L) else CountingReplay(0L)
+      if shouldStore then Accumulating(Vector.empty, 0L) else Counting(0L)
 
   /**
    * Current JSON object framing phase inside [[RouterState.Active]].
@@ -64,13 +64,14 @@ private[lobster] object FlightRouter:
     case Active(
         phase: ObjectPhase,
         remaining: Map[RequestID, Target],
-        eofFallback: EofFallback
+        eofFallback: EofFallback,
+        singleTarget: Boolean
     )
     case Closed
 
   object RouterState:
     def initial(targets: Map[RequestID, Target]): RouterState =
-      Active(ObjectPhase.Idle, targets, EofFallback.Truncated)
+      Active(ObjectPhase.Idle, targets, EofFallback.Truncated, singleTarget = targets.size == 1)
 
   /**
    * Closed input alphabet for [[transition]].
@@ -114,10 +115,10 @@ private[lobster] object FlightRouter:
             case _ => Nil
           (StreamAcc.Accumulating(nextFrames, nextBytes), storeAction)
 
-      case StreamAcc.CountingReplay(bytes) =>
+      case StreamAcc.Counting(bytes) =>
         val nextBytes = bytes + frame.byteSize
         if nextBytes > maxBytes then (StreamAcc.Evicted, List(Action.Evict(t)))
-        else (StreamAcc.CountingReplay(nextBytes), Nil)
+        else (StreamAcc.Counting(nextBytes), Nil)
 
       case StreamAcc.Evicted =>
         (StreamAcc.Evicted, Nil)
@@ -215,11 +216,13 @@ private[lobster] object FlightRouter:
               (base.copy(phase = BufferingResult(Vector(h), h.chunk.size.toLong)), Nil)
 
     def startErrorHeader(base: RouterState.Active, eh: ResponseFrame.ErrorHeader): (RouterState.Active, List[Action]) =
-      soleTarget(base.remaining) match
-        case Some(t) =>
-          (base.copy(phase = StreamingError(t)), List(Action.Evict(t), Action.Publish(t, eh)))
-        case None =>
-          (base.copy(phase = BufferingError(Vector(eh))), Nil)
+      if base.singleTarget then
+        soleTarget(base.remaining) match
+          case Some(t) =>
+            (base.copy(phase = StreamingError(t)), List(Action.Evict(t), Action.Publish(t, eh)))
+          case None =>
+            (base.copy(phase = BufferingError(Vector(eh))), Nil)
+      else (base.copy(phase = BufferingError(Vector(eh))), Nil)
 
     def finishBufferedResult(
         t: Target,
@@ -360,21 +363,23 @@ private[lobster] object FlightRouter:
     }
 
   def route(
-      targetsById: Map[RequestID, Target],
+      targets: NonEmptyList[Target],
       upstream: Stream[IO, ResponseFrame],
       maxBytes: Long,
       shouldStore: Boolean,
       store: StoreFn
   ): IO[Unit] =
-    val targets = targetsById.values.toList
-    val allIdle =
-      if targets.size == 1 then targets.head.writer.subscribers.map(_ == 0)
-      else
-        Stream
-          .emits(targets.zipWithIndex.map { (t, i) => t.writer.subscribers.map(i -> _) })
-          .parJoinUnbounded
-          .scan(Map.empty[Int, Int])(_ + _)
-          .collect { case counts if counts.size == targets.size => counts.values.forall(_ == 0) }
+    val targetsById = targets.toList.map(t => t.wr.id -> t).toMap
+    val allIdle     =
+      targets.tail match
+        case Nil => targets.head.writer.subscribers.map(_ == 0)
+        case _   =>
+          val list = targets.toList
+          Stream
+            .emits(list.zipWithIndex.map { (t, i) => t.writer.subscribers.map(i -> _) })
+            .parJoinUnbounded
+            .scan(Map.empty[Int, Int])(_ + _)
+            .collect { case counts if counts.size == list.size => counts.values.forall(_ == 0) }
 
     Ref.of[IO, RouterState](RouterState.initial(targetsById)).flatMap { stateRef =>
       def drive(ev: Event): IO[Unit] =
@@ -384,14 +389,12 @@ private[lobster] object FlightRouter:
             .flatMap(runActions(_, store))
         }
 
-      upstream
-        .evalTap(f => drive(Event.Frame(f)))
-        .onFinalizeCase {
-          case ExitCase.Succeeded    => drive(Event.Eof)
-          case ExitCase.Errored(err) => drive(Event.UpstreamError(err))
-          case ExitCase.Canceled     => drive(Event.Canceled)
-        }
+      (upstream.evalTap(f => drive(Event.Frame(f))) ++ Stream.eval(drive(Event.Eof)))
         .interruptWhen(allIdle)
+        .onFinalizeCase {
+          case ExitCase.Errored(err) => drive(Event.UpstreamError(err))
+          case _                     => drive(Event.Canceled)
+        }
         .compile
         .drain
     }
