@@ -145,6 +145,11 @@ object Singleflight:
     def abort: IO[Unit]
     def subscribers: Stream[IO, Int]
 
+  private def stopReplayIfSupported(channel: Broadcast[?]): IO[Unit] =
+    channel match
+      case rb: ReplayableBroadcast[?] => rb.stopReplay
+      case _                          => IO.unit
+
   object FlightWriter:
     /**
      * Wraps a standalone [[Broadcast]] as a [[FlightWriter]] with an optional eviction hook.
@@ -153,7 +158,7 @@ object Singleflight:
       new FlightWriter[A]:
         def publish(a: A): IO[Unit]        = channel.publish(a).void
         def evict: IO[Unit]                = onEvict
-        def evictAndStopReplay: IO[Unit]   = onEvict *> channel.stopReplay
+        def evictAndStopReplay: IO[Unit]   = onEvict *> stopReplayIfSupported(channel)
         def complete: IO[Unit]             = channel.complete(onEvict)
         def fail(err: Throwable): IO[Unit] = channel.fail(err, onEvict)
         def abort: IO[Unit]                = channel.abort(onEvict)
@@ -166,7 +171,7 @@ object Singleflight:
   ) extends FlightWriter[A]:
     def publish(a: A): IO[Unit]             = channel.publish(a).void
     def evict: IO[Unit]                     = onRemove
-    def evictAndStopReplay: IO[Unit]        = onRemove *> channel.stopReplay
+    def evictAndStopReplay: IO[Unit]        = onRemove *> stopReplayIfSupported(channel)
     def complete: IO[Unit]                  = channel.complete(onRemove)
     def fail(err: Throwable): IO[Unit]      = channel.fail(err, onRemove)
     def abort: IO[Unit]                     = channel.abort(onRemove)

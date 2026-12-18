@@ -10,10 +10,6 @@ import fs2.Stream
 
 /**
  * Single-producer, multi-consumer streaming broadcast channel.
- *
- * Implementations choose late-subscriber delivery semantics:
- *   - [[ReplayTopic]] replays from item 0 for finite HTTP/RPC responses.
- *   - A live topic for infinite WebSocket subscriptions delivers only subsequent events.
  */
 trait Broadcast[A]:
 
@@ -23,15 +19,9 @@ trait Broadcast[A]:
   def subscribers: Stream[IO, Int]
 
   /**
-   * Publishes `a` to current (and, if replayable, future) subscribers. Returns `false` if closed.
+   * Publishes `a` to subscribers. Returns `false` if the channel is already closed.
    */
   def publish(a: A): IO[Boolean]
-
-  /**
-   * Releases any retained replay history for future late subscribers without affecting
-   * already-attached subscribers. No-op for non-replayable implementations.
-   */
-  def stopReplay: IO[Unit] = IO.unit
 
   /**
    * Completes the channel, running `onClose` at most once before subscribers observe EOF.
@@ -53,3 +43,15 @@ trait Broadcast[A]:
    * or no longer accepts late subscribers.
    */
   def subscribeResource: Resource[IO, Option[Stream[IO, A]]]
+
+/**
+ * A [[Broadcast]] that retains published items for late subscribers and supports releasing that
+ * replay history once no new late subscribers are expected.
+ */
+trait ReplayableBroadcast[A] extends Broadcast[A]:
+
+  /**
+   * Releases retained replay history for future late subscribers without affecting already-attached
+   * subscribers.
+   */
+  def stopReplay: IO[Unit]

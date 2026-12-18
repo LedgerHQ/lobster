@@ -25,7 +25,7 @@ import java.io.IOException
 final class ReplayTopic[A] private (
     private val state: Ref[IO, ReplayTopic.State[A]],
     private val subs: SignallingRef[IO, Int]
-) extends Broadcast[A]:
+) extends ReplayableBroadcast[A]:
   import ReplayTopic.*
 
   /**
@@ -56,7 +56,7 @@ final class ReplayTopic[A] private (
    * subscribers can be garbage-collected. Already-attached subscribers continue receiving live
    * items uninterrupted.
    */
-  override def stopReplay: IO[Unit] =
+  def stopReplay: IO[Unit] =
     state.update(st => if st.head.isDefined then st.copy(head = None) else st)
 
   /**
