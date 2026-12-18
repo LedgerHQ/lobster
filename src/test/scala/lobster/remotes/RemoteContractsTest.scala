@@ -42,9 +42,6 @@ class MethodFilterContractTest extends RemoteContractSuite:
 class CachedContractTest extends RemoteContractSuite:
   protected val contractName: String                            = "Cached"
   protected def wrapRemote(inner: Remote): Resource[IO, Remote] =
-    Resource.eval(
-      IO.delay {
-        val cache = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
-        new Cached(inner, cache, ttl = 10.seconds, name = "cached-contract", instruments = Instruments.noop)
-      }
-    )
+    Resource
+      .eval(IO.delay(ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))))
+      .flatMap(cache => Cached.resource(inner, cache, ttl = 10.seconds, name = "cached-contract"))

@@ -111,8 +111,8 @@ class Cached private (
       writeThrough(batchReq)
     else
       def reqFor(wrs: NonEmptyList[WireRequest]): RPCRequest =
-        if wrs.tail.isEmpty && req.body.shape == Shape.Single && req.body.values.size == 1 then req
-        else if wrs.tail.isEmpty then req.withBody(RequestBody.single(wrs.head))
+        if wrs.tail.isEmpty then
+          if req.body.shape == Shape.Single then req else req.withBody(RequestBody.single(wrs.head))
         else req.withBody(RequestBody.multiple(wrs))
 
       val byId                        = items.map(wr => wr.id -> wr).toMap

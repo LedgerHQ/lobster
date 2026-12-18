@@ -2272,6 +2272,225 @@ class CachedTest extends munit.CatsEffectSuite {
       yield ()
     }
   }
+
+  test("WS transport: multi-frame Header+Body+BodyEnd respects exact maxBytes boundaries and caches hits") {
+    val hdrBytes = """{"jsonrpc":"2.0","id":1,"result":""".getBytes("UTF-8")
+    val bdyBytes = """"0x1234"""".getBytes("UTF-8")
+    val endBytes = """}""".getBytes("UTF-8")
+    val full     = hdrBytes ++ bdyBytes ++ endBytes
+    val fullCtx  = Fixtures.idContextOf(full, RequestID.Num(1))
+    val frames   = List(
+      ResponseFrame.Header(fs2.Chunk.array(hdrBytes), Some(Fixtures.idContextOf(hdrBytes, RequestID.Num(1)))),
+      ResponseFrame.Body(fs2.Chunk.array(bdyBytes)),
+      ResponseFrame.BodyEnd(fs2.Chunk.array(endBytes), Some(fullCtx), None)
+    )
+
+    def runWithMaxBytes(wsTransport: Transport, maxBytes: Long): IO[Int] =
+      val wsReq = RPCRequest(
+        body = WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("eth_blockNumber", 1))),
+        transport = wsTransport
+      )
+      val seenShape = new java.util.concurrent.atomic.AtomicReference[Shape]()
+      val calls     = AtomicInteger(0)
+      val inner     = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(IO.delay {
+            seenShape.set(req.body.shape)
+            calls.incrementAndGet()
+          }) >> Stream.emits(frames)
+        override def healthCheck: Check = Check.always
+      val cache = ResponseCache.make(CacheDesc(maxBytes = maxBytes))
+      Cached.resource(inner, cache, ttl = 10.seconds, name = "ws-maxbytes").use { cached =>
+        cached(wsReq).compile.drain *> cached(wsReq).compile.drain *> IO.delay {
+          assertEquals(seenShape.get(), Shape.Single)
+          calls.get()
+        }
+      }
+
+    WsSession.make().use { session =>
+      for
+        written <- IO.deferred[Unit]
+        ws = Transport.Ws(session, written)
+        exactCalls    <- runWithMaxBytes(ws, full.length.toLong)
+        overEndCalls  <- runWithMaxBytes(ws, full.length.toLong - 1L)
+        overBodyCalls <- runWithMaxBytes(ws, (hdrBytes.length + bdyBytes.length).toLong - 1L)
+        overHdrCalls  <- runWithMaxBytes(ws, hdrBytes.length.toLong - 1L)
+      yield
+        assertEquals(exactCalls, 1)    // exact == maxBytes stored -> 2nd call hits cache
+        assertEquals(overEndCalls, 2)  // exceeds at BodyEnd -> not stored
+        assertEquals(overBodyCalls, 2) // exceeds at Body -> not stored
+        assertEquals(overHdrCalls, 2)  // exceeds at Header -> not stored
+    }
+  }
+
+  test("WS transport: batch with multiple misses sends multiple RequestBody and caches each item") {
+    val calls   = AtomicInteger(0)
+    val seenLen = AtomicInteger(0)
+    val inner   = new Remote:
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.eval(IO.delay {
+          calls.incrementAndGet()
+          seenLen.set(req.body.values.size)
+        }) >> Stream.emits(req.body.toList.map { r =>
+          val idNum = r.id match
+            case RequestID.Num(n) => n
+            case RequestID.Txt(_) => 0
+          val bytes = s"""{"jsonrpc":"2.0","id":$idNum,"result":"ok-$idNum"}""".getBytes("UTF-8")
+          Fixtures.bodyEnd(bytes, r.id)
+        })
+      override def healthCheck: Check = Check.always
+
+    val cache = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
+    (WsSession.make(), Cached.resource(inner, cache, ttl = 10.seconds, name = "ws-batch")).tupled.use {
+      (session, cached) =>
+        for
+          written <- IO.deferred[Unit]
+          wsBatch = RPCRequest(
+            body = WireBody.Built(
+              RequestBody.multiple(
+                NonEmptyList.of(
+                  Fixtures.mkJrpcRequest("eth_blockNumber", 1),
+                  Fixtures.mkJrpcRequest("eth_chainId", 2)
+                )
+              )
+            ),
+            transport = Transport.Ws(session, written)
+          )
+          _ <- cached(wsBatch).compile.drain
+          _ <- cached(wsBatch).compile.drain
+        yield
+          assertEquals(seenLen.get(), 2)
+          assertEquals(calls.get(), 1)
+    }
+  }
+
+  test("ttl = 0s disables Caffeine storage on both HTTP and WS (sequential calls always hit upstream)") {
+    val httpCalls = AtomicInteger(0)
+    val wsCalls   = AtomicInteger(0)
+    val mkInner   = (c: AtomicInteger) =>
+      new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(IO.delay(c.incrementAndGet())) >> Stream.emits(req.body.toList.map { r =>
+            val bytes = """{"jsonrpc":"2.0","id":1,"result":"0x1"}""".getBytes("UTF-8")
+            Fixtures.bodyEnd(bytes, r.id)
+          })
+        override def healthCheck: Check = Check.always
+
+    val httpReq = RPCRequest(WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("eth_blockNumber", 1))))
+    val ticker  = FakeTicker()
+
+    (
+      WsSession.make(),
+      ResponseCache.withTicker(CacheDesc(maxBytes = 1024 * 1024), "zero-ttl", ticker, Meter.noop[IO])
+    ).tupled.use { (session, cache) =>
+      for
+        written <- IO.deferred[Unit]
+        wsReq = httpReq.copy(transport = Transport.Ws(session, written))
+        _ <- Cached.resource(mkInner(httpCalls), cache, ttl = 0.seconds, name = "zero-ttl-http").use { c =>
+          c(httpReq).compile.drain *> c(httpReq).compile.drain
+        }
+        _ <- Cached.resource(mkInner(wsCalls), cache, ttl = 0.seconds, name = "zero-ttl-ws").use { c =>
+          c(wsReq).compile.drain *> c(wsReq).compile.drain
+        }
+      yield
+        assertEquals(httpCalls.get(), 2)
+        assertEquals(wsCalls.get(), 2)
+    }
+  }
+
+  test("HTTP batch with duplicate IDs and a cached item only forwards misses to upstream") {
+    val upstreamSizes = scala.collection.mutable.ListBuffer.empty[Int]
+    val inner         = new Remote:
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.eval(IO.delay(upstreamSizes += req.body.values.size)) >> Stream.emits(req.body.toList.map { r =>
+          val idNum = r.id match
+            case RequestID.Num(n) => n
+            case RequestID.Txt(_) => 0
+          val bytes = s"""{"jsonrpc":"2.0","id":$idNum,"result":"ok-${r.method.value}"}""".getBytes("UTF-8")
+          Fixtures.bodyEnd(bytes, r.id)
+        })
+      override def healthCheck: Check = Check.always
+
+    val warmReq  = RPCRequest(WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("eth_blockNumber", 1))))
+    val dupBatch = RPCRequest(
+      WireBody.Built(
+        RequestBody.multiple(
+          NonEmptyList.of(
+            Fixtures.mkJrpcRequest("eth_blockNumber", 1), // cached hit
+            Fixtures.mkJrpcRequest("eth_chainId", 2),     // miss with dup id 2
+            Fixtures.mkJrpcRequest("eth_gasPrice", 2)     // miss with dup id 2
+          )
+        )
+      )
+    )
+    val cache = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
+    Cached.resource(inner, cache, ttl = 10.seconds, name = "dup-partial").use { cached =>
+      for
+        _ <- cached(warmReq).compile.drain
+        _ <- cached(dupBatch).compile.drain
+      yield assertEquals(upstreamSizes.toList, List(1, 2))
+    }
+  }
+
+  test("HTTP partial batch with 1 remaining miss sends Shape.Single and concurrent WS misses bypass singleflight") {
+    val httpShapes = scala.collection.mutable.ListBuffer.empty[Shape]
+    val httpInner  = new Remote:
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        Stream.eval(IO.delay(httpShapes += req.body.shape)) >> Stream.emits(req.body.toList.map { r =>
+          val idNum = r.id match
+            case RequestID.Num(n) => n
+            case RequestID.Txt(_) => 0
+          val bytes = s"""{"jsonrpc":"2.0","id":$idNum,"result":"ok-${r.method.value}"}""".getBytes("UTF-8")
+          Fixtures.bodyEnd(bytes, r.id)
+        })
+      override def healthCheck: Check = Check.always
+
+    val warmReq      = RPCRequest(WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("eth_blockNumber", 1))))
+    val partialBatch = RPCRequest(
+      WireBody.Built(
+        RequestBody.multiple(
+          NonEmptyList.of(
+            Fixtures.mkJrpcRequest("eth_blockNumber", 1), // cached hit
+            Fixtures.mkJrpcRequest("eth_chainId", 2)      // single remaining miss -> Shape.Single
+          )
+        )
+      )
+    )
+
+    val wsCalls = AtomicInteger(0)
+    val cache   = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
+    for
+      _ <- Cached.resource(httpInner, cache, ttl = 10.seconds, name = "partial-single").use { cached =>
+        cached(warmReq).compile.drain *> cached(partialBatch).compile.drain
+      }
+      _     <- IO(assertEquals(httpShapes.toList, List(Shape.Single, Shape.Single)))
+      gate1 <- IO.deferred[Unit]
+      gate2 <- IO.deferred[Unit]
+      rel   <- IO.deferred[Unit]
+      wsInner = new Remote:
+        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          Stream.eval(IO.delay(wsCalls.incrementAndGet())).flatMap { n =>
+            val signal = if n == 1 then gate1.complete(()).void else gate2.complete(()).void
+            Stream.exec(signal *> rel.get) ++ Stream.emits(req.body.toList.map { r =>
+              val bytes = """{"jsonrpc":"2.0","id":1,"result":"0x1"}""".getBytes("UTF-8")
+              Fixtures.bodyEnd(bytes, r.id)
+            })
+          }
+        override def healthCheck: Check = Check.always
+      _ <- (WsSession.make(), Cached.resource(wsInner, cache, ttl = 0.seconds, name = "ws-no-coalesce")).tupled.use {
+        (session, cached) =>
+          for
+            written <- IO.deferred[Unit]
+            wsReq = warmReq.copy(transport = Transport.Ws(session, written))
+            f1 <- cached(wsReq).compile.drain.start
+            f2 <- cached(wsReq).compile.drain.start
+            _  <- (gate1.get, gate2.get).parTupled.timeout(2.seconds)
+            _  <- rel.complete(())
+            _  <- (f1.joinWithNever, f2.joinWithNever).parTupled.timeout(2.seconds)
+          yield ()
+      }
+    yield assertEquals(wsCalls.get(), 2)
+  }
 }
 
 object CachedTest:
