@@ -70,7 +70,7 @@ object DeferredResponse:
           .compile
           .resource
           .lastOrError
-          .allocatedCase
+          .allocatedCase // scalafix:ok DisableSyntax.NoRawAllocated
       ).flatMap {
         case (None, release) =>
           release(Resource.ExitCase.Succeeded).as((Stream.empty, _ => IO.unit))

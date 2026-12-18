@@ -382,7 +382,7 @@ final class WsRemote(
     for
       conn <- Resource
         .makeFull[IO, (WSConnection[IO], IO[Unit])](poll =>
-          poll(client.connect(request).allocated.timeout(requestTimeout))
+          poll(client.connect(request).allocated.timeout(requestTimeout)) // scalafix:ok DisableSyntax.NoRawAllocated
         )(_._2)
         .map(_._1)
       pending <- IO.ref(Option(Map.empty[RequestID, Inbox])).toResource

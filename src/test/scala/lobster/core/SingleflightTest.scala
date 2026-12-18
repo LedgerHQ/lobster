@@ -534,3 +534,15 @@ class SingleflightTest extends CatsEffectSuite:
       }
     yield ()
   }
+
+  test("resource shutdown cancels in-flight leader fiber instead of awaiting indefinitely") {
+    for
+      started <- Deferred[IO, Unit]
+      _       <- Singleflight
+        .resource[String, Int, String](ReplayTopic.create[String])
+        .use { sf =>
+          runSingle(sf, "k1", 1)(_ => started.complete(()) *> IO.never).use(_ => started.get.timeout(2.seconds))
+        }
+        .timeout(2.seconds)
+    yield ()
+  }

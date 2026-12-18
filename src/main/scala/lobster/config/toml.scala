@@ -40,7 +40,7 @@ extension [A](codec: Codec[A])
   def orElse(other: Codec[A]): Codec[A] = Codec: (value, defaults, index) =>
     codec(value, defaults, index) orElse other(value, defaults, index)
 
-  def widen[B >: A]: Codec[B] = codec.asInstanceOf[Codec[B]]
+  def widen[B >: A]: Codec[B] = codec.map(identity)
 
 extension (dummy: Codec.type)
   def constant[A](a: A): Codec[A] = Codec((_, _, _) => Right(a))
@@ -57,7 +57,7 @@ extension (dummy: Codec.type)
                 case Some(codec) => codec(table.copy(values = table.values - discriminator), Map.empty, 0)
                 case None        => Left(Nil -> s"Unknown discriminator value '$value' for field '$discriminator'")
             case _ => Left(Nil -> s"Missing discriminator field '$discriminator'")
-        case _ => Left(Nil -> s"Expected a table")
+        case _ => Left(Nil -> "Expected a table")
 
 given Codec[RpcMethod] = Codec.stringCodec.map(RpcMethod.apply)
 
@@ -93,8 +93,12 @@ given Codec[HealthCheckActionDesc] = Codec.discriminated("type"):
   case "CheckJrpcWs" => Codec.summon[HealthCheckActionDesc.CheckJrpcWs].widen
 
 given Codec[FiniteDuration] =
-  Codec.stringCodec.emapTry: str =>
-    Try(Duration(str).asInstanceOf[FiniteDuration])
+  Codec.stringCodec.emap: str =>
+    Try(Duration(str)).toEither.left
+      .map(_.getMessage)
+      .flatMap:
+        case fd: FiniteDuration => Right(fd)
+        case _                  => Left(s"Expected finite duration, got '$str'")
 
 given Codec[LocalTime] = Codec.stringCodec.emapTry(str => Try(LocalTime.parse(str)))
 given Codec[ZoneId]    = Codec.stringCodec.emapTry(str => Try(ZoneId.of(str)))
@@ -116,7 +120,7 @@ given Codec[Version] =
   Codec.stringCodec.emap:
     case "V1" => Right(Version.V1)
     case "V2" => Right(Version.V2)
-    case _    => Left(s"Expected 'V1' or 'V2' for Version")
+    case _    => Left("Expected 'V1' or 'V2' for Version")
 
 given Codec[SwitchHealthMode] =
   Codec.stringCodec.emap:

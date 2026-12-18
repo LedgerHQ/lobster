@@ -103,7 +103,7 @@ object Flowchart {
 
   private def extractRemoteName(remote: Remote): String =
     remote match
-      case _: remotes.HttpRemote       => s"🌏"
+      case _: remotes.HttpRemote       => "🌏"
       case _: remotes.LoadBalancer     => "⚖️ Load Balancer"
       case _: remotes.Fallback         => "🪂 Fallback"
       case _: remotes.Failover         => "🔁 Jrpc Failover"

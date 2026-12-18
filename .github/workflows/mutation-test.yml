@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: 2026 Ledger SAS
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Mutation tests (Stryker4s)
+
+on:
+  pull_request:
+    paths:
+      - 'src/main/scala/lobster/core/**'
+      - 'src/main/scala/lobster/cache/**'
+      - 'src/main/scala/lobster/remotes/Cached.scala'
+      - 'src/main/scala/lobster/remotes/Fallback.scala'
+      - 'src/main/scala/lobster/remotes/Failover.scala'
+      - 'src/main/scala/lobster/remotes/MethodFilter.scala'
+      - 'src/main/scala/lobster/remotes/Rewrite.scala'
+      - 'stryker4s.conf'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stryker:
+    name: Stryker4s mutation testing (incremental)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STRYKER_RUN: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Scope Stryker4s to changed files in mutation scope
+        id: changed
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- \
+            'src/main/scala/lobster/core/*.scala' \
+            'src/main/scala/lobster/cache/*.scala' \
+            'src/main/scala/lobster/remotes/Cached.scala' \
+            'src/main/scala/lobster/remotes/Fallback.scala' \
+            'src/main/scala/lobster/remotes/Failover.scala' \
+            'src/main/scala/lobster/remotes/MethodFilter.scala' \
+            'src/main/scala/lobster/remotes/Rewrite.scala')
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "has_files=false" >> "$GITHUB_OUTPUT"
+          else
+            mv stryker4s.conf stryker4s.base.conf
+            {
+              echo 'include "stryker4s.base.conf"'
+              echo 'stryker4s.mutate = ['
+              for f in "${files[@]}"; do
+                printf '  "%s",\n' "$f"
+              done
+              echo ']'
+            } > stryker4s.conf
+            echo "has_files=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Stryker4s
+        if: github.event_name == 'workflow_dispatch' || steps.changed.outputs.has_files == 'true'
+        uses: ./.github/actions/sbt
+        with:
+          command: "stryker"

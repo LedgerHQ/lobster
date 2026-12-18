@@ -135,10 +135,12 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             state: CutResult.Continue,
             out: Vector[ResponseFrame]
         ): Pull[IO, ResponseFrame, Unit] =
-          val cut =
+          val cut: CutResult | Throwable =
             try session.computeCut(state)
-            catch case NonFatal(e) => return emit(out) >> Pull.raiseError[IO](e)
+            catch case NonFatal(e) => e
           (phase, cut) match
+            case (_, e: Throwable) =>
+              emit(out) >> Pull.raiseError[IO](e)
 
             case (_, CutResult.Error(e)) =>
               val previewBytes = head.take(256).toArray

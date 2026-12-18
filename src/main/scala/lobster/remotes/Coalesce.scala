@@ -307,20 +307,32 @@ class Coalesce(
       if idx >= chunk.size || (active.isEmpty && objState == BatchObjState.Idle) then IO.pure((active, objState))
       else
         (objState, chunk(idx)) match
-          // Fast-path: complete single-chunk object (Header + BodyEnd adjacent in the same chunk).
-          case (BatchObjState.Idle, ResponseFrame.Header(h, None))
-              if idx + 1 < chunk.size && chunk(idx + 1).isInstanceOf[ResponseFrame.BodyEnd] =>
-            val end = chunk(idx + 1).asInstanceOf[ResponseFrame.BodyEnd]
-            end.id.flatMap(ctx => active.get(ctx.value).map((ctx, _))) match
-              case Some((ctx, (flight, fs))) =>
-                val totalLen = h.size + end.chunk.size
-                val op       =
-                  if totalLen <= batchObjectMaxBytes then
-                    deliverBuffered(flight, fs, (h ++ end.chunk).toArray, ctx, end.metadata)
-                  else sendAndClose(fs, FollowerMsg.Fallback) *> flight.state.set(FlightState.Closed)
-                op *> processBatchChunk(chunk, idx + 2, active - ctx.value, BatchObjState.Idle)
+          // Fast-path: complete single-chunk object (Header + BodyEnd adjacent in the same chunk),
+          // falling back to bounded tee buffering for Solana-style multi-chunk Headers without ID.
+          case (BatchObjState.Idle, ResponseFrame.Header(h, None)) =>
+            val adjacentEnd =
+              if idx + 1 < chunk.size then
+                chunk(idx + 1) match
+                  case end: ResponseFrame.BodyEnd => Some(end)
+                  case _                          => None
+              else None
+            adjacentEnd match
+              case Some(end) =>
+                end.id.flatMap(ctx => active.get(ctx.value).map((ctx, _))) match
+                  case Some((ctx, (flight, fs))) =>
+                    val totalLen = h.size + end.chunk.size
+                    val op       =
+                      if totalLen <= batchObjectMaxBytes then
+                        deliverBuffered(flight, fs, (h ++ end.chunk).toArray, ctx, end.metadata)
+                      else sendAndClose(fs, FollowerMsg.Fallback) *> flight.state.set(FlightState.Closed)
+                    op *> processBatchChunk(chunk, idx + 2, active - ctx.value, BatchObjState.Idle)
+                  case None =>
+                    processBatchChunk(chunk, idx + 2, active, BatchObjState.Idle)
               case None =>
-                processBatchChunk(chunk, idx + 2, active, BatchObjState.Idle)
+                val next =
+                  if h.size > batchObjectMaxBytes then BatchObjState.Buffering(Chunk.empty, tooLarge = true)
+                  else BatchObjState.Buffering(h, tooLarge = false)
+                processBatchChunk(chunk, idx + 1, active, next)
 
           // EVM-style Header with known ID: zero-copy live streaming to followers.
           case (BatchObjState.Idle, ResponseFrame.Header(h, Some(ctx))) =>
@@ -347,13 +359,6 @@ class Coalesce(
               case Some((flight, fs)) =>
                 (sendAndClose(fs, FollowerMsg.Fallback) *> flight.state.set(FlightState.Closed)) *>
                   processBatchChunk(chunk, idx + 1, active - ctx.value, BatchObjState.Skipping)
-
-          // Solana-style multi-chunk Header without ID: bounded tee while leader streams live.
-          case (BatchObjState.Idle, ResponseFrame.Header(h, None)) =>
-            val next =
-              if h.size > batchObjectMaxBytes then BatchObjState.Buffering(Chunk.empty, tooLarge = true)
-              else BatchObjState.Buffering(h, tooLarge = false)
-            processBatchChunk(chunk, idx + 1, active, next)
 
           case (BatchObjState.StreamingDirect(flight, fs), b: ResponseFrame.Body) =>
             broadcast(fs.map(_._1), b) *>

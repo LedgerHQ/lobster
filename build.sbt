@@ -4,13 +4,16 @@
 import com.typesafe.sbt.packager.docker.ExecCmd
 import scala.sys.process.Process
 
-ThisBuild / scalaVersion  := "3.10.1"
-ThisBuild / versionScheme := Some("semver-spec")
-ThisBuild / organization  := "co.ledger"
+ThisBuild / scalaVersion      := "3.10.1"
+ThisBuild / versionScheme     := Some("semver-spec")
+ThisBuild / organization      := "co.ledger"
+ThisBuild / semanticdbEnabled := true
+ThisBuild / libraryDependencySchemes +=
+  "com.thesamet.scalapb" %% "scalapb-runtime" % VersionScheme.Always
 
 //turn warnings into errors
 lazy val scalacFromEnv = Seq.concat(
-  if (sys.env.contains("GITHUB_ACTIONS")) Some("-Werror") else None,
+  if (sys.env.contains("GITHUB_ACTIONS") && !sys.env.contains("STRYKER_RUN")) Some("-Werror") else None,
   Seq(
     "-feature",
     "-Wunused:all",

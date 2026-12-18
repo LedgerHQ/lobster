@@ -59,9 +59,17 @@ object Telemetry:
       .flatMap(jvmMetrics(_).map(_ => Meter.noop[IO]))
 
   private def jvmMetrics(meter: Meter[IO]): Resource[IO, Unit] =
-    val memory = ManagementFactory.getMemoryMXBean
-    val os     = ManagementFactory.getOperatingSystemMXBean
-      .asInstanceOf[com.sun.management.OperatingSystemMXBean]
+    val memory   = ManagementFactory.getMemoryMXBean
+    val cpuGauge = ManagementFactory.getOperatingSystemMXBean match
+      case os: com.sun.management.OperatingSystemMXBean =>
+        meter
+          .observableGauge[Double]("jvm.cpu.recent_utilization")
+          .withDescription("Recent CPU utilization for the JVM process")
+          .withUnit("1")
+          .createWithCallback: obs =>
+            IO.delay(os.getProcessCpuLoad).flatMap(obs.record(_))
+          .map(_ => ())
+      case _ => Resource.unit
     for
       _ <- meter
         .observableGauge[Long]("jvm.memory.heap.used")
@@ -69,12 +77,7 @@ object Telemetry:
         .withUnit("By")
         .createWithCallback: obs =>
           IO.delay(memory.getHeapMemoryUsage.getUsed).flatMap(obs.record(_))
-      _ <- meter
-        .observableGauge[Double]("jvm.cpu.recent_utilization")
-        .withDescription("Recent CPU utilization for the JVM process")
-        .withUnit("1")
-        .createWithCallback: obs =>
-          IO.delay(os.getProcessCpuLoad).flatMap(obs.record(_))
+      _ <- cpuGauge
     yield ()
 
   def initialize(enabled: Enabled, serviceNameOverride: Option[String] = None): Resource[IO, Meter[IO]] =
