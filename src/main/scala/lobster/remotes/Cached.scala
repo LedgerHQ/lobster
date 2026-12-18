@@ -136,9 +136,8 @@ class Cached private (
                 NonEmptyList.fromList(maybeTargets.toList.flatten) match
                   case None          => IO.unit
                   case Some(targets) =>
-                    val targetsById = targets.toList.map(t => t.wr.id -> t).toMap
                     FlightRouter
-                      .route(targetsById, inner(reqFor(targets.map(_.wr))), cache.maxBytes, shouldStore, storeTarget)
+                      .route(targets, inner(reqFor(targets.map(_.wr))), cache.maxBytes, shouldStore, storeTarget)
               }
           }
         )
