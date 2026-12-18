@@ -37,7 +37,7 @@ class Cached private (
     ttl: FiniteDuration,
     name: String,
     instruments: Instruments,
-    singleflight: Singleflight[ResponseCache.Key, RequestID, ResponseCache.Entry, ResponseFrame]
+    singleflight: Singleflight[ResponseCache.Key, RequestID, ResponseFrame]
 ) extends Remote:
 
   import Cached.*
@@ -45,6 +45,9 @@ class Cached private (
   private val nodeId: Int          = Cached.nextNodeId.incrementAndGet()
   private val nameAttribute        = Attribute("remote.name", name)
   private val shouldStore: Boolean = ttl > Duration.Zero
+
+  private def readCache(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]] =
+    if shouldStore then cache.get(key) else IO.pure(None)
 
   private def keyFor(wr: WireRequest, metadata: Map[String, String]): ResponseCache.Key =
     ResponseCache.Key(nodeId, wr.method.value, wr.params, metadata)
@@ -69,7 +72,7 @@ class Cached private (
     Stream
       .eval(
         req.body.values.toList.traverse { wr =>
-          singleflight.lookup(keyFor(wr, req.metadata)).tupleLeft(wr)
+          readCache(keyFor(wr, req.metadata)).tupleLeft(wr)
         }
       )
       .flatMap { lookups =>
@@ -114,22 +117,40 @@ class Cached private (
         else if wrs.tail.isEmpty then req.withBody(RequestBody.single(wrs.head))
         else req.withBody(RequestBody.multiple(wrs))
 
+      val byId = items.map(wr => wr.id -> wr).toMap
+
       Stream
         .resource(
-          singleflight.run(items)(keyFor(_, req.metadata), _.id) { claimed =>
-            val targets = claimed.map { (wr, writer) =>
-              wr.id -> FlightRouter.Target(wr, keyFor(wr, req.metadata), writer)
-            }.toMap
-            val upstreamReq = reqFor(NonEmptyList.fromListUnsafe(claimed.map(_._1)))
-            FlightRouter.route(targets, inner(upstreamReq), cache.maxBytes, shouldStore, storeTarget)
+          singleflight.run(items.map(wr => (keyFor(wr, req.metadata), wr.id))) { claimed =>
+            claimed
+              .traverse { case (key, id, writer) =>
+                readCache(key).flatMap {
+                  case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
+                    val frames = ResponseFrame.withId(entry.bytes, entry.bounds, id, entry.metadata).toList
+                    (frames.traverse_(writer.publish) *> writer.complete).as(None)
+                  case _ =>
+                    IO.pure(Some(FlightRouter.Target(byId(id), key, writer)))
+                }
+              }
+              .flatMap { maybeTargets =>
+                NonEmptyList.fromList(maybeTargets.flatten) match
+                  case None          => IO.unit
+                  case Some(targets) =>
+                    val targetsById = targets.toList.map(t => t.wr.id -> t).toMap
+                    FlightRouter
+                      .route(targetsById, inner(reqFor(targets.map(_.wr))), cache.maxBytes, shouldStore, storeTarget)
+              }
           }
         )
-        .flatMap { resolved =>
-          val itemStreams: List[Stream[IO, ResponseFrame]] = resolved.map {
+        .flatMap { results =>
+          val itemStreams: List[Stream[IO, ResponseFrame]] = items.zip(results).map {
             case (_, Result.Fill(stream))               => stream
             case (w, Result.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
-            case (w, Result.Hit(entry))                 => coalescedHitStream(w, entry)
-            case (w, Result.Bypass)                     => writeThrough(reqFor(NonEmptyList.one(w)))
+            case (w, Result.Bypass)                     =>
+              Stream.eval(readCache(keyFor(w, req.metadata))).flatMap {
+                case Some(entry) => coalescedHitStream(w, entry)
+                case None        => writeThrough(reqFor(NonEmptyList.one(w)))
+              }
           }
 
           itemStreams match
@@ -217,11 +238,6 @@ object Cached:
       name: String,
       instruments: Instruments = Instruments.noop
   ): Resource[IO, Cached] =
-    val readCache: ResponseCache.Key => IO[Option[ResponseCache.Entry]] =
-      if ttl > Duration.Zero then cache.get else _ => IO.pure(None)
     Singleflight
-      .resource[ResponseCache.Key, RequestID, ResponseCache.Entry, ResponseFrame](
-        readCache,
-        ReplayTopic.create[ResponseFrame]
-      )
+      .resource[ResponseCache.Key, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame])
       .map(sf => new Cached(inner, cache, ttl, name, instruments, sf))
