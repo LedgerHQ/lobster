@@ -54,11 +54,3 @@ jobs:
         uses: ./.github/actions/sbt
         with:
           command: "stryker"
-
-      - name: Upload mutation report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: stryker4s-report
-          path: target/stryker4s-report/
-          if-no-files-found: ignore
