@@ -15,7 +15,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Streaming singleflight coordinator that deduplicates concurrent in-flight requests per key `K`
+ * Streaming singleflight coordinator that deduplicates concurrent in-flight requests per `DedupKey`
  * and bridges cleanly to an external backing store (e.g. Caffeine) with zero gap:
  *   - Writes persist to the backing store *before* evicting the key from `inFlight`.
  *   - Reservations re-check the backing store *after* inserting into `inFlight`, waking any
@@ -29,22 +29,22 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * @see [[https://github.com/varnishcache/varnish-cache/blob/varnish-8.0.0/bin/varnishd/cache/cache_hash.c#L429 Varnish HSH_Lookup]]
  */
-final class Singleflight[K, M, V, A] private (
-    readBacking: K => IO[Option[V]],
-    newChannel: IO[Broadcast[A]],
+final class Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem] private (
+    readBacking: DedupKey => IO[Option[CachedValue]],
+    newChannel: IO[Broadcast[StreamItem]],
     supervisor: Supervisor[IO]
 ):
   import Singleflight.*
 
-  private val inFlight = new ConcurrentHashMap[K, Flight[M, A]]()
+  private val inFlight = new ConcurrentHashMap[DedupKey, Flight[LeaderMeta, StreamItem]]()
 
-  def lookup(key: K): IO[Option[V]] = readBacking(key)
+  def lookup(key: DedupKey): IO[Option[CachedValue]] = readBacking(key)
 
   /**
    * Supervises `program` with guaranteed idempotent `abort` on every writer, then marks managed
    * writers as handed off so their reservation `Resource` finalizers no longer unwind them.
    */
-  def launch(writers: List[FlightWriter[A]])(program: IO[Unit]): IO[Unit] =
+  def launch(writers: List[FlightWriter[StreamItem]])(program: IO[Unit]): IO[Unit] =
     IO.uncancelable { _ =>
       supervisor.supervise(program.guarantee(writers.traverse_(_.abort.attempt.void))).void *>
         writers.traverse_ {
@@ -53,7 +53,7 @@ final class Singleflight[K, M, V, A] private (
         }
     }
 
-  private def remove(key: K, flight: Flight[M, A]): IO[Unit] =
+  private def remove(key: DedupKey, flight: Flight[LeaderMeta, StreamItem]): IO[Unit] =
     IO.delay(inFlight.remove(key, flight)).void
 
   /**
@@ -62,11 +62,13 @@ final class Singleflight[K, M, V, A] private (
    * value into items to wake any follower that joined during `readBacking`.
    */
   def reserve(
-      key: K,
-      meta: M,
-      onBackingHit: (V, M) => Option[List[A]]
-  ): Resource[IO, Lease[M, V, A]] =
-    def joinExisting(existing: Flight[M, A]): Resource[IO, Lease[M, V, A]] =
+      key: DedupKey,
+      meta: LeaderMeta,
+      onBackingHit: (CachedValue, LeaderMeta) => Option[List[StreamItem]]
+  ): Resource[IO, Lease[LeaderMeta, CachedValue, StreamItem]] =
+    def joinExisting(
+        existing: Flight[LeaderMeta, StreamItem]
+    ): Resource[IO, Lease[LeaderMeta, CachedValue, StreamItem]] =
       existing.channel.subscribeResource.flatMap {
         case Some(stream) => Resource.pure(Lease.Joined(existing.meta, stream))
         case None         =>
@@ -76,7 +78,11 @@ final class Singleflight[K, M, V, A] private (
           }
       }
 
-    def wakeFromBacking(flight: Flight[M, A], v: V, rem: IO[Unit]): IO[Lease[M, V, A]] =
+    def wakeFromBacking(
+        flight: Flight[LeaderMeta, StreamItem],
+        v: CachedValue,
+        rem: IO[Unit]
+    ): IO[Lease[LeaderMeta, CachedValue, StreamItem]] =
       onBackingHit(v, flight.meta) match
         case Some(items) =>
           (items.traverse_(flight.channel.publish) *> flight.channel.complete(rem)).as(Lease.Hit(v))
@@ -127,17 +133,22 @@ final class Singleflight[K, M, V, A] private (
 
 object Singleflight:
 
-  private final case class Flight[M, A](meta: M, channel: Broadcast[A])
-  private final case class PendingFlight[M, A](flight: Flight[M, A], handedOff: Ref[IO, Boolean])
+  private final case class Flight[LeaderMeta, StreamItem](meta: LeaderMeta, channel: Broadcast[StreamItem])
+  private final case class PendingFlight[LeaderMeta, StreamItem](
+      flight: Flight[LeaderMeta, StreamItem],
+      handedOff: Ref[IO, Boolean]
+  )
 
-  enum Lease[+M, +V, A]:
-    case Hit[V, A](value: V)                                     extends Lease[Nothing, V, A]
-    case Joined[M, A](meta: M, stream: Stream[IO, A])            extends Lease[M, Nothing, A]
-    case Fill[A](stream: Stream[IO, A], writer: FlightWriter[A]) extends Lease[Nothing, Nothing, A]
-    case Bypass[A]()                                             extends Lease[Nothing, Nothing, A]
+  enum Lease[+LeaderMeta, +CachedValue, StreamItem]:
+    case Hit[CachedValue, StreamItem](value: CachedValue) extends Lease[Nothing, CachedValue, StreamItem]
+    case Joined[LeaderMeta, StreamItem](meta: LeaderMeta, stream: Stream[IO, StreamItem])
+        extends Lease[LeaderMeta, Nothing, StreamItem]
+    case Fill[StreamItem](stream: Stream[IO, StreamItem], writer: FlightWriter[StreamItem])
+        extends Lease[Nothing, Nothing, StreamItem]
+    case Bypass[StreamItem]() extends Lease[Nothing, Nothing, StreamItem]
 
-  trait FlightWriter[A]:
-    def publish(a: A): IO[Unit]
+  trait FlightWriter[StreamItem]:
+    def publish(item: StreamItem): IO[Unit]
     def evict: IO[Unit]
     def evictAndStopReplay: IO[Unit]
     def complete: IO[Unit]
@@ -154,22 +165,25 @@ object Singleflight:
     /**
      * Wraps a standalone [[Broadcast]] as a [[FlightWriter]] with an optional eviction hook.
      */
-    def fromBroadcast[A](channel: Broadcast[A], onEvict: IO[Unit] = IO.unit): FlightWriter[A] =
-      new FlightWriter[A]:
-        def publish(a: A): IO[Unit]        = channel.publish(a).void
-        def evict: IO[Unit]                = onEvict
-        def evictAndStopReplay: IO[Unit]   = onEvict *> stopReplayIfSupported(channel)
-        def complete: IO[Unit]             = channel.complete(onEvict)
-        def fail(err: Throwable): IO[Unit] = channel.fail(err, onEvict)
-        def abort: IO[Unit]                = channel.abort(onEvict)
-        def subscribers: Stream[IO, Int]   = channel.subscribers
+    def fromBroadcast[StreamItem](
+        channel: Broadcast[StreamItem],
+        onEvict: IO[Unit] = IO.unit
+    ): FlightWriter[StreamItem] =
+      new FlightWriter[StreamItem]:
+        def publish(item: StreamItem): IO[Unit] = channel.publish(item).void
+        def evict: IO[Unit]                     = onEvict
+        def evictAndStopReplay: IO[Unit]        = onEvict *> stopReplayIfSupported(channel)
+        def complete: IO[Unit]                  = channel.complete(onEvict)
+        def fail(err: Throwable): IO[Unit]      = channel.fail(err, onEvict)
+        def abort: IO[Unit]                     = channel.abort(onEvict)
+        def subscribers: Stream[IO, Int]        = channel.subscribers
 
-  private final class ManagedWriter[A](
-      channel: Broadcast[A],
+  private final class ManagedWriter[StreamItem](
+      channel: Broadcast[StreamItem],
       onRemove: IO[Unit],
       handedOff: Ref[IO, Boolean]
-  ) extends FlightWriter[A]:
-    def publish(a: A): IO[Unit]             = channel.publish(a).void
+  ) extends FlightWriter[StreamItem]:
+    def publish(item: StreamItem): IO[Unit] = channel.publish(item).void
     def evict: IO[Unit]                     = onRemove
     def evictAndStopReplay: IO[Unit]        = onRemove *> stopReplayIfSupported(channel)
     def complete: IO[Unit]                  = channel.complete(onRemove)
@@ -178,8 +192,10 @@ object Singleflight:
     def subscribers: Stream[IO, Int]        = channel.subscribers
     private[core] def markStarted: IO[Unit] = handedOff.set(true)
 
-  def resource[K, M, V, A](
-      readBacking: K => IO[Option[V]],
-      newChannel: IO[Broadcast[A]]
-  ): Resource[IO, Singleflight[K, M, V, A]] =
-    Supervisor[IO](await = false).map(sup => new Singleflight[K, M, V, A](readBacking, newChannel, sup))
+  def resource[DedupKey, LeaderMeta, CachedValue, StreamItem](
+      readBacking: DedupKey => IO[Option[CachedValue]],
+      newChannel: IO[Broadcast[StreamItem]]
+  ): Resource[IO, Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem]] =
+    Supervisor[IO](await = false).map(sup =>
+      new Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem](readBacking, newChannel, sup)
+    )
