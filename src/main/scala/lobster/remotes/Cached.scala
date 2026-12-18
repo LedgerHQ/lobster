@@ -13,6 +13,7 @@ import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
 import fs2.Stream
+import java.util.concurrent.atomic.AtomicInteger
 import lobster.cache.FlightRouter
 import lobster.cache.ResponseCache
 import lobster.core.ReplayTopic
@@ -42,7 +43,7 @@ class Cached private (
 
   import Cached.*
 
-  private val nodeId: Int          = System.identityHashCode(this)
+  private val nodeId: Int          = Cached.nextNodeId.incrementAndGet()
   private val nameAttribute        = Attribute("remote.name", name)
   private val shouldStore: Boolean = ttl > Duration.Zero
 
@@ -237,6 +238,8 @@ class Cached private (
   override def dependencies: Map[String, Remote] = Map("cached" -> inner)
 
 object Cached:
+
+  private val nextNodeId = new AtomicInteger(0)
 
   private final case class ReservedItem(
       wr: WireRequest,
