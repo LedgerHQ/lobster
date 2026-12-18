@@ -40,6 +40,11 @@ final class Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem] private 
 
   def lookup(key: DedupKey): IO[Option[CachedValue]] = readBacking(key)
 
+  /**
+   * Deduplicates `requests` and launches `produce` once under the internal `Supervisor` for all
+   * keys that require a fresh upstream fetch. When using a backpressuring [[Broadcast]], returned
+   * streams should be consumed concurrently to avoid blocking on unpulled subscribers.
+   */
   def run[Req](requests: List[Req])(
       keyOf: Req => DedupKey,
       metaOf: Req => LeaderMeta
@@ -52,11 +57,11 @@ final class Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem] private 
       entries    <- requests.traverse(req => acquireOne(keyOf(req), metaOf(req), pendingRef).tupleLeft(req))
       claimed = entries.collect { case (req, (_, Some(w))) => (req, w) }
       _ <- Resource.eval(
-        if claimed.isEmpty then IO.unit
+        if claimed.isEmpty then pendingRef.set(Nil)
         else
           IO.uncancelable { _ =>
             val writers = claimed.map(_._2)
-            supervisor.supervise(produce(claimed).guarantee(writers.traverse_(_.abort.attempt.void))).void *>
+            supervisor.supervise(IO.defer(produce(claimed)).guarantee(writers.traverse_(_.abort.attempt.void))).void *>
               pendingRef.set(Nil)
           }
       )
@@ -115,8 +120,8 @@ final class Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem] private 
         Resource.eval(IO.uncancelable(_ => evict *> flight.complete(FlightState.Cached(v))).as((Result.Hit(v), None)))
       case None =>
         for
-          (channel, writer) <- Resource.eval(IO.uncancelable { _ =>
-            newChannel.flatMap { ch =>
+          (channel, writer) <- Resource.eval(IO.uncancelable { poll =>
+            poll(newChannel).flatMap { ch =>
               val w = new ChannelWriter(ch, evict)
               pendingRef.update(w :: _).as((ch, w))
             }

@@ -125,18 +125,17 @@ class SingleflightTest extends CatsEffectSuite:
 
   test("batch cancellation mid-acquisition unwinds already claimed keys") {
     for
-      firstDone <- Deferred[IO, Unit]
+      inSecond <- Deferred[IO, Unit]
       readBacking = (k: String) =>
-        if k == "k1" then firstDone.complete(()).as(None)
-        else IO.never
+        if k == "k1" then IO.pure(None)
+        else inSecond.complete(()) *> IO.never
       _ <- makeSingleflight(readBacking).use { sf =>
         for
           fib <- sf
             .run(List(("k1", 1), ("k2", 2)))(_._1, _._2)(_ => IO.unit)
             .use(_ => IO.unit)
             .start
-          _ <- firstDone.get
-          _ <- IO.sleep(20.millis)
+          _ <- inSecond.get
           _ <- fib.cancel
           // k1 must have been aborted and evicted so a fresh caller gets Fill
           next <- runSingle(sf, "k1", 3)(_.complete).use {
@@ -214,11 +213,12 @@ class SingleflightTest extends CatsEffectSuite:
         published <- Ref.of[IO, List[String]](Nil)
         closed    <- Deferred[IO, Unit]
       yield new Broadcast[String]:
+        private def closeOnce(onClose: IO[Unit]): IO[Unit]              = closed.complete(()).ifM(onClose, IO.unit)
         def subscribers: Stream[IO, Int]                                = Stream.emit(1)
         def publish(a: String): IO[Boolean]                             = published.update(_ :+ a).as(true)
-        def complete(onClose: IO[Unit]): IO[Unit]                       = onClose *> closed.complete(()).void
-        def fail(err: Throwable, onClose: IO[Unit]): IO[Unit]           = onClose *> closed.complete(()).void
-        def abort(onClose: IO[Unit]): IO[Unit]                          = onClose *> closed.complete(()).void
+        def complete(onClose: IO[Unit]): IO[Unit]                       = closeOnce(onClose)
+        def fail(err: Throwable, onClose: IO[Unit]): IO[Unit]           = closeOnce(onClose)
+        def abort(onClose: IO[Unit]): IO[Unit]                          = closeOnce(onClose)
         def subscribeResource: Resource[IO, Option[Stream[IO, String]]] =
           Resource.pure(Some(Stream.evalSeq(closed.get *> published.get)))
 
@@ -239,18 +239,137 @@ class SingleflightTest extends CatsEffectSuite:
           producedKeys.set(claimed.map(_._1._1)) *>
             claimed.traverse_ { case (_, w) => w.publish("val") *> w.complete }
         }.use { results =>
+          val s1 = results(0)._2 match
+            case Singleflight.Result.Fill(s) => s.compile.toList
+            case other                       => fail(s"expected Fill, got $other")
+          val s2 = results(1)._2 match
+            case Singleflight.Result.Joined(1, s) => s.compile.toList
+            case other                            => fail(s"expected Joined(1, _), got $other")
           for
-            s1 <- results(0)._2 match
-              case Singleflight.Result.Fill(s) => s.compile.toList
-              case other                       => fail(s"expected Fill, got $other")
-            s2 <- results(1)._2 match
-              case Singleflight.Result.Joined(1, s) => s.compile.toList
-              case other                            => fail(s"expected Joined(1, _), got $other")
-            keys <- producedKeys.get
+            (r1, r2) <- (s1, s2).parTupled
+            keys     <- producedKeys.get
           yield
             assertEquals(keys, List("dup"))
-            assertEquals(s1, List("val"))
-            assertEquals(s2, List("val"))
+            assertEquals(r1, List("val"))
+            assertEquals(r2, List("val"))
+        }
+      }
+    yield ()
+  }
+
+  test("writer.fail propagates error to leader and joined follower and evicts key") {
+    val boom = new RuntimeException("upstream failed")
+    for
+      gate <- Deferred[IO, Unit]
+      go   <- Deferred[IO, Unit]
+      _    <- makeSingleflight(_ => IO.pure(None)).use { sf =>
+        runSingle(sf, "k-fail", 1)(w => gate.complete(()) *> go.get *> w.fail(boom)).use {
+          case Singleflight.Result.Fill(s1) =>
+            for
+              _        <- gate.get
+              (e1, e2) <- runSingle(sf, "k-fail", 2)(_ => IO.unit).use {
+                case Singleflight.Result.Joined(_, s2) =>
+                  for
+                    f1 <- s1.compile.drain.attempt.start
+                    f2 <- s2.compile.drain.attempt.start
+                    _  <- go.complete(())
+                    r1 <- f1.joinWithNever
+                    r2 <- f2.joinWithNever
+                  yield (r1, r2)
+                case other => fail(s"expected Joined, got $other")
+              }
+              nextIsFill <- runSingle(sf, "k-fail", 3)(_.complete).use {
+                case Singleflight.Result.Fill(_) => IO.pure(true)
+                case _                           => IO.pure(false)
+              }
+            yield
+              assertEquals(e1, Left(boom))
+              assertEquals(e2, Left(boom))
+              assert(nextIsFill)
+          case other => fail(s"expected Fill, got $other")
+        }
+      }
+    yield ()
+  }
+
+  test("unhandled error in produce aborts flight and evicts key") {
+    makeSingleflight(_ => IO.pure(None)).use { sf =>
+      for
+        res <- runSingle(sf, "k-err", 1)(_ => IO.raiseError(new RuntimeException("boom"))).use {
+          case Singleflight.Result.Fill(s) => s.compile.drain.attempt
+          case other                       => fail(s"expected Fill, got $other")
+        }
+        nextIsFill <- runSingle(sf, "k-err", 2)(_.complete).use {
+          case Singleflight.Result.Fill(_) => IO.pure(true)
+          case _                           => IO.pure(false)
+        }
+      yield
+        assert(res.isLeft)
+        assert(nextIsFill)
+    }
+  }
+
+  test("error in readBacking evicts key and wakes waiting follower cleanly") {
+    val boom = new RuntimeException("cache down")
+    for
+      inRead     <- Deferred[IO, Unit]
+      failLeader <- Ref.of[IO, Boolean](true)
+      readBacking = (_: String) =>
+        failLeader.getAndSet(false).flatMap {
+          case true  => inRead.complete(()) *> IO.sleep(20.millis) *> IO.raiseError(boom)
+          case false => IO.pure(None)
+        }
+      _ <- makeSingleflight(readBacking).use { sf =>
+        for
+          leaderFib   <- runSingle(sf, "k-read-err", 1)(_ => IO.unit).use(IO.pure).attempt.start
+          _           <- inRead.get
+          followerFib <- runSingle(sf, "k-read-err", 2)(_ => IO.unit).use(IO.pure).start
+          leaderRes   <- leaderFib.joinWithNever.timeout(2.seconds)
+          followerRes <- followerFib.joinWithNever.timeout(2.seconds)
+          nextIsFill  <- runSingle(sf, "k-read-err", 3)(_.complete).use {
+            case Singleflight.Result.Fill(_) => IO.pure(true)
+            case _                           => IO.pure(false)
+          }
+        yield
+          assertEquals(leaderRes, Left(boom))
+          assertEquals(followerRes, Singleflight.Result.Bypass)
+          assert(nextIsFill)
+      }
+    yield ()
+  }
+
+  test("mixed batch resolves Hit, Fill, and Joined together") {
+    for
+      store <- Ref.of[IO, Map[String, String]](Map("k-hit" -> "cached"))
+      gate  <- Deferred[IO, Unit]
+      done  <- Deferred[IO, Unit]
+      _     <- makeSingleflight(k => store.get.map(_.get(k))).use { sf =>
+        runSingle(sf, "k-join", 10)(w => w.publish("joined-val") *> gate.complete(()) *> done.get *> w.complete).use {
+          case Singleflight.Result.Fill(_) =>
+            for
+              _ <- gate.get
+              _ <- sf
+                .run(List(("k-hit", 1), ("k-join", 2), ("k-fill", 3)))(_._1, _._2) { claimed =>
+                  claimed.traverse_ { case (_, w) => w.publish("filled-val") *> w.complete }
+                }
+                .use { results =>
+                  val hitOk = results(0)._2 == Singleflight.Result.Hit("cached")
+                  val joinF = results(1)._2 match
+                    case Singleflight.Result.Joined(10, s) => s.compile.toList
+                    case other                             => fail(s"expected Joined(10, _), got $other")
+                  val fillF = results(2)._2 match
+                    case Singleflight.Result.Fill(s) => s.compile.toList
+                    case other                       => fail(s"expected Fill, got $other")
+                  for
+                    _        <- done.complete(())
+                    (jr, fr) <- (joinF, fillF).parTupled
+                  yield
+                    assert(hitOk)
+                    assertEquals(jr, List("joined-val"))
+                    assertEquals(fr, List("filled-val"))
+                }
+            yield ()
+          case other => fail(s"expected Fill, got $other")
         }
       }
     yield ()

@@ -10,6 +10,10 @@ import fs2.Stream
 
 /**
  * Single-producer, multi-consumer streaming broadcast channel.
+ *
+ * Terminal methods (`complete`, `fail`, `abort`) must be mutually exclusive and idempotent: at most
+ * one terminal transition takes effect (running `onClose` once), and any subsequent terminal call
+ * is a no-op.
  */
 trait Broadcast[A]:
 
