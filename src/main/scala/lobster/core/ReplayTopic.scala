@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster.concurrent
+package lobster.core
 
 import cats.effect.Deferred
 import cats.effect.IO
@@ -19,13 +19,13 @@ import java.io.IOException
  *
  * Subscribers joining mid-stream traverse the chain from its head and seamlessly transition to
  * live delivery without gaps, duplicates, or per-subscriber queues. Producers can interrupt
- * automatically when [[subscribers]] drops to 0, and call [[stopReplay]] to release the chain
- * head once no new late subscribers are expected (e.g. after exceeding a replay size threshold).
+ * automatically when [[subscribers]] drops to 0, and call [[seal]] to release the chain head once
+ * no new late subscribers are expected (e.g. after exceeding a replay size threshold).
  */
 final class ReplayTopic[A] private (
     private val state: Ref[IO, ReplayTopic.State[A]],
     private val subs: SignallingRef[IO, Int]
-):
+) extends Broadcast[A]:
   import ReplayTopic.*
 
   /**
@@ -56,29 +56,14 @@ final class ReplayTopic[A] private (
    * subscribers can be garbage-collected. Already-attached subscribers continue receiving live
    * items uninterrupted.
    */
-  def stopReplay: IO[Unit] =
+  def seal: IO[Unit] =
     state.update(st => if st.head.isDefined then st.copy(head = None) else st)
 
-  /**
-   * Transitions the topic to completed. `onClose` runs at most once, uncancelably, before
-   * subscribers observe completion, and must not wait for subscribers to drain.
-   */
-  def complete(onClose: IO[Unit] = IO.unit): IO[Unit] =
-    closeWith(Step.Done(), clearHead = false, onClose)
-
-  /**
-   * Transitions the topic to failed with `err`. `onClose` runs at most once, uncancelably, before
-   * subscribers observe the error, and must not wait for subscribers to drain.
-   */
-  def fail(err: Throwable, onClose: IO[Unit] = IO.unit): IO[Unit] =
-    closeWith(Step.Failed(err), clearHead = false, onClose)
-
-  /**
-   * Aborts the topic and drops the replay head. `onClose` runs at most once, uncancelably, before
-   * active subscribers observe an [[IOException]], and must not wait for subscribers to drain.
-   */
-  def abort(onClose: IO[Unit] = IO.unit): IO[Unit] =
-    closeWith(Step.Aborted(), clearHead = true, onClose)
+  protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+    reason match
+      case Broadcast.CloseReason.Complete  => closeWith(Step.Done(), clearHead = false, onClose)
+      case Broadcast.CloseReason.Fail(err) => closeWith(Step.Failed(err), clearHead = false, onClose)
+      case Broadcast.CloseReason.Abort     => closeWith(Step.Aborted(), clearHead = true, onClose)
 
   private def closeWith(step: Step[A], clearHead: Boolean, onClose: IO[Unit]): IO[Unit] =
     IO.uncancelable { _ =>
@@ -100,7 +85,7 @@ final class ReplayTopic[A] private (
    * Snapshots the chain head and increments [[subscribers]] for the lifetime of the [[Resource]].
    *
    * Returns `None` without incrementing [[subscribers]] if this topic was already aborted or
-   * replay was stopped via [[stopReplay]].
+   * sealed via [[seal]].
    *
    * The returned [[Stream]] is single-use and backed by an advancing cursor so neither the
    * [[Resource]] finalizer nor the stream retains the initial chain head after items are consumed.
