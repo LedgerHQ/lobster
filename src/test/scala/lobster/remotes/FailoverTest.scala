@@ -292,6 +292,21 @@ class FailoverTest extends munit.CatsEffectSuite {
     yield ()
   }
 
+  test("FailoverHealthMode.All requires both remotes healthy while Any requires only one") {
+    val h = RemoteMock(1, healthy = true)
+    val u = RemoteMock(2, healthy = false)
+    for
+      allMixed <- Failover(h, u, mode = FailoverHealthMode.All).healthCheck.get
+      allBoth  <- Failover(h, h, mode = FailoverHealthMode.All).healthCheck.get
+      anyMixed <- Failover(h, u, mode = FailoverHealthMode.Any).healthCheck.get
+      anyNone  <- Failover(u, u, mode = FailoverHealthMode.Any).healthCheck.get
+    yield
+      assertEquals(allMixed, false)
+      assertEquals(allBoth, true)
+      assertEquals(anyMixed, true)
+      assertEquals(anyNone, false)
+  }
+
 }
 
 object FailoverTest:

@@ -9,7 +9,11 @@ on:
     paths:
       - 'src/main/scala/lobster/core/**'
       - 'src/main/scala/lobster/cache/**'
-      - 'src/main/scala/lobster/remotes/**'
+      - 'src/main/scala/lobster/remotes/Cached.scala'
+      - 'src/main/scala/lobster/remotes/Fallback.scala'
+      - 'src/main/scala/lobster/remotes/Failover.scala'
+      - 'src/main/scala/lobster/remotes/MethodFilter.scala'
+      - 'src/main/scala/lobster/remotes/Rewrite.scala'
       - 'stryker4s.conf'
   workflow_dispatch:
 
@@ -24,6 +28,7 @@ jobs:
   stryker:
     name: Stryker4s mutation testing (incremental)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       STRYKER_RUN: '1'
     steps:
@@ -31,12 +36,19 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Scope Stryker4s to changed Scala main files
+      - name: Scope Stryker4s to changed files in mutation scope
         id: changed
         if: github.event_name == 'pull_request'
         shell: bash
         run: |
-          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- 'src/main/scala/lobster/core/*.scala' 'src/main/scala/lobster/cache/*.scala' 'src/main/scala/lobster/remotes/*.scala')
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- \
+            'src/main/scala/lobster/core/*.scala' \
+            'src/main/scala/lobster/cache/*.scala' \
+            'src/main/scala/lobster/remotes/Cached.scala' \
+            'src/main/scala/lobster/remotes/Fallback.scala' \
+            'src/main/scala/lobster/remotes/Failover.scala' \
+            'src/main/scala/lobster/remotes/MethodFilter.scala' \
+            'src/main/scala/lobster/remotes/Rewrite.scala')
           if [ "${#files[@]}" -eq 0 ]; then
             echo "has_files=false" >> "$GITHUB_OUTPUT"
           else

@@ -35,4 +35,15 @@ class FallbackTest extends munit.CatsEffectSuite {
     val remote = Fallback(primary = primaryUnhealthyRemote, secondary = RemoteMock(2, healthy = false))
     RemoteClient(remote).process(someRequest).flatMap(res => IO(assert(res.body.nonEmpty)))
   }
+
+  test("healthCheck is healthy if either primary or secondary is healthy") {
+    for
+      onlyPrimary   <- Fallback(RemoteMock(1, healthy = true), RemoteMock(2, healthy = false)).healthCheck.get
+      onlySecondary <- Fallback(RemoteMock(1, healthy = false), RemoteMock(2, healthy = true)).healthCheck.get
+      neither       <- Fallback(RemoteMock(1, healthy = false), RemoteMock(2, healthy = false)).healthCheck.get
+    yield
+      assertEquals(onlyPrimary, true)
+      assertEquals(onlySecondary, true)
+      assertEquals(neither, false)
+  }
 }
