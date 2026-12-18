@@ -20,13 +20,20 @@ class SingleflightTest extends CatsEffectSuite:
   ): Resource[IO, Singleflight[String, Int, String, String]] =
     Singleflight.resource[String, Int, String, String](readBacking, ReplayTopic.create[String])
 
+  private def runSingle(
+      sf: Singleflight[String, Int, String, String],
+      key: String,
+      meta: Int
+  )(produce: Singleflight.FlightWriter[String] => IO[Unit]): Resource[IO, Singleflight.Result[Int, String, String]] =
+    sf.run(List((key, meta)))(_._1, _._2)(_.headOption.traverse_((_, w) => produce(w))).map(_.head._2)
+
   test("complete persists to backing cache before evicting from inFlight (zero gap)") {
     for
       store <- Ref.of[IO, Map[String, String]](Map.empty)
       gate  <- Deferred[IO, Unit]
       done  <- Deferred[IO, Unit]
       _     <- makeSingleflight(k => store.get.map(_.get(k))).use { sf =>
-        sf.run("k1", 1) { writer =>
+        runSingle(sf, "k1", 1) { writer =>
           writer.publish("chunk-1") *>
             gate.complete(()) *>
             done.get *>
@@ -38,7 +45,7 @@ class SingleflightTest extends CatsEffectSuite:
             for
               _ <- gate.get
               // Concurrent caller joins the in-flight stream
-              joined <- sf.run("k1", 2)(_ => IO.unit).use {
+              joined <- runSingle(sf, "k1", 2)(_ => IO.unit).use {
                 case Singleflight.Result.Joined(meta, s2) =>
                   for
                     f1 <- s1.compile.toList.start
@@ -50,7 +57,7 @@ class SingleflightTest extends CatsEffectSuite:
                 case other => fail(s"expected Joined, got $other")
               }
               // Immediately after complete, next caller sees Hit directly from backing cache
-              after <- sf.run("k1", 3)(_ => IO.unit).use(IO.pure)
+              after <- runSingle(sf, "k1", 3)(_ => IO.unit).use(IO.pure)
             yield
               assertEquals(joined, (1, List("chunk-1", "chunk-2"), List("chunk-1", "chunk-2")))
               assertEquals(after, Singleflight.Result.Hit("chunk-1+chunk-2"))
@@ -72,9 +79,9 @@ class SingleflightTest extends CatsEffectSuite:
         .resource[String, Int, String, String](_ => inRead.complete(()) *> releaseRead.get, countingChan)
         .use { sf =>
           for
-            leaderFib   <- sf.run("k-race", 1)(_ => IO.unit).use(IO.pure).start
+            leaderFib   <- runSingle(sf, "k-race", 1)(_ => IO.unit).use(IO.pure).start
             _           <- inRead.get
-            followerFib <- sf.run("k-race", 2)(_ => IO.unit).use(IO.pure).start
+            followerFib <- runSingle(sf, "k-race", 2)(_ => IO.unit).use(IO.pure).start
             _           <- IO.sleep(20.millis)
             _           <- releaseRead.complete(Some("cached-value"))
             leaderRes   <- leaderFib.joinWithNever.timeout(2.seconds)
@@ -99,13 +106,13 @@ class SingleflightTest extends CatsEffectSuite:
         }
       _ <- makeSingleflight(readBacking).use { sf =>
         for
-          leaderFib   <- sf.run("k-cancel", 1)(_ => IO.unit).use(IO.pure).start
+          leaderFib   <- runSingle(sf, "k-cancel", 1)(_ => IO.unit).use(IO.pure).start
           _           <- inRead.get
-          followerFib <- sf.run("k-cancel", 2)(_ => IO.unit).use(IO.pure).start
+          followerFib <- runSingle(sf, "k-cancel", 2)(_ => IO.unit).use(IO.pure).start
           _           <- IO.sleep(20.millis)
           _           <- leaderFib.cancel
           followerRes <- followerFib.joinWithNever.timeout(2.seconds)
-          nextRes     <- sf.run("k-cancel", 3)(_.complete).use {
+          nextRes     <- runSingle(sf, "k-cancel", 3)(_.complete).use {
             case Singleflight.Result.Fill(_) => IO.pure(true)
             case _                           => IO.pure(false)
           }
@@ -132,7 +139,7 @@ class SingleflightTest extends CatsEffectSuite:
           _ <- IO.sleep(20.millis)
           _ <- fib.cancel
           // k1 must have been aborted and evicted so a fresh caller gets Fill
-          next <- sf.run("k1", 3)(_.complete).use {
+          next <- runSingle(sf, "k1", 3)(_.complete).use {
             case Singleflight.Result.Fill(_) => IO.pure(true)
             case _                           => IO.pure(false)
           }
@@ -147,7 +154,7 @@ class SingleflightTest extends CatsEffectSuite:
       evicted <- Deferred[IO, Unit]
       go      <- Deferred[IO, Unit]
       _       <- makeSingleflight(_ => IO.pure(None)).use { sf =>
-        sf.run("big", 1) { writer =>
+        runSingle(sf, "big", 1) { writer =>
           writer.publish("p1") *>
             p1Sent.complete(()) *>
             go.get *>
@@ -159,14 +166,14 @@ class SingleflightTest extends CatsEffectSuite:
           case Singleflight.Result.Fill(s1) =>
             for
               _   <- p1Sent.get
-              res <- sf.run("big", 2)(_ => IO.unit).use {
+              res <- runSingle(sf, "big", 2)(_ => IO.unit).use {
                 case Singleflight.Result.Joined(_, s2) =>
                   for
                     f1   <- s1.compile.toList.start
                     f2   <- s2.compile.toList.start
                     _    <- go.complete(())
                     _    <- evicted.get
-                    late <- sf.run("big", 3)(_.complete).use {
+                    late <- runSingle(sf, "big", 3)(_.complete).use {
                       case Singleflight.Result.Fill(_) => IO.pure("new-flight")
                       case Singleflight.Result.Bypass  => IO.pure("bypass")
                       case other                       => IO.pure(other.toString)
@@ -189,11 +196,11 @@ class SingleflightTest extends CatsEffectSuite:
   test("run guarantees abort and inFlight eviction even when producer exits without closing") {
     makeSingleflight(_ => IO.pure(None)).use { sf =>
       for
-        _ <- sf.run("k-leak", 1)(_ => IO.unit).use {
+        _ <- runSingle(sf, "k-leak", 1)(_ => IO.unit).use {
           case Singleflight.Result.Fill(s) => s.compile.drain.attempt.void
           case other                       => fail(s"expected Fill, got $other")
         }
-        next <- sf.run("k-leak", 2)(_.complete).use {
+        next <- runSingle(sf, "k-leak", 2)(_.complete).use {
           case Singleflight.Result.Fill(_) => IO.pure(true)
           case _                           => IO.pure(false)
         }
@@ -216,7 +223,7 @@ class SingleflightTest extends CatsEffectSuite:
           Resource.pure(Some(Stream.evalSeq(closed.get *> published.get)))
 
     Singleflight.resource[String, Int, String, String](_ => IO.pure(None), stubChannel).use { sf =>
-      sf.run("custom", 1)(w => w.publish("hello") *> w.complete).use {
+      runSingle(sf, "custom", 1)(w => w.publish("hello") *> w.complete).use {
         case Singleflight.Result.Fill(stream) =>
           stream.compile.toList.map(assertEquals(_, List("hello")))
         case other => fail(s"expected Fill, got $other")

@@ -62,11 +62,6 @@ final class Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem] private 
       )
     yield entries.map { case (req, (res, _)) => (req, res) }
 
-  def run(key: DedupKey, meta: LeaderMeta)(
-      produce: FlightWriter[StreamItem] => IO[Unit]
-  ): Resource[IO, Result[LeaderMeta, CachedValue, StreamItem]] =
-    run(List((key, meta)))(_._1, _._2)(_.headOption.traverse_((_, w) => produce(w))).map(_.head._2)
-
   private def remove(key: DedupKey, flight: FlightPromise): IO[Unit] =
     IO.delay(inFlight.remove(key, flight)).void
 
