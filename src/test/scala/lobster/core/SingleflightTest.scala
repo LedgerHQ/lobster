@@ -158,12 +158,10 @@ class SingleflightTest extends CatsEffectSuite:
         published <- Ref.of[IO, List[String]](Nil)
         closed    <- Deferred[IO, Unit]
       yield new Broadcast[String]:
-        private def closeOnce(onClose: IO[Unit]): IO[Unit]              = closed.complete(()).ifM(onClose, IO.unit)
-        def subscribers: Stream[IO, Int]                                = Stream.emit(1)
-        def publish(a: String): IO[Boolean]                             = published.update(_ :+ a).as(true)
-        def complete(onClose: IO[Unit]): IO[Unit]                       = closeOnce(onClose)
-        def fail(err: Throwable, onClose: IO[Unit]): IO[Unit]           = closeOnce(onClose)
-        def abort(onClose: IO[Unit]): IO[Unit]                          = closeOnce(onClose)
+        def subscribers: Stream[IO, Int]    = Stream.emit(1)
+        def publish(a: String): IO[Boolean] = published.update(_ :+ a).as(true)
+        protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+          onClose *> closed.complete(()).void
         def seal: IO[Unit]                                              = IO.unit
         def subscribeResource: Resource[IO, Option[Stream[IO, String]]] =
           Resource.pure(Some(Stream.evalSeq(closed.get *> published.get)))
@@ -306,11 +304,13 @@ class SingleflightTest extends CatsEffectSuite:
       aborted <- Ref.of[IO, Boolean](false)
       chan = ReplayTopic.create[String].map { inner =>
         new Broadcast[String]:
-          def subscribers: Stream[IO, Int]                                = inner.subscribers
-          def publish(a: String): IO[Boolean]                             = inner.publish(a)
-          def complete(onClose: IO[Unit]): IO[Unit]                       = inner.complete(onClose)
-          def fail(err: Throwable, onClose: IO[Unit]): IO[Unit]           = inner.fail(err, onClose)
-          def abort(onClose: IO[Unit]): IO[Unit]                          = aborted.set(true) *> inner.abort(onClose)
+          def subscribers: Stream[IO, Int]                                                = inner.subscribers
+          def publish(a: String): IO[Boolean]                                             = inner.publish(a)
+          protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+            reason match
+              case Broadcast.CloseReason.Complete  => inner.complete(onClose)
+              case Broadcast.CloseReason.Fail(err) => inner.fail(err, onClose)
+              case Broadcast.CloseReason.Abort     => aborted.set(true) *> inner.abort(onClose)
           def seal: IO[Unit]                                              = inner.seal
           def subscribeResource: Resource[IO, Option[Stream[IO, String]]] = inner.subscribeResource
       }
@@ -329,12 +329,14 @@ class SingleflightTest extends CatsEffectSuite:
         case 0 =>
           ReplayTopic.create[String].map { inner =>
             new Broadcast[String]:
-              def subscribers: Stream[IO, Int]                      = inner.subscribers
-              def publish(a: String): IO[Boolean]                   = inner.publish(a)
-              def complete(onClose: IO[Unit]): IO[Unit]             = inner.complete(onClose)
-              def fail(err: Throwable, onClose: IO[Unit]): IO[Unit] = inner.fail(err, onClose)
-              def abort(onClose: IO[Unit]): IO[Unit]                = IO.raiseError(new RuntimeException("abort boom"))
-              def seal: IO[Unit]                                    = inner.seal
+              def subscribers: Stream[IO, Int]                                                = inner.subscribers
+              def publish(a: String): IO[Boolean]                                             = inner.publish(a)
+              protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+                reason match
+                  case Broadcast.CloseReason.Complete  => inner.complete(onClose)
+                  case Broadcast.CloseReason.Fail(err) => inner.fail(err, onClose)
+                  case Broadcast.CloseReason.Abort     => IO.raiseError(new RuntimeException("abort boom"))
+              def seal: IO[Unit]                                              = inner.seal
               def subscribeResource: Resource[IO, Option[Stream[IO, String]]] = inner.subscribeResource
           }
         case _ => ReplayTopic.create[String]
@@ -360,12 +362,14 @@ class SingleflightTest extends CatsEffectSuite:
         case 0 =>
           ReplayTopic.create[String].map { inner =>
             new Broadcast[String]:
-              def subscribers: Stream[IO, Int]                      = inner.subscribers
-              def publish(a: String): IO[Boolean]                   = inner.publish(a)
-              def complete(onClose: IO[Unit]): IO[Unit]             = inner.complete(onClose)
-              def fail(err: Throwable, onClose: IO[Unit]): IO[Unit] = inner.fail(err, onClose)
-              def abort(onClose: IO[Unit]): IO[Unit]                = aborted.set(true) *> inner.abort(onClose)
-              def seal: IO[Unit]                                    = inner.seal
+              def subscribers: Stream[IO, Int]                                                = inner.subscribers
+              def publish(a: String): IO[Boolean]                                             = inner.publish(a)
+              protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+                reason match
+                  case Broadcast.CloseReason.Complete  => inner.complete(onClose)
+                  case Broadcast.CloseReason.Fail(err) => inner.fail(err, onClose)
+                  case Broadcast.CloseReason.Abort     => aborted.set(true) *> inner.abort(onClose)
+              def seal: IO[Unit]                                              = inner.seal
               def subscribeResource: Resource[IO, Option[Stream[IO, String]]] =
                 Resource.eval(inSub.complete(()) *> IO.never)
           }
@@ -386,4 +390,27 @@ class SingleflightTest extends CatsEffectSuite:
     yield
       assert(wasAborted)
       assert(nextIsFill)
+  }
+
+  test("Broadcast enforces mutual exclusion and idempotence across complete, fail, and abort") {
+    for
+      reasons  <- Ref.of[IO, List[Broadcast.CloseReason]](Nil)
+      onCloses <- Ref.of[IO, Int](0)
+      ch = new Broadcast[String]:
+        def subscribers: Stream[IO, Int]                                                = Stream.empty
+        def publish(a: String): IO[Boolean]                                             = IO.pure(false)
+        protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+          reasons.update(_ :+ reason) *> onClose
+        def seal: IO[Unit]                                              = IO.unit
+        def subscribeResource: Resource[IO, Option[Stream[IO, String]]] = Resource.pure(None)
+      bump = onCloses.update(_ + 1)
+      _ <- ch.complete(bump)
+      _ <- ch.fail(new RuntimeException("late"), bump)
+      _ <- ch.abort(bump)
+      _ <- ch.complete(bump)
+      r <- reasons.get
+      n <- onCloses.get
+    yield
+      assertEquals(r, List(Broadcast.CloseReason.Complete))
+      assertEquals(n, 1)
   }

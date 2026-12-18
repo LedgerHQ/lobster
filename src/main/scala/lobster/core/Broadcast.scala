@@ -7,15 +7,17 @@ package lobster.core
 import cats.effect.IO
 import cats.effect.Resource
 import fs2.Stream
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Single-producer, multi-consumer streaming broadcast channel.
  *
- * Terminal methods (`complete`, `fail`, `abort`) must be mutually exclusive and idempotent: at most
- * one terminal transition takes effect (running `onClose` once), and any subsequent terminal call
- * is a no-op.
+ * Terminal transitions ([[complete]], [[fail]], [[abort]]) are enforced to be mutually exclusive
+ * and idempotent by this trait: at most one call invokes [[close]].
  */
 trait Broadcast[A]:
+
+  private val closed = new AtomicBoolean(false)
 
   /**
    * Emits the active subscriber count immediately and whenever it changes.
@@ -28,19 +30,35 @@ trait Broadcast[A]:
   def publish(a: A): IO[Boolean]
 
   /**
+   * Terminal transition hook invoked at most once across [[complete]], [[fail]], and [[abort]].
+   */
+  protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit]
+
+  /**
    * Completes the channel, running `onClose` at most once before subscribers observe EOF.
    */
-  def complete(onClose: IO[Unit]): IO[Unit]
+  final def complete(onClose: IO[Unit] = IO.unit): IO[Unit] =
+    closeOnce(Broadcast.CloseReason.Complete, onClose)
 
   /**
    * Fails the channel with `err`, running `onClose` at most once before subscribers observe it.
    */
-  def fail(err: Throwable, onClose: IO[Unit]): IO[Unit]
+  final def fail(err: Throwable, onClose: IO[Unit] = IO.unit): IO[Unit] =
+    closeOnce(Broadcast.CloseReason.Fail(err), onClose)
 
   /**
    * Aborts the channel with an upstream interruption error, running `onClose` at most once.
    */
-  def abort(onClose: IO[Unit]): IO[Unit]
+  final def abort(onClose: IO[Unit] = IO.unit): IO[Unit] =
+    closeOnce(Broadcast.CloseReason.Abort, onClose)
+
+  private def closeOnce(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+    IO.uncancelable { _ =>
+      IO.delay(closed.compareAndSet(false, true)).flatMap {
+        case true  => close(reason, onClose)
+        case false => IO.unit
+      }
+    }
 
   /**
    * Stops accepting new subscribers without affecting already-attached subscribers. Implementations
@@ -53,3 +71,10 @@ trait Broadcast[A]:
    * sealed.
    */
   def subscribeResource: Resource[IO, Option[Stream[IO, A]]]
+
+object Broadcast:
+
+  enum CloseReason:
+    case Complete
+    case Fail(err: Throwable)
+    case Abort

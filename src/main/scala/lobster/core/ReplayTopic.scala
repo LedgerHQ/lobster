@@ -59,26 +59,11 @@ final class ReplayTopic[A] private (
   def seal: IO[Unit] =
     state.update(st => if st.head.isDefined then st.copy(head = None) else st)
 
-  /**
-   * Transitions the topic to completed. `onClose` runs at most once, uncancelably, before
-   * subscribers observe completion, and must not wait for subscribers to drain.
-   */
-  def complete(onClose: IO[Unit] = IO.unit): IO[Unit] =
-    closeWith(Step.Done(), clearHead = false, onClose)
-
-  /**
-   * Transitions the topic to failed with `err`. `onClose` runs at most once, uncancelably, before
-   * subscribers observe the error, and must not wait for subscribers to drain.
-   */
-  def fail(err: Throwable, onClose: IO[Unit] = IO.unit): IO[Unit] =
-    closeWith(Step.Failed(err), clearHead = false, onClose)
-
-  /**
-   * Aborts the topic and drops the replay head. `onClose` runs at most once, uncancelably, before
-   * active subscribers observe an [[IOException]], and must not wait for subscribers to drain.
-   */
-  def abort(onClose: IO[Unit] = IO.unit): IO[Unit] =
-    closeWith(Step.Aborted(), clearHead = true, onClose)
+  protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+    reason match
+      case Broadcast.CloseReason.Complete  => closeWith(Step.Done(), clearHead = false, onClose)
+      case Broadcast.CloseReason.Fail(err) => closeWith(Step.Failed(err), clearHead = false, onClose)
+      case Broadcast.CloseReason.Abort     => closeWith(Step.Aborted(), clearHead = true, onClose)
 
   private def closeWith(step: Step[A], clearHead: Boolean, onClose: IO[Unit]): IO[Unit] =
     IO.uncancelable { _ =>
