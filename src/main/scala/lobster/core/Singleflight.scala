@@ -4,8 +4,8 @@
 
 package lobster.core
 
+import cats.effect.Deferred
 import cats.effect.IO
-import cats.effect.Poll
 import cats.effect.Resource
 import cats.effect.std.Supervisor
 import cats.syntax.all.*
@@ -25,13 +25,10 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
   import Singleflight.*
 
   private final case class Flight(meta: LeaderMeta, channel: Broadcast[StreamItem])
-  private final case class Slot(
+  private type Acquired = (
       result: Result[LeaderMeta, StreamItem],
-      releaseSub: IO[Unit],
-      miss: Option[Miss[DedupKey, LeaderMeta, StreamItem]] = None
-  ):
-    def rollback: IO[Unit] =
-      miss.traverse_(_.writer.abort.attempt.void) *> releaseSub.attempt.void
+      miss: Option[Miss[DedupKey, LeaderMeta, StreamItem]]
+  )
 
   private val inFlight = new ConcurrentHashMap[DedupKey, Flight]()
 
@@ -43,69 +40,69 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
   def run(requests: List[Request[DedupKey, LeaderMeta]])(
       produce: List[Miss[DedupKey, LeaderMeta, StreamItem]] => IO[Unit]
   ): Resource[IO, List[Result[LeaderMeta, StreamItem]]] =
-    Resource
-      .makeFull[IO, List[Slot]] { poll =>
-        for
-          slots <- acquireAll(poll, requests)
-          _     <- launchProducer(slots.flatMap(_.miss), produce).onError(_ => slots.traverse_(_.rollback))
-        yield slots
-      }(_.traverse_(_.releaseSub.attempt.void))
-      .map(_.map(_.result))
+    for
+      handedOff <- Deferred[IO, Unit].toResource
+      acquired  <- requests
+        .traverse(acquireOne(_, handedOff))
+        .evalTap(acquired => launchProducer(acquired.flatMap(_.miss), handedOff, produce))
+    yield acquired.map(_.result)
 
   private def launchProducer(
       misses: List[Miss[DedupKey, LeaderMeta, StreamItem]],
+      handedOff: Deferred[IO, Unit],
       produce: List[Miss[DedupKey, LeaderMeta, StreamItem]] => IO[Unit]
   ): IO[Unit] =
-    if misses.isEmpty then IO.unit
-    else
-      val abortAll = misses.traverse_(_.writer.abort.attempt.void)
-      supervisor.supervise(IO.defer(produce(misses)).guarantee(abortAll)).void
-
-  private def acquireAll(
-      poll: Poll[IO],
-      requests: List[Request[DedupKey, LeaderMeta]]
-  ): IO[List[Slot]] =
-    def loop(rem: List[Request[DedupKey, LeaderMeta]], acc: List[Slot]): IO[List[Slot]] =
-      rem match
-        case Nil          => IO.pure(acc.reverse)
-        case head :: tail =>
-          acquireOne(poll, head)
-            .onCancel(acc.traverse_(_.rollback))
-            .onError(_ => acc.traverse_(_.rollback))
-            .flatMap(slot => loop(tail, slot :: acc))
-    loop(requests, Nil)
+    IO.uncancelable { _ =>
+      if misses.isEmpty then handedOff.complete(()).void
+      else
+        val abortAll = misses.traverse_(_.writer.abort.attempt.void)
+        supervisor.supervise(IO.defer(produce(misses)).guarantee(abortAll)).void *>
+          handedOff.complete(()).void
+    }
 
   private def remove(key: DedupKey, flight: Flight): IO[Unit] =
     IO.delay(inFlight.remove(key, flight)).void
 
-  private def join(poll: Poll[IO], flight: Flight): IO[Slot] =
-    poll(flight.channel.subscribeResource.allocated).flatMap {
-      case (Some(stream), release) => IO.pure(Slot(Result.Joined(flight.meta, stream), release))
-      case (None, release)         => release.attempt.as(Slot(Result.Bypass, IO.unit))
+  private def join(flight: Flight): Resource[IO, Acquired] =
+    flight.channel.subscribeResource.map {
+      case Some(stream) => (Result.Joined(flight.meta, stream), None)
+      case None         => (Result.Bypass, None)
     }
 
-  private def acquireOne(poll: Poll[IO], req: Request[DedupKey, LeaderMeta]): IO[Slot] =
-    IO.delay(inFlight.get(req.key)).flatMap {
-      case existing if existing != null => join(poll, existing)
+  private def acquireOne(
+      req: Request[DedupKey, LeaderMeta],
+      handedOff: Deferred[IO, Unit]
+  ): Resource[IO, Acquired] =
+    IO.delay(inFlight.get(req.key)).toResource.flatMap {
+      case existing if existing != null => join(existing)
       case _                            =>
-        poll(newChannel).flatMap { ch =>
-          val fresh = Flight(req.meta, ch)
-          IO.delay(inFlight.putIfAbsent(req.key, fresh)).flatMap {
-            case null =>
-              val writer = new ChannelWriter(ch, remove(req.key, fresh))
-              poll(ch.subscribeResource.allocated)
-                .onCancel(writer.abort.attempt.void)
-                .onError(_ => writer.abort.attempt.void)
-                .flatMap {
-                  case (Some(stream), release) =>
-                    IO.pure(Slot(Result.Fill(stream), release, Some(Miss(req.key, req.meta, writer))))
-                  case (None, release) =>
-                    (writer.abort.attempt *> release.attempt).as(Slot(Result.Bypass, IO.unit))
-                }
-            case prev =>
-              ch.abort(IO.unit).attempt *> join(poll, prev)
+        Resource
+          .makeFull[IO, Either[Flight, (Broadcast[StreamItem], FlightWriter[StreamItem])]] { poll =>
+            poll(newChannel).flatMap { ch =>
+              val fresh = Flight(req.meta, ch)
+              IO.delay(inFlight.putIfAbsent(req.key, fresh)).flatMap {
+                case null => IO.pure(Right((ch, new ChannelWriter(ch, remove(req.key, fresh)))))
+                case prev => ch.abort(IO.unit).attempt.as(Left(prev))
+              }
+            }
+          } {
+            case Right((_, writer)) =>
+              handedOff.tryGet.flatMap {
+                case None    => writer.abort.attempt.void
+                case Some(_) => IO.unit
+              }
+            case Left(_) => IO.unit
           }
-        }
+          .flatMap {
+            case Left(prev)          => join(prev)
+            case Right((ch, writer)) =>
+              ch.subscribeResource.flatMap {
+                case Some(stream) =>
+                  Resource.pure((Result.Fill(stream), Some(Miss(req.key, req.meta, writer))))
+                case None =>
+                  writer.abort.attempt.as((Result.Bypass, None)).toResource
+              }
+          }
     }
 
 object Singleflight:
