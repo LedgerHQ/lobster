@@ -24,7 +24,7 @@ class SingleflightTest extends CatsEffectSuite:
       store <- Ref.of[IO, Map[String, String]](Map.empty)
       _     <- makeSingleflight(k => store.get.map(_.get(k))).use { sf =>
         sf.reserve("k1", 1).use {
-          case Singleflight.Lease.Fill(s1, writer) =>
+          case Singleflight.Result.Fill(s1, writer) =>
             for
               gate <- Deferred[IO, Unit]
               done <- Deferred[IO, Unit]
@@ -39,7 +39,7 @@ class SingleflightTest extends CatsEffectSuite:
               _ <- gate.get
               // Concurrent caller joins the in-flight stream
               joined <- sf.reserve("k1", 2).use {
-                case Singleflight.Lease.Joined(meta, s2) =>
+                case Singleflight.Result.Joined(meta, s2) =>
                   for
                     f1 <- s1.compile.toList.start
                     f2 <- s2.compile.toList.start
@@ -53,7 +53,7 @@ class SingleflightTest extends CatsEffectSuite:
               after <- sf.reserve("k1", 3).use(IO.pure)
             yield
               assertEquals(joined, (1, List("chunk-1", "chunk-2"), List("chunk-1", "chunk-2")))
-              assertEquals(after, Singleflight.Lease.Hit("chunk-1+chunk-2"))
+              assertEquals(after, Singleflight.Result.Hit("chunk-1+chunk-2"))
           case other => fail(s"expected Fill, got $other")
         }
       }
@@ -82,8 +82,8 @@ class SingleflightTest extends CatsEffectSuite:
             followerRes <- followerFib.joinWithNever.timeout(2.seconds)
             created     <- channelCount.get
           yield
-            assertEquals(leaderRes, Singleflight.Lease.Hit("cached-value"))
-            assertEquals(followerRes, Singleflight.Lease.Hit("cached-value"))
+            assertEquals(leaderRes, Singleflight.Result.Hit("cached-value"))
+            assertEquals(followerRes, Singleflight.Result.Hit("cached-value"))
             assertEquals(created, 0)
         }
     yield ()
@@ -107,11 +107,11 @@ class SingleflightTest extends CatsEffectSuite:
           _           <- leaderFib.cancel
           followerRes <- followerFib.joinWithNever.timeout(2.seconds)
           nextRes     <- sf.reserve("k-cancel", 3).use {
-            case Singleflight.Lease.Fill(_, _) => IO.pure(true)
-            case _                             => IO.pure(false)
+            case Singleflight.Result.Fill(_, _) => IO.pure(true)
+            case _                              => IO.pure(false)
           }
         yield
-          assertEquals(followerRes, Singleflight.Lease.Bypass())
+          assertEquals(followerRes, Singleflight.Result.Bypass())
           assert(nextRes)
       }
     yield ()
@@ -129,8 +129,8 @@ class SingleflightTest extends CatsEffectSuite:
         _ <- fiber.cancel
         // Next caller must observe a fresh Fill (reservation was aborted and evicted)
         next <- sf.reserve("k", 2).use {
-          case Singleflight.Lease.Fill(_, _) => IO.pure(true)
-          case _                             => IO.pure(false)
+          case Singleflight.Result.Fill(_, _) => IO.pure(true)
+          case _                              => IO.pure(false)
         }
       yield assert(next)
     }
@@ -139,7 +139,7 @@ class SingleflightTest extends CatsEffectSuite:
   test("evictAndStopReplay lets attached follower finish while late caller starts a fresh flight") {
     makeSingleflight(_ => IO.pure(None)).use { sf =>
       sf.reserve("big", 1).use {
-        case Singleflight.Lease.Fill(s1, writer) =>
+        case Singleflight.Result.Fill(s1, writer) =>
           for
             p1Sent <- Deferred[IO, Unit]
             go     <- Deferred[IO, Unit]
@@ -152,15 +152,15 @@ class SingleflightTest extends CatsEffectSuite:
             )
             _   <- p1Sent.get
             res <- sf.reserve("big", 2).use {
-              case Singleflight.Lease.Joined(_, s2) =>
+              case Singleflight.Result.Joined(_, s2) =>
                 for
                   f1   <- s1.compile.toList.start
                   f2   <- s2.compile.toList.start
                   _    <- writer.evictAndStopReplay
                   late <- sf.reserve("big", 3).use {
-                    case Singleflight.Lease.Fill(_, _) => IO.pure("new-flight")
-                    case Singleflight.Lease.Bypass()   => IO.pure("bypass")
-                    case other                         => IO.pure(other.toString)
+                    case Singleflight.Result.Fill(_, _) => IO.pure("new-flight")
+                    case Singleflight.Result.Bypass()   => IO.pure("bypass")
+                    case other                          => IO.pure(other.toString)
                   }
                   _  <- go.complete(())
                   r1 <- f1.joinWithNever.timeout(2.seconds)
@@ -181,13 +181,13 @@ class SingleflightTest extends CatsEffectSuite:
     makeSingleflight(_ => IO.pure(None)).use { sf =>
       for
         _ <- sf.reserve("k-leak", 1).use {
-          case Singleflight.Lease.Fill(s, writer) =>
+          case Singleflight.Result.Fill(s, writer) =>
             sf.launch(List(writer))(IO.unit) *> s.compile.drain.attempt.void
           case other => fail(s"expected Fill, got $other")
         }
         next <- sf.reserve("k-leak", 2).use {
-          case Singleflight.Lease.Fill(_, _) => IO.pure(true)
-          case _                             => IO.pure(false)
+          case Singleflight.Result.Fill(_, _) => IO.pure(true)
+          case _                              => IO.pure(false)
         }
       yield assert(next)
     }
@@ -209,7 +209,7 @@ class SingleflightTest extends CatsEffectSuite:
 
     Singleflight.resource[String, Int, String, String](_ => IO.pure(None), stubChannel).use { sf =>
       sf.reserve("custom", 1).use {
-        case Singleflight.Lease.Fill(stream, writer) =>
+        case Singleflight.Result.Fill(stream, writer) =>
           for
             _      <- sf.launch(List(writer))(writer.publish("hello") *> writer.complete)
             result <- stream.compile.toList

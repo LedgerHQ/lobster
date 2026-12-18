@@ -17,8 +17,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Streaming singleflight coordinator that deduplicates concurrent in-flight requests per `DedupKey`
  * and bridges cleanly to an external backing store (e.g. Caffeine) with zero gap:
- *   - Each key is coordinated by a single monotonic `Deferred[IO, Outcome]` gate that transitions
- *     once to `Hit(value)` | `Live(meta, channel)` | `Aborted`.
+ *   - Each key is coordinated by a single monotonic `Deferred[IO, FlightState]` that transitions
+ *     once to `Cached(value)` | `Streaming(meta, channel)` | `Aborted`.
  *   - A [[Broadcast]] channel is created only after `readBacking` confirms a miss; backing hits
  *     deliver the stored reference directly to both leader and waiting followers.
  *   - Writes persist to the backing store *before* evicting the key from `inFlight`.
@@ -38,9 +38,9 @@ final class Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem] private 
 ):
   import Singleflight.*
 
-  private type Gate = Deferred[IO, Outcome[LeaderMeta, CachedValue, StreamItem]]
+  private type FlightPromise = Deferred[IO, FlightState[LeaderMeta, CachedValue, StreamItem]]
 
-  private val inFlight = new ConcurrentHashMap[DedupKey, Gate]()
+  private val inFlight = new ConcurrentHashMap[DedupKey, FlightPromise]()
 
   def lookup(key: DedupKey): IO[Option[CachedValue]] = readBacking(key)
 
@@ -57,52 +57,55 @@ final class Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem] private 
         }
     }
 
-  private def remove(key: DedupKey, gate: Gate): IO[Unit] =
-    IO.delay(inFlight.remove(key, gate)).void
+  private def remove(key: DedupKey, flight: FlightPromise): IO[Unit] =
+    IO.delay(inFlight.remove(key, flight)).void
 
-  private def fallbackFromBacking(key: DedupKey): Resource[IO, Lease[LeaderMeta, CachedValue, StreamItem]] =
+  private def fallbackFromBacking(key: DedupKey): Resource[IO, Result[LeaderMeta, CachedValue, StreamItem]] =
     Resource.eval(readBacking(key)).map {
-      case Some(v) => Lease.Hit(v)
-      case None    => Lease.Bypass()
+      case Some(v) => Result.Hit(v)
+      case None    => Result.Bypass()
     }
 
-  private def joinGate(key: DedupKey, gate: Gate): Resource[IO, Lease[LeaderMeta, CachedValue, StreamItem]] =
-    Resource.eval(gate.get).flatMap {
-      case Outcome.Hit(v)                 => Resource.pure(Lease.Hit(v))
-      case Outcome.Live(leaderMeta, chan) =>
-        chan.subscribeResource.flatMap {
-          case Some(stream) => Resource.pure(Lease.Joined(leaderMeta, stream))
+  private def joinFlight(
+      key: DedupKey,
+      flight: FlightPromise
+  ): Resource[IO, Result[LeaderMeta, CachedValue, StreamItem]] =
+    Resource.eval(flight.get).flatMap {
+      case FlightState.Cached(v)                => Resource.pure(Result.Hit(v))
+      case FlightState.Streaming(leaderMeta, c) =>
+        c.subscribeResource.flatMap {
+          case Some(stream) => Resource.pure(Result.Joined(leaderMeta, stream))
           case None         => fallbackFromBacking(key)
         }
-      case Outcome.Aborted() =>
+      case FlightState.Aborted() =>
         fallbackFromBacking(key)
     }
 
   /**
-   * Reserves `key` or joins an existing in-flight gate inside a `Resource`.
+   * Reserves `key` or joins an existing in-flight request inside a `Resource`.
    */
   def reserve(
       key: DedupKey,
       meta: LeaderMeta
-  ): Resource[IO, Lease[LeaderMeta, CachedValue, StreamItem]] =
+  ): Resource[IO, Result[LeaderMeta, CachedValue, StreamItem]] =
     Resource.eval(IO.delay(inFlight.get(key))).flatMap {
       case null =>
-        Resource.eval(Deferred[IO, Outcome[LeaderMeta, CachedValue, StreamItem]]).flatMap { gate =>
+        Resource.eval(Deferred[IO, FlightState[LeaderMeta, CachedValue, StreamItem]]).flatMap { flight =>
           Resource
-            .makeCase(IO.delay(inFlight.putIfAbsent(key, gate))) {
+            .makeCase(IO.delay(inFlight.putIfAbsent(key, flight))) {
               case (null, _) =>
-                gate.tryGet.flatMap {
-                  case None    => remove(key, gate) *> gate.complete(Outcome.Aborted()).void
+                flight.tryGet.flatMap {
+                  case None    => remove(key, flight) *> flight.complete(FlightState.Aborted()).void
                   case Some(_) => IO.unit
                 }
               case (_, _) => IO.unit
             }
             .flatMap {
               case null =>
-                val rem = remove(key, gate)
+                val rem = remove(key, flight)
                 Resource.eval(readBacking(key)).flatMap {
                   case Some(v) =>
-                    Resource.eval(IO.uncancelable(_ => rem *> gate.complete(Outcome.Hit(v))).as(Lease.Hit(v)))
+                    Resource.eval(IO.uncancelable(_ => rem *> flight.complete(FlightState.Cached(v))).as(Result.Hit(v)))
                   case None =>
                     Resource
                       .makeCase(
@@ -123,44 +126,44 @@ final class Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem] private 
                         channel.subscribeResource.flatMap {
                           case None =>
                             Resource.eval(
-                              IO.uncancelable(_ => rem *> gate.complete(Outcome.Aborted())).as(Lease.Bypass())
+                              IO.uncancelable(_ => rem *> flight.complete(FlightState.Aborted())).as(Result.Bypass())
                             )
                           case Some(stream) =>
                             Resource.eval(
-                              IO.uncancelable(_ => gate.complete(Outcome.Live(meta, channel)))
-                                .as(Lease.Fill(stream, new ManagedWriter(channel, rem, handedOff)))
+                              IO.uncancelable(_ => flight.complete(FlightState.Streaming(meta, channel)))
+                                .as(Result.Fill(stream, new ManagedWriter(channel, rem, handedOff)))
                             )
                         }
                       }
                 }
               case prev =>
-                joinGate(key, prev)
+                joinFlight(key, prev)
             }
         }
       case existing =>
-        joinGate(key, existing)
+        joinFlight(key, existing)
     }
 
 object Singleflight:
 
-  private enum Outcome[+LeaderMeta, +CachedValue, StreamItem]:
-    case Hit[CachedValue, StreamItem](value: CachedValue) extends Outcome[Nothing, CachedValue, StreamItem]
-    case Live[LeaderMeta, StreamItem](meta: LeaderMeta, channel: Broadcast[StreamItem])
-        extends Outcome[LeaderMeta, Nothing, StreamItem]
-    case Aborted[StreamItem]() extends Outcome[Nothing, Nothing, StreamItem]
+  private enum FlightState[+LeaderMeta, +CachedValue, StreamItem]:
+    case Cached[CachedValue, StreamItem](value: CachedValue) extends FlightState[Nothing, CachedValue, StreamItem]
+    case Streaming[LeaderMeta, StreamItem](meta: LeaderMeta, channel: Broadcast[StreamItem])
+        extends FlightState[LeaderMeta, Nothing, StreamItem]
+    case Aborted[StreamItem]() extends FlightState[Nothing, Nothing, StreamItem]
 
   private final case class PendingChannel[StreamItem](
       channel: Broadcast[StreamItem],
       handedOff: Ref[IO, Boolean]
   )
 
-  enum Lease[+LeaderMeta, +CachedValue, StreamItem]:
-    case Hit[CachedValue, StreamItem](value: CachedValue) extends Lease[Nothing, CachedValue, StreamItem]
+  enum Result[+LeaderMeta, +CachedValue, StreamItem]:
+    case Hit[CachedValue, StreamItem](value: CachedValue) extends Result[Nothing, CachedValue, StreamItem]
     case Joined[LeaderMeta, StreamItem](meta: LeaderMeta, stream: Stream[IO, StreamItem])
-        extends Lease[LeaderMeta, Nothing, StreamItem]
+        extends Result[LeaderMeta, Nothing, StreamItem]
     case Fill[StreamItem](stream: Stream[IO, StreamItem], writer: FlightWriter[StreamItem])
-        extends Lease[Nothing, Nothing, StreamItem]
-    case Bypass[StreamItem]() extends Lease[Nothing, Nothing, StreamItem]
+        extends Result[Nothing, Nothing, StreamItem]
+    case Bypass[StreamItem]() extends Result[Nothing, Nothing, StreamItem]
 
   trait FlightWriter[StreamItem]:
     def publish(item: StreamItem): IO[Unit]
