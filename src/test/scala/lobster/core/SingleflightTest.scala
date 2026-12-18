@@ -324,7 +324,8 @@ class SingleflightTest extends CatsEffectSuite:
 
   test("evicts key even when a custom Broadcast.abort fails before invoking onClose") {
     for
-      calls <- Ref.of[IO, Int](0)
+      calls     <- Ref.of[IO, Int](0)
+      abortDone <- Deferred[IO, Unit]
       chan = calls.getAndUpdate(_ + 1).flatMap {
         case 0 =>
           ReplayTopic.create[String].map { inner =>
@@ -343,7 +344,9 @@ class SingleflightTest extends CatsEffectSuite:
       }
       nextIsFill <- Singleflight.resource[String, Int, String](chan).use { sf =>
         for
-          _  <- runSingle(sf, "k-abort-err", 1)(_ => IO.unit).use(_ => IO.sleep(20.millis))
+          _ <- runSingle(sf, "k-abort-err", 1)(w => w.abort.attempt *> abortDone.complete(()).void).use { _ =>
+            abortDone.get.timeout(2.seconds)
+          }
           ok <- runSingle(sf, "k-abort-err", 2)(_.complete).use {
             case Singleflight.Result.Fill(_) => IO.pure(true)
             case _                           => IO.pure(false)
@@ -413,4 +416,30 @@ class SingleflightTest extends CatsEffectSuite:
     yield
       assertEquals(r, List(Broadcast.CloseReason.Complete))
       assertEquals(n, 1)
+  }
+
+  test("Broadcast concurrent terminal calls wait for the winning close to finish before returning") {
+    for
+      entered  <- Deferred[IO, Unit]
+      release  <- Deferred[IO, Unit]
+      finished <- Ref.of[IO, Boolean](false)
+      ch = new Broadcast[String]:
+        def subscribers: Stream[IO, Int]                                                = Stream.empty
+        def publish(a: String): IO[Boolean]                                             = finished.get.map(!_)
+        protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+          entered.complete(()) *> release.get *> finished.set(true) *> onClose
+        def seal: IO[Unit]                                              = IO.unit
+        def subscribeResource: Resource[IO, Option[Stream[IO, String]]] = Resource.pure(None)
+      f1 <- ch.complete().start
+      _  <- entered.get
+      f2 <- ch.abort().start
+      // f2 must not complete while f1's close is still blocked on `release`
+      early <- f2.join.as(true).timeoutTo(50.millis, IO.pure(false))
+      _     <- release.complete(())
+      _     <- f1.joinWithNever.timeout(2.seconds)
+      _     <- f2.joinWithNever.timeout(2.seconds)
+      pub   <- ch.publish("after-close")
+    yield
+      assert(!early)
+      assert(!pub)
   }

@@ -4,20 +4,22 @@
 
 package lobster.core
 
+import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.Resource
 import fs2.Stream
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Single-producer, multi-consumer streaming broadcast channel.
  *
  * Terminal transitions ([[complete]], [[fail]], [[abort]]) are enforced to be mutually exclusive
- * and idempotent by this trait: at most one call invokes [[close]].
+ * and idempotent by this trait: at most one call invokes [[close]], and concurrent callers await
+ * completion of that winning transition before returning.
  */
 trait Broadcast[A]:
 
-  private val closed = new AtomicBoolean(false)
+  private val closeState = new AtomicReference[Deferred[IO, Unit]](null)
 
   /**
    * Emits the active subscriber count immediately and whenever it changes.
@@ -53,10 +55,12 @@ trait Broadcast[A]:
     closeOnce(Broadcast.CloseReason.Abort, onClose)
 
   private def closeOnce(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
-    IO.uncancelable { _ =>
-      IO.delay(closed.compareAndSet(false, true)).flatMap {
-        case true  => close(reason, onClose)
-        case false => IO.unit
+    IO.uncancelable { poll =>
+      Deferred[IO, Unit].flatMap { done =>
+        IO.delay(closeState.compareAndSet(null, done)).flatMap {
+          case true  => close(reason, onClose).guarantee(done.complete(()).void)
+          case false => poll(closeState.get().get)
+        }
       }
     }
 
