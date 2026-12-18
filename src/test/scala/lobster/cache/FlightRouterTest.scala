@@ -4,18 +4,23 @@
 
 package lobster.cache
 
+import cats.data.NonEmptyList
+import cats.effect.Deferred
 import cats.effect.IO
+import cats.effect.Ref
 import fs2.Chunk
 import fs2.Stream
+import fs2.concurrent.SignallingRef
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import lobster.*
 import lobster.cache.FlightRouter.*
 import lobster.core.Singleflight.FlightWriter
-import munit.FunSuite
+import munit.CatsEffectSuite
+import scala.concurrent.duration.*
 import scala.util.Random
 
-class FlightRouterTest extends FunSuite:
+class FlightRouterTest extends CatsEffectSuite:
 
   private val noopWriter: FlightWriter[ResponseFrame] = new FlightWriter[ResponseFrame]:
     def publish(a: ResponseFrame): IO[Unit] = IO.unit
@@ -100,7 +105,10 @@ class FlightRouterTest extends FunSuite:
     val (next, actions) =
       FlightRouter.transition(init, Event.Frame(headerWithId(999)), maxBytes = 1024L, shouldStore = true)
 
-    assertEquals(next, RouterState.Active(ObjectPhase.Skipping, Map(t1.wr.id -> t1), EofFallback.Truncated))
+    assertEquals(
+      next,
+      RouterState.Active(ObjectPhase.Skipping, Map(t1.wr.id -> t1), EofFallback.Truncated, singleTarget = true)
+    )
     assertEquals(actions, Nil)
   }
 
@@ -167,7 +175,7 @@ class FlightRouterTest extends FunSuite:
       FlightRouter.transition(init, Event.Frame(headerWithoutId), maxBytes = 1024L, shouldStore = true)
 
     next match
-      case RouterState.Active(ObjectPhase.StreamingResult(t, _), rem, _) =>
+      case RouterState.Active(ObjectPhase.StreamingResult(t, _), rem, _, _) =>
         assertEquals(t, t1)
         assertEquals(rem, Map(t1.wr.id -> t1))
       case other => fail(s"expected Active(StreamingResult), got $other")
@@ -343,4 +351,124 @@ class FlightRouterTest extends FunSuite:
               tActions.contains(Action.Evict(t)),
               s"trial $trial: target ${t.wr.id} exceeded maxBytes=$maxBytes ($totalBytes) without Evict"
             )
+  }
+
+  test("batch: uncorrelated multi-frame error after first target completes does not consume second target") {
+    val t1 = targetFor(1)
+    val t2 = targetFor(2)
+
+    val events = List(
+      Event.Frame(headerWithId(1)),
+      Event.Frame(bodyEnd(Some(1))),
+      Event.Frame(errorHeader),
+      Event.Frame(errorBodyEnd(None)),
+      Event.Frame(headerWithId(2)),
+      Event.Frame(bodyEnd(Some(2))),
+      Event.Eof
+    )
+
+    val (finalState, actions) = runAll(List(t1, t2), events)
+    assertEquals(finalState, RouterState.Closed)
+    val t2Published = actions.collect { case Action.Publish(t, f) if t == t2 => f }
+    assert(t2Published.nonEmpty && !t2Published.exists(_.isError), s"expected t2 valid result, got $t2Published")
+    assert(actions.contains(Action.Complete(t2)))
+  }
+
+  private enum WriterEvent:
+    case Published(frame: ResponseFrame)
+    case Evicted
+    case Completed
+    case Failed(err: Throwable)
+    case Aborted
+
+  private def recordingTarget(
+      id: Int,
+      subs: SignallingRef[IO, Int]
+  ): IO[(Target, Ref[IO, List[WriterEvent]])] =
+    Ref.of[IO, List[WriterEvent]](Nil).map { log =>
+      val writer = new FlightWriter[ResponseFrame]:
+        def publish(a: ResponseFrame): IO[Unit] = log.update(_ :+ WriterEvent.Published(a))
+        def evict: IO[Unit]                     = log.update(_ :+ WriterEvent.Evicted)
+        def complete: IO[Unit]                  = log.update(_ :+ WriterEvent.Completed)
+        def fail(err: Throwable): IO[Unit]      = log.update(_ :+ WriterEvent.Failed(err))
+        def abort: IO[Unit]                     = log.update(_ :+ WriterEvent.Aborted)
+        def subscribers: Stream[IO, Int]        = subs.discrete
+      val reqId = RequestID.Num(id)
+      val wr    = WireRequest(reqId, RpcMethod("eth_blockNumber"), None)
+      val key   = ResponseCache.Key(1, "eth_blockNumber", None, Map.empty)
+      (Target(wr, key, writer), log)
+    }
+
+  test("route: publishes frames, invokes store, and completes targets") {
+    for
+      subs      <- SignallingRef[IO].of(1)
+      (t1, l1)  <- recordingTarget(1, subs)
+      (t2, l2)  <- recordingTarget(2, subs)
+      storedRef <- Ref.of[IO, List[RequestID]](Nil)
+      store: StoreFn = (t, _, _, _) => storedRef.update(_ :+ t.wr.id)
+      upstream       = Stream.emits(List(headerWithId(1), bodyEnd(Some(1)), headerWithId(2), bodyEnd(Some(2))))
+      _      <- FlightRouter.route(NonEmptyList.of(t1, t2), upstream, maxBytes = 4096L, shouldStore = true, store)
+      e1     <- l1.get
+      e2     <- l2.get
+      stored <- storedRef.get
+    yield
+      assertEquals(e1.last, WriterEvent.Completed)
+      assertEquals(e2.last, WriterEvent.Completed)
+      assertEquals(stored, List(RequestID.Num(1), RequestID.Num(2)))
+  }
+
+  test("route: isolates Action.Store failures without failing the target") {
+    for
+      subs     <- SignallingRef[IO].of(1)
+      (t1, l1) <- recordingTarget(1, subs)
+      store: StoreFn = (_, _, _, _) => IO.raiseError(new RuntimeException("store boom"))
+      upstream       = Stream.emits(List(headerWithId(1), bodyEnd(Some(1))))
+      _  <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = true, store)
+      e1 <- l1.get
+    yield
+      assertEquals(e1.last, WriterEvent.Completed)
+      assert(!e1.exists(_.isInstanceOf[WriterEvent.Failed]))
+  }
+
+  test("route: interrupts on allIdle and aborts remaining targets instead of failing as EOF") {
+    for
+      subs     <- SignallingRef[IO].of(1)
+      (t1, l1) <- recordingTarget(1, subs)
+      sent     <- Deferred[IO, Unit]
+      upstream       = Stream.emit(headerWithId(1)) ++ Stream.eval(sent.complete(()) *> IO.never)
+      store: StoreFn = (_, _, _, _) => IO.unit
+      fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = false, store).start
+      _   <- sent.get
+      _   <- subs.set(0)
+      _   <- fib.joinWithNever.timeout(2.seconds)
+      e1  <- l1.get
+    yield assertEquals(e1.last, WriterEvent.Aborted)
+  }
+
+  test("route: propagates upstream error as Fail to remaining targets") {
+    val boom = new IOException("upstream reset")
+    for
+      subs     <- SignallingRef[IO].of(1)
+      (t1, l1) <- recordingTarget(1, subs)
+      upstream       = Stream.emit(headerWithId(1)) ++ Stream.raiseError[IO](boom)
+      store: StoreFn = (_, _, _, _) => IO.unit
+      res <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = false, store).attempt
+      e1  <- l1.get
+    yield
+      assertEquals(res, Left(boom))
+      assertEquals(e1.last, WriterEvent.Failed(boom))
+  }
+
+  test("route: external cancellation aborts remaining targets") {
+    for
+      subs     <- SignallingRef[IO].of(1)
+      (t1, l1) <- recordingTarget(1, subs)
+      sent     <- Deferred[IO, Unit]
+      upstream       = Stream.emit(headerWithId(1)) ++ Stream.eval(sent.complete(()) *> IO.never)
+      store: StoreFn = (_, _, _, _) => IO.unit
+      fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = false, store).start
+      _   <- sent.get
+      _   <- fib.cancel.timeout(2.seconds)
+      e1  <- l1.get
+    yield assertEquals(e1.last, WriterEvent.Aborted)
   }
