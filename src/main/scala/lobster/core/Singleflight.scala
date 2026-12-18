@@ -50,7 +50,7 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
           slots <- acquireAll(poll, requests)
           _     <- launchProducer(slots.flatMap(_.miss), produce).onError(_ => slots.traverse_(_.rollback))
         yield slots
-      }(_.traverse_(_.releaseSub))
+      }(_.traverse_(_.releaseSub.attempt.void))
       .map(_.map(_.result))
 
   private def launchProducer(
@@ -70,7 +70,7 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
       rem match
         case Nil          => IO.pure(acc.reverse)
         case head :: tail =>
-          poll(acquireOne(head))
+          acquireOne(poll, head)
             .onCancel(acc.traverse_(_.rollback))
             .onError(_ => acc.traverse_(_.rollback))
             .flatMap(slot => loop(tail, slot :: acc))
@@ -85,27 +85,25 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
       case (None, release)         => release.as(Slot(Result.Bypass, IO.unit))
     }
 
-  private def acquireOne(req: Request[DedupKey, LeaderMeta]): IO[Slot] =
+  private def acquireOne(poll: Poll[IO], req: Request[DedupKey, LeaderMeta]): IO[Slot] =
     IO.delay(inFlight.get(req.key)).flatMap {
       case existing if existing != null => join(existing)
       case _                            =>
-        IO.uncancelable { poll =>
-          poll(newChannel).flatMap { ch =>
-            val fresh = Flight(req.meta, ch)
-            IO.delay(inFlight.putIfAbsent(req.key, fresh)).flatMap {
-              case null =>
-                val writer = new ChannelWriter(ch, remove(req.key, fresh))
-                ch.subscribeResource.allocated
-                  .onError(_ => writer.abort.attempt.void)
-                  .flatMap {
-                    case (Some(stream), release) =>
-                      IO.pure(Slot(Result.Fill(stream), release, Some(Miss(req.key, req.meta, writer))))
-                    case (None, release) =>
-                      (writer.abort.attempt *> release.attempt).as(Slot(Result.Bypass, IO.unit))
-                  }
-              case prev =>
-                ch.abort(IO.unit).attempt *> poll(join(prev))
-            }
+        poll(newChannel).flatMap { ch =>
+          val fresh = Flight(req.meta, ch)
+          IO.delay(inFlight.putIfAbsent(req.key, fresh)).flatMap {
+            case null =>
+              val writer = new ChannelWriter(ch, remove(req.key, fresh))
+              ch.subscribeResource.allocated
+                .onError(_ => writer.abort.attempt.void)
+                .flatMap {
+                  case (Some(stream), release) =>
+                    IO.pure(Slot(Result.Fill(stream), release, Some(Miss(req.key, req.meta, writer))))
+                  case (None, release) =>
+                    (writer.abort.attempt *> release.attempt).as(Slot(Result.Bypass, IO.unit))
+                }
+            case prev =>
+              ch.abort(IO.unit).attempt *> join(prev)
           }
         }
     }

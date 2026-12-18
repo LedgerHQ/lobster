@@ -287,3 +287,35 @@ class SingleflightTest extends CatsEffectSuite:
       }
     yield ()
   }
+
+  test("run(Nil) returns empty list without invoking produce") {
+    for
+      called <- Ref.of[IO, Boolean](false)
+      res    <- makeSingleflight.use { sf =>
+        sf.run(Nil)(_ => called.set(true)).use(IO.pure)
+      }
+      wasCalled <- called.get
+    yield
+      assertEquals(res, Nil)
+      assert(!wasCalled)
+  }
+
+  test("launchProducer failure after supervisor shutdown rolls back acquired slots") {
+    for
+      aborted <- Ref.of[IO, Boolean](false)
+      chan = ReplayTopic.create[String].map { inner =>
+        new Broadcast[String]:
+          def subscribers: Stream[IO, Int]                                = inner.subscribers
+          def publish(a: String): IO[Boolean]                             = inner.publish(a)
+          def complete(onClose: IO[Unit]): IO[Unit]                       = inner.complete(onClose)
+          def fail(err: Throwable, onClose: IO[Unit]): IO[Unit]           = inner.fail(err, onClose)
+          def abort(onClose: IO[Unit]): IO[Unit]                          = aborted.set(true) *> inner.abort(onClose)
+          def subscribeResource: Resource[IO, Option[Stream[IO, String]]] = inner.subscribeResource
+      }
+      sf  <- Singleflight.resource[String, Int, String](chan).use(IO.pure)
+      res <- runSingle(sf, "k-closed", 1)(_.complete).use(IO.pure).attempt
+      was <- aborted.get
+    yield
+      assert(res.isLeft)
+      assert(was)
+  }
