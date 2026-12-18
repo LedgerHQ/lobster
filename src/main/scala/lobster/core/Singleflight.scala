@@ -20,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
  *     `Streaming` | `Aborted`).
  *   - A [[Broadcast]] channel is created only after `readBacking` confirms a miss; backing hits
  *     deliver the stored reference directly to both leader and waiting followers.
- *   - [[run]] / [[runOne]] deduplicates requests and launches the supervised producer atomically.
+ *   - [[run]] deduplicates single or batched requests and launches the supervised producer atomically.
  *
  * Depends only on [[Broadcast]] (DIP), allowing replayable ([[ReplayTopic]]) or live channels.
  *
@@ -62,7 +62,7 @@ final class Singleflight[DedupKey, LeaderMeta, CachedValue, StreamItem] private 
       )
     yield entries.map { case (req, (res, _)) => (req, res) }
 
-  def runOne(key: DedupKey, meta: LeaderMeta)(
+  def run(key: DedupKey, meta: LeaderMeta)(
       produce: FlightWriter[StreamItem] => IO[Unit]
   ): Resource[IO, Result[LeaderMeta, CachedValue, StreamItem]] =
     run(List((key, meta)))(_._1, _._2)(_.headOption.traverse_((_, w) => produce(w))).map(_.head._2)
