@@ -5,6 +5,7 @@
 package lobster.core
 
 import cats.effect.IO
+import cats.effect.Poll
 import cats.effect.Resource
 import cats.effect.std.Supervisor
 import cats.syntax.all.*
@@ -46,7 +47,7 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
     Resource
       .makeFull[IO, List[Slot]] { poll =>
         for
-          slots <- poll(acquireAll(requests))
+          slots <- acquireAll(poll, requests)
           _     <- launchProducer(slots.flatMap(_.miss), produce).onError(_ => slots.traverse_(_.rollback))
         yield slots
       }(_.traverse_(_.releaseSub))
@@ -61,12 +62,15 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
       val abortAll = misses.traverse_(_.writer.abort.attempt.void)
       supervisor.supervise(IO.defer(produce(misses)).guarantee(abortAll)).void
 
-  private def acquireAll(requests: List[Request[DedupKey, LeaderMeta]]): IO[List[Slot]] =
+  private def acquireAll(
+      poll: Poll[IO],
+      requests: List[Request[DedupKey, LeaderMeta]]
+  ): IO[List[Slot]] =
     def loop(rem: List[Request[DedupKey, LeaderMeta]], acc: List[Slot]): IO[List[Slot]] =
       rem match
         case Nil          => IO.pure(acc.reverse)
         case head :: tail =>
-          acquireOne(head)
+          poll(acquireOne(head))
             .onCancel(acc.traverse_(_.rollback))
             .onError(_ => acc.traverse_(_.rollback))
             .flatMap(slot => loop(tail, slot :: acc))
