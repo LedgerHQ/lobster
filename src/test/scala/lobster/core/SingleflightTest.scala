@@ -12,6 +12,7 @@ import cats.syntax.all.*
 import fs2.Stream
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
+import scala.util.Random
 
 class SingleflightTest extends CatsEffectSuite:
 
@@ -442,4 +443,94 @@ class SingleflightTest extends CatsEffectSuite:
     yield
       assert(!early)
       assert(!pub)
+  }
+
+  test("concurrent stress: multi-fiber runs, evictions, failures, and cancels leave zero leaks or stuck keys") {
+    val keys     = Vector("k0", "k1", "k2")
+    val expected = List("c1", "c2", "c3")
+
+    for
+      tracked <- Ref.of[IO, List[(ReplayTopic[String], Deferred[IO, Unit])]](Nil)
+      newCh =
+        for
+          inner  <- ReplayTopic.create[String]
+          closed <- Deferred[IO, Unit]
+          _      <- tracked.update((inner, closed) :: _)
+        yield new Broadcast[String]:
+          def subscribers: Stream[IO, Int]                                                = inner.subscribers
+          def publish(a: String): IO[Boolean]                                             = inner.publish(a)
+          protected def close(reason: Broadcast.CloseReason, onClose: IO[Unit]): IO[Unit] =
+            val done = closed.complete(()).void
+            val op   = reason match
+              case Broadcast.CloseReason.Complete  => inner.complete(onClose)
+              case Broadcast.CloseReason.Fail(err) => inner.fail(err, onClose)
+              case Broadcast.CloseReason.Abort     => inner.abort(onClose)
+            op.guarantee(done)
+          def seal: IO[Unit]                                              = inner.seal
+          def subscribeResource: Resource[IO, Option[Stream[IO, String]]] = inner.subscribeResource
+      _ <- Singleflight.resource[String, Int, String](newCh).use { sf =>
+        val workers = (0 until 40).toList.map { workerId =>
+          val rng   = new Random(1000L + workerId.toLong)
+          val batch =
+            if workerId % 2 == 0 then List(Singleflight.Request(keys(rng.nextInt(keys.size)), workerId))
+            else
+              List(
+                Singleflight.Request(keys(rng.nextInt(keys.size)), workerId),
+                Singleflight.Request(keys(rng.nextInt(keys.size)), workerId + 100)
+              )
+          val outcomeKind = rng.nextInt(5)
+          val cancelEarly = workerId % 5 == 0
+
+          def runJob(job: Singleflight.Job[String, Int, String]): IO[Unit] =
+            val w = job.writer
+            outcomeKind match
+              case 0 =>
+                w.publish("c1") *> IO.cede *> w.publish("c2") *> IO.cede *> w.publish("c3") *> w.complete
+              case 1 =>
+                w.publish("c1") *> IO.cede *> w.evict *> w.publish("c2") *> IO.cede *> w.publish("c3") *> w.complete
+              case 2 =>
+                w.publish("c1") *> IO.cede *> w.fail(new RuntimeException("boom"))
+              case 3 =>
+                w.publish("c1") *> IO.cede *> w.abort
+              case _ =>
+                w.publish("c1") *> IO.cede *> IO.raiseError(new RuntimeException("unhandled"))
+
+          IO.cede.replicateA_(workerId % 3) *>
+            sf.run(batch)(_.traverse_(runJob)).use { results =>
+              results.parTraverse_ {
+                case Singleflight.Result.Bypass  => IO.unit
+                case Singleflight.Result.Fill(s) =>
+                  if cancelEarly then s.take(1).compile.drain.attempt.void
+                  else
+                    s.compile.toList.attempt.flatMap {
+                      case Right(items) => IO(assertEquals(items, expected))
+                      case Left(_)      => IO.unit
+                    }
+                case Singleflight.Result.Joined(_, s) =>
+                  if cancelEarly then s.take(1).compile.drain.attempt.void
+                  else
+                    s.compile.toList.attempt.flatMap {
+                      case Right(items) => IO(assertEquals(items, expected))
+                      case Left(_)      => IO.unit
+                    }
+              }
+            }
+        }
+
+        for
+          _          <- workers.parSequence_.timeout(5.seconds)
+          allTracked <- tracked.get
+          _          <- allTracked.traverse_(_._2.get).timeout(5.seconds)
+          subCounts  <- allTracked.traverse(_._1.subscribers.head.compile.onlyOrError)
+          freshFills <- keys.toList.traverse { k =>
+            runSingle(sf, k, 999)(_.complete).use {
+              case Singleflight.Result.Fill(_) => IO.pure(true)
+              case _                           => IO.pure(false)
+            }
+          }
+        yield
+          assert(subCounts.forall(_ == 0), s"leaked subscribers: $subCounts")
+          assert(freshFills.forall(identity), s"stuck inFlight keys: ${keys.zip(freshFills)}")
+      }
+    yield ()
   }

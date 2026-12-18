@@ -9,12 +9,13 @@ import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.Resource.ExitCase
 import cats.effect.std.Supervisor
-import cats.syntax.parallel.*
+import cats.syntax.all.*
 import fs2.Stream
 import java.io.IOException
 import java.lang.ref.WeakReference
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
+import scala.util.Random
 
 class ReplayTopicTest extends CatsEffectSuite:
 
@@ -306,4 +307,46 @@ class ReplayTopicTest extends CatsEffectSuite:
       assertEquals(p1, false)
       assertEquals(p2, false)
       assertEquals(p3, false)
+  }
+
+  test("concurrent stress: multi-subscriber joins, cancels, seal, and racing closes preserve invariants") {
+    val itemCount = 25
+    val expected  = (0 until itemCount).toList
+
+    def runRound(seed: Long): IO[Unit] =
+      val rng = new Random(seed)
+      for
+        topic  <- ReplayTopic.create[Int]
+        closes <- Ref.of[IO, Int](0)
+        onClose  = closes.update(_ + 1)
+        producer = (0 until itemCount).toList.traverse_ { i =>
+          topic.publish(i) *> (if i == itemCount / 2 then topic.seal else IO.unit) *> IO.cede
+        } *> (topic.complete(onClose), topic.abort(onClose)).parTupled.void
+        subs = (0 until 12).toList.map { idx =>
+          val cancelEarly = idx % 3 == 0
+          val takeN       = 1 + rng.nextInt(itemCount)
+          IO.cede.replicateA_(idx % 4) *>
+            topic.subscribeResource.use {
+              case None         => IO.unit
+              case Some(stream) =>
+                if cancelEarly then
+                  stream.take(takeN.toLong).compile.toList.attempt.flatMap {
+                    case Right(items) => IO(assertEquals(items, (0 until items.size).toList))
+                    case Left(_)      => IO.unit
+                  }
+                else
+                  stream.compile.toList.attempt.flatMap {
+                    case Right(items) => IO(assertEquals(items, expected))
+                    case Left(_)      => IO.unit
+                  }
+            }
+        }
+        _         <- (producer :: subs).parSequence_.timeout(5.seconds)
+        endSubs   <- topic.subscribers.head.compile.onlyOrError
+        closeRuns <- closes.get
+      yield
+        assertEquals(endSubs, 0)
+        assertEquals(closeRuns, 1)
+
+    (0 until 15).toList.traverse_(i => runRound(100L + i.toLong))
   }
