@@ -24,7 +24,15 @@ class FailoverContractTest extends RemoteContractSuite:
 class RewriteContractTest extends RemoteContractSuite:
   protected val contractName: String                            = "Rewrite"
   protected def wrapRemote(inner: Remote): Resource[IO, Remote] =
-    Resource.pure(new Rewrite(inner, Map(RpcMethod("eth_old") -> RpcMethod("eth_blockNumber"))))
+    Resource.pure(
+      new Rewrite(
+        inner,
+        Map(
+          RpcMethod("eth_blockNumber") -> RpcMethod("eth_blockNumber_rewritten"),
+          RpcMethod("eth_chainId")     -> RpcMethod("eth_chainId_rewritten")
+        )
+      )
+    )
 
 class MethodFilterContractTest extends RemoteContractSuite:
   protected val contractName: String                            = "MethodFilter"

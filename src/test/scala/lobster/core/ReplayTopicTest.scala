@@ -13,7 +13,6 @@ import cats.syntax.all.*
 import fs2.Stream
 import java.io.IOException
 import java.lang.ref.WeakReference
-import munit.CatsEffectSuite
 import scala.concurrent.duration.*
 import scala.util.Random
 

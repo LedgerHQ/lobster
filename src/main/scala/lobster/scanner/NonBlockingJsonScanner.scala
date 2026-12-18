@@ -98,11 +98,13 @@ object NonBlockingJsonScanner:
           objectStartAt: BytesOffset,
           objectStartParserOffset: Long
       ): CutResult =
-        val token =
+        var tokenErr: Throwable | Null = null
+        val token                      =
           try parser.nextToken
           catch
             case NonFatal(e) =>
-              return CutResult.Error(JsonScanException(e.getMessage)) // scalafix:ok DisableSyntax.return
+              tokenErr = e
+              null
 
         inline def tokenStartParserOffset = parser.currentTokenLocation().getByteOffset() - 1
 
@@ -111,35 +113,188 @@ object NonBlockingJsonScanner:
           val to   = (parser.currentLocation().getByteOffset() - objectStartParserOffset).toInt
           handleJsonMember(acc, previousKey.get, token, JsonTokenReader(parser), from, to)
 
-        (scanState.computeKey(token): @switch) match
+        if tokenErr != null then CutResult.Error(JsonScanException(tokenErr.getMessage))
+        else
+          (scanState.computeKey(token): @switch) match
 
-          case NOT_AVAILABLE =>
-            CutResult.Continue(
-              scanState,
-              acc,
-              depthToSkip,
-              previousKey,
-              previousKeyStartOffset,
-              objectStartAt,
-              objectStartParserOffset
-            )
+            case NOT_AVAILABLE =>
+              CutResult.Continue(
+                scanState,
+                acc,
+                depthToSkip,
+                previousKey,
+                previousKeyStartOffset,
+                objectStartAt,
+                objectStartParserOffset
+              )
 
-          case START_OBJECT_AWAIT_TOP_LEVEL =>
-            val objectStartParserOffset = tokenStartParserOffset
-            loop(
-              InObject,
-              acc,
-              DepthToSkip.zero,
-              PreviousKey.absent,
-              0L,
-              BytesOffset((tokenStartParserOffset - baseParserOffset).toInt),
-              objectStartParserOffset
-            )
-          case START_OBJECT_IN_OBJECT =>
-            loop(InObjectSkipping, acc, DepthToSkip(1), PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
-          case START_OBJECT_IN_OBJECT_HAS_PREV_KEY =>
-            val nextAcc = callMember()
-            if previousKey.get == "error" then
+            case START_OBJECT_AWAIT_TOP_LEVEL =>
+              val objectStartParserOffset = tokenStartParserOffset
+              loop(
+                InObject,
+                acc,
+                DepthToSkip.zero,
+                PreviousKey.absent,
+                0L,
+                BytesOffset((tokenStartParserOffset - baseParserOffset).toInt),
+                objectStartParserOffset
+              )
+            case START_OBJECT_IN_OBJECT =>
+              loop(
+                InObjectSkipping,
+                acc,
+                DepthToSkip(1),
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+            case START_OBJECT_IN_OBJECT_HAS_PREV_KEY =>
+              val nextAcc = callMember()
+              if previousKey.get == "error" then
+                loop(
+                  InErrorObject,
+                  nextAcc,
+                  DepthToSkip.zero,
+                  PreviousKey.absent,
+                  0L,
+                  objectStartAt,
+                  objectStartParserOffset
+                )
+              else
+                loop(
+                  InObjectSkipping,
+                  nextAcc,
+                  DepthToSkip(1),
+                  PreviousKey.absent,
+                  0L,
+                  objectStartAt,
+                  objectStartParserOffset
+                )
+            case START_OBJECT_IN_OBJECT_SKIPPING =>
+              loop(
+                InObjectSkipping,
+                acc,
+                depthToSkip.inc,
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+
+            case END_OBJECT_IN_OBJECT =>
+              CutResult.Done(objectStartAt, BytesOffset(offset), acc)
+            case END_OBJECT_IN_OBJECT_SKIPPING =>
+              val newDepth = depthToSkip.dec
+              loop(
+                if newDepth.isSkipping then InObjectSkipping else InObject,
+                acc,
+                newDepth,
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+
+            case START_ARRAY_AWAIT_TOP_LEVEL =>
+              CutResult.TopLevelArray(BytesOffset(offset))
+            case START_ARRAY_IN_OBJECT =>
+              loop(
+                InObjectSkipping,
+                acc,
+                DepthToSkip(1),
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+            case START_ARRAY_IN_OBJECT_HAS_PREV_KEY =>
+              loop(
+                InObjectSkipping,
+                callMember(),
+                DepthToSkip(1),
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+            case START_ARRAY_IN_OBJECT_SKIPPING =>
+              loop(
+                InObjectSkipping,
+                acc,
+                depthToSkip.inc,
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+
+            case END_ARRAY_AWAIT_TOP_LEVEL =>
+              CutResult.TopLevelArray(BytesOffset(offset))
+            case END_ARRAY_IN_OBJECT_SKIPPING =>
+              val newDepth = depthToSkip.dec
+              loop(
+                if newDepth.isSkipping then InObjectSkipping else InObject,
+                acc,
+                newDepth,
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+
+            case PROPERTY_NAME_IN_OBJECT =>
+              loop(
+                InObjectHasPrevKey,
+                acc,
+                DepthToSkip.zero,
+                PreviousKey.of(parser.currentName()),
+                tokenStartParserOffset,
+                objectStartAt,
+                objectStartParserOffset
+              )
+            case PROPERTY_NAME_IN_OBJECT_SKIPPING =>
+              loop(InObjectSkipping, acc, depthToSkip, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
+
+            case VALUE_AWAIT_TOP_LEVEL =>
+              loop(AwaitTopLevel, acc, DepthToSkip.zero, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
+            case VALUE_IN_OBJECT_HAS_PREV_KEY =>
+              loop(
+                InObject,
+                callMember(),
+                DepthToSkip.zero,
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+            case VALUE_IN_OBJECT_SKIPPING =>
+              loop(InObjectSkipping, acc, depthToSkip, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
+
+            case END_ERROR_OBJECT =>
+              loop(InObject, acc, DepthToSkip.zero, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
+
+            case PROPERTY_NAME_IN_ERROR_OBJECT =>
+              loop(
+                InErrorObjectHasPrevKey,
+                acc,
+                DepthToSkip.zero,
+                PreviousKey.of(parser.currentName()),
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
+
+            case VALUE_IN_ERROR_OBJECT =>
+              val nextAcc = previousKey.get match
+                case "code" if token == JsonToken.VALUE_NUMBER_INT =>
+                  val code =
+                    try Some(parser.getIntValue())
+                    catch case NonFatal(_) => None
+                  acc.copy(errorCode = code)
+                case "message" if token == JsonToken.VALUE_STRING =>
+                  acc.copy(errorMessage = Some(parser.getString()))
+                case _ => acc
               loop(
                 InErrorObject,
                 nextAcc,
@@ -149,176 +304,57 @@ object NonBlockingJsonScanner:
                 objectStartAt,
                 objectStartParserOffset
               )
-            else
+
+            case START_NESTED_IN_ERROR_OBJECT =>
               loop(
-                InObjectSkipping,
-                nextAcc,
+                InErrorObjectSkipping,
+                acc,
                 DepthToSkip(1),
                 PreviousKey.absent,
                 0L,
                 objectStartAt,
                 objectStartParserOffset
               )
-          case START_OBJECT_IN_OBJECT_SKIPPING =>
-            loop(InObjectSkipping, acc, depthToSkip.inc, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
 
-          case END_OBJECT_IN_OBJECT =>
-            CutResult.Done(objectStartAt, BytesOffset(offset), acc)
-          case END_OBJECT_IN_OBJECT_SKIPPING =>
-            val newDepth = depthToSkip.dec
-            loop(
-              if newDepth.isSkipping then InObjectSkipping else InObject,
-              acc,
-              newDepth,
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
+            case START_NESTED_IN_ERROR_SKIPPING =>
+              loop(
+                InErrorObjectSkipping,
+                acc,
+                depthToSkip.inc,
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
 
-          case START_ARRAY_AWAIT_TOP_LEVEL =>
-            CutResult.TopLevelArray(BytesOffset(offset))
-          case START_ARRAY_IN_OBJECT =>
-            loop(InObjectSkipping, acc, DepthToSkip(1), PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
-          case START_ARRAY_IN_OBJECT_HAS_PREV_KEY =>
-            loop(
-              InObjectSkipping,
-              callMember(),
-              DepthToSkip(1),
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
-          case START_ARRAY_IN_OBJECT_SKIPPING =>
-            loop(InObjectSkipping, acc, depthToSkip.inc, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
+            case END_NESTED_IN_ERROR_SKIPPING =>
+              val newDepth = depthToSkip.dec
+              loop(
+                if newDepth.isSkipping then InErrorObjectSkipping else InErrorObject,
+                acc,
+                newDepth,
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
 
-          case END_ARRAY_AWAIT_TOP_LEVEL =>
-            CutResult.TopLevelArray(BytesOffset(offset))
-          case END_ARRAY_IN_OBJECT_SKIPPING =>
-            val newDepth = depthToSkip.dec
-            loop(
-              if newDepth.isSkipping then InObjectSkipping else InObject,
-              acc,
-              newDepth,
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
+            case SKIP_IN_ERROR_SKIPPING =>
+              loop(
+                InErrorObjectSkipping,
+                acc,
+                depthToSkip,
+                PreviousKey.absent,
+                0L,
+                objectStartAt,
+                objectStartParserOffset
+              )
 
-          case PROPERTY_NAME_IN_OBJECT =>
-            loop(
-              InObjectHasPrevKey,
-              acc,
-              DepthToSkip.zero,
-              PreviousKey.of(parser.currentName()),
-              tokenStartParserOffset,
-              objectStartAt,
-              objectStartParserOffset
-            )
-          case PROPERTY_NAME_IN_OBJECT_SKIPPING =>
-            loop(InObjectSkipping, acc, depthToSkip, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
+            case MALFORMED_JSON =>
+              CutResult.Error(JsonScanException(s"malformed JSON: unexpected $token in scan state $scanState"))
 
-          case VALUE_AWAIT_TOP_LEVEL =>
-            loop(AwaitTopLevel, acc, DepthToSkip.zero, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
-          case VALUE_IN_OBJECT_HAS_PREV_KEY =>
-            loop(
-              InObject,
-              callMember(),
-              DepthToSkip.zero,
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
-          case VALUE_IN_OBJECT_SKIPPING =>
-            loop(InObjectSkipping, acc, depthToSkip, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
-
-          case END_ERROR_OBJECT =>
-            loop(InObject, acc, DepthToSkip.zero, PreviousKey.absent, 0L, objectStartAt, objectStartParserOffset)
-
-          case PROPERTY_NAME_IN_ERROR_OBJECT =>
-            loop(
-              InErrorObjectHasPrevKey,
-              acc,
-              DepthToSkip.zero,
-              PreviousKey.of(parser.currentName()),
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
-
-          case VALUE_IN_ERROR_OBJECT =>
-            val nextAcc = previousKey.get match
-              case "code" if token == JsonToken.VALUE_NUMBER_INT =>
-                val code =
-                  try Some(parser.getIntValue())
-                  catch case NonFatal(_) => None
-                acc.copy(errorCode = code)
-              case "message" if token == JsonToken.VALUE_STRING =>
-                acc.copy(errorMessage = Some(parser.getString()))
-              case _ => acc
-            loop(
-              InErrorObject,
-              nextAcc,
-              DepthToSkip.zero,
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
-
-          case START_NESTED_IN_ERROR_OBJECT =>
-            loop(
-              InErrorObjectSkipping,
-              acc,
-              DepthToSkip(1),
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
-
-          case START_NESTED_IN_ERROR_SKIPPING =>
-            loop(
-              InErrorObjectSkipping,
-              acc,
-              depthToSkip.inc,
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
-
-          case END_NESTED_IN_ERROR_SKIPPING =>
-            val newDepth = depthToSkip.dec
-            loop(
-              if newDepth.isSkipping then InErrorObjectSkipping else InErrorObject,
-              acc,
-              newDepth,
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
-
-          case SKIP_IN_ERROR_SKIPPING =>
-            loop(
-              InErrorObjectSkipping,
-              acc,
-              depthToSkip,
-              PreviousKey.absent,
-              0L,
-              objectStartAt,
-              objectStartParserOffset
-            )
-
-          case MALFORMED_JSON =>
-            CutResult.Error(JsonScanException(s"malformed JSON: unexpected $token in scan state $scanState"))
-
-          case _ =>
-            CutResult.Error(JsonScanException(s"Non handled dispatch key for token $token"))
+            case _ =>
+              CutResult.Error(JsonScanException(s"Non handled dispatch key for token $token"))
 
       loop(
         state.scanState,

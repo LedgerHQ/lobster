@@ -84,10 +84,11 @@ trait BroadcastContractSuite extends CatsEffectSuite:
       _   <- ch.subscribeResource.use { subOpt =>
         assert(subOpt.isDefined)
         for
-          fib <- subOpt.get.evalTap(_ => got.complete(()).void).compile.drain.start
-          _   <- ch.publish(1)
-          _   <- got.get.timeout(2.seconds)
-          _   <- fib.cancel.timeout(2.seconds)
+          fib       <- subOpt.get.evalTap(_ => got.complete(()).void).compile.drain.start
+          _         <- ch.publish(1)
+          _         <- got.get.timeout(2.seconds)
+          cancelFib <- fib.cancel.start
+          _         <- cancelFib.joinWithNever.timeout(2.seconds).guarantee(ch.complete())
         yield ()
       }
       _    <- ch.complete()
@@ -104,28 +105,32 @@ trait BroadcastContractSuite extends CatsEffectSuite:
       for
         ch     <- createBroadcast
         closes <- Ref.of[IO, Int](0)
+        subCount = 10
+        ready    <- Ref.of[IO, Int](0)
+        allReady <- Deferred[IO, Unit]
         onClose  = closes.update(_ + 1)
-        producer = (0 until itemCount).toList.traverse_ { i =>
+        producer = allReady.get *> (0 until itemCount).toList.traverse_ { i =>
           ch.publish(i) *> (if i == itemCount / 2 then ch.seal else IO.unit) *> IO.cede
         } *> (ch.complete(onClose), ch.abort(onClose)).parTupled.void
-        subs = (0 until 10).toList.map { idx =>
+        subs = (0 until subCount).toList.map { idx =>
           val cancelEarly = idx % 3 == 0
           val takeN       = 1 + rng.nextInt(itemCount)
-          IO.cede.replicateA_(idx % 4) *>
-            ch.subscribeResource.use {
-              case None         => IO.unit
-              case Some(stream) =>
-                if cancelEarly then
-                  stream.take(takeN.toLong).compile.toList.attempt.flatMap {
-                    case Right(items) => IO(assertEquals(items, (0 until items.size).toList))
-                    case Left(_)      => IO.unit
-                  }
-                else
-                  stream.compile.toList.attempt.flatMap {
-                    case Right(items) => IO(assertEquals(items, expected))
-                    case Left(_)      => IO.unit
-                  }
-            }
+          ch.subscribeResource.use {
+            case None         => IO.unit
+            case Some(stream) =>
+              val markReady =
+                ready.modify(n => (n + 1, n + 1 == subCount)).flatMap(done => allReady.complete(()).void.whenA(done))
+              if cancelEarly then
+                markReady *> stream.take(takeN.toLong).compile.toList.attempt.flatMap {
+                  case Right(items) => IO(assertEquals(items, (0 until items.size).toList))
+                  case Left(_)      => IO.unit
+                }
+              else
+                markReady *> stream.compile.toList.attempt.flatMap {
+                  case Right(items) => IO(assertEquals(items, expected))
+                  case Left(_)      => IO.unit
+                }
+          }
         }
         _         <- (producer :: subs).parSequence_.timeout(5.seconds)
         endSubs   <- ch.subscribers.head.compile.onlyOrError

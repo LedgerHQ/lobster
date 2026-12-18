@@ -40,7 +40,7 @@ extension [A](codec: Codec[A])
   def orElse(other: Codec[A]): Codec[A] = Codec: (value, defaults, index) =>
     codec(value, defaults, index) orElse other(value, defaults, index)
 
-  def widen[B >: A]: Codec[B] = codec.asInstanceOf[Codec[B]] // scalafix:ok DisableSyntax.asInstanceOf
+  def widen[B >: A]: Codec[B] = codec.map(identity)
 
 extension (dummy: Codec.type)
   def constant[A](a: A): Codec[A] = Codec((_, _, _) => Right(a))
@@ -93,8 +93,12 @@ given Codec[HealthCheckActionDesc] = Codec.discriminated("type"):
   case "CheckJrpcWs" => Codec.summon[HealthCheckActionDesc.CheckJrpcWs].widen
 
 given Codec[FiniteDuration] =
-  Codec.stringCodec.emapTry: str =>
-    Try(Duration(str).asInstanceOf[FiniteDuration]) // scalafix:ok DisableSyntax.asInstanceOf
+  Codec.stringCodec.emap: str =>
+    Try(Duration(str)).toEither.left
+      .map(_.getMessage)
+      .flatMap:
+        case fd: FiniteDuration => Right(fd)
+        case _                  => Left(s"Expected finite duration, got '$str'")
 
 given Codec[LocalTime] = Codec.stringCodec.emapTry(str => Try(LocalTime.parse(str)))
 given Codec[ZoneId]    = Codec.stringCodec.emapTry(str => Try(ZoneId.of(str)))

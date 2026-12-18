@@ -54,17 +54,19 @@ trait RemoteContractSuite extends CatsEffectSuite:
   test(s"[$contractName] contract: blocking upstream cancels cleanly on external fiber cancellation") {
     for
       started <- Deferred[IO, Unit]
+      release <- Deferred[IO, Unit]
       blockingInner = new Remote:
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
           val hdrBytes = """{"jsonrpc":"2.0","id":1,"result":""".getBytes(UTF_8)
           val hdr = ResponseFrame.Header(Chunk.array(hdrBytes), Some(Fixtures.idContextOf(hdrBytes, RequestID.Num(1))))
-          Stream.emit(hdr) ++ Stream.eval(started.complete(()) *> IO.never)
+          Stream.emit(hdr) ++ Stream.exec(started.complete(()) *> release.get)
         override val healthCheck: Check = Check(true)
       _ <- wrapRemote(blockingInner).use { remote =>
         for
-          fib <- remote(singleReq()).compile.drain.start
-          _   <- started.get.timeout(2.seconds)
-          _   <- fib.cancel.timeout(2.seconds)
+          fib       <- remote(singleReq()).compile.drain.start
+          _         <- started.get.timeout(2.seconds)
+          cancelFib <- fib.cancel.start
+          _         <- cancelFib.joinWithNever.timeout(2.seconds).guarantee(release.complete(()).void)
         yield ()
       }
     yield ()
@@ -89,19 +91,17 @@ trait RemoteContractSuite extends CatsEffectSuite:
   test(s"[$contractName] contract: single and out-of-order batch preserve valid JSON for all IDs") {
     wrapRemote(okRemote(reverseBatch = true)).use { remote =>
       for
-        sFrames <- remote(singleReq(id = 7)).compile.toList.timeout(2.seconds)
-        bFrames <- remote(batchReq(NonEmptyList.of(1, 2, 3))).compile.toList.timeout(2.seconds)
+        sFrames <- remote(singleReq(method = "eth_blockNumber", id = 7)).compile.toList.timeout(2.seconds)
+        bFrames <- remote(batchReq(NonEmptyList.of(1, 2, 3), method = "eth_chainId")).compile.toList.timeout(2.seconds)
       yield
         val sJson = new String(Chunk.concat(sFrames.map(_.bytes)).toArray, UTF_8)
         assert(parse(sJson).isRight, s"invalid single JSON: $sJson")
-        val ids = bFrames
-          .collect { case e: ResponseFrame.BodyEnd =>
-            val str = new String(e.bytes.toArray, UTF_8)
-            parse(str).toOption.flatMap(_.hcursor.downField("id").as[Int].toOption)
-          }
-          .flatten
-          .toSet
-        assertEquals(ids, Set(1, 2, 3))
+        val ids = bFrames.collect { case e: ResponseFrame.BodyEnd =>
+          val str  = new String(e.bytes.toArray, UTF_8)
+          val json = parse(str).fold(err => fail(s"invalid batch item JSON: $str ($err)"), identity)
+          json.hcursor.downField("id").as[Int].fold(err => fail(s"missing/invalid id in $str ($err)"), identity)
+        }
+        assertEquals(ids.sorted, List(1, 2, 3))
     }
   }
 
