@@ -121,15 +121,15 @@ class Cached private (
 
       Stream
         .resource(
-          singleflight.run(items.map(wr => (keyFor(wr, req.metadata), wr.id))) { claimed =>
-            claimed
-              .traverse { case (key, id, writer) =>
-                readCache(key).flatMap {
+          singleflight.run(items.map(wr => Singleflight.Request(keyFor(wr, req.metadata), wr.id))) { misses =>
+            misses
+              .traverse { miss =>
+                readCache(miss.key).flatMap {
                   case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
-                    val frames = ResponseFrame.withId(entry.bytes, entry.bounds, id, entry.metadata).toList
-                    (frames.traverse_(writer.publish) *> writer.complete).as(None)
+                    val frames = ResponseFrame.withId(entry.bytes, entry.bounds, miss.meta, entry.metadata).toList
+                    (frames.traverse_(miss.writer.publish) *> miss.writer.complete).as(None)
                   case _ =>
-                    IO.pure(Some(FlightRouter.Target(byId(id), key, writer)))
+                    IO.pure(Some(FlightRouter.Target(byId(miss.meta), miss.key, miss.writer)))
                 }
               }
               .flatMap { maybeTargets =>
