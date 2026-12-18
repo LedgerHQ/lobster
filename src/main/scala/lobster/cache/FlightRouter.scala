@@ -25,6 +25,8 @@ import lobster.core.Singleflight.FlightWriter
  */
 private[lobster] object FlightRouter:
 
+  val DefaultMaxBufferBytes: Long = 16L * 1024 * 1024
+
   final case class Target(id: RequestID, writer: FlightWriter[ResponseFrame])
 
   /**
@@ -47,7 +49,8 @@ private[lobster] object FlightRouter:
     case StreamingResult(target: Target, acc: StreamAcc)
     case StreamingError(target: Target)
     case BufferingResult(frames: Vector[ResponseFrame], bytes: Long)
-    case BufferingError(frames: Vector[ResponseFrame])
+    case BufferingError(frames: Vector[ResponseFrame], bytes: Long)
+    case Oversized
     case Skipping
 
   /**
@@ -132,7 +135,8 @@ private[lobster] object FlightRouter:
       state: RouterState,
       event: Event,
       maxBytes: Long,
-      shouldStore: Boolean
+      shouldStore: Boolean,
+      maxBufferBytes: Long = DefaultMaxBufferBytes
   ): (RouterState, List[Action]) =
     state match
       case RouterState.Closed         => (RouterState.Closed, Nil)
@@ -142,8 +146,8 @@ private[lobster] object FlightRouter:
             val midObjectTarget: Option[Target] = active.phase match
               case ObjectPhase.StreamingResult(t, _) => Some(t)
               case ObjectPhase.StreamingError(t)     => Some(t)
-              case ObjectPhase.Idle | ObjectPhase.BufferingResult(_, _) | ObjectPhase.BufferingError(_) |
-                  ObjectPhase.Skipping =>
+              case ObjectPhase.Idle | ObjectPhase.BufferingResult(_, _) | ObjectPhase.BufferingError(_, _) |
+                  ObjectPhase.Oversized | ObjectPhase.Skipping =>
                 None
 
             val midActions =
@@ -165,13 +169,14 @@ private[lobster] object FlightRouter:
             (RouterState.Closed, active.remaining.values.toList.map(Action.Fail(_, err)))
 
           case Event.Frame(frame) =>
-            stepFrame(active, frame, maxBytes, shouldStore)
+            stepFrame(active, frame, maxBytes, shouldStore, maxBufferBytes)
 
   private def stepFrame(
       st: RouterState.Active,
       frame: ResponseFrame,
       maxBytes: Long,
-      shouldStore: Boolean
+      shouldStore: Boolean,
+      maxBufferBytes: Long
   ): (RouterState.Active, List[Action]) =
     import ObjectPhase.*
 
@@ -181,7 +186,7 @@ private[lobster] object FlightRouter:
     def resolve(rem: Map[RequestID, Target], id: Option[IDContext]): Option[Target] =
       id match
         case Some(ctx) => rem.get(ctx.value)
-        case None      => soleTarget(rem)
+        case None      => if st.singleTarget then soleTarget(rem) else None
 
     def recordFallbackError(frames: NonEmptyList[ResponseFrame]): EofFallback =
       st.eofFallback match
@@ -202,13 +207,16 @@ private[lobster] object FlightRouter:
             case None =>
               (base.copy(phase = Skipping), Nil)
         case None =>
-          soleTarget(base.remaining) match
-            case Some(t) =>
-              val (acc, actions) =
-                stepResultAcc(t, StreamAcc.initial(shouldStore), h, maxBytes, shouldStore, isEnd = false)
-              (base.copy(phase = StreamingResult(t, acc)), actions)
-            case None =>
-              (base.copy(phase = BufferingResult(Vector(h), h.chunk.size.toLong)), Nil)
+          if base.singleTarget then
+            soleTarget(base.remaining) match
+              case Some(t) =>
+                val (acc, actions) =
+                  stepResultAcc(t, StreamAcc.initial(shouldStore), h, maxBytes, shouldStore, isEnd = false)
+                (base.copy(phase = StreamingResult(t, acc)), actions)
+              case None =>
+                (base.copy(phase = Skipping), Nil)
+          else if h.byteSize > maxBufferBytes then (base.copy(phase = Oversized), Nil)
+          else (base.copy(phase = BufferingResult(Vector(h), h.byteSize.toLong)), Nil)
 
     def startErrorHeader(base: RouterState.Active, eh: ResponseFrame.ErrorHeader): (RouterState.Active, List[Action]) =
       if base.singleTarget then
@@ -216,8 +224,9 @@ private[lobster] object FlightRouter:
           case Some(t) =>
             (base.copy(phase = StreamingError(t)), List(Action.Evict(t), Action.Publish(t, eh)))
           case None =>
-            (base.copy(phase = BufferingError(Vector(eh))), Nil)
-      else (base.copy(phase = BufferingError(Vector(eh))), Nil)
+            (base.copy(phase = Skipping), Nil)
+      else if eh.byteSize > maxBufferBytes then (base.copy(phase = Oversized), Nil)
+      else (base.copy(phase = BufferingError(Vector(eh), eh.byteSize.toLong)), Nil)
 
     def finishBufferedResult(
         t: Target,
@@ -259,9 +268,12 @@ private[lobster] object FlightRouter:
         (next, failActs ++ startActs)
 
       // --- Starting frames from non-streaming phases ---
-      case (Idle | BufferingResult(_, _) | BufferingError(_) | Skipping, h: ResponseFrame.Header) =>
+      case (Idle | BufferingResult(_, _) | BufferingError(_, _) | Oversized | Skipping, h: ResponseFrame.Header) =>
         startHeader(st, h)
-      case (Idle | BufferingResult(_, _) | BufferingError(_) | Skipping, eh: ResponseFrame.ErrorHeader) =>
+      case (
+            Idle | BufferingResult(_, _) | BufferingError(_, _) | Oversized | Skipping,
+            eh: ResponseFrame.ErrorHeader
+          ) =>
         startErrorHeader(st, eh)
 
       // --- Idle ---
@@ -284,7 +296,9 @@ private[lobster] object FlightRouter:
                 )
               case None => (st, Nil)
           case None =>
-            (st.copy(phase = Idle, eofFallback = recordFallbackError(NonEmptyList.one(errEnd))), Nil)
+            if errEnd.byteSize <= maxBufferBytes then
+              (st.copy(phase = Idle, eofFallback = recordFallbackError(NonEmptyList.one(errEnd))), Nil)
+            else (st.copy(phase = Idle), Nil)
 
       // --- StreamingResult(t, acc) ---
       case (StreamingResult(t, acc), b: ResponseFrame.Body) =>
@@ -313,30 +327,75 @@ private[lobster] object FlightRouter:
 
       // --- BufferingResult(frames, bytes) ---
       case (BufferingResult(frames, bytes), b: ResponseFrame.Body) =>
-        (st.copy(phase = BufferingResult(frames :+ b, bytes + b.chunk.size)), Nil)
+        val nextBytes = bytes + b.byteSize
+        if nextBytes > maxBufferBytes then (st.copy(phase = Oversized), Nil)
+        else (st.copy(phase = BufferingResult(frames :+ b, nextBytes)), Nil)
       case (BufferingResult(frames, bytes), e: ResponseFrame.BodyEnd) =>
-        resolve(st.remaining, e.id) match
-          case Some(t) => finishBufferedResult(t, frames :+ e, bytes + e.chunk.size, e)
-          case None    => (st.copy(phase = Idle), Nil)
+        val total = bytes + e.byteSize
+        if total > maxBufferBytes then
+          resolve(st.remaining, e.id) match
+            case Some(t) =>
+              (
+                st.copy(phase = Idle, remaining = st.remaining - t.id),
+                List(
+                  Action.Fail(t, new IOException(s"buffered batch response exceeded maxBufferBytes=$maxBufferBytes"))
+                )
+              )
+            case None => (st.copy(phase = Idle), Nil)
+        else
+          resolve(st.remaining, e.id) match
+            case Some(t) => finishBufferedResult(t, frames :+ e, total, e)
+            case None    => (st.copy(phase = Idle), Nil)
       case (BufferingResult(_, _), _: ResponseFrame.ErrorBody | _: ResponseFrame.ErrorBodyEnd) =>
         (st.copy(phase = Idle), Nil)
 
-      // --- BufferingError(frames) ---
-      case (BufferingError(frames), eb: ResponseFrame.ErrorBody) =>
-        (st.copy(phase = BufferingError(frames :+ eb)), Nil)
-      case (BufferingError(frames), errEnd: ResponseFrame.ErrorBodyEnd) =>
-        errEnd.id match
-          case Some(ctx) =>
-            st.remaining.get(ctx.value) match
-              case Some(t) => finishBufferedError(t, frames :+ errEnd)
-              case None    => (st.copy(phase = Idle), Nil)
-          case None =>
-            val errFrames = NonEmptyList.fromList(frames.toList) match
-              case Some(nel) => nel.append(errEnd)
-              case None      => NonEmptyList.one(errEnd)
-            (st.copy(phase = Idle, eofFallback = recordFallbackError(errFrames)), Nil)
-      case (BufferingError(_), _: ResponseFrame.Body | _: ResponseFrame.BodyEnd) =>
+      // --- BufferingError(frames, bytes) ---
+      case (BufferingError(frames, bytes), eb: ResponseFrame.ErrorBody) =>
+        val nextBytes = bytes + eb.byteSize
+        if nextBytes > maxBufferBytes then (st.copy(phase = Oversized), Nil)
+        else (st.copy(phase = BufferingError(frames :+ eb, nextBytes)), Nil)
+      case (BufferingError(frames, bytes), errEnd: ResponseFrame.ErrorBodyEnd) =>
+        if bytes + errEnd.byteSize > maxBufferBytes then
+          errEnd.id.flatMap(ctx => st.remaining.get(ctx.value)) match
+            case Some(t) =>
+              (
+                st.copy(phase = Idle, remaining = st.remaining - t.id),
+                List(Action.Fail(t, new IOException(s"buffered batch error exceeded maxBufferBytes=$maxBufferBytes")))
+              )
+            case None => (st.copy(phase = Idle), Nil)
+        else
+          errEnd.id match
+            case Some(ctx) =>
+              st.remaining.get(ctx.value) match
+                case Some(t) => finishBufferedError(t, frames :+ errEnd)
+                case None    => (st.copy(phase = Idle), Nil)
+            case None =>
+              val errFrames = NonEmptyList.fromList(frames.toList) match
+                case Some(nel) => nel.append(errEnd)
+                case None      => NonEmptyList.one(errEnd)
+              (st.copy(phase = Idle, eofFallback = recordFallbackError(errFrames)), Nil)
+      case (BufferingError(_, _), _: ResponseFrame.Body | _: ResponseFrame.BodyEnd) =>
         (st.copy(phase = Idle), Nil)
+
+      // --- Oversized (buffered unknown-ID object exceeded maxBufferBytes) ---
+      case (Oversized, _: ResponseFrame.Body | _: ResponseFrame.ErrorBody) =>
+        (st, Nil)
+      case (Oversized, e: ResponseFrame.BodyEnd) =>
+        resolve(st.remaining, e.id) match
+          case Some(t) =>
+            (
+              st.copy(phase = Idle, remaining = st.remaining - t.id),
+              List(Action.Fail(t, new IOException(s"buffered batch response exceeded maxBufferBytes=$maxBufferBytes")))
+            )
+          case None => (st.copy(phase = Idle), Nil)
+      case (Oversized, errEnd: ResponseFrame.ErrorBodyEnd) =>
+        errEnd.id.flatMap(ctx => st.remaining.get(ctx.value)) match
+          case Some(t) =>
+            (
+              st.copy(phase = Idle, remaining = st.remaining - t.id),
+              List(Action.Fail(t, new IOException(s"buffered batch error exceeded maxBufferBytes=$maxBufferBytes")))
+            )
+          case None => (st.copy(phase = Idle), Nil)
 
       // --- Skipping ---
       case (Skipping, _: ResponseFrame.Body | _: ResponseFrame.ErrorBody) =>
@@ -362,22 +421,23 @@ private[lobster] object FlightRouter:
   def scan(
       targets: Map[RequestID, Target],
       maxBytes: Long,
-      shouldStore: Boolean
+      shouldStore: Boolean,
+      maxBufferBytes: Long = DefaultMaxBufferBytes
   ): Pipe[IO, ResponseFrame, List[Action]] =
     in =>
       def go(stream: Stream[IO, ResponseFrame], state: RouterState): Pull[IO, List[Action], Unit] =
         stream.pull.uncons1
           .handleErrorWith { err =>
-            val (_, actions) = transition(state, Event.UpstreamError(err), maxBytes, shouldStore)
+            val (_, actions) = transition(state, Event.UpstreamError(err), maxBytes, shouldStore, maxBufferBytes)
             val emit         = if actions.nonEmpty then Pull.output1(actions) else Pull.done
             emit >> Pull.raiseError[IO](err)
           }
           .flatMap {
             case None =>
-              val (_, actions) = transition(state, Event.Eof, maxBytes, shouldStore)
+              val (_, actions) = transition(state, Event.Eof, maxBytes, shouldStore, maxBufferBytes)
               if actions.nonEmpty then Pull.output1(actions) else Pull.done
             case Some((frame, tail)) =>
-              val (next, actions) = transition(state, Event.Frame(frame), maxBytes, shouldStore)
+              val (next, actions) = transition(state, Event.Frame(frame), maxBytes, shouldStore, maxBufferBytes)
               val emit            = if actions.nonEmpty then Pull.output1(actions) else Pull.done
               emit >> go(tail, next)
           }
@@ -388,7 +448,8 @@ private[lobster] object FlightRouter:
       upstream: Stream[IO, ResponseFrame],
       maxBytes: Long,
       shouldStore: Boolean,
-      store: StoreFn
+      store: StoreFn,
+      maxBufferBytes: Long = DefaultMaxBufferBytes
   ): IO[Unit] =
     val targetsById = targets.toList.map(t => t.id -> t).toMap
     val allIdle     =
@@ -403,8 +464,8 @@ private[lobster] object FlightRouter:
             .collect { case counts if counts.size == list.size => counts.values.forall(_ == 0) }
 
     upstream
-      .through(scan(targetsById, maxBytes, shouldStore))
-      .evalMap(acts => IO.uncancelable(_ => runActions(acts, store)))
+      .through(scan(targetsById, maxBytes, shouldStore, maxBufferBytes))
+      .evalMap(runActions(_, store))
       .interruptWhen(allIdle)
       .compile
       .drain

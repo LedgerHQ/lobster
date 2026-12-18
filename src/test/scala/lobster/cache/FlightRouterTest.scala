@@ -34,10 +34,8 @@ class FlightRouterTest extends CatsEffectSuite:
     Target(RequestID.Num(id), noopWriter)
 
   private def headerWithId(id: Int): ResponseFrame.Header =
-    val str  = s"""{"jsonrpc":"2.0","id":$id,"result":"""
-    val from = str.indexOf(id.toString)
-    val to   = from + id.toString.length
-    ResponseFrame.Header(Chunk.array(str.getBytes(UTF_8)), Some(IDContext(RequestID.Num(id), from, to)))
+    val bytes = s"""{"jsonrpc":"2.0","id":$id,"result":""".getBytes(UTF_8)
+    ResponseFrame.Header(Chunk.array(bytes), Some(Fixtures.idContextOf(bytes, RequestID.Num(id))))
 
   private def headerWithInvalidBounds(id: Int): ResponseFrame.Header =
     val str = s"""{"jsonrpc":"2.0","id":$id,"result":"""
@@ -50,14 +48,11 @@ class FlightRouterTest extends CatsEffectSuite:
     ResponseFrame.Body(Chunk.array(s.getBytes(UTF_8)))
 
   private def bodyEnd(id: Option[Int]): ResponseFrame.BodyEnd =
-    val str = id match
-      case Some(n) => s"""{"jsonrpc":"2.0","id":$n,"result":"0x1"}"""
-      case None    => """"0x1"}"""
-    val ctx = id.map { n =>
-      val from = str.indexOf(n.toString)
-      IDContext(RequestID.Num(n), from, from + n.toString.length)
-    }
-    ResponseFrame.BodyEnd(Chunk.array(str.getBytes(UTF_8)), ctx, None)
+    val bytes = id match
+      case Some(n) => s"""{"jsonrpc":"2.0","id":$n,"result":"0x1"}""".getBytes(UTF_8)
+      case None    => """"0x1"}""".getBytes(UTF_8)
+    val ctx = id.map(n => Fixtures.idContextOf(bytes, RequestID.Num(n)))
+    ResponseFrame.BodyEnd(Chunk.array(bytes), ctx, None)
 
   private val errCtx = ErrorContext(ErrorSource.Node, Some(-32700), Some("parse error"))
 
@@ -68,14 +63,11 @@ class FlightRouterTest extends CatsEffectSuite:
     ResponseFrame.ErrorBody(Chunk.array(""""code":-32700,"message":"parse"}""".getBytes(UTF_8)), errCtx)
 
   private def errorBodyEnd(id: Option[Int]): ResponseFrame.ErrorBodyEnd =
-    val str = id match
-      case Some(n) => s"""{"jsonrpc":"2.0","id":$n,"error":{"code":-32000,"message":"boom"}}"""
-      case None    => """{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"""
-    val ctx = id.map { n =>
-      val from = str.indexOf(n.toString)
-      IDContext(RequestID.Num(n), from, from + n.toString.length)
-    }
-    ResponseFrame.ErrorBodyEnd(Chunk.array(str.getBytes(UTF_8)), ctx, errCtx)
+    val bytes = id match
+      case Some(n) => s"""{"jsonrpc":"2.0","id":$n,"error":{"code":-32000,"message":"boom"}}""".getBytes(UTF_8)
+      case None    => """{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}""".getBytes(UTF_8)
+    val ctx = id.map(n => Fixtures.idContextOf(bytes, RequestID.Num(n)))
+    ResponseFrame.ErrorBodyEnd(Chunk.array(bytes), ctx, errCtx)
 
   private def runAll(
       targets: List[Target],
@@ -465,4 +457,97 @@ class FlightRouterTest extends CatsEffectSuite:
       _   <- fib.cancel.timeout(2.seconds)
       e1  <- l1.get
     yield assertEquals(e1.last, WriterEvent.Aborted)
+  }
+
+  test("route: cancellation during blocking store cancels cleanly and aborts target") {
+    for
+      subs     <- SignallingRef[IO].of(1)
+      (t1, l1) <- recordingTarget(1, subs)
+      inStore  <- Deferred[IO, Unit]
+      store: StoreFn = (_, _, _, _) => inStore.complete(()) *> IO.never
+      upstream       = Stream.emits(List(headerWithId(1), bodyEnd(Some(1))))
+      fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = true, store).start
+      _   <- inStore.get
+      _   <- fib.cancel.timeout(2.seconds)
+      e1  <- l1.get
+    yield assertEquals(e1.last, WriterEvent.Aborted)
+  }
+
+  test("batch: unknown ID-last object after first target completes does not poison second target") {
+    val t1 = targetFor(1)
+    val t2 = targetFor(2)
+
+    val events = List(
+      Event.Frame(headerWithId(1)),
+      Event.Frame(bodyEnd(Some(1))),
+      Event.Frame(headerWithoutId),
+      Event.Frame(bodyEnd(Some(99))),
+      Event.Frame(headerWithId(2)),
+      Event.Frame(bodyEnd(Some(2))),
+      Event.Eof
+    )
+
+    val (finalState, actions) = runAll(List(t1, t2), events)
+    assertEquals(finalState, RouterState.Closed)
+    assert(actions.contains(Action.Complete(t2)), s"expected t2 to complete, got $actions")
+    assert(!actions.exists { case Action.Fail(t, _) => t == t2; case _ => false })
+  }
+
+  test("batch: oversized buffered ID-last result and error drop buffer to Oversized and fail target at end") {
+    val t1   = targetFor(1)
+    val t2   = targetFor(2)
+    val init = RouterState.initial(Map(t1.id -> t1, t2.id -> t2))
+
+    val (afterHdr, _) = FlightRouter.transition(
+      init,
+      Event.Frame(headerWithoutId),
+      maxBytes = 64L,
+      shouldStore = false,
+      maxBufferBytes = 64L
+    )
+    val (afterBig, _) = FlightRouter.transition(
+      afterHdr,
+      Event.Frame(body("x" * 100)),
+      maxBytes = 64L,
+      shouldStore = false,
+      maxBufferBytes = 64L
+    )
+    afterBig match
+      case RouterState.Active(ObjectPhase.Oversized, _, _, _) => ()
+      case other                                              => fail(s"expected Oversized for result, got $other")
+    val (_, endActs) = FlightRouter.transition(
+      afterBig,
+      Event.Frame(bodyEnd(Some(1))),
+      maxBytes = 64L,
+      shouldStore = false,
+      maxBufferBytes = 64L
+    )
+    assert(endActs.exists { case Action.Fail(t, _) => t == t1; case _ => false })
+
+    val (afterErrHdr, _) = FlightRouter.transition(
+      init,
+      Event.Frame(errorHeader),
+      maxBytes = 64L,
+      shouldStore = false,
+      maxBufferBytes = 64L
+    )
+    val bigErrBody       = ResponseFrame.ErrorBody(Chunk.array(("e" * 100).getBytes(UTF_8)), errCtx)
+    val (afterBigErr, _) = FlightRouter.transition(
+      afterErrHdr,
+      Event.Frame(bigErrBody),
+      maxBytes = 64L,
+      shouldStore = false,
+      maxBufferBytes = 64L
+    )
+    afterBigErr match
+      case RouterState.Active(ObjectPhase.Oversized, _, _, _) => ()
+      case other                                              => fail(s"expected Oversized for error, got $other")
+    val (_, errEndActs) = FlightRouter.transition(
+      afterBigErr,
+      Event.Frame(errorBodyEnd(Some(2))),
+      maxBytes = 64L,
+      shouldStore = false,
+      maxBufferBytes = 64L
+    )
+    assert(errEndActs.exists { case Action.Fail(t, _) => t == t2; case _ => false })
   }
