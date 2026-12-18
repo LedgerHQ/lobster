@@ -353,7 +353,7 @@ private[lobster] object FlightRouter:
       case Action.EvictAndStopReplay(t)      => t.writer.evictAndStopReplay
       case Action.Store(t, frames, bytes, e) =>
         e.validId(bytes, t.wr.id).traverse_ { ctx =>
-          store(t, Chunk.concat(frames.map(_.bytes)).toArray, ctx, e.metadata)
+          store(t, Chunk.concat(frames.map(_.bytes)).toArray, ctx, e.metadata).attempt.void
         }
       case Action.Publish(t, frame) => t.writer.publish(frame)
       case Action.Complete(t)       => t.writer.complete
