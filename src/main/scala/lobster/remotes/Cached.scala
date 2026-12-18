@@ -102,13 +102,44 @@ class Cached private (
       }
 
   private def handleHttpMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): Stream[IO, ResponseFrame] =
-    if missList.tail.isEmpty then
-      val wr        = missList.head
-      val singleReq =
-        if req.body.shape == Shape.Single && req.body.values.size == 1 then req
-        else req.withBody(RequestBody.single(wr))
-      handleSingleMiss(singleReq, wr, keyFor(wr, req.metadata))
-    else handleBatchMisses(req, missList)
+    val items = missList.toList
+    // Duplicate JSON-RPC IDs within the same batch make response-to-request correlation ambiguous;
+    // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
+    if items.tail.nonEmpty && items.map(_.id).distinct.size != items.size then
+      val batchReq = if missList.size == req.body.values.size then req else req.withBody(RequestBody.multiple(missList))
+      writeThrough(batchReq)
+    else
+      def reqFor(wrs: NonEmptyList[WireRequest]): RPCRequest =
+        if wrs.tail.isEmpty && req.body.shape == Shape.Single && req.body.values.size == 1 then req
+        else if wrs.tail.isEmpty then req.withBody(RequestBody.single(wrs.head))
+        else req.withBody(RequestBody.multiple(wrs))
+
+      Stream
+        .resource(
+          singleflight.run(items)(keyFor(_, req.metadata), _.id) { claimed =>
+            val targets = claimed.map { (wr, writer) =>
+              wr.id -> FlightRouter.Target(wr, keyFor(wr, req.metadata), writer)
+            }.toMap
+            val upstreamReq = reqFor(NonEmptyList.fromListUnsafe(claimed.map(_._1)))
+            FlightRouter.route(targets, inner(upstreamReq), cache.maxBytes, shouldStore, storeTarget)
+          }
+        )
+        .flatMap { resolved =>
+          val itemStreams: List[Stream[IO, ResponseFrame]] = resolved.map {
+            case (_, Result.Fill(stream))               => stream
+            case (w, Result.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
+            case (w, Result.Hit(entry))                 => coalescedHitStream(w, entry)
+            case (w, Result.Bypass)                     => writeThrough(reqFor(NonEmptyList.one(w)))
+          }
+
+          itemStreams match
+            case Nil      => Stream.empty
+            case s :: Nil => s
+            case many     =>
+              Stream.eval(Semaphore[IO](1)).flatMap { sem =>
+                Stream.emits(many.map(_.through(rpcObjectSyncPipe(sem)))).parJoinUnbounded
+              }
+        }
 
   private def joinedStream(
       wr: WireRequest,
@@ -121,67 +152,6 @@ class Cached private (
   private def coalescedHitStream(wr: WireRequest, entry: ResponseCache.Entry): Stream[IO, ResponseFrame] =
     Stream.exec(instruments.recordCoalesceJoined(wr.method, nameAttribute)) ++
       Stream.chunk(ResponseFrame.withId(entry.bytes, entry.bounds, wr.id, entry.metadata))
-
-  private def handleSingleMiss(
-      singleReq: RPCRequest,
-      wr: WireRequest,
-      key: ResponseCache.Key
-  ): Stream[IO, ResponseFrame] =
-    Stream
-      .resource(
-        singleflight.runOne(key, wr.id) { writer =>
-          FlightRouter.route(
-            Map(wr.id -> FlightRouter.Target(wr, key, writer)),
-            inner(singleReq),
-            cache.maxBytes,
-            shouldStore,
-            storeTarget
-          )
-        }
-      )
-      .flatMap {
-        case Result.Fill(stream)               => stream
-        case Result.Joined(expectedId, stream) => joinedStream(wr, expectedId, stream)
-        case Result.Hit(entry)                 => coalescedHitStream(wr, entry)
-        case Result.Bypass                     => writeThrough(singleReq)
-      }
-
-  private def handleBatchMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): Stream[IO, ResponseFrame] =
-    val items = missList.toList
-    // Duplicate JSON-RPC IDs within the same batch make response-to-request correlation ambiguous;
-    // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
-    if items.map(_.id).distinct.size != items.size then
-      val batchReq = if missList.size == req.body.values.size then req else req.withBody(RequestBody.multiple(missList))
-      writeThrough(batchReq)
-    else
-      Stream
-        .resource(
-          singleflight.run(items)(keyFor(_, req.metadata), _.id) { claimed =>
-            val targets = claimed.map { (wr, writer) =>
-              wr.id -> FlightRouter.Target(wr, keyFor(wr, req.metadata), writer)
-            }.toMap
-            val body = NonEmptyList.fromListUnsafe(claimed.map(_._1)) match
-              case NonEmptyList(one, Nil) => RequestBody.single(one)
-              case many                   => RequestBody.multiple(many)
-            FlightRouter.route(targets, inner(req.withBody(body)), cache.maxBytes, shouldStore, storeTarget)
-          }
-        )
-        .flatMap { resolved =>
-          val itemStreams: List[Stream[IO, ResponseFrame]] = resolved.map {
-            case (_, Result.Fill(stream))               => stream
-            case (w, Result.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
-            case (w, Result.Hit(entry))                 => coalescedHitStream(w, entry)
-            case (w, Result.Bypass)                     => writeThrough(req.withBody(RequestBody.single(w)))
-          }
-
-          itemStreams match
-            case Nil      => Stream.empty
-            case s :: Nil => s
-            case many     =>
-              Stream.eval(Semaphore[IO](1)).flatMap { sem =>
-                Stream.emits(many.map(_.through(rpcObjectSyncPipe(sem)))).parJoinUnbounded
-              }
-        }
 
   /**
    * Accumulate frame bytes per response object up to `cache.maxBytes`; on BodyEnd, store the flat
