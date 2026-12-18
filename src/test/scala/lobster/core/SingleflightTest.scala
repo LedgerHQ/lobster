@@ -8,6 +8,7 @@ import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.Resource
+import cats.syntax.all.*
 import fs2.Stream
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
@@ -22,23 +23,22 @@ class SingleflightTest extends CatsEffectSuite:
   test("complete persists to backing cache before evicting from inFlight (zero gap)") {
     for
       store <- Ref.of[IO, Map[String, String]](Map.empty)
+      gate  <- Deferred[IO, Unit]
+      done  <- Deferred[IO, Unit]
       _     <- makeSingleflight(k => store.get.map(_.get(k))).use { sf =>
-        sf.reserve("k1", 1).use {
-          case Singleflight.Result.Fill(s1, writer) =>
+        sf.runOne("k1", 1) { writer =>
+          writer.publish("chunk-1") *>
+            gate.complete(()) *>
+            done.get *>
+            writer.publish("chunk-2") *>
+            store.update(_ + ("k1" -> "chunk-1+chunk-2")) *>
+            writer.complete
+        }.use {
+          case Singleflight.Result.Fill(s1) =>
             for
-              gate <- Deferred[IO, Unit]
-              done <- Deferred[IO, Unit]
-              _    <- sf.launch(List(writer))(
-                writer.publish("chunk-1") *>
-                  gate.complete(()) *>
-                  done.get *>
-                  writer.publish("chunk-2") *>
-                  store.update(_ + ("k1" -> "chunk-1+chunk-2")) *>
-                  writer.complete
-              )
               _ <- gate.get
               // Concurrent caller joins the in-flight stream
-              joined <- sf.reserve("k1", 2).use {
+              joined <- sf.runOne("k1", 2)(_ => IO.unit).use {
                 case Singleflight.Result.Joined(meta, s2) =>
                   for
                     f1 <- s1.compile.toList.start
@@ -50,7 +50,7 @@ class SingleflightTest extends CatsEffectSuite:
                 case other => fail(s"expected Joined, got $other")
               }
               // Immediately after complete, next caller sees Hit directly from backing cache
-              after <- sf.reserve("k1", 3).use(IO.pure)
+              after <- sf.runOne("k1", 3)(_ => IO.unit).use(IO.pure)
             yield
               assertEquals(joined, (1, List("chunk-1", "chunk-2"), List("chunk-1", "chunk-2")))
               assertEquals(after, Singleflight.Result.Hit("chunk-1+chunk-2"))
@@ -72,10 +72,9 @@ class SingleflightTest extends CatsEffectSuite:
         .resource[String, Int, String, String](_ => inRead.complete(()) *> releaseRead.get, countingChan)
         .use { sf =>
           for
-            leaderFib <- sf.reserve("k-race", 1).use(IO.pure).start
-            _         <- inRead.get
-            // Follower arrives while leader is inside readBacking
-            followerFib <- sf.reserve("k-race", 2).use(IO.pure).start
+            leaderFib   <- sf.runOne("k-race", 1)(_ => IO.unit).use(IO.pure).start
+            _           <- inRead.get
+            followerFib <- sf.runOne("k-race", 2)(_ => IO.unit).use(IO.pure).start
             _           <- IO.sleep(20.millis)
             _           <- releaseRead.complete(Some("cached-value"))
             leaderRes   <- leaderFib.joinWithNever.timeout(2.seconds)
@@ -100,94 +99,103 @@ class SingleflightTest extends CatsEffectSuite:
         }
       _ <- makeSingleflight(readBacking).use { sf =>
         for
-          leaderFib   <- sf.reserve("k-cancel", 1).use(IO.pure).start
+          leaderFib   <- sf.runOne("k-cancel", 1)(_ => IO.unit).use(IO.pure).start
           _           <- inRead.get
-          followerFib <- sf.reserve("k-cancel", 2).use(IO.pure).start
+          followerFib <- sf.runOne("k-cancel", 2)(_ => IO.unit).use(IO.pure).start
           _           <- IO.sleep(20.millis)
           _           <- leaderFib.cancel
           followerRes <- followerFib.joinWithNever.timeout(2.seconds)
-          nextRes     <- sf.reserve("k-cancel", 3).use {
-            case Singleflight.Result.Fill(_, _) => IO.pure(true)
-            case _                              => IO.pure(false)
+          nextRes     <- sf.runOne("k-cancel", 3)(_.complete).use {
+            case Singleflight.Result.Fill(_) => IO.pure(true)
+            case _                           => IO.pure(false)
           }
         yield
-          assertEquals(followerRes, Singleflight.Result.Bypass())
+          assertEquals(followerRes, Singleflight.Result.Bypass)
           assert(nextRes)
       }
     yield ()
   }
 
-  test("unstarted reservation unwinds cleanly on cancel so next caller gets a fresh Fill") {
-    makeSingleflight(_ => IO.pure(None)).use { sf =>
-      for
-        entered <- Deferred[IO, Unit]
-        fiber   <- sf
-          .reserve("k", 1)
-          .use(_ => entered.complete(()) *> IO.never)
-          .start
-        _ <- entered.get
-        _ <- fiber.cancel
-        // Next caller must observe a fresh Fill (reservation was aborted and evicted)
-        next <- sf.reserve("k", 2).use {
-          case Singleflight.Result.Fill(_, _) => IO.pure(true)
-          case _                              => IO.pure(false)
-        }
-      yield assert(next)
-    }
+  test("batch cancellation mid-acquisition unwinds already claimed keys") {
+    for
+      firstDone <- Deferred[IO, Unit]
+      readBacking = (k: String) =>
+        if k == "k1" then firstDone.complete(()).as(None)
+        else IO.never
+      _ <- makeSingleflight(readBacking).use { sf =>
+        for
+          fib <- sf
+            .run(List(("k1", 1), ("k2", 2)))(_._1, _._2)(_ => IO.unit)
+            .use(_ => IO.unit)
+            .start
+          _ <- firstDone.get
+          _ <- IO.sleep(20.millis)
+          _ <- fib.cancel
+          // k1 must have been aborted and evicted so a fresh caller gets Fill
+          next <- sf.runOne("k1", 3)(_.complete).use {
+            case Singleflight.Result.Fill(_) => IO.pure(true)
+            case _                           => IO.pure(false)
+          }
+        yield assert(next)
+      }
+    yield ()
   }
 
   test("evictAndStopReplay lets attached follower finish while late caller starts a fresh flight") {
-    makeSingleflight(_ => IO.pure(None)).use { sf =>
-      sf.reserve("big", 1).use {
-        case Singleflight.Result.Fill(s1, writer) =>
-          for
-            p1Sent <- Deferred[IO, Unit]
-            go     <- Deferred[IO, Unit]
-            _      <- sf.launch(List(writer))(
-              writer.publish("p1") *>
-                p1Sent.complete(()) *>
-                go.get *>
-                writer.publish("p2") *>
-                writer.complete
-            )
-            _   <- p1Sent.get
-            res <- sf.reserve("big", 2).use {
-              case Singleflight.Result.Joined(_, s2) =>
-                for
-                  f1   <- s1.compile.toList.start
-                  f2   <- s2.compile.toList.start
-                  _    <- writer.evictAndStopReplay
-                  late <- sf.reserve("big", 3).use {
-                    case Singleflight.Result.Fill(_, _) => IO.pure("new-flight")
-                    case Singleflight.Result.Bypass()   => IO.pure("bypass")
-                    case other                          => IO.pure(other.toString)
-                  }
-                  _  <- go.complete(())
-                  r1 <- f1.joinWithNever.timeout(2.seconds)
-                  r2 <- f2.joinWithNever.timeout(2.seconds)
-                yield (r1, r2, late)
-              case other => fail(s"expected Joined, got $other")
-            }
-          yield
-            assertEquals(res._1, List("p1", "p2"))
-            assertEquals(res._2, List("p1", "p2"))
-            assertEquals(res._3, "new-flight")
-        case other => fail(s"expected Fill, got $other")
-      }
-    }
-  }
-
-  test("launch guarantees abort and inFlight eviction even when supervised program exits without closing") {
-    makeSingleflight(_ => IO.pure(None)).use { sf =>
-      for
-        _ <- sf.reserve("k-leak", 1).use {
-          case Singleflight.Result.Fill(s, writer) =>
-            sf.launch(List(writer))(IO.unit) *> s.compile.drain.attempt.void
+    for
+      p1Sent  <- Deferred[IO, Unit]
+      evicted <- Deferred[IO, Unit]
+      go      <- Deferred[IO, Unit]
+      _       <- makeSingleflight(_ => IO.pure(None)).use { sf =>
+        sf.runOne("big", 1) { writer =>
+          writer.publish("p1") *>
+            p1Sent.complete(()) *>
+            go.get *>
+            writer.evictAndStopReplay *>
+            evicted.complete(()) *>
+            writer.publish("p2") *>
+            writer.complete
+        }.use {
+          case Singleflight.Result.Fill(s1) =>
+            for
+              _   <- p1Sent.get
+              res <- sf.runOne("big", 2)(_ => IO.unit).use {
+                case Singleflight.Result.Joined(_, s2) =>
+                  for
+                    f1   <- s1.compile.toList.start
+                    f2   <- s2.compile.toList.start
+                    _    <- go.complete(())
+                    _    <- evicted.get
+                    late <- sf.runOne("big", 3)(_.complete).use {
+                      case Singleflight.Result.Fill(_) => IO.pure("new-flight")
+                      case Singleflight.Result.Bypass  => IO.pure("bypass")
+                      case other                       => IO.pure(other.toString)
+                    }
+                    r1 <- f1.joinWithNever.timeout(2.seconds)
+                    r2 <- f2.joinWithNever.timeout(2.seconds)
+                  yield (r1, r2, late)
+                case other => fail(s"expected Joined, got $other")
+              }
+            yield
+              assertEquals(res._1, List("p1", "p2"))
+              assertEquals(res._2, List("p1", "p2"))
+              assertEquals(res._3, "new-flight")
           case other => fail(s"expected Fill, got $other")
         }
-        next <- sf.reserve("k-leak", 2).use {
-          case Singleflight.Result.Fill(_, _) => IO.pure(true)
-          case _                              => IO.pure(false)
+      }
+    yield ()
+  }
+
+  test("run guarantees abort and inFlight eviction even when producer exits without closing") {
+    makeSingleflight(_ => IO.pure(None)).use { sf =>
+      for
+        _ <- sf.runOne("k-leak", 1)(_ => IO.unit).use {
+          case Singleflight.Result.Fill(s) => s.compile.drain.attempt.void
+          case other                       => fail(s"expected Fill, got $other")
+        }
+        next <- sf.runOne("k-leak", 2)(_.complete).use {
+          case Singleflight.Result.Fill(_) => IO.pure(true)
+          case _                           => IO.pure(false)
         }
       yield assert(next)
     }
@@ -208,39 +216,35 @@ class SingleflightTest extends CatsEffectSuite:
           Resource.pure(Some(Stream.evalSeq(closed.get *> published.get)))
 
     Singleflight.resource[String, Int, String, String](_ => IO.pure(None), stubChannel).use { sf =>
-      sf.reserve("custom", 1).use {
-        case Singleflight.Result.Fill(stream, writer) =>
-          for
-            _      <- sf.launch(List(writer))(writer.publish("hello") *> writer.complete)
-            result <- stream.compile.toList
-          yield assertEquals(result, List("hello"))
+      sf.runOne("custom", 1)(w => w.publish("hello") *> w.complete).use {
+        case Singleflight.Result.Fill(stream) =>
+          stream.compile.toList.map(assertEquals(_, List("hello")))
         case other => fail(s"expected Fill, got $other")
       }
     }
   }
 
-  test("launch aborts all remaining writers even if one writer's abort raises an error") {
-    Singleflight.resource[String, Int, String, String](_ => IO.pure(None), ReplayTopic.create[String]).use { sf =>
-      for
-        secondAborted <- Deferred[IO, Unit]
-        throwingWriter = new Singleflight.FlightWriter[String]:
-          def publish(a: String): IO[Unit]   = IO.unit
-          def evict: IO[Unit]                = IO.unit
-          def evictAndStopReplay: IO[Unit]   = IO.unit
-          def complete: IO[Unit]             = IO.unit
-          def fail(err: Throwable): IO[Unit] = IO.unit
-          def abort: IO[Unit]                = IO.raiseError(new RuntimeException("abort failed"))
-          def subscribers: Stream[IO, Int]   = Stream.empty
-        healthyWriter = new Singleflight.FlightWriter[String]:
-          def publish(a: String): IO[Unit]   = IO.unit
-          def evict: IO[Unit]                = IO.unit
-          def evictAndStopReplay: IO[Unit]   = IO.unit
-          def complete: IO[Unit]             = IO.unit
-          def fail(err: Throwable): IO[Unit] = IO.unit
-          def abort: IO[Unit]                = secondAborted.complete(()).void
-          def subscribers: Stream[IO, Int]   = Stream.empty
-        _ <- sf.launch(List(throwingWriter, healthyWriter))(IO.unit)
-        _ <- secondAborted.get.timeout(2.seconds)
-      yield ()
-    }
+  test("run deduplicates intra-batch duplicate keys and calls produce once") {
+    for
+      producedKeys <- Ref.of[IO, List[String]](Nil)
+      _            <- makeSingleflight(_ => IO.pure(None)).use { sf =>
+        sf.run(List(("dup", 1), ("dup", 2)))(_._1, _._2) { claimed =>
+          producedKeys.set(claimed.map(_._1._1)) *>
+            claimed.traverse_ { case (_, w) => w.publish("val") *> w.complete }
+        }.use { results =>
+          for
+            s1 <- results(0)._2 match
+              case Singleflight.Result.Fill(s) => s.compile.toList
+              case other                       => fail(s"expected Fill, got $other")
+            s2 <- results(1)._2 match
+              case Singleflight.Result.Joined(1, s) => s.compile.toList
+              case other                            => fail(s"expected Joined(1, _), got $other")
+            keys <- producedKeys.get
+          yield
+            assertEquals(keys, List("dup"))
+            assertEquals(s1, List("val"))
+            assertEquals(s2, List("val"))
+        }
+      }
+    yield ()
   }
