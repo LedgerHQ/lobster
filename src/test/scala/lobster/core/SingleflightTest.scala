@@ -23,7 +23,7 @@ class SingleflightTest extends CatsEffectSuite:
       key: String,
       meta: Int
   )(produce: Singleflight.FlightWriter[String] => IO[Unit]): Resource[IO, Singleflight.Result[Int, String]] =
-    sf.run(List(Singleflight.Request(key, meta)))(_.headOption.traverse_(m => produce(m.writer))).map(_.head)
+    sf.run(List(Singleflight.Request(key, meta)))(jobs => produce(jobs.head.writer)).map(_.head)
 
   test("concurrent follower joins in-flight broadcast and receives all items with leader meta") {
     for
@@ -179,9 +179,9 @@ class SingleflightTest extends CatsEffectSuite:
     for
       producedKeys <- Ref.of[IO, List[String]](Nil)
       _            <- makeSingleflight.use { sf =>
-        sf.run(List(Singleflight.Request("dup", 1), Singleflight.Request("dup", 2))) { misses =>
-          producedKeys.set(misses.map(_.key)) *>
-            misses.traverse_(m => m.writer.publish("val") *> m.writer.complete)
+        sf.run(List(Singleflight.Request("dup", 1), Singleflight.Request("dup", 2))) { jobs =>
+          producedKeys.set(jobs.map(_.key).toList) *>
+            jobs.traverse_(j => j.writer.publish("val") *> j.writer.complete)
         }.use { results =>
           val s1 = results(0) match
             case Singleflight.Result.Fill(s) => s.compile.toList
@@ -263,8 +263,8 @@ class SingleflightTest extends CatsEffectSuite:
             for
               _ <- gate.get
               _ <- sf
-                .run(List(Singleflight.Request("k-join", 2), Singleflight.Request("k-fill", 3))) { misses =>
-                  misses.traverse_(m => m.writer.publish("filled-val") *> m.writer.complete)
+                .run(List(Singleflight.Request("k-join", 2), Singleflight.Request("k-fill", 3))) { jobs =>
+                  jobs.traverse_(j => j.writer.publish("filled-val") *> j.writer.complete)
                 }
                 .use { results =>
                   val joinF = results(0) match

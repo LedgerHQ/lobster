@@ -4,6 +4,7 @@
 
 package lobster.core
 
+import cats.data.NonEmptyList
 import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.Resource
@@ -27,37 +28,38 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
   private final case class Flight(meta: LeaderMeta, channel: Broadcast[StreamItem])
   private type Acquired = (
       result: Result[LeaderMeta, StreamItem],
-      miss: Option[Miss[DedupKey, LeaderMeta, StreamItem]]
+      job: Option[Job[DedupKey, LeaderMeta, StreamItem]]
   )
 
   private val inFlight = new ConcurrentHashMap[DedupKey, Flight]()
 
   /**
    * Deduplicates `requests` and launches `produce` once under the internal `Supervisor` for all
-   * keys that claimed a fresh flight. When using a backpressuring [[Broadcast]], returned streams
+   * keys that claimed a fresh job. When using a backpressuring [[Broadcast]], returned streams
    * should be consumed concurrently to avoid blocking on unpulled subscribers.
    */
   def run(requests: List[Request[DedupKey, LeaderMeta]])(
-      produce: List[Miss[DedupKey, LeaderMeta, StreamItem]] => IO[Unit]
+      produce: NonEmptyList[Job[DedupKey, LeaderMeta, StreamItem]] => IO[Unit]
   ): Resource[IO, List[Result[LeaderMeta, StreamItem]]] =
     for
       handedOff <- Deferred[IO, Unit].toResource
       acquired  <- requests
         .traverse(acquireOne(_, handedOff))
-        .evalTap(acquired => launchProducer(acquired.flatMap(_.miss), handedOff, produce))
+        .evalTap(acquired => launchProducer(acquired.flatMap(_.job), handedOff, produce))
     yield acquired.map(_.result)
 
   private def launchProducer(
-      misses: List[Miss[DedupKey, LeaderMeta, StreamItem]],
+      jobs: List[Job[DedupKey, LeaderMeta, StreamItem]],
       handedOff: Deferred[IO, Unit],
-      produce: List[Miss[DedupKey, LeaderMeta, StreamItem]] => IO[Unit]
+      produce: NonEmptyList[Job[DedupKey, LeaderMeta, StreamItem]] => IO[Unit]
   ): IO[Unit] =
     IO.uncancelable { _ =>
-      if misses.isEmpty then handedOff.complete(()).void
-      else
-        val abortAll = misses.traverse_(_.writer.abort.attempt.void)
-        supervisor.supervise(IO.defer(produce(misses)).guarantee(abortAll)).void *>
-          handedOff.complete(()).void
+      NonEmptyList.fromList(jobs) match
+        case None      => handedOff.complete(()).void
+        case Some(nel) =>
+          val abortAll = nel.traverse_(_.writer.abort.attempt.void)
+          supervisor.supervise(IO.defer(produce(nel)).guarantee(abortAll)).void *>
+            handedOff.complete(()).void
     }
 
   private def remove(key: DedupKey, flight: Flight): IO[Unit] =
@@ -98,7 +100,7 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
             case Right((ch, writer)) =>
               ch.subscribeResource.flatMap {
                 case Some(stream) =>
-                  Resource.pure((Result.Fill(stream), Some(Miss(req.key, req.meta, writer))))
+                  Resource.pure((Result.Fill(stream), Some(Job(req.key, req.meta, writer))))
                 case None =>
                   writer.abort.attempt.as((Result.Bypass, None)).toResource
               }
@@ -109,7 +111,7 @@ object Singleflight:
 
   final case class Request[+DedupKey, +LeaderMeta](key: DedupKey, meta: LeaderMeta)
 
-  final case class Miss[+DedupKey, +LeaderMeta, StreamItem](
+  final case class Job[+DedupKey, +LeaderMeta, StreamItem](
       key: DedupKey,
       meta: LeaderMeta,
       writer: FlightWriter[StreamItem]
