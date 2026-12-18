@@ -17,7 +17,9 @@ import munit.CatsEffectSuite
 import scala.concurrent.duration.*
 import scala.util.Random
 
-class ReplayTopicTest extends CatsEffectSuite:
+class ReplayTopicTest extends BroadcastContractSuite:
+
+  protected def createBroadcast: IO[Broadcast[Int]] = ReplayTopic.create[Int]
 
   test("late subscriber replays prefix and tails live items with zero gaps or duplicates") {
     for
