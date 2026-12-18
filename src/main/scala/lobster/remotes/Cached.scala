@@ -62,8 +62,6 @@ class Cached private (
     if shouldStore && ctx.isValidFor(bytes.length) then cache.put(key, bytes, wr.id, (ctx.from, ctx.to), ttl, metadata)
     else IO.unit
 
-  private val storeTarget: FlightRouter.StoreFn = (t, bytes, ctx, meta) => storeIfEnabled(t.key, bytes, t.wr, ctx, meta)
-
   private def writeThrough(req: RPCRequest): Stream[IO, ResponseFrame] =
     val missByID = req.body.values.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
     inner(req).through(intercept(missByID, req.metadata))
@@ -117,11 +115,14 @@ class Cached private (
         else if wrs.tail.isEmpty then req.withBody(RequestBody.single(wrs.head))
         else req.withBody(RequestBody.multiple(wrs))
 
-      val byId = items.map(wr => wr.id -> wr).toMap
+      val byId                        = items.map(wr => wr.id -> wr).toMap
+      val keyById                     = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
+      val store: FlightRouter.StoreFn = (id, bytes, ctx, meta) =>
+        storeIfEnabled(keyById(id), bytes, byId(id), ctx, meta)
 
       Stream
         .resource(
-          singleflight.run(items.map(wr => Singleflight.Request(keyFor(wr, req.metadata), wr.id))) { jobs =>
+          singleflight.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
             jobs
               .traverse { job =>
                 readCache(job.key).flatMap {
@@ -129,7 +130,7 @@ class Cached private (
                     val frames = ResponseFrame.withId(entry.bytes, entry.bounds, job.meta, entry.metadata).toList
                     (frames.traverse_(job.writer.publish) *> job.writer.complete).as(None)
                   case _ =>
-                    IO.pure(Some(FlightRouter.Target(byId(job.meta), job.key, job.writer)))
+                    IO.pure(Some(FlightRouter.Target(job.meta, job.writer)))
                 }
               }
               .flatMap { maybeTargets =>
@@ -137,7 +138,7 @@ class Cached private (
                   case None          => IO.unit
                   case Some(targets) =>
                     FlightRouter
-                      .route(targets, inner(reqFor(targets.map(_.wr))), cache.maxBytes, shouldStore, storeTarget)
+                      .route(targets, inner(reqFor(targets.map(t => byId(t.id)))), cache.maxBytes, shouldStore, store)
               }
           }
         )
