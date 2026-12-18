@@ -19,7 +19,7 @@ import lobster.cache.ResponseCache
 import lobster.core.ReplayTopic
 import lobster.core.Singleflight
 import lobster.core.Singleflight.FlightWriter
-import lobster.core.Singleflight.Lease
+import lobster.core.Singleflight.Result
 import org.typelevel.otel4s.Attribute
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
@@ -129,7 +129,7 @@ class Cached private (
       key: ResponseCache.Key
   ): Stream[IO, ResponseFrame] =
     Stream.resource(singleflight.reserve(key, wr.id)).flatMap {
-      case Lease.Fill(stream, writer) =>
+      case Result.Fill(stream, writer) =>
         val launch = FlightRouter.launch(
           singleflight,
           Map(wr.id -> FlightRouter.Target(wr, key, writer)),
@@ -140,9 +140,9 @@ class Cached private (
         )
         Stream.exec(launch) ++ stream
 
-      case Lease.Joined(expectedId, stream) => joinedStream(wr, expectedId, stream)
-      case Lease.Hit(entry)                 => coalescedHitStream(wr, entry)
-      case Lease.Bypass()                   => writeThrough(singleReq)
+      case Result.Joined(expectedId, stream) => joinedStream(wr, expectedId, stream)
+      case Result.Hit(entry)                 => coalescedHitStream(wr, entry)
+      case Result.Bypass()                   => writeThrough(singleReq)
     }
 
   private def handleBatchMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): Stream[IO, ResponseFrame] =
@@ -160,8 +160,8 @@ class Cached private (
         }
 
       Stream.resource(acquireAll).flatMap { reserved =>
-        val fills    = reserved.collect { case ReservedItem(wr, k, Lease.Fill(_, w)) => FlightRouter.Target(wr, k, w) }
-        val bypasses = reserved.collect { case ReservedItem(wr, k, Lease.Bypass()) => BypassItem(wr, k) }
+        val fills    = reserved.collect { case ReservedItem(wr, k, Result.Fill(_, w)) => FlightRouter.Target(wr, k, w) }
+        val bypasses = reserved.collect { case ReservedItem(wr, k, Result.Bypass()) => BypassItem(wr, k) }
 
         val acquirePrivate: Resource[IO, Map[RequestID, PrivateFlight]] =
           bypasses.traverse(item => privateFlight.map(item.wr.id -> _)).map(_.toMap)
@@ -186,10 +186,10 @@ class Cached private (
                 )
 
           val itemStreams: List[Stream[IO, ResponseFrame]] = reserved.map {
-            case ReservedItem(_, _, Lease.Fill(stream, _))            => stream
-            case ReservedItem(w, _, Lease.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
-            case ReservedItem(w, _, Lease.Hit(entry))                 => coalescedHitStream(w, entry)
-            case ReservedItem(w, _, Lease.Bypass())                   => privateMap(w.id).stream
+            case ReservedItem(_, _, Result.Fill(stream, _))            => stream
+            case ReservedItem(w, _, Result.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
+            case ReservedItem(w, _, Result.Hit(entry))                 => coalescedHitStream(w, entry)
+            case ReservedItem(w, _, Result.Bypass())                   => privateMap(w.id).stream
           }
 
           val merged = itemStreams match
@@ -238,7 +238,7 @@ object Cached:
   private final case class ReservedItem(
       wr: WireRequest,
       key: ResponseCache.Key,
-      lease: Lease[RequestID, ResponseCache.Entry, ResponseFrame]
+      result: Result[RequestID, ResponseCache.Entry, ResponseFrame]
   )
 
   private final case class BypassItem(wr: WireRequest, key: ResponseCache.Key)
