@@ -20,7 +20,6 @@ class FlightRouterTest extends FunSuite:
   private val noopWriter: FlightWriter[ResponseFrame] = new FlightWriter[ResponseFrame]:
     def publish(a: ResponseFrame): IO[Unit] = IO.unit
     def evict: IO[Unit]                     = IO.unit
-    def evictAndStopReplay: IO[Unit]        = IO.unit
     def complete: IO[Unit]                  = IO.unit
     def fail(err: Throwable): IO[Unit]      = IO.unit
     def abort: IO[Unit]                     = IO.unit
@@ -207,7 +206,7 @@ class FlightRouterTest extends FunSuite:
       assertEquals(acts, Nil)
   }
 
-  test("shouldStore = false (ttl = 0s) still emits EvictAndStopReplay when response exceeds maxBytes") {
+  test("shouldStore = false (ttl = 0s) still emits Evict when response exceeds maxBytes") {
     val t1  = targetFor(1)
     val hdr = headerWithId(1)
     val big = body("x" * 100)
@@ -221,7 +220,7 @@ class FlightRouterTest extends FunSuite:
     )
 
     assertEquals(finalState, RouterState.Closed)
-    assert(actions.contains(Action.EvictAndStopReplay(t1)), s"expected EvictAndStopReplay, got $actions")
+    assert(actions.contains(Action.Evict(t1)), s"expected Evict, got $actions")
     assert(!actions.exists(_.isInstanceOf[Action.Store]))
     assert(actions.contains(Action.Complete(t1)))
   }
@@ -315,16 +314,15 @@ class FlightRouterTest extends FunSuite:
         assert(totalBytes <= maxBytes, s"trial $trial: Store emitted with totalBytes=$totalBytes > maxBytes=$maxBytes")
 
       // Invariant 5: Every target ending in Complete(t) published a single well-formed JSON object,
-      // received no actions after its terminal action, and emitted EvictAndStopReplay if non-error bytes > maxBytes
+      // received no actions after its terminal action, and emitted Evict if non-error bytes > maxBytes
       for t <- targets do
         val tActions = actions.filter {
-          case Action.Evict(x)              => x == t
-          case Action.EvictAndStopReplay(x) => x == t
-          case Action.Store(x, _, _, _)     => x == t
-          case Action.Publish(x, _)         => x == t
-          case Action.Complete(x)           => x == t
-          case Action.Fail(x, _)            => x == t
-          case Action.Abort(x)              => x == t
+          case Action.Evict(x)          => x == t
+          case Action.Store(x, _, _, _) => x == t
+          case Action.Publish(x, _)     => x == t
+          case Action.Complete(x)       => x == t
+          case Action.Fail(x, _)        => x == t
+          case Action.Abort(x)          => x == t
         }
         val termIdx = tActions.indexWhere(a => terminalTargetOf(a).isDefined)
         assertEquals(
@@ -342,7 +340,7 @@ class FlightRouterTest extends FunSuite:
           val hasError   = published.exists(_.isError)
           if totalBytes > maxBytes && !hasError then
             assert(
-              tActions.contains(Action.EvictAndStopReplay(t)),
-              s"trial $trial: target ${t.wr.id} exceeded maxBytes=$maxBytes ($totalBytes) without EvictAndStopReplay"
+              tActions.contains(Action.Evict(t)),
+              s"trial $trial: target ${t.wr.id} exceeded maxBytes=$maxBytes ($totalBytes) without Evict"
             )
   }
