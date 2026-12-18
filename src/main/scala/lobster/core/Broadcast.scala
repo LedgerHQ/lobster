@@ -43,19 +43,13 @@ trait Broadcast[A]:
   def abort(onClose: IO[Unit]): IO[Unit]
 
   /**
-   * Subscribes to this channel as a `Resource`. Returns `None` if the channel is already closed
-   * or no longer accepts late subscribers.
+   * Stops accepting new subscribers without affecting already-attached subscribers. Implementations
+   * that retain history for late subscribers may release it once sealed.
    */
-  def subscribeResource: Resource[IO, Option[Stream[IO, A]]]
-
-/**
- * A [[Broadcast]] that retains published items for late subscribers and supports releasing that
- * replay history once no new late subscribers are expected.
- */
-trait ReplayableBroadcast[A] extends Broadcast[A]:
+  def seal: IO[Unit]
 
   /**
-   * Releases retained replay history for future late subscribers without affecting already-attached
-   * subscribers.
+   * Subscribes to this channel as a `Resource`. Returns `None` if the channel is already closed or
+   * sealed.
    */
-  def stopReplay: IO[Unit]
+  def subscribeResource: Resource[IO, Option[Stream[IO, A]]]

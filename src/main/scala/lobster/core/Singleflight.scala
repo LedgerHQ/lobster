@@ -16,8 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Streaming singleflight coordinator that deduplicates concurrent in-flight requests per `DedupKey`:
  *   - [[run]] claims flights for missing keys, joins already in-flight keys, and launches `produce`
  *     once under the internal `Supervisor` with guaranteed abort cleanup.
- *   - Completely decoupled from any backing cache and from [[ReplayTopic]] (depends only on
- *     [[Broadcast]]).
+ *   - Decoupled from any concrete [[Broadcast]] implementation (e.g. [[ReplayTopic]]).
  */
 final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
     newChannel: IO[Broadcast[StreamItem]],
@@ -79,22 +78,23 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
   private def remove(key: DedupKey, flight: Flight): IO[Unit] =
     IO.delay(inFlight.remove(key, flight)).void
 
-  private def join(flight: Flight): IO[Slot] =
-    flight.channel.subscribeResource.allocated.flatMap {
+  private def join(poll: Poll[IO], flight: Flight): IO[Slot] =
+    poll(flight.channel.subscribeResource.allocated).flatMap {
       case (Some(stream), release) => IO.pure(Slot(Result.Joined(flight.meta, stream), release))
-      case (None, release)         => release.as(Slot(Result.Bypass, IO.unit))
+      case (None, release)         => release.attempt.as(Slot(Result.Bypass, IO.unit))
     }
 
   private def acquireOne(poll: Poll[IO], req: Request[DedupKey, LeaderMeta]): IO[Slot] =
     IO.delay(inFlight.get(req.key)).flatMap {
-      case existing if existing != null => join(existing)
+      case existing if existing != null => join(poll, existing)
       case _                            =>
         poll(newChannel).flatMap { ch =>
           val fresh = Flight(req.meta, ch)
           IO.delay(inFlight.putIfAbsent(req.key, fresh)).flatMap {
             case null =>
               val writer = new ChannelWriter(ch, remove(req.key, fresh))
-              ch.subscribeResource.allocated
+              poll(ch.subscribeResource.allocated)
+                .onCancel(writer.abort.attempt.void)
                 .onError(_ => writer.abort.attempt.void)
                 .flatMap {
                   case (Some(stream), release) =>
@@ -103,7 +103,7 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
                     (writer.abort.attempt *> release.attempt).as(Slot(Result.Bypass, IO.unit))
                 }
             case prev =>
-              ch.abort(IO.unit).attempt *> join(prev)
+              ch.abort(IO.unit).attempt *> join(poll, prev)
           }
         }
     }
@@ -126,27 +126,20 @@ object Singleflight:
   trait FlightWriter[StreamItem]:
     def publish(item: StreamItem): IO[Unit]
     def evict: IO[Unit]
-    def evictAndStopReplay: IO[Unit]
     def complete: IO[Unit]
     def fail(err: Throwable): IO[Unit]
     def abort: IO[Unit]
     def subscribers: Stream[IO, Int]
-
-  private def stopReplayIfSupported(channel: Broadcast[?]): IO[Unit] =
-    channel match
-      case rb: ReplayableBroadcast[?] => rb.stopReplay
-      case _                          => IO.unit
 
   private final class ChannelWriter[StreamItem](
       channel: Broadcast[StreamItem],
       onRemove: IO[Unit]
   ) extends FlightWriter[StreamItem]:
     def publish(item: StreamItem): IO[Unit] = channel.publish(item).void
-    def evict: IO[Unit]                     = onRemove
-    def evictAndStopReplay: IO[Unit]        = onRemove *> stopReplayIfSupported(channel)
-    def complete: IO[Unit]                  = channel.complete(onRemove)
-    def fail(err: Throwable): IO[Unit]      = channel.fail(err, onRemove)
-    def abort: IO[Unit]                     = channel.abort(onRemove)
+    def evict: IO[Unit]                     = onRemove *> channel.seal
+    def complete: IO[Unit]                  = channel.complete(onRemove).guarantee(onRemove)
+    def fail(err: Throwable): IO[Unit]      = channel.fail(err, onRemove).guarantee(onRemove)
+    def abort: IO[Unit]                     = channel.abort(onRemove).guarantee(onRemove)
     def subscribers: Stream[IO, Int]        = channel.subscribers
 
   def resource[DedupKey, LeaderMeta, StreamItem](

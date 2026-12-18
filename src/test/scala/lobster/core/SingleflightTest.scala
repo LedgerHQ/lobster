@@ -92,7 +92,7 @@ class SingleflightTest extends CatsEffectSuite:
     yield ()
   }
 
-  test("evictAndStopReplay lets attached follower finish while late caller starts a fresh flight") {
+  test("evict seals channel and lets attached follower finish while late caller starts a fresh flight") {
     for
       p1Sent  <- Deferred[IO, Unit]
       evicted <- Deferred[IO, Unit]
@@ -102,7 +102,7 @@ class SingleflightTest extends CatsEffectSuite:
           writer.publish("p1") *>
             p1Sent.complete(()) *>
             go.get *>
-            writer.evictAndStopReplay *>
+            writer.evict *>
             evicted.complete(()) *>
             writer.publish("p2") *>
             writer.complete
@@ -164,6 +164,7 @@ class SingleflightTest extends CatsEffectSuite:
         def complete(onClose: IO[Unit]): IO[Unit]                       = closeOnce(onClose)
         def fail(err: Throwable, onClose: IO[Unit]): IO[Unit]           = closeOnce(onClose)
         def abort(onClose: IO[Unit]): IO[Unit]                          = closeOnce(onClose)
+        def seal: IO[Unit]                                              = IO.unit
         def subscribeResource: Resource[IO, Option[Stream[IO, String]]] =
           Resource.pure(Some(Stream.evalSeq(closed.get *> published.get)))
 
@@ -310,6 +311,7 @@ class SingleflightTest extends CatsEffectSuite:
           def complete(onClose: IO[Unit]): IO[Unit]                       = inner.complete(onClose)
           def fail(err: Throwable, onClose: IO[Unit]): IO[Unit]           = inner.fail(err, onClose)
           def abort(onClose: IO[Unit]): IO[Unit]                          = aborted.set(true) *> inner.abort(onClose)
+          def seal: IO[Unit]                                              = inner.seal
           def subscribeResource: Resource[IO, Option[Stream[IO, String]]] = inner.subscribeResource
       }
       sf  <- Singleflight.resource[String, Int, String](chan).use(IO.pure)
@@ -318,4 +320,70 @@ class SingleflightTest extends CatsEffectSuite:
     yield
       assert(res.isLeft)
       assert(was)
+  }
+
+  test("evicts key even when a custom Broadcast.abort fails before invoking onClose") {
+    for
+      calls <- Ref.of[IO, Int](0)
+      chan = calls.getAndUpdate(_ + 1).flatMap {
+        case 0 =>
+          ReplayTopic.create[String].map { inner =>
+            new Broadcast[String]:
+              def subscribers: Stream[IO, Int]                      = inner.subscribers
+              def publish(a: String): IO[Boolean]                   = inner.publish(a)
+              def complete(onClose: IO[Unit]): IO[Unit]             = inner.complete(onClose)
+              def fail(err: Throwable, onClose: IO[Unit]): IO[Unit] = inner.fail(err, onClose)
+              def abort(onClose: IO[Unit]): IO[Unit]                = IO.raiseError(new RuntimeException("abort boom"))
+              def seal: IO[Unit]                                    = inner.seal
+              def subscribeResource: Resource[IO, Option[Stream[IO, String]]] = inner.subscribeResource
+          }
+        case _ => ReplayTopic.create[String]
+      }
+      nextIsFill <- Singleflight.resource[String, Int, String](chan).use { sf =>
+        for
+          _  <- runSingle(sf, "k-abort-err", 1)(_ => IO.unit).use(_ => IO.sleep(20.millis))
+          ok <- runSingle(sf, "k-abort-err", 2)(_.complete).use {
+            case Singleflight.Result.Fill(_) => IO.pure(true)
+            case _                           => IO.pure(false)
+          }
+        yield ok
+      }
+    yield assert(nextIsFill)
+  }
+
+  test("cancellation during blocking subscribeResource cancels cleanly and evicts fresh flight") {
+    for
+      inSub   <- Deferred[IO, Unit]
+      aborted <- Ref.of[IO, Boolean](false)
+      calls   <- Ref.of[IO, Int](0)
+      chan = calls.getAndUpdate(_ + 1).flatMap {
+        case 0 =>
+          ReplayTopic.create[String].map { inner =>
+            new Broadcast[String]:
+              def subscribers: Stream[IO, Int]                      = inner.subscribers
+              def publish(a: String): IO[Boolean]                   = inner.publish(a)
+              def complete(onClose: IO[Unit]): IO[Unit]             = inner.complete(onClose)
+              def fail(err: Throwable, onClose: IO[Unit]): IO[Unit] = inner.fail(err, onClose)
+              def abort(onClose: IO[Unit]): IO[Unit]                = aborted.set(true) *> inner.abort(onClose)
+              def seal: IO[Unit]                                    = inner.seal
+              def subscribeResource: Resource[IO, Option[Stream[IO, String]]] =
+                Resource.eval(inSub.complete(()) *> IO.never)
+          }
+        case _ => ReplayTopic.create[String]
+      }
+      (wasAborted, nextIsFill) <- Singleflight.resource[String, Int, String](chan).use { sf =>
+        for
+          fib <- runSingle(sf, "k-sub-cancel", 1)(_.complete).use(IO.pure).start
+          _   <- inSub.get
+          _   <- fib.cancel.timeout(2.seconds)
+          ab  <- aborted.get
+          ok  <- runSingle(sf, "k-sub-cancel", 2)(_.complete).use {
+            case Singleflight.Result.Fill(_) => IO.pure(true)
+            case _                           => IO.pure(false)
+          }
+        yield (ab, ok)
+      }
+    yield
+      assert(wasAborted)
+      assert(nextIsFill)
   }

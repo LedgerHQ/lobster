@@ -186,14 +186,14 @@ class ReplayTopicTest extends CatsEffectSuite:
       assertEquals(lateRes, Left(boom))
   }
 
-  test("stopReplay releases replay buffer for late joiners without inflating subscribers count") {
+  test("seal releases replay buffer for late joiners without inflating subscribers count") {
     for
       topic <- ReplayTopic.create[Int]
       _     <- topic.publish(1)
       res   <- topic.subscribeResource.use { subOpt =>
         for
           fiber        <- subOpt.get.compile.toList.start
-          _            <- topic.stopReplay
+          _            <- topic.seal
           lateAndCount <- topic.subscribeResource.use { lateOpt =>
             topic.subscribers.head.compile.onlyOrError.map(n => (lateOpt, n))
           }
@@ -211,7 +211,7 @@ class ReplayTopicTest extends CatsEffectSuite:
       assertEquals(afterCount, 0)
   }
 
-  test("stopReplay allows consumed chunks to be garbage-collected while subscriber remains attached") {
+  test("seal allows consumed chunks to be garbage-collected while subscriber remains attached") {
     def publishWeak(topic: ReplayTopic[Array[Byte]]): IO[WeakReference[Array[Byte]]] =
       IO.delay(new Array[Byte](1024)).flatMap { buf =>
         val ref = new WeakReference(buf)
@@ -238,7 +238,7 @@ class ReplayTopicTest extends CatsEffectSuite:
             .toList
             .start
           _       <- firstConsumed.get.timeout(2.seconds)
-          _       <- topic.stopReplay
+          _       <- topic.seal
           cleared <- awaitCleared(weakFirst)
           _       <- topic.publish(new Array[Byte](2048))
           _       <- topic.complete()
