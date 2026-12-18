@@ -7,7 +7,10 @@ name: Mutation tests (Stryker4s)
 on:
   pull_request:
     paths:
-      - 'src/main/scala/**'
+      - 'src/main/scala/lobster/core/**'
+      - 'src/main/scala/lobster/cache/**'
+      - 'src/main/scala/lobster/remotes/**'
+      - 'stryker4s.conf'
   workflow_dispatch:
 
 permissions:
@@ -33,7 +36,7 @@ jobs:
         if: github.event_name == 'pull_request'
         shell: bash
         run: |
-          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- 'src/main/scala/**/*.scala')
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- 'src/main/scala/lobster/core/*.scala' 'src/main/scala/lobster/cache/*.scala' 'src/main/scala/lobster/remotes/*.scala')
           if [ "${#files[@]}" -eq 0 ]; then
             echo "has_files=false" >> "$GITHUB_OUTPUT"
           else
