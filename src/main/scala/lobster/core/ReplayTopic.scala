@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster.concurrent
+package lobster.core
 
 import cats.effect.Deferred
 import cats.effect.IO
@@ -25,7 +25,7 @@ import java.io.IOException
 final class ReplayTopic[A] private (
     private val state: Ref[IO, ReplayTopic.State[A]],
     private val subs: SignallingRef[IO, Int]
-):
+) extends Broadcast[A]:
   import ReplayTopic.*
 
   /**
@@ -56,7 +56,7 @@ final class ReplayTopic[A] private (
    * subscribers can be garbage-collected. Already-attached subscribers continue receiving live
    * items uninterrupted.
    */
-  def stopReplay: IO[Unit] =
+  override def stopReplay: IO[Unit] =
     state.update(st => if st.head.isDefined then st.copy(head = None) else st)
 
   /**

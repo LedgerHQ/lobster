@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster.concurrent
+package lobster.core
 
 import cats.effect.Deferred
 import cats.effect.IO
