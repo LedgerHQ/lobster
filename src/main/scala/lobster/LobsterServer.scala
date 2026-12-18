@@ -275,7 +275,7 @@ object LobsterServer {
   def branch(
       frontend: Frontend,
       parserMode: ParserMode,
-      maxBatchSize: Int = 100,
+      maxBatchSize: Int = 1000,
       oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,
       requestIdMode: RequestIdMode = RequestIdMode.PreserveType
@@ -462,7 +462,7 @@ object LobsterServer {
       frontends: ResolvedFrontends,
       parserMode: ParserMode,
       meter: Meter[IO],
-      maxBatchSize: Int = 100,
+      maxBatchSize: Int = 1000,
       maxWsClients: Int = 10_000,
       maxWsInFlightPerClient: Int = 64,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,

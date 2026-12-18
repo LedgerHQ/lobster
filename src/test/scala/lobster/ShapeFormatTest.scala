@@ -110,8 +110,8 @@ class ShapeFormatTest extends CatsEffectSuite {
     }
   }
 
-  test("batch larger than 100 items is rejected with 413 Payload Too Large (BACK-12543)") {
-    val items = (1 to 101).map { id =>
+  test("batch larger than 1000 items is rejected with 413 Payload Too Large (BACK-12543)") {
+    val items = (1 to 1001).map { id =>
       json"""{"jsonrpc": "2.0", "id": $id, "method": "echo", "params": []}"""
     }
     val request = Request[IO](method = Method.POST, uri = uri"/")
@@ -122,8 +122,8 @@ class ShapeFormatTest extends CatsEffectSuite {
     }
   }
 
-  test("batch of exactly 100 items is accepted (BACK-12543)") {
-    val items = (1 to 100).map { id =>
+  test("batch of exactly 1000 items is accepted (BACK-12543)") {
+    val items = (1 to 1000).map { id =>
       json"""{"jsonrpc": "2.0", "id": $id, "method": "echo", "params": []}"""
     }
     val request = Request[IO](method = Method.POST, uri = uri"/")

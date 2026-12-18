@@ -263,7 +263,7 @@ adminPort = 18082          # Admin server port (default: 18082)
 log = "INFO"               # Log level: TRACE, DEBUG, INFO, WARN, ERROR (default: INFO)
 telemetry = "Yes"          # Enable telemetry: Yes, No, LoadTest (default: Yes)
 parsing = "Strict"         # Request parser mode: Strict, Lenient (default: Strict)
-maxIncomingBatchSize = 100 # Maximum JSON-RPC calls per incoming HTTP batch (default: 100)
+maxIncomingBatchSize = 1000 # Maximum JSON-RPC calls per incoming HTTP batch (default: 1000)
 ```
 
 #### Remote Configuration Structure

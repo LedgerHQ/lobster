@@ -20,6 +20,6 @@ final case class LobsterDesc(
     parsing: ParserMode = ParserMode.Strict,
     tempFfPreserveRequestIdType: Boolean = true,
     cache: CacheDesc = CacheDesc(maxBytes = 64L * 1024L * 1024L), // 64 MiB default
-    maxIncomingBatchSize: Int = 100,
+    maxIncomingBatchSize: Int = 1000,
     userAgents: List[UserAgentDesc] = Nil
 )

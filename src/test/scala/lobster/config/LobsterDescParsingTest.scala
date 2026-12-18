@@ -21,9 +21,9 @@ class LobsterDescParsingTest extends munit.FunSuite {
        |"/" = { httpPath = "/", remote = "node" }
        |""".stripMargin
 
-  test("maxIncomingBatchSize defaults to 100 when omitted") {
+  test("maxIncomingBatchSize defaults to 1000 when omitted") {
     parse(config(None)) match
-      case Right(desc) => assertEquals(desc.maxIncomingBatchSize, 100)
+      case Right(desc) => assertEquals(desc.maxIncomingBatchSize, 1000)
       case Left(err)   => fail(s"expected a valid config, got $err")
   }
 
