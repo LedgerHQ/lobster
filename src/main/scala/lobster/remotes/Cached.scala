@@ -62,12 +62,6 @@ class Cached private (
 
   private val storeTarget: FlightRouter.StoreFn = (t, bytes, ctx, meta) => storeIfEnabled(t.key, bytes, t.wr, ctx, meta)
 
-  private val replayCached: (ResponseCache.Entry, RequestID) => Option[List[ResponseFrame]] =
-    (cached, expectedId) =>
-      Option.when(IDContext.validBounds(cached.bounds._1, cached.bounds._2, cached.bytes.length))(
-        ResponseFrame.withId(cached.bytes, cached.bounds, expectedId, cached.metadata).toList
-      )
-
   private def writeThrough(req: RPCRequest): Stream[IO, ResponseFrame] =
     val missByID = req.body.values.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
     inner(req).through(intercept(missByID, req.metadata))
@@ -134,7 +128,7 @@ class Cached private (
       wr: WireRequest,
       key: ResponseCache.Key
   ): Stream[IO, ResponseFrame] =
-    Stream.resource(singleflight.reserve(key, wr.id, replayCached)).flatMap {
+    Stream.resource(singleflight.reserve(key, wr.id)).flatMap {
       case Lease.Fill(stream, writer) =>
         val launch = FlightRouter.launch(
           singleflight,
@@ -162,7 +156,7 @@ class Cached private (
       val acquireAll: Resource[IO, List[ReservedItem]] =
         items.traverse { wr =>
           val k = keyFor(wr, req.metadata)
-          singleflight.reserve(k, wr.id, replayCached).map(ReservedItem(wr, k, _))
+          singleflight.reserve(k, wr.id).map(ReservedItem(wr, k, _))
         }
 
       Stream.resource(acquireAll).flatMap { reserved =>
