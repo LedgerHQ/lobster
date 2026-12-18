@@ -30,11 +30,8 @@ class FlightRouterTest extends CatsEffectSuite:
     def abort: IO[Unit]                     = IO.unit
     def subscribers: Stream[IO, Int]        = Stream.empty
 
-  private def targetFor(id: Int, method: String = "eth_blockNumber"): Target =
-    val reqId = RequestID.Num(id)
-    val wr    = WireRequest(reqId, RpcMethod(method), None)
-    val key   = ResponseCache.Key(1, method, None, Map.empty)
-    Target(wr, key, noopWriter)
+  private def targetFor(id: Int): Target =
+    Target(RequestID.Num(id), noopWriter)
 
   private def headerWithId(id: Int): ResponseFrame.Header =
     val str  = s"""{"jsonrpc":"2.0","id":$id,"result":"""
@@ -86,7 +83,7 @@ class FlightRouterTest extends CatsEffectSuite:
       maxBytes: Long = 1024L,
       shouldStore: Boolean = true
   ): (RouterState, List[Action]) =
-    val init = RouterState.initial(targets.map(t => t.wr.id -> t).toMap)
+    val init = RouterState.initial(targets.map(t => t.id -> t).toMap)
     events.foldLeft((init, List.empty[Action])) { case ((st, acc), ev) =>
       val (next, acts) = FlightRouter.transition(st, ev, maxBytes, shouldStore)
       (next, acc ++ acts)
@@ -95,26 +92,25 @@ class FlightRouterTest extends CatsEffectSuite:
   private def terminalTargetOf(action: Action): Option[Target] = action match
     case Action.Complete(t) => Some(t)
     case Action.Fail(t, _)  => Some(t)
-    case Action.Abort(t)    => Some(t)
     case _                  => None
 
   test("Header with known mismatched id must NOT hijack soleTarget") {
     val t1   = targetFor(1)
-    val init = RouterState.initial(Map(t1.wr.id -> t1))
+    val init = RouterState.initial(Map(t1.id -> t1))
 
     val (next, actions) =
       FlightRouter.transition(init, Event.Frame(headerWithId(999)), maxBytes = 1024L, shouldStore = true)
 
     assertEquals(
       next,
-      RouterState.Active(ObjectPhase.Skipping, Map(t1.wr.id -> t1), EofFallback.Truncated, singleTarget = true)
+      RouterState.Active(ObjectPhase.Skipping, Map(t1.id -> t1), EofFallback.Truncated, singleTarget = true)
     )
     assertEquals(actions, Nil)
   }
 
   test("standalone BodyEnd with known mismatched id must NOT hijack soleTarget") {
     val t1   = targetFor(1)
-    val init = RouterState.initial(Map(t1.wr.id -> t1))
+    val init = RouterState.initial(Map(t1.id -> t1))
 
     val (next, actions) =
       FlightRouter.transition(init, Event.Frame(bodyEnd(Some(999))), maxBytes = 1024L, shouldStore = true)
@@ -169,7 +165,7 @@ class FlightRouterTest extends CatsEffectSuite:
 
   test("ID-last Header with soleTarget streams directly without buffering") {
     val t1   = targetFor(1)
-    val init = RouterState.initial(Map(t1.wr.id -> t1))
+    val init = RouterState.initial(Map(t1.id -> t1))
 
     val (next, actions) =
       FlightRouter.transition(init, Event.Frame(headerWithoutId), maxBytes = 1024L, shouldStore = true)
@@ -177,7 +173,7 @@ class FlightRouterTest extends CatsEffectSuite:
     next match
       case RouterState.Active(ObjectPhase.StreamingResult(t, _), rem, _, _) =>
         assertEquals(t, t1)
-        assertEquals(rem, Map(t1.wr.id -> t1))
+        assertEquals(rem, Map(t1.id -> t1))
       case other => fail(s"expected Active(StreamingResult), got $other")
     assertEquals(actions, List(Action.Publish(t1, headerWithoutId)))
   }
@@ -205,8 +201,7 @@ class FlightRouterTest extends CatsEffectSuite:
       Event.Frame(body()),
       Event.Frame(bodyEnd(Some(1))),
       Event.Eof,
-      Event.UpstreamError(new IOException("late")),
-      Event.Canceled
+      Event.UpstreamError(new IOException("late"))
     )
     for ev <- postEvents do
       val (next, acts) = FlightRouter.transition(closed, ev, maxBytes = 1024L, shouldStore = true)
@@ -263,8 +258,7 @@ class FlightRouterTest extends CatsEffectSuite:
 
     val terminals: Vector[Event] = Vector(
       Event.Eof,
-      Event.UpstreamError(new IOException("upstream boom")),
-      Event.Canceled
+      Event.UpstreamError(new IOException("upstream boom"))
     )
 
     def isWellFormedObject(frames: List[ResponseFrame]): Boolean =
@@ -302,7 +296,7 @@ class FlightRouterTest extends CatsEffectSuite:
         assertEquals(
           terminalCounts.getOrElse(t, 0),
           1,
-          s"trial $trial: target ${t.wr.id} expected 1 terminal action, got ${terminalCounts.getOrElse(t, 0)}"
+          s"trial $trial: target ${t.id} expected 1 terminal action, got ${terminalCounts.getOrElse(t, 0)}"
         )
 
       // Invariant 3: zero ID hijack — a target never receives a frame carrying a different known ID
@@ -313,7 +307,7 @@ class FlightRouterTest extends CatsEffectSuite:
           case ResponseFrame.ErrorBodyEnd(_, id, _) => id.map(_.value)
           case _                                    => None
         frameId.foreach { fid =>
-          assertEquals(fid, t.wr.id, s"trial $trial: target ${t.wr.id} received frame with wrong id $fid")
+          assertEquals(fid, t.id, s"trial $trial: target ${t.id} received frame with wrong id $fid")
         }
 
       // Invariant 4: Store is never emitted when shouldStore = false or totalBytes > maxBytes
@@ -330,26 +324,25 @@ class FlightRouterTest extends CatsEffectSuite:
           case Action.Publish(x, _)     => x == t
           case Action.Complete(x)       => x == t
           case Action.Fail(x, _)        => x == t
-          case Action.Abort(x)          => x == t
         }
         val termIdx = tActions.indexWhere(a => terminalTargetOf(a).isDefined)
         assertEquals(
           termIdx,
           tActions.size - 1,
-          s"trial $trial: target ${t.wr.id} received actions after terminal action: $tActions"
+          s"trial $trial: target ${t.id} received actions after terminal action: $tActions"
         )
         if tActions.last == Action.Complete(t) then
           val published = tActions.collect { case Action.Publish(_, f) => f }
           assert(
             isWellFormedObject(published),
-            s"trial $trial: target ${t.wr.id} completed with malformed frame sequence: $published"
+            s"trial $trial: target ${t.id} completed with malformed frame sequence: $published"
           )
           val totalBytes = published.map(_.byteSize.toLong).sum
           val hasError   = published.exists(_.isError)
           if totalBytes > maxBytes && !hasError then
             assert(
               tActions.contains(Action.Evict(t)),
-              s"trial $trial: target ${t.wr.id} exceeded maxBytes=$maxBytes ($totalBytes) without Evict"
+              s"trial $trial: target ${t.id} exceeded maxBytes=$maxBytes ($totalBytes) without Evict"
             )
   }
 
@@ -385,19 +378,20 @@ class FlightRouterTest extends CatsEffectSuite:
       id: Int,
       subs: SignallingRef[IO, Int]
   ): IO[(Target, Ref[IO, List[WriterEvent]])] =
-    Ref.of[IO, List[WriterEvent]](Nil).map { log =>
+    for
+      log    <- Ref.of[IO, List[WriterEvent]](Nil)
+      closed <- Ref.of[IO, Boolean](false)
+    yield
+      def closeOnce(ev: WriterEvent): IO[Unit] =
+        closed.getAndSet(true).flatMap(already => if already then IO.unit else log.update(_ :+ ev))
       val writer = new FlightWriter[ResponseFrame]:
         def publish(a: ResponseFrame): IO[Unit] = log.update(_ :+ WriterEvent.Published(a))
         def evict: IO[Unit]                     = log.update(_ :+ WriterEvent.Evicted)
-        def complete: IO[Unit]                  = log.update(_ :+ WriterEvent.Completed)
-        def fail(err: Throwable): IO[Unit]      = log.update(_ :+ WriterEvent.Failed(err))
-        def abort: IO[Unit]                     = log.update(_ :+ WriterEvent.Aborted)
+        def complete: IO[Unit]                  = closeOnce(WriterEvent.Completed)
+        def fail(err: Throwable): IO[Unit]      = closeOnce(WriterEvent.Failed(err))
+        def abort: IO[Unit]                     = closeOnce(WriterEvent.Aborted)
         def subscribers: Stream[IO, Int]        = subs.discrete
-      val reqId = RequestID.Num(id)
-      val wr    = WireRequest(reqId, RpcMethod("eth_blockNumber"), None)
-      val key   = ResponseCache.Key(1, "eth_blockNumber", None, Map.empty)
-      (Target(wr, key, writer), log)
-    }
+      (Target(RequestID.Num(id), writer), log)
 
   test("route: publishes frames, invokes store, and completes targets") {
     for
@@ -405,7 +399,7 @@ class FlightRouterTest extends CatsEffectSuite:
       (t1, l1)  <- recordingTarget(1, subs)
       (t2, l2)  <- recordingTarget(2, subs)
       storedRef <- Ref.of[IO, List[RequestID]](Nil)
-      store: StoreFn = (t, _, _, _) => storedRef.update(_ :+ t.wr.id)
+      store: StoreFn = (id, _, _, _) => storedRef.update(_ :+ id)
       upstream       = Stream.emits(List(headerWithId(1), bodyEnd(Some(1)), headerWithId(2), bodyEnd(Some(2))))
       _      <- FlightRouter.route(NonEmptyList.of(t1, t2), upstream, maxBytes = 4096L, shouldStore = true, store)
       e1     <- l1.get
