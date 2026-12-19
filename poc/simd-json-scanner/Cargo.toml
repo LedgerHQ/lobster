@@ -1,0 +1,10 @@
+[package]
+name = "simd-json-scanner"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-copy SIMD non-blocking streaming JSON event scanner with an actson-compatible API"
+
+[dependencies]
+memchr = "2.7"
+smallvec = "1.15"
+thiserror = "2.0"
