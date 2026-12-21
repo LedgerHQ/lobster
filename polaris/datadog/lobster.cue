@@ -487,66 +487,71 @@ dashboards: lobster: #Dashboard & {
 			]
 		},
 		{
-			title: "4. Cache & In-Flight Coalescing"
+			title: "4. Cache — Upstream Offload & Hit Rate"
 			color: "green"
 			grid:  {w: 4, h: 3}
 			#humanize: {
-				_header:   "Group 4: Cache & Coalescing"
-				purpose:   "Monitors response cache hit rates and in-flight request deduplication percentages."
+				_header:   "Group 4: Cache — Upstream Offload"
+				purpose:   "Monitors the share of requests absorbed without hitting upstream nodes (cache hits + in-flight coalescing)."
 				firefight: "Check here when upstream load spikes unexpectedly without a matching frontend RPS increase."
 			}
 			panels: [
 				#Timeseries & {
-					title: "Cache Hit Rate (%) by Remote"
+					title: "Upstream Offload Rate (%) — Hit + Coalesced"
+					queries: {
+						hits:      "sum:\(M.lobster_remote_cache_hit_number){\(Base),$method,outcome:hit}.as_count()"
+						coalesced: "sum:\(M.lobster_remote_cache_hit_number){\(Base),$method,outcome:coalesced}.as_count()"
+						total:     "sum:\(M.lobster_remote_request_number){\(Frontend)}.as_count()"
+					}
+					formulas: [
+						{formula: "100 * default_zero(hits) / total", alias: "cache hit %"},
+						{formula: "100 * default_zero(coalesced) / total", alias: "coalesced %"},
+					]
+					display: "area"
+					palette: "dog_classic"
+					unit:    #Percent
+					yaxis:   {include_zero: true, max: "100"}
+					#humanize: {
+						_header:    "Upstream Offload Rate % (Cache Hit + Coalesced)"
+						purpose:    "Stacked percentage of all frontend requests absorbed by the cache or in-flight coalescing instead of being sent to upstream nodes."
+						firefight:  "A sudden drop means more traffic is reaching upstream nodes — check whether cache hits dropped (TTL/evictions) or coalescing stopped absorbing bursts."
+						check_next: "Cache Offload Rate (%) by Remote."
+					}
+				},
+				#Timeseries & {
+					title: "Cache Offload Rate (%) by Remote"
 					queries: {
 						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)} by {instance_name,datacenter,remote.name}.as_count()"
 						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method} by {instance_name,datacenter,remote.name}.as_count()"
 					}
-					formulas: [{formula: "100 * default_zero(served) / total", alias: "hit rate %"}]
+					formulas: [{formula: "100 * default_zero(served) / total", alias: "offload %"}]
 					unit:     #Percent
 					palette:  "green"
 					yaxis:    {include_zero: true, max: "100"}
 					markers:  [{label: "50% target", value: "y = 50", display_type: "ok dashed"}]
 					#humanize: {
-						_header:    "Cache Hit Rate % by Remote"
+						_header:    "Cache Offload Rate % by Remote"
 						purpose:    "Percentage of Cache lookups answered from memory or in-flight coalescing without hitting upstream."
 						firefight:  "A sudden drop sends all missed traffic to upstream nodes. Usually caused by a pod restart, TTL expiry, or a new uncacheable query pattern."
-						check_next: "Cache Hit Rate (%) by Method."
+						check_next: "Cache Offload Rate (%) by Method."
 					}
 				},
 				#Timeseries & {
-					title: "Cache Hit Rate (%) by Method"
+					title: "Cache Offload Rate (%) by Method"
 					queries: {
 						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)} by {method,remote.name}.as_count()"
 						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method} by {method,remote.name}.as_count()"
 					}
-					formulas:    [{formula: "100 * default_zero(served) / total", alias: "hit rate %"}]
+					formulas:    [{formula: "100 * default_zero(served) / total", alias: "offload %"}]
 					unit:        #Percent
 					palette:     "green"
 					yaxis:       {include_zero: true, max: "100"}
 					show_legend: false
 					#humanize: {
-						_header:    "Cache Hit Rate % by Method"
-						purpose:    "Per-method cache efficiency percentage (including in-flight coalescing)."
-						firefight:  "A low hit % on a supposedly cacheable method points to high-cardinality params, too-short TTL, or oversized responses exceeding `cache.maxBytes`."
+						_header:    "Cache Offload Rate % by Method"
+						purpose:    "Per-method percentage of Cache lookups absorbed without hitting upstream (cache hit + in-flight coalescing)."
+						firefight:  "A low offload % on a supposedly cacheable method points to high-cardinality params, too-short TTL, or oversized responses exceeding `cache.maxBytes`."
 						check_next: "Response Size per Method."
-					}
-				},
-				#Timeseries & {
-					title: "Coalesce Deduplication Rate (%)"
-					queries: {
-						joined: "sum:\(M.lobster_remote_cache_hit_number){\(Base),$method,outcome:coalesced} by {instance_name,datacenter}.as_count()"
-						total:  "sum:\(M.lobster_remote_request_number){\(Frontend)} by {instance_name,datacenter}.as_count()"
-					}
-					formulas: [{formula: "100 * default_zero(joined) / total", alias: "dedup %"}]
-					unit:     #Percent
-					palette:  "purple"
-					yaxis:    {include_zero: true, max: "100"}
-					#humanize: {
-						_header:    "In-Flight Coalescing Deduplication %"
-						purpose:    "Share of concurrent identical calls deduplicated onto a single upstream request."
-						firefight:  "A spike confirms a thundering herd was absorbed; a sudden drop to 0 during a herd means coalescing is bypassed or request keys stopped matching."
-						check_next: "Request Handling Breakdown."
 					}
 				},
 			]
