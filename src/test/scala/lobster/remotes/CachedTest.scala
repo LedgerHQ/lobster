@@ -2491,6 +2491,19 @@ class CachedTest extends munit.CatsEffectSuite {
       }
     yield assertEquals(wsCalls.get(), 2)
   }
+
+  test("synchronous exception constructing inner(req) propagates original error to callers instead of abort") {
+    val boom  = new IllegalStateException("inner construction failed")
+    val inner = new Remote:
+      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = throw boom
+      override def healthCheck: Check                                = Check.always
+
+    val req   = RPCRequest(WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("eth_blockNumber", 1))))
+    val cache = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
+    Cached.resource(inner, cache, ttl = 10.seconds, name = "inner-throw").use { cached =>
+      cached(req).compile.drain.attempt.map(res => assertEquals(res, Left(boom)))
+    }
+  }
 }
 
 object CachedTest:

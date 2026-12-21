@@ -52,15 +52,16 @@ jobs:
           if [ "${#files[@]}" -eq 0 ]; then
             echo "has_files=false" >> "$GITHUB_OUTPUT"
           else
-            mv stryker4s.conf stryker4s.base.conf
             {
-              echo 'include "stryker4s.base.conf"'
+              cat stryker4s.conf
+              echo ""
               echo 'stryker4s.mutate = ['
               for f in "${files[@]}"; do
                 printf '  "%s",\n' "$f"
               done
               echo ']'
-            } > stryker4s.conf
+            } > stryker4s.pr.conf
+            mv stryker4s.pr.conf stryker4s.conf
             echo "has_files=true" >> "$GITHUB_OUTPUT"
           fi
 

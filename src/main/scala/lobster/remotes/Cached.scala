@@ -137,9 +137,12 @@ class Cached private (
                 NonEmptyList.fromList(maybeTargets.toList.flatten) match
                   case None          => IO.unit
                   case Some(targets) =>
-                    FlightRouter
-                      .route(targets, inner(reqFor(targets.map(t => byId(t.id)))), cache.maxBytes, shouldStore, store)
+                    IO.defer(
+                      FlightRouter
+                        .route(targets, inner(reqFor(targets.map(t => byId(t.id)))), cache.maxBytes, shouldStore, store)
+                    )
               }
+              .handleErrorWith(err => jobs.traverse_(_.writer.fail(err).attempt.void))
           }
         )
         .flatMap { results =>
