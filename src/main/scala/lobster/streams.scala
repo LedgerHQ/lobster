@@ -47,8 +47,8 @@ private[lobster] def responseMember(
   key match
     case "id" =>
       valueType match
-        case VALUE_NUMBER_INT => acc.copy(id = Some(IDContext(RequestID.Num(valueReader.readInt), from, to)))
-        case VALUE_STRING     => acc.copy(id = Some(IDContext(RequestID.Txt(valueReader.readString), from, to)))
+        case VALUE_NUMBER_INT => acc.copy(id = IDContext(RequestID.Num(valueReader.readInt), from, to))
+        case VALUE_STRING     => acc.copy(id = IDContext(RequestID.Txt(valueReader.readString), from, to))
         case _                => acc
     case "result" =>
       if acc.resultState != ResultState.Absent then acc
@@ -74,8 +74,8 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
   //   - Pending: at a top-level boundary or actively parsing `"id"`.
   def idContextOf(cont: CutResult.Continue): IDContext =
     cont.acc.id match
-      case Some(found) => found
-      case None        =>
+      case found: IDContext.Found => found
+      case IDContext.Absent       =>
         cont.scanState match
           case InObjectSkipping                                                                  => IDContext.Absent
           case InObjectHasPrevKey if !cont.previousKey.isDefined || cont.previousKey.get != "id" =>
@@ -233,14 +233,14 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
               if isHeaderPassed(acc) then
                 val (headerChunk, bodyEndChunk) =
                   if pending.isEmpty then (slice.dropRight(1), slice.takeRight(1)) else (pending, slice)
+                val headerId: IDContext = acc.id match
+                  case ctx: IDContext.Found if ctx.to <= headerChunk.size => ctx
+                  case _                                                  => IDContext.Pending
                 scanChunk(
                   scannerStartAt + objectEndAt,
                   StreamState.Header(Chunk.empty),
                   initialState,
-                  out :+ ResponseFrame.Header(
-                    headerChunk,
-                    acc.id.filter(_.to <= headerChunk.size).getOrElse(IDContext.Pending)
-                  ) :+
+                  out :+ ResponseFrame.Header(headerChunk, headerId) :+
                     ResponseFrame.BodyEnd(bodyEndChunk, acc.id)
                 )
               else if acc.resultState == ResultState.Null || acc.errorNonNull then
@@ -259,7 +259,9 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
                   )
                 )
               else
-                val id    = acc.id.map(_.value).getOrElse(RequestID.Num(0))
+                val id = acc.id match
+                  case ctx: IDContext.Found => ctx.value
+                  case IDContext.Absent     => RequestID.Num(0)
                 val frame = ResponseFrame.lobsterErrorResponse(
                   id,
                   JrpcErrors.internalError("invalid wire response: no result and/or no error")
@@ -291,8 +293,10 @@ def recoverBetweenObjects(
     frame match
       case _: ResponseFrame.Header | _: ResponseFrame.ErrorHeader => (true, answered)
       case _: ResponseFrame.Body | _: ResponseFrame.ErrorBody     => (inObject, answered)
-      case end: ResponseFrame.BodyEnd                             => (false, answered ++ end.id.map(_.value))
-      case end: ResponseFrame.ErrorBodyEnd                        => (false, answered ++ end.id.map(_.value))
+      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)      => (false, answered + ctx.value)
+      case ResponseFrame.BodyEnd(_, IDContext.Absent, _)          => (false, answered)
+      case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => (false, answered + ctx.value)
+      case ResponseFrame.ErrorBodyEnd(_, IDContext.Absent, _)     => (false, answered)
 
   def go(s: Stream[IO, ResponseFrame], inObject: Boolean, answered: Set[RequestID]): Pull[IO, ResponseFrame, Unit] =
     s.pull.uncons.attempt.flatMap {

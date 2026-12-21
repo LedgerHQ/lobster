@@ -166,7 +166,7 @@ class FailoverTest extends munit.CatsEffectSuite {
         IDContext.Pending
       )
       body    = ResponseFrame.Body(Chunk.array("123".getBytes("UTF-8")), IDContext.Pending)
-      end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), None)
+      end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), IDContext.Absent)
       primary = new Remote:
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
           Stream.emits(List(header, body)) ++ Stream.eval(gate.get).drain ++ Stream.emit(end)
@@ -232,7 +232,7 @@ class FailoverTest extends munit.CatsEffectSuite {
   test("preserves chunk grouping of non-error frames") {
     val header =
       ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":1""".getBytes("UTF-8")), IDContext.Pending)
-    val end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), None)
+    val end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), IDContext.Absent)
     val primary = new Remote:
       override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
         Stream.chunk(Chunk(header, end))
@@ -249,7 +249,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       Chunk.array("""{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"null id error"}""".getBytes("UTF-8")),
       errCtx
     )
-    val errEnd  = ResponseFrame.ErrorBodyEnd(Chunk.array("}".getBytes("UTF-8")), None, errCtx)
+    val errEnd  = ResponseFrame.ErrorBodyEnd(Chunk.array("}".getBytes("UTF-8")), IDContext.Absent, errCtx)
     val primary = new Remote:
       override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
         Stream.chunk(Chunk(errHead, errEnd))
@@ -266,7 +266,7 @@ class FailoverTest extends munit.CatsEffectSuite {
         Stream.emit(
           ResponseFrame.ErrorBodyEnd(
             Chunk.array("""{"jsonrpc":"2.0","id":1,"result":null}""".getBytes("UTF-8")),
-            Some(IDContext(RequestID.Num(1), 0, 0)),
+            IDContext(RequestID.Num(1), 0, 0),
             ErrorContext(ErrorSource.EmptyResult)
           )
         )
@@ -277,7 +277,7 @@ class FailoverTest extends munit.CatsEffectSuite {
         Stream.emit(
           ResponseFrame.BodyEnd(
             Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"from-secondary"}""".getBytes("UTF-8")),
-            Some(IDContext(RequestID.Num(1), 0, 0))
+            IDContext(RequestID.Num(1), 0, 0)
           )
         )
       override val healthCheck: Check = Check(true)

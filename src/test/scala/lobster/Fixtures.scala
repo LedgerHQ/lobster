@@ -59,7 +59,7 @@ object Fixtures {
    * Build a BodyEnd whose IDContext is computed from the given bytes.
    */
   def bodyEnd(bytes: Array[Byte], id: RequestID): ResponseFrame.BodyEnd =
-    ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), Some(idContextOf(bytes, id)))
+    ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), idContextOf(bytes, id))
 
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)

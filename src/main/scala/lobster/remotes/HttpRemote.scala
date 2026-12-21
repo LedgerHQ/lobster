@@ -48,6 +48,10 @@ class HttpRemote(
   private def shiftFound(ctx: IDContext.Found): IDContext.Found =
     ctx.copy(from = ctx.from + jsonRpcV1Shift, to = ctx.to + jsonRpcV1Shift)
 
+  private def shiftFinal(id: IDContext.Final): IDContext.Final = id match
+    case f: IDContext.Found => shiftFound(f)
+    case IDContext.Absent   => IDContext.Absent
+
   private def shiftId(id: IDContext): IDContext = id match
     case f: IDContext.Found => shiftFound(f)
     case other              => other
@@ -77,10 +81,10 @@ class HttpRemote(
               if err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult =>
             e.copy(chunk = patchJsonRpcV1Prefix(chunk))
           case end: ResponseFrame.BodyEnd =>
-            end.copy(id = end.id.map(shiftFound))
+            end.copy(id = shiftFinal(end.id))
           case end @ ResponseFrame.ErrorBodyEnd(_, _, err)
               if err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult =>
-            end.copy(id = end.id.map(shiftFound))
+            end.copy(id = shiftFinal(end.id))
           case frame => frame
       case Version.V2 => identity
 
@@ -208,8 +212,8 @@ class HttpRemote(
       })
 
   private def isPending(answered: Set[RequestID])(frame: ResponseFrame): Boolean = frame match
-    case end: ResponseFrame.ErrorBodyEnd => end.id.forall(ctx => !answered.contains(ctx.value))
-    case _                               => true
+    case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => !answered.contains(ctx.value)
+    case _                                                      => true
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     val httpReq = HttpRequest(uri.renderString, req.body, req.metadata, req.userAgent)

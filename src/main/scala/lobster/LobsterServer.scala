@@ -122,6 +122,10 @@ object LobsterServer {
 
   // Invariant: when DEBUG is off, only `ResponseFrame.ErrorBodyEnd` can log (WARN).
   // `tapLogResponseChunk` relies on this to skip per-frame IO allocation on the happy path.
+  private def idOrZero(ctx: IDContext.Final): RequestID = ctx match
+    case f: IDContext.Found => f.value
+    case IDContext.Absent   => RequestID.Num(0)
+
   private def logResponse(
       uri: String,
       rpcReq: RPCRequest,
@@ -130,12 +134,12 @@ object LobsterServer {
   ): ResponseFrame => IO[Unit] =
     val body = rpcReq.body.parsed
     {
-      case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
+      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) =>
         debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
-      case ResponseFrame.BodyEnd(_, None, _) =>
+      case ResponseFrame.BodyEnd(_, IDContext.Absent, _) =>
         debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri (id unknown)"))
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Node, code, message)) =>
-        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        val id = idOrZero(ctx)
         if logMethodPattern.isDefined then
           rpcReq.byID.get(id) match
             case Some(req) if logMethodPattern.exists(_.findFirstIn(req.method.value).isDefined) =>
@@ -144,28 +148,28 @@ object LobsterServer {
               debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
         else debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.EmptyResult, _, _)) =>
-        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        val id = idOrZero(ctx)
         debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} empty result from backend"))
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.UpstreamHttp(status, msg), _, _)) =>
-        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        val id = idOrZero(ctx)
         warn(
           withUserAgent(userAgent)(
             s"[${body.fingerprint}] <-x $uri id=${id.show} HTTP $status from backend: $msg"
           )
         )
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Transport(msg), _, _)) =>
-        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        val id = idOrZero(ctx)
         warn(
           withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} transport error: $msg")
         )
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Lobster(msg), _, _)) =>
-        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        val id = idOrZero(ctx)
         warn(
           withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg")
         )
       // A refusal is a decision of the configuration, not a failure: never a WARN, whatever `logRpcError`.
       case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Policy, _, _)) =>
-        val id = ctx.map(_.value).getOrElse(RequestID.Num(0))
+        val id = idOrZero(ctx)
         debugIO(
           withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} method refused by the configuration")
         )

@@ -54,7 +54,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
     )
     assertEquals(ResponseFrame.Body(Chunk.array(h), IDContext.Pending).validHeaderId(RequestID.Num(1)), None)
 
-    val end: ResponseFrame.BodyEnd = ResponseFrame.BodyEnd(Chunk.array(h), Some(good))
+    val end: ResponseFrame.BodyEnd = ResponseFrame.BodyEnd(Chunk.array(h), good)
     assertEquals(end.validId(h.length.toLong, RequestID.Num(1)), Some(good))
     assertEquals(end.validId(h.length.toLong, RequestID.Num(2)), None)
     assertEquals(end.validId(-1L, RequestID.Num(1)), None)
@@ -65,14 +65,18 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
     val err = JrpcError(-32603, "internal", None)
 
     val numFrame = ResponseFrame.lobsterErrorResponse(RequestID.Num(42), err)
-    val numCtx   = numFrame.id.getOrElse(fail("expected IDContext"))
+    val numCtx   = numFrame.id match
+      case f: IDContext.Found => f
+      case IDContext.Absent   => fail("expected IDContext.Found")
     val numBytes = numFrame.bytes.toArray
     assert(numCtx.isValidFor(numBytes.length))
     assertEquals(new String(numBytes.slice(numCtx.from, numCtx.to), "UTF-8"), """"id":42""")
 
     val txtId    = RequestID.Txt("""x"y\z""")
     val txtFrame = ResponseFrame.policyErrorResponse(txtId, err)
-    val txtCtx   = txtFrame.id.getOrElse(fail("expected IDContext"))
+    val txtCtx   = txtFrame.id match
+      case f: IDContext.Found => f
+      case IDContext.Absent   => fail("expected IDContext.Found")
     val txtBytes = txtFrame.bytes.toArray
     assert(txtCtx.isValidFor(txtBytes.length))
     assertEquals(new String(txtBytes.slice(txtCtx.from, txtCtx.to), "UTF-8"), """"id":"x\"y\\z"""")
@@ -87,7 +91,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
     val in   = List(
       ResponseFrame.Header(Chunk.array(h1), hCtx),
       ResponseFrame.Body(b1, IDContext.Absent),
-      ResponseFrame.BodyEnd(Chunk.array(e1), Some(eCtx))
+      ResponseFrame.BodyEnd(Chunk.array(e1), eCtx)
     )
     assertEquals(runRewrite(in, RequestID.Num(1), RequestID.Num(1)).toTry.get, in.toVector)
   }
@@ -101,7 +105,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
     val in   = List(
       ResponseFrame.Header(Chunk.array(h1), hCtx),
       ResponseFrame.Body(b1, IDContext.Absent),
-      ResponseFrame.BodyEnd(Chunk.array(e1), Some(eCtx))
+      ResponseFrame.BodyEnd(Chunk.array(e1), eCtx)
     )
     val out = runRewrite(in, RequestID.Num(1), RequestID.Txt("req-99")).toTry.get
     assertEquals(bytesOf(out), s"""{"jsonrpc":"2.0","id":"req-99","result":"${"x" * 64}"}""")
@@ -118,7 +122,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
       List(
         ResponseFrame.Header(Chunk.array(s0), IDContext.Pending),
         ResponseFrame.Body(Chunk.array(s1), IDContext.Pending),
-        ResponseFrame.BodyEnd(Chunk.array(s2), Some(sCtx))
+        ResponseFrame.BodyEnd(Chunk.array(s2), sCtx)
       ),
       RequestID.Num(123),
       RequestID.Num(9999)
@@ -131,7 +135,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
     val oneB =
       List(ResponseFrame.Header(Chunk.array(full.take(1)), IDContext.Pending)) ++
         full.slice(1, full.length - 1).toList.map(b => ResponseFrame.Body(Chunk.singleton(b), IDContext.Pending)) :+
-        ResponseFrame.BodyEnd(Chunk.array(full.takeRight(1)), Some(bCtx))
+        ResponseFrame.BodyEnd(Chunk.array(full.takeRight(1)), bCtx)
     val out1B = runRewrite(oneB, RequestID.Txt("abc-123"), RequestID.Num(7)).toTry.get
     assertEquals(bytesOf(out1B), """{"jsonrpc":"2.0","result":1,"id":7}""")
   }
@@ -146,13 +150,13 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
       ResponseFrame.Body(Chunk.empty, IDContext.Pending),
       ResponseFrame.Body(Chunk.array(body), IDContext.Pending),
       ResponseFrame.Body(Chunk.empty, IDContext.Pending),
-      ResponseFrame.BodyEnd(Chunk.empty, Some(ctx), Some(meta))
+      ResponseFrame.BodyEnd(Chunk.empty, ctx, Some(meta))
     )
     val special = RequestID.Txt("""a"b\c""")
     val out     = runRewrite(frames, RequestID.Num(1), special).toTry.get
     assertEquals(bytesOf(out), """{"jsonrpc":"2.0","id":"a\"b\\c","result":"ok"}""")
     out.last match
-      case ResponseFrame.BodyEnd(_, Some(outCtx), outMeta) =>
+      case ResponseFrame.BodyEnd(_, outCtx: IDContext.Found, outMeta) =>
         assertEquals(outCtx.value, special)
         assertEquals(outMeta, Some(meta))
       case other => fail(s"expected BodyEnd, got $other")
@@ -174,7 +178,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
       List(
         ResponseFrame.ErrorHeader(Chunk.array(eh), errCtx),
         ResponseFrame.ErrorBody(Chunk.array(eb), errCtx),
-        ResponseFrame.ErrorBodyEnd(Chunk.array(ee), Some(idCtx), errCtx)
+        ResponseFrame.ErrorBodyEnd(Chunk.array(ee), idCtx, errCtx)
       ),
       RequestID.Num(1),
       RequestID.Txt("err-9")
@@ -183,15 +187,15 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
     assertEquals(bytesOf(multiErr), """{"jsonrpc":"2.0","error":{"code":-32000,"message":"boom"},"id":"err-9"}""")
 
     val nullIdBytes = """{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse"}}""".getBytes("UTF-8")
-    val nullIdEnd   = ResponseFrame.ErrorBodyEnd(Chunk.array(nullIdBytes), None, errCtx)
+    val nullIdEnd   = ResponseFrame.ErrorBodyEnd(Chunk.array(nullIdBytes), IDContext.Absent, errCtx)
     assertEquals(runRewrite(List(nullIdEnd), RequestID.Num(1), RequestID.Num(2)).toTry.get, Vector(nullIdEnd))
   }
 
   test("rewriteId rejects invalid bounds, propagates trailing errors, and handles empty/truncated streams") {
     val h1       = """{"jsonrpc":"2.0","id":1,"result":1}""".getBytes("UTF-8")
-    val badEnd   = ResponseFrame.BodyEnd(Chunk.array(h1), Some(IDContext(RequestID.Num(1), 0, h1.length + 10)))
+    val badEnd   = ResponseFrame.BodyEnd(Chunk.array(h1), IDContext(RequestID.Num(1), 0, h1.length + 10))
     val errFrame = ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(-32000, "err", None))
-    val badErr   = errFrame.copy(id = Some(IDContext(RequestID.Num(1), 0, errFrame.bytes.size + 10)))
+    val badErr   = errFrame.copy(id = IDContext(RequestID.Num(1), 0, errFrame.bytes.size + 10))
 
     assert(runRewrite(List(badEnd), RequestID.Num(1), RequestID.Num(2)).left.exists(_.isInstanceOf[IOException]))
     assert(runRewrite(List(badErr), RequestID.Num(1), RequestID.Num(2)).left.exists(_.isInstanceOf[IOException]))
@@ -210,7 +214,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
     val boom         = new IllegalStateException("trailing-boom")
     val withTrailErr = (Stream
       .emits(
-        List(ResponseFrame.Header(Chunk.empty, IDContext.Pending), ResponseFrame.BodyEnd(Chunk.array(s0), Some(sCtx)))
+        List(ResponseFrame.Header(Chunk.empty, IDContext.Pending), ResponseFrame.BodyEnd(Chunk.array(s0), sCtx))
       )
       .covary[Fallible] ++ Stream.raiseError[Fallible](boom))
       .through(ResponseFrame.rewriteId(RequestID.Num(1), RequestID.Num(7)))
@@ -243,8 +247,8 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
       assertEquals(bytesOf(firstThree), """{"jsonrpc":"2.0","result":[1,2,3,4,5,6""")
       assertEquals(bytesOf(full), """{"jsonrpc":"2.0","result":[1,2,3,4,5,6],"id":"f-99"}""")
       full.last match
-        case ResponseFrame.BodyEnd(_, Some(ctx), _) => assertEquals(ctx.value, RequestID.Txt("f-99"))
-        case other                                  => fail(s"expected BodyEnd, got $other")
+        case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) => assertEquals(ctx.value, RequestID.Txt("f-99"))
+        case other                                             => fail(s"expected BodyEnd, got $other")
   }
 
   test("rewriteId streams ID-last string result in O(1) before BodyEnd arrives (via streams.decode)") {

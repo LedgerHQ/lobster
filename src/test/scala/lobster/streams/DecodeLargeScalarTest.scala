@@ -28,7 +28,8 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
     val parts = List("""{"jsonrpc":"2.0","id":1,"result":"0xab""", "abababab", """ab"}""")
     frames(parts*).map { out =>
       out match
-        case ResponseFrame.Header(_, _) :: ResponseFrame.Body(_, _) :: ResponseFrame.BodyEnd(_, Some(ctx), _) :: Nil =>
+        case ResponseFrame.Header(_, _) :: ResponseFrame
+              .Body(_, _) :: ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) :: Nil =>
           assertEquals(ctx.value, RequestID.Num(1))
         case other => fail(s"expected Header, Body, BodyEnd; got $other")
       assertEquals(bytes(out), parts.mkString)
@@ -44,7 +45,7 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
   test("a string result whose quote is not there yet waits") {
     frames("""{"jsonrpc":"2.0","id":3,"result":""", """ "abc"}""").map { out =>
       assertEquals(
-        out.lastOption.collect { case ResponseFrame.BodyEnd(_, Some(ctx), _) => ctx.value },
+        out.lastOption.collect { case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) => ctx.value },
         Some(RequestID.Num(3))
       )
     }
@@ -71,9 +72,9 @@ class DecodeLargeScalarTest extends munit.CatsEffectSuite {
       .map { out =>
         // First object completes in chunk1 (Header + BodyEnd), second object streams Header (chunk1), Body (chunk2), BodyEnd (chunk3)
         out match
-          case ResponseFrame.Header(_, _) :: ResponseFrame.BodyEnd(_, Some(ctx1), _) ::
+          case ResponseFrame.Header(_, _) :: ResponseFrame.BodyEnd(_, ctx1: IDContext.Found, _) ::
               ResponseFrame.Header(_, _) :: ResponseFrame
-                .Body(_, _) :: ResponseFrame.BodyEnd(_, Some(ctx2), _) :: Nil =>
+                .Body(_, _) :: ResponseFrame.BodyEnd(_, ctx2: IDContext.Found, _) :: Nil =>
             assertEquals(ctx1.value, RequestID.Num(1))
             assertEquals(ctx2.value, RequestID.Num(2))
           case other => fail(s"expected Header, BodyEnd, Header, Body, BodyEnd; got $other")

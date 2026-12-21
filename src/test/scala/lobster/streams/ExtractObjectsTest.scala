@@ -42,8 +42,8 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
 
   private def id(frames: List[ResponseFrame]): Option[RequestID] =
     frames.collectFirst:
-      case ResponseFrame.BodyEnd(_, Some(ctx), _)      => ctx.value
-      case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => ctx.value
+      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)      => ctx.value
+      case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => ctx.value
 
   test("single error response with numeric ID") {
     scan("""{"id":1,"error":{"code":-32603,"message":"Internal error"},"jsonrpc":"2.0"}""").map { frames =>
@@ -112,8 +112,8 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
     scan("""{"id":1,"result":"first","jsonrpc":"2.0"}{"id":"second","error":{"code":-1},"jsonrpc":"2.0"}""").map {
       frames =>
         val ends = frames.collect:
-          case ResponseFrame.BodyEnd(_, i, _)      => (i.get.value, false)
-          case ResponseFrame.ErrorBodyEnd(_, i, _) => (i.get.value, true)
+          case ResponseFrame.BodyEnd(_, i: IDContext.Found, _)      => (i.value, false)
+          case ResponseFrame.ErrorBodyEnd(_, i: IDContext.Found, _) => (i.value, true)
         assertEquals(ends.length, 2)
         assertEquals(ends(0), (RequestID.Num(1), false))
         assertEquals(ends(1), (RequestID.Txt("second"), true))
@@ -220,13 +220,10 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
     val errBytes = """{"id":1,"error":{"code":-1,"message":"x"},"jsonrpc":"2.0"}""".getBytes("UTF-8")
     val okBytes  = """{"id":2,"result":"a","jsonrpc":"2.0"}""".getBytes("UTF-8")
     val frames   = List[ResponseFrame](
-      ResponseFrame.ErrorBodyEnd(
-        fs2.Chunk.array(errBytes),
-        Some(IDContext(RequestID.Num(1), 0, 0)),
-        ErrorContext(ErrorSource.Node)
-      ),
+      ResponseFrame
+        .ErrorBodyEnd(fs2.Chunk.array(errBytes), IDContext(RequestID.Num(1), 0, 0), ErrorContext(ErrorSource.Node)),
       ResponseFrame.Header(fs2.Chunk.empty, IDContext.Pending),
-      ResponseFrame.BodyEnd(fs2.Chunk.array(okBytes), None)
+      ResponseFrame.BodyEnd(fs2.Chunk.array(okBytes), IDContext.Absent)
     )
     for out <- encodeToString(frames, Shape.Multiple)
     yield
@@ -241,7 +238,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
 
   test("encode(Single) injects metadata field before closing brace") {
     val raw   = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
-    val frame = ResponseFrame.BodyEnd(fs2.Chunk.array(raw), None, Some(originMeta))
+    val frame = ResponseFrame.BodyEnd(fs2.Chunk.array(raw), IDContext.Absent, Some(originMeta))
     for out <- encodeToString(List(frame), Shape.Single)
     yield
       val json = io.circe.parser.parse(out).fold(e => fail(e.toString), identity)
@@ -254,7 +251,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
 
   test("encode(Single) passes BodyEnd without metadata through unchanged") {
     val raw   = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
-    val frame = ResponseFrame.BodyEnd(fs2.Chunk.array(raw), None)
+    val frame = ResponseFrame.BodyEnd(fs2.Chunk.array(raw), IDContext.Absent)
     for out <- encodeToString(List(frame), Shape.Single)
     yield
       val json = io.circe.parser.parse(out).fold(e => fail(e.toString), identity)
@@ -266,8 +263,8 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
     val raw1   = """{"jsonrpc":"2.0","id":1,"result":"a"}""".getBytes("UTF-8")
     val raw2   = """{"jsonrpc":"2.0","id":2,"result":"b"}""".getBytes("UTF-8")
     val frames = List[ResponseFrame](
-      ResponseFrame.BodyEnd(fs2.Chunk.array(raw1), None, Some(originMeta)),
-      ResponseFrame.BodyEnd(fs2.Chunk.array(raw2), None, Some(originMeta))
+      ResponseFrame.BodyEnd(fs2.Chunk.array(raw1), IDContext.Absent, Some(originMeta)),
+      ResponseFrame.BodyEnd(fs2.Chunk.array(raw2), IDContext.Absent, Some(originMeta))
     )
     for out <- encodeToString(frames, Shape.Multiple)
     yield
@@ -286,8 +283,8 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
     val withMeta    = """{"jsonrpc":"2.0","id":1,"result":"ok"}""".getBytes("UTF-8")
     val withoutMeta = """{"jsonrpc":"2.0","id":2,"result":"ok"}""".getBytes("UTF-8")
     val frames      = List[ResponseFrame](
-      ResponseFrame.BodyEnd(fs2.Chunk.array(withMeta), None, Some(originMeta)),
-      ResponseFrame.BodyEnd(fs2.Chunk.array(withoutMeta), None)
+      ResponseFrame.BodyEnd(fs2.Chunk.array(withMeta), IDContext.Absent, Some(originMeta)),
+      ResponseFrame.BodyEnd(fs2.Chunk.array(withoutMeta), IDContext.Absent)
     )
     for out <- encodeToString(frames, Shape.Multiple)
     yield
@@ -300,7 +297,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
 
   test("BodyEnd.bytes is unaffected by metadata (raw chunk unchanged for cache)") {
     val raw   = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
-    val frame = ResponseFrame.BodyEnd(fs2.Chunk.array(raw), None, Some(originMeta))
+    val frame = ResponseFrame.BodyEnd(fs2.Chunk.array(raw), IDContext.Absent, Some(originMeta))
     assertEquals(frame.bytes.toArray.toSeq, raw.toSeq)
   }
 

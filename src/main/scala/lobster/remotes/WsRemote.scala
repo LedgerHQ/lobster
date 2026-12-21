@@ -67,13 +67,18 @@ private[lobster] object WsInbound:
   // A response needs its id and its outcome, because `method` can come after the id.
   private def kind(acc: Acc): Option[WsInbound] =
     if acc.method then Some(Notification)
-    else acc.id.collect { case ctx if acc.resultState != ResultState.Absent || acc.errorNonNull => Response(ctx) }
+    else
+      acc.id match
+        case ctx: IDContext.Found if acc.resultState != ResultState.Absent || acc.errorNonNull => Some(Response(ctx))
+        case _                                                                                 => None
 
   // The parser emits a string value only at its end. A response is thus routed as soon as its
   // `result` or `error` starts, so that a large string result is streamed instead of held.
   private def started(state: CutResult.Continue): Option[WsInbound] =
     val key = state.previousKey
-    state.acc.id.collect { case ctx if key.isDefined && (key.get == "result" || key.get == "error") => Response(ctx) }
+    state.acc.id match
+      case ctx: IDContext.Found if key.isDefined && (key.get == "result" || key.get == "error") => Some(Response(ctx))
+      case _                                                                                    => None
 
   def session(): NonBlockingJsonScanner.ScanSession = NonBlockingJsonScanner.ScanSession(wsMember)
 
@@ -89,7 +94,10 @@ private[lobster] object WsInbound:
     session.computeCut(state) match
       case next: CutResult.Continue  => kind(next.acc).orElse(started(next)).toRight(next)
       case CutResult.Done(_, _, acc) =>
-        Right(kind(acc).orElse(acc.id.map(Response(_))).getOrElse(Invalid("message has no id")))
+        val fallback = acc.id match
+          case ctx: IDContext.Found => Response(ctx)
+          case IDContext.Absent     => Invalid("message has no id")
+        Right(kind(acc).getOrElse(fallback))
       case CutResult.Error(e)         => Right(Invalid(s"malformed JSON: ${e.getMessage}"))
       case _: CutResult.TopLevelArray => Right(Invalid("message is a JSON array"))
 

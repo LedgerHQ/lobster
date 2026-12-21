@@ -101,8 +101,9 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
     val req    = batchOf(List("unknown_id_method", "eth_blockNumber"))
     val remote = new Remote:
       override def apply(r: RPCRequest): Stream[IO, ResponseFrame] =
-        val unnamed = ResponseFrame.BodyEnd(fs2.Chunk.array("""{"jsonrpc":"2.0","result":1}""".getBytes("UTF-8")), None)
-        val ok      = Fixtures.bodyEnd(jsonRespBytes(RequestID.Num(2), 1), RequestID.Num(2))
+        val unnamed =
+          ResponseFrame.BodyEnd(fs2.Chunk.array("""{"jsonrpc":"2.0","result":1}""".getBytes("UTF-8")), IDContext.Absent)
+        val ok = Fixtures.bodyEnd(jsonRespBytes(RequestID.Num(2), 1), RequestID.Num(2))
         Stream.emits(List(unnamed, ok))
       override def healthCheck: Check = Check.always
 
@@ -133,7 +134,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         Stream.chunk(
           fs2.Chunk.singleton(ResponseFrame.Header(fs2.Chunk.array(fullBytes.take(split)), IDContext.Pending))
         ) ++
-          Stream.chunk(fs2.Chunk.singleton(ResponseFrame.BodyEnd(fs2.Chunk.array(fullBytes.drop(split)), Some(ctx))))
+          Stream.chunk(fs2.Chunk.singleton(ResponseFrame.BodyEnd(fs2.Chunk.array(fullBytes.drop(split)), ctx)))
       override def healthCheck: Check = Check.always
 
     MetricsProbe

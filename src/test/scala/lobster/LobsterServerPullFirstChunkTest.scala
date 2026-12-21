@@ -169,10 +169,8 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
                   val idStr = wr.id match
                     case RequestID.Num(n) => n.toString
                     case RequestID.Txt(s) => s""""$s""""
-                  ResponseFrame.BodyEnd(
-                    bytes(s"""{"jsonrpc":"2.0","id":$idStr,"result":"ok"}"""),
-                    Some(IDContext(wr.id, 0, 0))
-                  )
+                  ResponseFrame
+                    .BodyEnd(bytes(s"""{"jsonrpc":"2.0","id":$idStr,"result":"ok"}"""), IDContext(wr.id, 0, 0))
                 }
               )
             }
@@ -227,10 +225,8 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
               Stream
                 .eval(gate.get)
                 .as(
-                  ResponseFrame.BodyEnd(
-                    bytes("""{"jsonrpc":"2.0","id":1,"result":"ok"}"""),
-                    Some(IDContext(RequestID.Num(1), 0, 0))
-                  )
+                  ResponseFrame
+                    .BodyEnd(bytes("""{"jsonrpc":"2.0","id":1,"result":"ok"}"""), IDContext(RequestID.Num(1), 0, 0))
                 )
             }
         override def healthCheck: Check = Check.always

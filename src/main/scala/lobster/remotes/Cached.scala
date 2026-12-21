@@ -193,9 +193,12 @@ class Cached private (
       }.evalMap { case (_, (frame, toStore)) =>
         toStore
           .traverse_ { case (bytes, end) =>
-            end.id.flatMap(ctx => missByID.get(ctx.value).map(ctx -> _)).traverse_ { case (ctx, wr) =>
-              storeIfEnabled(keyFor(wr, metadata), bytes, wr, ctx, end.metadata)
-            }
+            end.id match
+              case ctx: IDContext.Found =>
+                missByID.get(ctx.value).traverse_ { wr =>
+                  storeIfEnabled(keyFor(wr, metadata), bytes, wr, ctx, end.metadata)
+                }
+              case IDContext.Absent => IO.unit
           }
           .as(frame)
       }
