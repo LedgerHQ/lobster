@@ -79,9 +79,8 @@ class Cached private (
           case (wr, None)        => Right(wr)
         }
 
-        val recordOutcome = Stream.exec(
-          instruments.recordCacheOutcome(hits.map((wr, _) => wr), hit = true, nameAttribute) *>
-            instruments.recordCacheOutcome(misses, hit = false, nameAttribute)
+        val recordHits = Stream.exec(
+          instruments.recordCacheOutcome(hits.map((wr, _) => wr), CacheOutcome.Hit, nameAttribute)
         )
 
         val hitStream =
@@ -97,9 +96,11 @@ class Cached private (
               val missBody =
                 if missList.tail.isEmpty then RequestBody.single(missList.head)
                 else RequestBody.multiple(missList)
-              hitStream ++ writeThrough(req.withBody(missBody))
+              hitStream ++
+                Stream.exec(instruments.recordCacheOutcome(misses, CacheOutcome.Miss, nameAttribute)) ++
+                writeThrough(req.withBody(missBody))
 
-        recordOutcome ++ responses
+        recordHits ++ responses
       }
 
   private def handleHttpMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): Stream[IO, ResponseFrame] =
@@ -108,7 +109,7 @@ class Cached private (
     // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
     if items.tail.nonEmpty && items.map(_.id).distinct.size != items.size then
       val batchReq = if missList.size == req.body.values.size then req else req.withBody(RequestBody.multiple(missList))
-      writeThrough(batchReq)
+      Stream.exec(instruments.recordCacheOutcome(items, CacheOutcome.Miss, nameAttribute)) ++ writeThrough(batchReq)
     else
       def reqFor(wrs: NonEmptyList[WireRequest]): RPCRequest =
         if wrs.tail.isEmpty then
@@ -128,9 +129,12 @@ class Cached private (
                 readCache(job.key).flatMap {
                   case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
                     val frames = ResponseFrame.withId(entry.bytes, entry.bounds, job.meta, entry.metadata).toList
-                    (frames.traverse_(job.writer.publish) *> job.writer.complete).as(None)
+                    (instruments.recordCacheOutcome(byId(job.meta).method, CacheOutcome.Hit, nameAttribute) *>
+                      frames.traverse_(job.writer.publish) *> job.writer.complete).as(None)
                   case _ =>
-                    IO.pure(Some(FlightRouter.Target(job.meta, job.writer)))
+                    instruments
+                      .recordCacheOutcome(byId(job.meta).method, CacheOutcome.Miss, nameAttribute)
+                      .as(Some(FlightRouter.Target(job.meta, job.writer)))
                 }
               }
               .flatMap { maybeTargets =>
@@ -152,7 +156,9 @@ class Cached private (
             case (w, Result.Bypass)                     =>
               Stream.eval(readCache(keyFor(w, req.metadata))).flatMap {
                 case Some(entry) => coalescedHitStream(w, entry)
-                case None        => writeThrough(reqFor(NonEmptyList.one(w)))
+                case None        =>
+                  Stream.exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute)) ++
+                    writeThrough(reqFor(NonEmptyList.one(w)))
               }
           }
 
@@ -170,11 +176,11 @@ class Cached private (
       expectedId: RequestID,
       stream: Stream[IO, ResponseFrame]
   ): Stream[IO, ResponseFrame] =
-    Stream.exec(instruments.recordCoalesceJoined(wr.method, nameAttribute)) ++
+    Stream.exec(instruments.recordCacheOutcome(wr.method, CacheOutcome.Coalesced, nameAttribute)) ++
       stream.through(ResponseFrame.rewriteId(expectedId, wr.id))
 
   private def coalescedHitStream(wr: WireRequest, entry: ResponseCache.Entry): Stream[IO, ResponseFrame] =
-    Stream.exec(instruments.recordCoalesceJoined(wr.method, nameAttribute)) ++
+    Stream.exec(instruments.recordCacheOutcome(wr.method, CacheOutcome.Coalesced, nameAttribute)) ++
       Stream.chunk(ResponseFrame.withId(entry.bytes, entry.bounds, wr.id, entry.metadata))
 
   /**
