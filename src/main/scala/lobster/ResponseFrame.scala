@@ -320,15 +320,15 @@ object ResponseFrame:
     val idJson = id match
       case RequestID.Num(v) => Json.fromInt(v)
       case RequestID.Txt(v) => Json.fromString(v)
-    val json    = Json.obj("jsonrpc" -> Json.fromString("2.0"), "id" -> idJson, "error" -> error.asJson)
-    val raw     = json.noSpaces.getBytes("UTF-8")
-    val idToken = idTokenBytes(id)
-    val idFrom  = """{"jsonrpc":"2.0",""".length
-    val idTo    = idFrom + idToken.length
-    val idCtx   =
+    val json                   = Json.obj("jsonrpc" -> Json.fromString("2.0"), "id" -> idJson, "error" -> error.asJson)
+    val raw                    = json.noSpaces.getBytes("UTF-8")
+    val idToken                = idTokenBytes(id)
+    val idFrom                 = """{"jsonrpc":"2.0",""".length
+    val idTo                   = idFrom + idToken.length
+    val idCtx: IDContext.Final =
       if idTo <= raw.length && java.util.Arrays.equals(raw, idFrom, idTo, idToken, 0, idToken.length) then
         IDContext(id, idFrom, idTo)
-      else IDContext(id, 0, 0)
+      else IDContext.Absent
     ResponseFrame.ErrorBodyEnd(
       Chunk.array(raw),
       idCtx,

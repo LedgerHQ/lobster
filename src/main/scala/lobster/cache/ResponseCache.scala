@@ -15,7 +15,6 @@ import io.circe.Json
 import java.time.Duration
 import lobster.RequestID
 import lobster.desc.CacheDesc
-import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.FiniteDuration
 
 trait ResponseCache:
@@ -56,17 +55,14 @@ object ResponseCache:
     val metaBytes = key.metadata.foldLeft(0L)((acc, kv) => acc + kv._1.length + kv._2.length)
     math.min(Int.MaxValue.toLong, entry.weight.toLong + metaBytes).toInt
 
-  def of(desc: CacheDesc, name: String, meter: Meter[IO]): Resource[IO, ResponseCache] =
-    build(desc, name, Ticker.systemTicker(), meter)
+  def of(desc: CacheDesc): Resource[IO, ResponseCache] =
+    Resource.eval(IO.delay(make(desc)))
 
-  /**
-   * Synchronous constructor — no OTel metrics registered.
-   */
-  def make(desc: CacheDesc): ResponseCache =
+  def make(desc: CacheDesc, ticker: Ticker = Ticker.systemTicker()): ResponseCache =
     val expiry: Expiry[Key, Entry] = Expiry.writing((_, value) => value.ttlNanos)
     val underlying                 = Caffeine
       .newBuilder()
-      .ticker(Ticker.systemTicker())
+      .ticker(ticker)
       .expireAfter(expiry)
       .maximumWeight(desc.maxBytes)
       .weigher(weigher)
@@ -90,33 +86,5 @@ object ResponseCache:
   /**
    * Test-only: provide a custom Ticker (e.g., a fake ticker) for deterministic TTL/eviction tests.
    */
-  def withTicker(desc: CacheDesc, name: String, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
-    build(desc, name, ticker, meter)
-
-  private def build(desc: CacheDesc, name: String, ticker: Ticker, meter: Meter[IO]): Resource[IO, ResponseCache] =
-    val _                          = (name, meter)
-    val expiry: Expiry[Key, Entry] = Expiry.writing((_, value) => value.ttlNanos)
-    Resource.eval(IO.delay {
-      val underlying = Caffeine
-        .newBuilder()
-        .ticker(ticker)
-        .expireAfter(expiry)
-        .maximumWeight(desc.maxBytes)
-        .weigher(weigher)
-        .build[Key, Entry]()
-      new ResponseCache:
-        val maxBytes: Long                   = desc.maxBytes
-        def get(key: Key): IO[Option[Entry]] = IO.delay(Option(underlying.getIfPresent(key)))
-        def put(
-            key: Key,
-            bytes: Array[Byte],
-            id: RequestID,
-            bounds: (Int, Int),
-            ttl: FiniteDuration,
-            metadata: Option[Chunk[Byte]] = None
-        ): IO[Unit] =
-          IO.delay {
-            underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length, metadata))
-          }
-        def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
-    })
+  def withTicker(desc: CacheDesc, ticker: Ticker): Resource[IO, ResponseCache] =
+    Resource.eval(IO.delay(make(desc, ticker)))

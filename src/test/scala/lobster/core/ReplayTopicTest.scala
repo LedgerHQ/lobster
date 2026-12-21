@@ -351,3 +351,20 @@ class ReplayTopicTest extends BroadcastContractSuite:
 
     (0 until 15).toList.traverse_(i => runRound(100L + i.toLong))
   }
+
+  test("subscribeResource atomically checks head and increments subscribers under concurrent seal/abort") {
+    def runRound(useAbort: Boolean): IO[Unit] =
+      for
+        topic    <- ReplayTopic.create[Int]
+        accepted <- Ref.of[IO, Int](0)
+        closeOp = if useAbort then topic.abort() else topic.seal
+        joiner  = topic.subscribeResource.use {
+          case Some(_) => accepted.update(_ + 1)
+          case None    => IO.unit
+        }
+        _       <- (closeOp :: List.fill(16)(joiner)).parSequence_
+        endSubs <- topic.subscribers.head.compile.onlyOrError
+      yield assertEquals(endSubs, 0)
+
+    (0 until 20).toList.traverse_(i => runRound(useAbort = i % 2 == 0))
+  }

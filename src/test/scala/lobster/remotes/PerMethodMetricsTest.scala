@@ -17,7 +17,6 @@ import lobster.MetricsProbe.Point
 import lobster.cache.ResponseCache
 import lobster.desc.CacheDesc
 import lobster.remotes.PerMethodMetricsTest.*
-import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
 /**
@@ -218,7 +217,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
     MetricsProbe
       .collect { meter =>
-        ResponseCache.of(cacheDesc, "cache", Meter.noop[IO]).use { cache =>
+        ResponseCache.of(cacheDesc).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
             Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
@@ -252,7 +251,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
     MetricsProbe
       .collect { meter =>
-        ResponseCache.of(cacheDesc, "cache", Meter.noop[IO]).use { cache =>
+        ResponseCache.of(cacheDesc).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
             Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>

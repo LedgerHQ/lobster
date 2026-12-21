@@ -23,8 +23,7 @@ import java.io.IOException
  * no new late subscribers are expected (e.g. after exceeding a replay size threshold).
  */
 final class ReplayTopic[A] private (
-    private val state: Ref[IO, ReplayTopic.State[A]],
-    private val subs: SignallingRef[IO, Int]
+    private val state: SignallingRef[IO, ReplayTopic.State[A]]
 ) extends Broadcast[A]:
   import ReplayTopic.*
 
@@ -33,7 +32,7 @@ final class ReplayTopic[A] private (
    * changes. When wiring `.interruptWhen(topic.subscribers.map(_ == 0))`, attach the initial
    * subscriber before starting the producer (or drop the initial `0` with `.dropWhile(_ == 0)`).
    */
-  def subscribers: Stream[IO, Int] = subs.discrete
+  def subscribers: Stream[IO, Int] = state.discrete.map(_.subscribers).changes
 
   def publish(a: A): IO[Boolean] =
     IO.uncancelable { _ =>
@@ -92,17 +91,21 @@ final class ReplayTopic[A] private (
    */
   def subscribeResource: Resource[IO, Option[Stream[IO, A]]] =
     Resource.apply(
-      state.get.flatMap { st =>
-        st.head match
+      state
+        .modify { st =>
+          st.head match
+            case Some(start) => (st.copy(subscribers = st.subscribers + 1), Some(start))
+            case None        => (st, None)
+        }
+        .flatMap {
           case Some(start) =>
-            for
-              _      <- subs.update(_ + 1)
-              cursor <- Ref.of[IO, Option[Deferred[IO, Step[A]]]](Some(start))
-              release = cursor.set(None) *> subs.update(_ - 1)
-            yield (Some(streamFrom(cursor)), release)
+            Ref.of[IO, Option[Deferred[IO, Step[A]]]](Some(start)).map { cursor =>
+              val release = cursor.set(None) *> state.update(st => st.copy(subscribers = st.subscribers - 1))
+              (Some(streamFrom(cursor)), release)
+            }
           case None =>
             IO.pure((None, IO.unit))
-      }
+        }
     )
 
   private def streamFrom(cursor: Ref[IO, Option[Deferred[IO, Step[A]]]]): Stream[IO, A] =
@@ -143,12 +146,12 @@ object ReplayTopic:
 
   private final case class State[A](
       head: Option[Deferred[IO, Step[A]]],
-      tail: Option[Deferred[IO, Step[A]]]
+      tail: Option[Deferred[IO, Step[A]]],
+      subscribers: Int
   )
 
   def create[A]: IO[ReplayTopic[A]] =
     for
       head  <- Deferred[IO, Step[A]]
-      state <- Ref.of[IO, State[A]](State[A](head = Some(head), tail = Some(head)))
-      subs  <- SignallingRef[IO].of(0)
-    yield new ReplayTopic[A](state, subs)
+      state <- SignallingRef[IO].of(State[A](head = Some(head), tail = Some(head), subscribers = 0))
+    yield new ReplayTopic[A](state)
