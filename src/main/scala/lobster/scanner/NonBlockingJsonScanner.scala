@@ -31,7 +31,7 @@ object NonBlockingJsonScanner:
     def apply(acc: Acc, key: String, token: JsonToken, reader: JsonTokenReader, from: Int, to: Int): Acc
 
   private[lobster] case class Acc(
-      id: Option[IDContext] = None,
+      id: Option[IDContext.Found] = None,
       resultState: ResultState = ResultState.Absent,
       errorNonNull: Boolean = false,
       errorCode: Option[Int] = None,

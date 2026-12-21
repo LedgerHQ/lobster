@@ -161,8 +161,11 @@ class FailoverTest extends munit.CatsEffectSuite {
   test("streams non-error frames immediately without buffering until primary completes") {
     for
       gate <- Deferred[IO, Unit]
-      header  = ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":""".getBytes("UTF-8")))
-      body    = ResponseFrame.Body(Chunk.array("123".getBytes("UTF-8")))
+      header = ResponseFrame.Header(
+        Chunk.array("""{"jsonrpc":"2.0","id":1,"result":""".getBytes("UTF-8")),
+        IDContext.Pending
+      )
+      body    = ResponseFrame.Body(Chunk.array("123".getBytes("UTF-8")), IDContext.Pending)
       end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), None)
       primary = new Remote:
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
@@ -227,7 +230,8 @@ class FailoverTest extends munit.CatsEffectSuite {
   }
 
   test("preserves chunk grouping of non-error frames") {
-    val header  = ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":1""".getBytes("UTF-8")))
+    val header =
+      ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":1""".getBytes("UTF-8")), IDContext.Pending)
     val end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), None)
     val primary = new Remote:
       override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =

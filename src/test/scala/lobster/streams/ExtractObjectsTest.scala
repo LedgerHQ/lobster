@@ -225,7 +225,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
         Some(IDContext(RequestID.Num(1), 0, 0)),
         ErrorContext(ErrorSource.Node)
       ),
-      ResponseFrame.Header(fs2.Chunk.empty),
+      ResponseFrame.Header(fs2.Chunk.empty, IDContext.Pending),
       ResponseFrame.BodyEnd(fs2.Chunk.array(okBytes), None)
     )
     for out <- encodeToString(frames, Shape.Multiple)

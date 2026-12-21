@@ -24,7 +24,7 @@ object Fixtures {
    * mirrors the depth/string-aware logic of the production scanner so cached entries store the
    * correct byte range.
    */
-  def idContextOf(bytes: Array[Byte], id: RequestID): IDContext =
+  def idContextOf(bytes: Array[Byte], id: RequestID): IDContext.Found =
     val needle = id match
       case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
       case RequestID.Txt(v) => s""""id":"$v"""".getBytes("UTF-8")

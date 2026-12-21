@@ -36,17 +36,17 @@ class FlightRouterTest extends CatsEffectSuite:
 
   private def headerWithId(id: Int): ResponseFrame.Header =
     val bytes = s"""{"jsonrpc":"2.0","id":$id,"result":""".getBytes(UTF_8)
-    ResponseFrame.Header(Chunk.array(bytes), Some(Fixtures.idContextOf(bytes, RequestID.Num(id))))
+    ResponseFrame.Header(Chunk.array(bytes), Fixtures.idContextOf(bytes, RequestID.Num(id)))
 
   private def headerWithInvalidBounds(id: Int): ResponseFrame.Header =
     val str = s"""{"jsonrpc":"2.0","id":$id,"result":"""
-    ResponseFrame.Header(Chunk.array(str.getBytes(UTF_8)), Some(IDContext(RequestID.Num(id), 0, str.length + 50)))
+    ResponseFrame.Header(Chunk.array(str.getBytes(UTF_8)), IDContext(RequestID.Num(id), 0, str.length + 50))
 
   private val headerWithoutId: ResponseFrame.Header =
-    ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","result":""".getBytes(UTF_8)), None)
+    ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","result":""".getBytes(UTF_8)), IDContext.Pending)
 
   private def body(s: String = "\"0x1\""): ResponseFrame.Body =
-    ResponseFrame.Body(Chunk.array(s.getBytes(UTF_8)))
+    ResponseFrame.Body(Chunk.array(s.getBytes(UTF_8)), IDContext.Pending)
 
   private def bodyEnd(id: Option[Int]): ResponseFrame.BodyEnd =
     val bytes = id match
@@ -331,8 +331,8 @@ class FlightRouterTest extends CatsEffectSuite:
       // Invariant 3: zero ID hijack — a target never receives a frame carrying a different known ID
       for case Action.Publish(t, f) <- actions do
         val frameId = f match
-          case ResponseFrame.Header(_, id, _)       => id.map(_.value)
-          case ResponseFrame.Body(_, id, _)         => id.map(_.value)
+          case ResponseFrame.Header(_, id)          => id.toOption.map(_.value)
+          case ResponseFrame.Body(_, id)            => id.toOption.map(_.value)
           case ResponseFrame.BodyEnd(_, id, _)      => id.map(_.value)
           case ResponseFrame.ErrorBodyEnd(_, id, _) => id.map(_.value)
           case _                                    => None

@@ -56,7 +56,7 @@ class Cached private (
       key: ResponseCache.Key,
       bytes: Array[Byte],
       wr: WireRequest,
-      ctx: IDContext,
+      ctx: IDContext.Found,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
     if shouldStore && ctx.isValidFor(bytes.length) then cache.put(key, bytes, wr.id, (ctx.from, ctx.to), ttl, metadata)

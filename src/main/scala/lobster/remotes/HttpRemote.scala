@@ -45,8 +45,12 @@ class HttpRemote(
   private def patchJsonRpcV1Prefix(chunk: Chunk[Byte]): Chunk[Byte] =
     if chunk.isEmpty then chunk else jsonRpcV1Prefix ++ chunk.drop(1)
 
-  private def shiftId(id: Option[IDContext]): Option[IDContext] =
-    id.map(ctx => ctx.copy(from = ctx.from + jsonRpcV1Shift, to = ctx.to + jsonRpcV1Shift))
+  private def shiftFound(ctx: IDContext.Found): IDContext.Found =
+    ctx.copy(from = ctx.from + jsonRpcV1Shift, to = ctx.to + jsonRpcV1Shift)
+
+  private def shiftId(id: IDContext): IDContext = id match
+    case f: IDContext.Found => shiftFound(f)
+    case other              => other
 
   private val originMetaBytes: Option[Chunk[Byte]] =
     Option.when(exposeMetadata)(
@@ -65,18 +69,18 @@ class HttpRemote(
     version match
       case Version.V1 =>
         _.map:
-          case ResponseFrame.Header(chunk, id, mayContainId) =>
-            ResponseFrame.Header(patchJsonRpcV1Prefix(chunk), shiftId(id), mayContainId)
-          case b: ResponseFrame.Body =>
-            b.copy(id = shiftId(b.id))
+          case ResponseFrame.Header(chunk, id) =>
+            ResponseFrame.Header(patchJsonRpcV1Prefix(chunk), shiftId(id))
+          case ResponseFrame.Body(chunk, id) =>
+            ResponseFrame.Body(chunk, shiftId(id))
           case e @ ResponseFrame.ErrorHeader(chunk, err)
               if err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult =>
             e.copy(chunk = patchJsonRpcV1Prefix(chunk))
           case end: ResponseFrame.BodyEnd =>
-            end.copy(id = shiftId(end.id))
+            end.copy(id = end.id.map(shiftFound))
           case end @ ResponseFrame.ErrorBodyEnd(_, _, err)
               if err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult =>
-            end.copy(id = shiftId(end.id))
+            end.copy(id = end.id.map(shiftFound))
           case frame => frame
       case Version.V2 => identity
 

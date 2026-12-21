@@ -455,7 +455,12 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     val fastUpstream = new Remote:
       override val healthCheck: Check                                = Check.always
       override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-        Stream.emit(ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")))) ++
+        Stream.emit(
+          ResponseFrame.Header(
+            Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")),
+            IDContext.Pending
+          )
+        ) ++
           Stream.emit(okFrame("ok"))
 
     for

@@ -130,7 +130,9 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
     val ctx       = Fixtures.idContextOf(fullBytes, RequestID.Num(1))
     val chunked   = new Remote:
       override def apply(r: RPCRequest): Stream[IO, ResponseFrame] =
-        Stream.chunk(fs2.Chunk.singleton(ResponseFrame.Header(fs2.Chunk.array(fullBytes.take(split))))) ++
+        Stream.chunk(
+          fs2.Chunk.singleton(ResponseFrame.Header(fs2.Chunk.array(fullBytes.take(split)), IDContext.Pending))
+        ) ++
           Stream.chunk(fs2.Chunk.singleton(ResponseFrame.BodyEnd(fs2.Chunk.array(fullBytes.drop(split)), Some(ctx))))
       override def healthCheck: Check = Check.always
 

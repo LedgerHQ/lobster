@@ -68,7 +68,7 @@ class CutResponseTest extends munit.CatsEffectSuite {
     def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
       val first = req.body.values.head.id
       Stream(
-        ResponseFrame.Header(Chunk.empty),
+        ResponseFrame.Header(Chunk.empty, IDContext.Pending),
         Fixtures.bodyEnd(s"""{"jsonrpc":"2.0","id":${first.show},"result":"0x1"}""".getBytes, first)
       ) ++
         Stream.raiseError[IO](Exception("remote failure"))

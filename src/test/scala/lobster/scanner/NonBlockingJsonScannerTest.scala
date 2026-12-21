@@ -8,6 +8,7 @@ import fs2.Chunk
 import fs2.Stream
 import java.nio.charset.StandardCharsets
 import lobster.ErrorSource
+import lobster.IDContext
 import lobster.RequestID
 import lobster.ResponseFrame
 import lobster.streams.decode
@@ -629,8 +630,10 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     import lobster.streams.encode
     val bodyChunk = Chunk.array(""""payload"""".getBytes(StandardCharsets.UTF_8))
     val frames    =
-      Stream.emit(ResponseFrame.Header(Chunk.array("""{"id":1,"result":""".getBytes(StandardCharsets.UTF_8)))) ++
-        Stream.emit(ResponseFrame.Body(bodyChunk)) ++
+      Stream.emit(
+        ResponseFrame.Header(Chunk.array("""{"id":1,"result":""".getBytes(StandardCharsets.UTF_8)), IDContext.Pending)
+      ) ++
+        Stream.emit(ResponseFrame.Body(bodyChunk, IDContext.Pending)) ++
         Stream.emit(ResponseFrame.BodyEnd(Chunk.array("}".getBytes(StandardCharsets.UTF_8)), None))
     frames
       .through(encode(Shape.Multiple))

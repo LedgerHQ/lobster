@@ -38,7 +38,7 @@ private[lobster] enum WsInbound:
   /**
    * A response; `id` holds the `"id":value` byte range relative to the start of the object.
    */
-  case Response(id: IDContext)
+  case Response(id: IDContext.Found)
 
   /**
    * Message pushed by the node, for example a subscription notification.
@@ -254,7 +254,7 @@ final private class WsUpstream(
     }
 
   // The node answers with the id that Lobster sent; the client gets its own id back.
-  private def withClientId(seen: List[Fragment], id: IDContext, clientId: RequestID): Fragment =
+  private def withClientId(seen: List[Fragment], id: IDContext.Found, clientId: RequestID): Fragment =
     val bytes = Array.concat(seen.map(_.bytes)*)
     val start = bytes.indexWhere(b => b != ' ' && b != '\n' && b != '\r' && b != '\t')
     val token = s""""id":${clientId.asJson.noSpaces}""".getBytes(UTF_8)
@@ -265,7 +265,7 @@ final private class WsUpstream(
     )
 
   private def deliver(
-      id: IDContext,
+      id: IDContext.Found,
       seen: List[Fragment],
       rest: Stream[IO, Fragment],
       client: WsUpstream.Client

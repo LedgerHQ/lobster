@@ -94,7 +94,7 @@ private[lobster] object FlightRouter:
     case Complete(target: Target)
     case Fail(target: Target, err: Throwable)
 
-  type StoreFn = (RequestID, Array[Byte], IDContext, Option[Chunk[Byte]]) => IO[Unit]
+  type StoreFn = (RequestID, Array[Byte], IDContext.Found, Option[Chunk[Byte]]) => IO[Unit]
 
   private def stepResultAcc(
       t: Target,
@@ -183,7 +183,7 @@ private[lobster] object FlightRouter:
     def soleTarget(rem: Map[RequestID, Target]): Option[Target] =
       if rem.size == 1 then Some(rem.values.head) else None
 
-    def resolve(rem: Map[RequestID, Target], id: Option[IDContext]): Option[Target] =
+    def resolve(rem: Map[RequestID, Target], id: Option[IDContext.Found]): Option[Target] =
       id match
         case Some(ctx) => rem.get(ctx.value)
         case None      => if st.singleTarget then soleTarget(rem) else None
@@ -198,7 +198,7 @@ private[lobster] object FlightRouter:
 
     def startHeader(base: RouterState.Active, h: ResponseFrame.Header): (RouterState.Active, List[Action]) =
       h.id match
-        case Some(ctx) =>
+        case ctx: IDContext.Found =>
           base.remaining.get(ctx.value) match
             case Some(t) =>
               val (acc, actions) =
@@ -206,7 +206,7 @@ private[lobster] object FlightRouter:
               (base.copy(phase = StreamingResult(t, acc)), actions)
             case None =>
               (base.copy(phase = Skipping), Nil)
-        case None =>
+        case IDContext.Absent | IDContext.Pending =>
           if base.singleTarget then
             soleTarget(base.remaining) match
               case Some(t) =>

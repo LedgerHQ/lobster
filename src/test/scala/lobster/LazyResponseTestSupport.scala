@@ -29,9 +29,9 @@ object ResponseFrameTestSupport:
       s.pull.uncons1.flatMap:
         case Some((frame, rest)) =>
           frame match
-            case ResponseFrame.Header(bytes, _, _) =>
+            case ResponseFrame.Header(bytes, _) =>
               go(rest, acc ++ bytes)
-            case ResponseFrame.Body(bytes, _, _) =>
+            case ResponseFrame.Body(bytes, _) =>
               go(rest, acc ++ bytes)
             case ResponseFrame.ErrorHeader(bytes, _) =>
               go(rest, acc ++ bytes)
