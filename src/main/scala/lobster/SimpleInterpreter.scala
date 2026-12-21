@@ -254,7 +254,7 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
       case remote: RemoteDesc.Cache =>
         next(remote.remote).flatMap { child =>
           for
-            perCache    <- Eff.fromResourceIO(ResponseCache.of(cacheDesc, remote.name, meter))
+            perCache    <- Eff.fromResourceIO(ResponseCache.of(cacheDesc))
             instruments <- Eff.fromIO(Instruments.init(meter))
             cached      <- Eff.fromResourceIO(Cached.resource(child, perCache, remote.ttl, remote.name, instruments))
           yield cached

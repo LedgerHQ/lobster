@@ -196,7 +196,7 @@ class Cached private (
             end.id match
               case ctx: IDContext.Found =>
                 missByID.get(ctx.value).traverse_ { wr =>
-                  storeIfEnabled(keyFor(wr, metadata), bytes, wr, ctx, end.metadata)
+                  storeIfEnabled(keyFor(wr, metadata), bytes, wr, ctx, end.metadata).attempt.void
                 }
               case IDContext.Absent => IO.unit
           }
@@ -222,9 +222,8 @@ object Cached:
   ): (InterceptAcc, (ResponseFrame, Option[(Array[Byte], ResponseFrame.BodyEnd)])) =
     frame match
       case h: ResponseFrame.Header =>
-        if st.tooLarge || st.acc.size.toLong + h.chunk.size > maxBytes then
-          (InterceptAcc(Chunk.empty, true), (frame, None))
-        else (InterceptAcc(st.acc ++ h.chunk, false), (frame, None))
+        if h.chunk.size.toLong > maxBytes then (InterceptAcc(Chunk.empty, true), (frame, None))
+        else (InterceptAcc(h.chunk, false), (frame, None))
       case b: ResponseFrame.Body =>
         if st.tooLarge || st.acc.size.toLong + b.chunk.size > maxBytes then
           (InterceptAcc(Chunk.empty, true), (frame, None))

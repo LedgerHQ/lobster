@@ -351,3 +351,33 @@ class ReplayTopicTest extends BroadcastContractSuite:
 
     (0 until 15).toList.traverse_(i => runRound(100L + i.toLong))
   }
+
+  test("last subscriber leaving an open topic seals head atomically before pending producer abort") {
+    Supervisor[IO](await = false).use { sup =>
+      for
+        started     <- Deferred[IO, Unit]
+        interrupted <- Deferred[IO, Unit]
+        allowAbort  <- Deferred[IO, Unit]
+        aborted     <- Deferred[IO, Unit]
+        topic       <- ReplayTopic.create[Int]
+        upstream = Stream.exec(started.complete(()).void *> IO.never)
+        _ <- topic.subscribeResource.use { _ =>
+          sup.supervise(
+            upstream
+              .interruptWhen(topic.subscribers.map(_ == 0))
+              .compile
+              .drain
+              .guarantee(interrupted.complete(()) *> allowAbort.get *> topic.abort() *> aborted.complete(()).void)
+          ) *> started.get
+        }
+        // Producer has observed subscribers == 0 and is interrupted, but writer.abort has NOT run yet.
+        _           <- interrupted.get.timeout(2.seconds)
+        followerOpt <- topic.subscribeResource.use(IO.pure)
+        _           <- allowAbort.complete(())
+        _           <- aborted.get.timeout(2.seconds)
+        endSubs     <- topic.subscribers.head.compile.onlyOrError
+      yield
+        assertEquals(followerOpt, None)
+        assertEquals(endSubs, 0)
+    }
+  }

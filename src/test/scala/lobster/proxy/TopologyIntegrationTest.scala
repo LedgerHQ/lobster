@@ -37,7 +37,7 @@ import scala.concurrent.duration.*
 
 /**
  * End-to-end HTTP integration tests exercising composed Lobster topologies across all major
- * remotes (Cache, Coalesce, Failover, FallBack, LoadBalancer, Switch, QueryParamSwitch,
+ * remotes (Cache, Failover, FallBack, LoadBalancer, Switch, QueryParamSwitch,
  * MethodFilter, Rewrite, Deny, Backpressure, V1/V2 HttpEndpoint, exposeMetadata) under
  * fast/slow/mixed bursts, large multi-chunk EVM & Solana streams, and failing/cutting backends.
  */
@@ -221,7 +221,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     yield ()
   }
 
-  test("stack #1: Switch -> (Cache -> Coalesce -> Failover, Deny) with exposeMetadata and heterogeneous batch") {
+  test("stack #1: Switch -> (Cache -> Failover, Deny) with exposeMetadata and heterogeneous batch") {
     val primaryPort   = nextPort()
     val secondaryPort = nextPort()
     val archivePort   = nextPort()
@@ -294,7 +294,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         List(primaryPort -> primaryRoutes, secondaryPort -> secondaryRoutes, archivePort -> archiveRoutes)
       ).use { (client, uri) =>
         for
-          // 1. Burst on getSlot -> primary errors -> Failover to secondary -> Coalesce -> Cache
+          // 1. Burst on getSlot -> primary errors -> Failover to secondary -> Cache
           f1 <- postJson(client, uri, rpcCall(1.asJson, "getSlot")).start
           _  <- started.get
           f2 <- postJson(client, uri, rpcCall(2.asJson, "getSlot")).start
@@ -340,7 +340,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     yield ()
   }
 
-  test("stack #2: Coalesce -> QueryParamSwitch -> (LoadBalancer, FallBack over unhealthy node)") {
+  test("stack #2: Cache -> QueryParamSwitch -> (LoadBalancer, FallBack over unhealthy node)") {
     val lbPort1     = nextPort()
     val lbPort2     = nextPort()
     val downPort    = nextPort()
@@ -430,7 +430,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     yield ()
   }
 
-  test("stack #3: MethodFilter(Allow) -> Rewrite -> Backpressure -> Coalesce -> HttpEndpoint(V1)") {
+  test("stack #3: MethodFilter(Allow) -> Rewrite -> Backpressure -> Cache -> HttpEndpoint(V1)") {
     val btcPort     = nextPort()
     val lobsterPort = Port.fromInt(nextPort()).get
     val adminPort   = Port.fromInt(nextPort()).get
