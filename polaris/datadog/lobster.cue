@@ -16,7 +16,6 @@ let M = {for m in server.serverCatalog.metrics {(m.name): m.name}}
 // @what: Shared template-variable scopes matching Datadog tag prefixes.
 let Base = "$instance_name,$datacenter"
 let Remote = "\(Base),$remote_name"
-let Frontend = "\(Base),$method,layer:frontend"
 let FrontendRemote = "\(Remote),$method,layer:frontend"
 let Backend = "\(Remote),layer:backend"
 let BackendRemote = "\(Remote),$method,layer:backend"
@@ -487,37 +486,15 @@ dashboards: lobster: #Dashboard & {
 			]
 		},
 		{
-			title: "4. Cache — Upstream Offload & Hit Rate"
+			title: "4. Cache — Upstream Offload Rate"
 			color: "green"
-			grid:  {w: 4, h: 3}
+			grid:  {w: 6, h: 3}
 			#humanize: {
 				_header:   "Group 4: Cache — Upstream Offload"
-				purpose:   "Monitors the share of requests absorbed without hitting upstream nodes (cache hits + in-flight coalescing)."
+				purpose:   "Monitors the share of Cache lookups absorbed without hitting upstream nodes (cache hits + in-flight coalescing)."
 				firefight: "Check here when upstream load spikes unexpectedly without a matching frontend RPS increase."
 			}
 			panels: [
-				#Timeseries & {
-					title: "Upstream Offload Rate (%) — Hit + Coalesced"
-					queries: {
-						hits:      "sum:\(M.lobster_remote_cache_hit_number){\(Base),$method,outcome:hit}.as_count()"
-						coalesced: "sum:\(M.lobster_remote_cache_hit_number){\(Base),$method,outcome:coalesced}.as_count()"
-						total:     "sum:\(M.lobster_remote_request_number){\(Frontend)}.as_count()"
-					}
-					formulas: [
-						{formula: "100 * default_zero(hits) / total", alias: "cache hit %"},
-						{formula: "100 * default_zero(coalesced) / total", alias: "coalesced %"},
-					]
-					display: "area"
-					palette: "dog_classic"
-					unit:    #Percent
-					yaxis:   {include_zero: true, max: "100"}
-					#humanize: {
-						_header:    "Upstream Offload Rate % (Cache Hit + Coalesced)"
-						purpose:    "Stacked percentage of all frontend requests absorbed by the cache or in-flight coalescing instead of being sent to upstream nodes."
-						firefight:  "A sudden drop means more traffic is reaching upstream nodes — check whether cache hits dropped (TTL/evictions) or coalescing stopped absorbing bursts."
-						check_next: "Cache Offload Rate (%) by Remote."
-					}
-				},
 				#Timeseries & {
 					title: "Cache Offload Rate (%) by Remote"
 					queries: {
