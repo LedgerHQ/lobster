@@ -7,6 +7,7 @@ package lobster
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
+import lobster.cache.ResponseCache
 import lobster.desc.CacheDesc
 import lobster.desc.TopologyDesc
 import org.http4s.Uri
@@ -28,17 +29,19 @@ final case class ResolvedFrontends(
 class MultiInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
 
   def run(desc: TopologyDesc): Eff[ResolvedFrontends] =
-    desc.frontends.toList
-      .traverse: (name, frontend) =>
-        val pattern = frontend.logRpcError.map(l => new Regex(l.method))
-        SimpleInterpreter(meter, cacheDesc)
-          .runAndInstrument(name, frontend.remote, desc.backends, frontend.exposeMetadata)
-          .map(remote => frontend -> Frontend(remote, pattern))
-      .map { built =>
-        val http = built.collect { case (fd, f) if fd.httpPath.isDefined => fd.httpPath.get -> f }.toMap
-        val ws   = built.collect { case (fd, f) if fd.wsPath.isDefined => fd.wsPath.get -> f }.toMap
-        ResolvedFrontends(http, ws)
-      }
+    Eff.fromResourceIO(ResponseCache.of(cacheDesc)).flatMap { sharedCache =>
+      desc.frontends.toList
+        .traverse: (name, frontend) =>
+          val pattern = frontend.logRpcError.map(l => new Regex(l.method))
+          SimpleInterpreter(meter, sharedCache)
+            .runAndInstrument(name, frontend.remote, desc.backends, frontend.exposeMetadata)
+            .map(remote => frontend -> Frontend(remote, pattern))
+        .map { built =>
+          val http = built.collect { case (fd, f) if fd.httpPath.isDefined => fd.httpPath.get -> f }.toMap
+          val ws   = built.collect { case (fd, f) if fd.wsPath.isDefined => fd.wsPath.get -> f }.toMap
+          ResolvedFrontends(http, ws)
+        }
+    }
 
   def runA(desc: TopologyDesc): Resource[IO, ResolvedFrontends] =
     run(desc).runA(Map.empty)

@@ -337,11 +337,11 @@ Example:
 
 #### Response Cache
 
-Each `Cache` remote creates a Caffeine cache bounded by `[cache].maxBytes` (default: 64 MiB).
+All `Cache` remotes share a single global Caffeine cache bounded by `[cache].maxBytes` (default: 64 MiB).
 
 ```toml
 [cache]
-maxBytes = 1073741824  # per-cache byte budget for cached responses (default: 64 MiB)
+maxBytes = 1073741824  # global byte budget shared across all Cache remotes (default: 64 MiB)
 ```
 
 Each `Cache` remote sets its own `name` and `ttl`. The cache key is `(method, params, metadata)`, where `metadata` holds the query parameters. Each `Cache` node namespaces its own entries. Lobster does not cache error responses or responses larger than `maxBytes`. It also skips calls with duplicate JSON-RPC IDs in a batch.

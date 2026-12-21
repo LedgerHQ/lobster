@@ -5,10 +5,16 @@
 package lobster
 
 import cats.effect.IO
+import lobster.cache.ResponseCache
 import lobster.desc.CacheDesc
+import lobster.desc.FrontendDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.RemoteDesc
+import lobster.desc.TopologyDesc
+import lobster.remotes.Cached
+import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
+import scala.concurrent.duration.*
 
 class FlatInterpreterTest extends munit.CatsEffectSuite {
 
@@ -34,7 +40,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
 
   val testMeter: Meter[IO] = Meter.noop[IO]
   val testCacheDesc        = CacheDesc(maxBytes = 1024L)
-  val interpreter          = new SimpleInterpreter(testMeter, testCacheDesc)
+  val interpreter          = new SimpleInterpreter(testMeter, ResponseCache.make(testCacheDesc))
 
   def testCompile(
       root: RemoteDesc,
@@ -89,6 +95,43 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       result match {
         case Left(ex) => assert(ex.getMessage.contains("Undefined reference: c"))
         case Right(_) => fail("Expected an error")
+      }
+    }
+  }
+
+  test("MultiInterpreter shares a single global ResponseCache across all Cache backends and frontends") {
+    val topology = TopologyDesc(
+      frontends = Map(
+        "f1" -> FrontendDesc(
+          httpPath = Some(Uri.Path.unsafeFromString("/f1")),
+          wsPath = None,
+          remote = RemoteDesc.Ref("cacheA")
+        ),
+        "f2" -> FrontendDesc(
+          httpPath = Some(Uri.Path.unsafeFromString("/f2")),
+          wsPath = None,
+          remote = RemoteDesc.Ref("cacheB")
+        )
+      ),
+      backends = Map(
+        "ep1"    -> ep1,
+        "ep2"    -> ep2,
+        "cacheA" -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), ttl = 10.seconds, name = "cache-a"),
+        "cacheB" -> RemoteDesc.Cache(RemoteDesc.Ref("ep2"), ttl = 60.seconds, name = "cache-b")
+      )
+    )
+
+    def collectCaches(r: Remote): List[Cached] =
+      val self = r match
+        case c: Cached => List(c)
+        case _         => Nil
+      self ++ r.dependencies.values.toList.flatMap(collectCaches)
+
+    MultiInterpreter(testMeter, testCacheDesc).runA(topology).use { resolved =>
+      IO {
+        val caches = resolved.http.values.toList.flatMap(f => collectCaches(f.remote))
+        assertEquals(caches.size, 2)
+        assert(caches.head.cache eq caches(1).cache, "Expected all Cache backends to share one ResponseCache instance")
       }
     }
   }

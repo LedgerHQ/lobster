@@ -13,7 +13,6 @@ import lobster.*
 import lobster.cache.ResponseCache
 import lobster.circe.given
 import lobster.desc.BackpressureStrategyDesc
-import lobster.desc.CacheDesc
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.LoadBalancerStrategyDesc
@@ -30,7 +29,7 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 import scribe.cats.io.*
 
-class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
+class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
   def compileHealthCheckAction(
       client: Client[IO],
@@ -254,9 +253,8 @@ class SimpleInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
       case remote: RemoteDesc.Cache =>
         next(remote.remote).flatMap { child =>
           for
-            perCache    <- Eff.fromResourceIO(ResponseCache.of(cacheDesc))
             instruments <- Eff.fromIO(Instruments.init(meter))
-            cached      <- Eff.fromResourceIO(Cached.resource(child, perCache, remote.ttl, remote.name, instruments))
+            cached      <- Eff.fromResourceIO(Cached.resource(child, cache, remote.ttl, remote.name, instruments))
           yield cached
         }
 
