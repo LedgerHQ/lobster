@@ -33,7 +33,7 @@ import scala.concurrent.duration.FiniteDuration
  */
 class Cached private (
     inner: Remote,
-    cache: ResponseCache,
+    private[lobster] val cache: ResponseCache,
     ttl: FiniteDuration,
     name: String,
     instruments: Instruments,
