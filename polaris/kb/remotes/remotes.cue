@@ -227,7 +227,7 @@ remoteGuides: {
 			On concurrent HTTP misses, one supervised upstream producer streams frames into a shared `Singleflight` flight (backed by `Broadcast` / `ReplayTopic`) while all callers (initiator and followers) read uniformly (no `TTFB -> BodyEnd` gap, no duplicate buffering or `cache.put`).
 			Set `ttl = "0s"` for pure in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: use `Cache` with `ttl = "0s"`, or point an existing outer `Cache` directly at the former `Coalesce` child and drop `batchObjectMaxBytes`).
 			Errored responses, duplicate-ID batch items, and responses over `cache.maxBytes` (default 64 MiB) are not cached.
-			`Cache` records `lobster_remote_cache_hit_number`, `lobster_remote_coalesce_joined_number`, `lobster_cache_evictions`, and `lobster_cache_eviction_weight`.
+			`Cache` records `lobster_remote_cache_hit_number` and `lobster_remote_coalesce_joined_number`.
 			"""
 		whenToUse: "Put `Cache` in front of read methods and outside `Backpressure` so hits and coalesced misses do not spend tokens."
 		minimalToml: """
