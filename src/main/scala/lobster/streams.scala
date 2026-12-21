@@ -12,6 +12,8 @@ import fs2.Pull
 import fs2.Stream
 import lobster.scanner.AwaitTopLevel
 import lobster.scanner.BytesOffset
+import lobster.scanner.InObjectHasPrevKey
+import lobster.scanner.InObjectSkipping
 import lobster.scanner.JsonScanException
 import lobster.scanner.JsonTokenReader
 import lobster.scanner.NonBlockingJsonScanner
@@ -65,6 +67,15 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
   def isHeaderPassed(acc: Acc): Boolean = acc.resultState == ResultState.NonNull
 
   def isErrorHeaderPassed(acc: Acc): Boolean = acc.errorNonNull && acc.errorCode.isDefined
+
+  // True when `"id"` is either already parsed, actively being parsed, or could start at the
+  // top-level boundary of the current chunk. False while strictly inside another member
+  // (nested object/array or scalar value of a non-`"id"` key).
+  def mayContainId(cont: CutResult.Continue): Boolean =
+    cont.acc.id.isDefined || (cont.scanState match
+      case InObjectSkipping   => false
+      case InObjectHasPrevKey => cont.previousKey.isDefined && cont.previousKey.get == "id"
+      case _                  => true)
 
   // The parser emits a string value only at its closing quote. A `result` whose value starts with
   // a quote is a non-null string already, so its Header can go before the end of the string:
@@ -161,7 +172,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             // Chunk exhausted mid-object, already in body-streaming mode — flush remaining bytes
             case (StreamState.Body, cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
-              emitAnd(out, ResponseFrame.Body(remaining)) >>
+              emitAnd(out, ResponseFrame.Body(remaining, cont.acc.id, mayContainId(cont))) >>
                 go(tail, StreamState.Body, resetChunkOffset(cont))
 
             case (errBody @ StreamState.ErrorBody(prevErr), cont: CutResult.Continue) =>
@@ -179,7 +190,7 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
               if isHeaderPassed(cont.acc) || isStringResultStarted(cont, pending ++ remaining) then
-                emitAnd(out, ResponseFrame.Header(pending ++ remaining, cont.acc.id)) >>
+                emitAnd(out, ResponseFrame.Header(pending ++ remaining, cont.acc.id, mayContainId(cont))) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
               else if isErrorHeaderPassed(cont.acc) then
                 val err = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)

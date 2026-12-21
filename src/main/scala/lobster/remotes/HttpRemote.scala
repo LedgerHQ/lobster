@@ -65,7 +65,10 @@ class HttpRemote(
     version match
       case Version.V1 =>
         _.map:
-          case ResponseFrame.Header(chunk, id) => ResponseFrame.Header(patchJsonRpcV1Prefix(chunk), shiftId(id))
+          case ResponseFrame.Header(chunk, id, mayContainId) =>
+            ResponseFrame.Header(patchJsonRpcV1Prefix(chunk), shiftId(id), mayContainId)
+          case b: ResponseFrame.Body =>
+            b.copy(id = shiftId(b.id))
           case e @ ResponseFrame.ErrorHeader(chunk, err)
               if err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult =>
             e.copy(chunk = patchJsonRpcV1Prefix(chunk))

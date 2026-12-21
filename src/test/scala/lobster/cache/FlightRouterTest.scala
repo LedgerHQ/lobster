@@ -331,7 +331,8 @@ class FlightRouterTest extends CatsEffectSuite:
       // Invariant 3: zero ID hijack — a target never receives a frame carrying a different known ID
       for case Action.Publish(t, f) <- actions do
         val frameId = f match
-          case ResponseFrame.Header(_, id)          => id.map(_.value)
+          case ResponseFrame.Header(_, id, _)       => id.map(_.value)
+          case ResponseFrame.Body(_, id, _)         => id.map(_.value)
           case ResponseFrame.BodyEnd(_, id, _)      => id.map(_.value)
           case ResponseFrame.ErrorBodyEnd(_, id, _) => id.map(_.value)
           case _                                    => None

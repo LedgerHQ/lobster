@@ -64,8 +64,8 @@ object ErrorContext:
           false
 
 enum ResponseFrame:
-  case Header(chunk: Chunk[Byte], id: Option[IDContext] = None)
-  case Body(chunk: Chunk[Byte])
+  case Header(chunk: Chunk[Byte], id: Option[IDContext] = None, mayContainId: Boolean = true)
+  case Body(chunk: Chunk[Byte], id: Option[IDContext] = None, mayContainId: Boolean = true)
   case BodyEnd(chunk: Chunk[Byte], id: Option[IDContext], metadata: Option[Chunk[Byte]] = None)
   case ErrorHeader(chunk: Chunk[Byte], error: ErrorContext)
   case ErrorBody(chunk: Chunk[Byte], error: ErrorContext)
@@ -76,8 +76,8 @@ enum ResponseFrame:
     case _                                               => false
 
   def bytes: Chunk[Byte] = this match
-    case Header(chunk, _)          => chunk
-    case Body(chunk)               => chunk
+    case Header(chunk, _, _)       => chunk
+    case Body(chunk, _, _)         => chunk
     case BodyEnd(chunk, _, _)      => chunk
     case ErrorHeader(chunk, _)     => chunk
     case ErrorBody(chunk, _)       => chunk
@@ -90,8 +90,8 @@ enum ResponseFrame:
    * matching `expectedId` whose byte span lies entirely within this frame.
    */
   def validHeaderId(expectedId: RequestID): Option[IDContext] = this match
-    case Header(h, Some(ctx)) if ctx.value == expectedId && ctx.isValidFor(h.size) => Some(ctx)
-    case _                                                                         => None
+    case Header(h, Some(ctx), _) if ctx.value == expectedId && ctx.isValidFor(h.size) => Some(ctx)
+    case _                                                                            => None
 
 object ResponseFrame:
 
@@ -142,8 +142,11 @@ object ResponseFrame:
    * Rewrites a single JSON-RPC object's `"id"` from `expectedId` to `targetId`:
    *   - `targetId == expectedId`: zero-overhead identity.
    *   - ID-first `Header` with valid bounds: splices `Header` immediately and streams `Body` zero-copy.
-   *   - ID-last / split-ID / error frames: buffers until `BodyEnd`/`ErrorBodyEnd`, concatenates
-   *     zero-copy via `Chunk.concat`, and splices via [[spliceId]].
+   *   - ID-last / mid-stream ID: streams chunks marked `mayContainId = false` zero-copy and only
+   *     buffers from the first frame where `"id"` may begin until the frame carrying the completed
+   *     [[IDContext]], then splices and streams any remaining tail zero-copy.
+   *   - Split-ID / error frames: buffers until `BodyEnd`/`ErrorBodyEnd`, concatenates zero-copy via
+   *     `Chunk.concat`, and splices via [[spliceId]].
    */
   def rewriteId[F[_]: RaiseThrowable](
       expectedId: RequestID,
@@ -153,6 +156,8 @@ object ResponseFrame:
     else
       def streamTail(s: Stream[F, ResponseFrame], ctx: IDContext): Pull[F, ResponseFrame, Unit] =
         s.pull.uncons1.flatMap:
+          case Some((ResponseFrame.Body(b, _, _), rest)) =>
+            Pull.output1(ResponseFrame.Body(b, Some(ctx), mayContainId = false)) >> streamTail(rest, ctx)
           case Some((ResponseFrame.BodyEnd(e, _, meta), rest)) =>
             Pull.output1(ResponseFrame.BodyEnd(e, Some(ctx), meta)) >> streamTail(rest, ctx)
           case Some((ResponseFrame.ErrorBodyEnd(e, _, err), rest)) =>
@@ -161,52 +166,141 @@ object ResponseFrame:
             Pull.output1(f) >> streamTail(rest, ctx)
           case None => Pull.done
 
-      def bufferUntilEnd(
+      def spliceBuffered(
+          frames: Vector[ResponseFrame],
+          baseOffset: Long,
+          bufferedBytes: Long,
+          id: Option[IDContext]
+      ): Option[(Chunk[Byte], IDContext)] =
+        if baseOffset < 0 || bufferedBytes < 0 || bufferedBytes > Int.MaxValue then None
+        else
+          id.filter(_.value == expectedId)
+            .flatMap: ctx =>
+              val localFromL = ctx.from.toLong - baseOffset
+              val localToL   = ctx.to.toLong - baseOffset
+              if localFromL >= 0L && localFromL <= localToL && localToL <= bufferedBytes then
+                val (patched, localNewCtx) =
+                  spliceId(Chunk.concat(frames.map(_.bytes)), localFromL.toInt, localToL.toInt, targetId)
+                val globalNewCtx = IDContext(targetId, ctx.from, ctx.from + (localNewCtx.to - localNewCtx.from))
+                Some((patched, globalNewCtx))
+              else None
+
+      def finishBodyEnd(
+          all: Vector[ResponseFrame],
+          end: ResponseFrame.BodyEnd,
+          baseOffset: Long,
+          bufferedBytes: Long,
+          headerEmitted: Boolean,
+          rest: Stream[F, ResponseFrame]
+      ): Pull[F, ResponseFrame, Unit] =
+        spliceBuffered(all, baseOffset, bufferedBytes, end.id) match
+          case Some((patched, newCtx)) =>
+            val out =
+              if headerEmitted then Pull.output1(ResponseFrame.BodyEnd(patched, Some(newCtx), end.metadata))
+              else
+                Pull.output(
+                  Chunk(
+                    ResponseFrame.Header(Chunk.empty, None, mayContainId = false),
+                    ResponseFrame.BodyEnd(patched, Some(newCtx), end.metadata)
+                  )
+                )
+            out >> rest.drain.pull.echo
+          case None =>
+            Pull.raiseError[F](new IOException("cached upstream response has invalid id bounds"))
+
+      def finishErrorBodyEnd(
+          all: Vector[ResponseFrame],
+          errEnd: ResponseFrame.ErrorBodyEnd,
+          baseOffset: Long,
+          bufferedBytes: Long,
+          rest: Stream[F, ResponseFrame]
+      ): Pull[F, ResponseFrame, Unit] =
+        spliceBuffered(all, baseOffset, bufferedBytes, errEnd.id) match
+          case Some((patched, newCtx)) =>
+            Pull.output1(ResponseFrame.ErrorBodyEnd(patched, Some(newCtx), errEnd.error)) >>
+              rest.drain.pull.echo
+          case None if errEnd.id.isEmpty =>
+            Stream.emits(all).pull.echo >> rest.drain.pull.echo
+          case None =>
+            Pull.raiseError[F](new IOException("cached upstream error response has invalid id bounds"))
+
+      def streaming(
           s: Stream[F, ResponseFrame],
-          acc: Vector[ResponseFrame],
-          totalBytes: Long
+          streamedBytes: Long,
+          headerEmitted: Boolean
       ): Pull[F, ResponseFrame, Unit] =
         s.pull.uncons1.flatMap:
-          case Some((end: ResponseFrame.BodyEnd, rest)) =>
-            val all   = acc :+ end
-            val total = totalBytes + end.byteSize
-            end.validId(total, expectedId) match
+          case Some((h @ ResponseFrame.Header(chunk, id, mayContainId), rest)) =>
+            h.validHeaderId(expectedId) match
               case Some(ctx) =>
-                val (patched, newCtx) = spliceId(Chunk.concat(all.map(_.bytes)), ctx.from, ctx.to, targetId)
-                Pull.output(
-                  Chunk(ResponseFrame.Header(Chunk.empty), ResponseFrame.BodyEnd(patched, Some(newCtx), end.metadata))
-                ) >>
-                  rest.drain.pull.echo
+                val (patched, fCtx) = spliceId(chunk, ctx.from, ctx.to, targetId)
+                Pull.output1(ResponseFrame.Header(patched, Some(fCtx), mayContainId = false)) >>
+                  streamTail(rest, fCtx)
+              case None if id.isEmpty && !mayContainId =>
+                Pull.output1(h) >> streaming(rest, streamedBytes + chunk.size.toLong, headerEmitted = true)
+              case None =>
+                buffering(rest, Vector(h), streamedBytes, chunk.size.toLong, headerEmitted)
+
+          case Some((b @ ResponseFrame.Body(chunk, None, false), rest)) =>
+            Pull.output1(b) >> streaming(rest, streamedBytes + chunk.size.toLong, headerEmitted)
+
+          case Some((b @ ResponseFrame.Body(chunk, Some(_), _), rest)) =>
+            spliceBuffered(Vector(b), streamedBytes, chunk.size.toLong, b.id) match
+              case Some((patched, newCtx)) =>
+                Pull.output1(ResponseFrame.Body(patched, Some(newCtx), mayContainId = false)) >>
+                  streamTail(rest, newCtx)
               case None =>
                 Pull.raiseError[F](new IOException("cached upstream response has invalid id bounds"))
+
+          case Some((end: ResponseFrame.BodyEnd, rest)) =>
+            finishBodyEnd(Vector(end), end, streamedBytes, end.byteSize.toLong, headerEmitted, rest)
+
           case Some((errEnd: ResponseFrame.ErrorBodyEnd, rest)) =>
-            val all   = acc :+ errEnd
-            val total = totalBytes + errEnd.byteSize
-            errEnd.validId(total, expectedId) match
-              case Some(ctx) =>
-                val (patched, newCtx) = spliceId(Chunk.concat(all.map(_.bytes)), ctx.from, ctx.to, targetId)
-                Pull.output1(ResponseFrame.ErrorBodyEnd(patched, Some(newCtx), errEnd.error)) >>
-                  rest.drain.pull.echo
-              case None if errEnd.id.isEmpty =>
-                Stream.emits(all).pull.echo >> rest.drain.pull.echo
-              case None =>
-                Pull.raiseError[F](new IOException("cached upstream error response has invalid id bounds"))
+            finishErrorBodyEnd(Vector(errEnd), errEnd, streamedBytes, errEnd.byteSize.toLong, rest)
+
           case Some((f, rest)) =>
-            bufferUntilEnd(rest, acc :+ f, totalBytes + f.byteSize)
+            buffering(rest, Vector(f), streamedBytes, f.byteSize.toLong, headerEmitted)
+
           case None => Pull.done
 
-      in =>
-        in.pull.uncons1
-          .flatMap:
-            case Some((first, rest)) =>
-              first.validHeaderId(expectedId) match
-                case Some(ctx) =>
-                  val (patched, fCtx) = spliceId(first.bytes, ctx.from, ctx.to, targetId)
-                  Pull.output1(ResponseFrame.Header(patched, Some(fCtx))) >> streamTail(rest, fCtx)
-                case None =>
-                  bufferUntilEnd(Stream.emit(first) ++ rest, Vector.empty, 0L)
-            case None => Pull.done
-          .stream
+      def buffering(
+          s: Stream[F, ResponseFrame],
+          acc: Vector[ResponseFrame],
+          baseOffset: Long,
+          bufferedBytes: Long,
+          headerEmitted: Boolean
+      ): Pull[F, ResponseFrame, Unit] =
+        s.pull.uncons1.flatMap:
+          case Some((b @ ResponseFrame.Body(chunk, None, false), rest)) =>
+            // Entered another non-id member without seeing `"id"`: flush buffered frames and resume O(1) streaming.
+            val nextHeaderEmitted = headerEmitted || acc.headOption.exists(_.isInstanceOf[ResponseFrame.Header])
+            Stream.emits(acc :+ b).pull.echo >>
+              streaming(rest, baseOffset + bufferedBytes + chunk.size.toLong, nextHeaderEmitted)
+
+          case Some((b @ ResponseFrame.Body(chunk, Some(_), _), rest)) =>
+            val all   = acc :+ b
+            val total = bufferedBytes + chunk.size.toLong
+            spliceBuffered(all, baseOffset, total, b.id) match
+              case Some((patched, newCtx)) =>
+                val out =
+                  if headerEmitted then Pull.output1(ResponseFrame.Body(patched, Some(newCtx), mayContainId = false))
+                  else Pull.output1(ResponseFrame.Header(patched, Some(newCtx), mayContainId = false))
+                out >> streamTail(rest, newCtx)
+              case None =>
+                Pull.raiseError[F](new IOException("cached upstream response has invalid id bounds"))
+
+          case Some((end: ResponseFrame.BodyEnd, rest)) =>
+            finishBodyEnd(acc :+ end, end, baseOffset, bufferedBytes + end.byteSize.toLong, headerEmitted, rest)
+
+          case Some((errEnd: ResponseFrame.ErrorBodyEnd, rest)) =>
+            finishErrorBodyEnd(acc :+ errEnd, errEnd, baseOffset, bufferedBytes + errEnd.byteSize.toLong, rest)
+
+          case Some((f, rest)) =>
+            buffering(rest, acc :+ f, baseOffset, bufferedBytes + f.byteSize.toLong, headerEmitted)
+
+          case None => Pull.done
+
+      in => streaming(in, 0L, headerEmitted = false).stream
 
   def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
     val idJson = id match

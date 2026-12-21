@@ -4,13 +4,14 @@
 
 package lobster
 
+import cats.effect.Deferred
+import cats.effect.IO
 import fs2.Chunk
 import fs2.Fallible
 import fs2.Stream
 import java.io.IOException
-import munit.FunSuite
 
-class ResponseFrameTest extends FunSuite:
+class ResponseFrameTest extends munit.CatsEffectSuite:
 
   private def bytesOf(frames: Vector[ResponseFrame]): String =
     new String(Chunk.concat(frames.map(_.bytes)).toArray, "UTF-8")
@@ -214,4 +215,99 @@ class ResponseFrameTest extends FunSuite:
       .compile
       .toVector
     assertEquals(withTrailErr, Left(boom))
+  }
+
+  test("rewriteId streams ID-last array result in O(1) before BodyEnd arrives (via streams.decode)") {
+    for
+      gate <- Deferred[IO, Unit]
+      c1        = Chunk.array("""{"jsonrpc":"2.0","result":[1,2""".getBytes("UTF-8"))
+      c2        = Chunk.array(",3,4".getBytes("UTF-8"))
+      c3        = Chunk.array(",5,6".getBytes("UTF-8"))
+      c4        = Chunk.array("""],"id":1}""".getBytes("UTF-8"))
+      rawStream = Stream.chunk(c1) ++ Stream.chunk(c2) ++ Stream.chunk(c3) ++ Stream.exec(gate.get) ++ Stream.chunk(c4)
+      decoded   = rawStream
+        .through(streams.decode)
+        .through(ResponseFrame.rewriteId(RequestID.Num(1), RequestID.Txt("f-99")))
+      // Pulling the first 3 frames (Header + 2 Body) must complete BEFORE gate is released!
+      firstThree <- decoded.take(3).compile.toVector
+      _          <- gate.complete(())
+      full       <- (Stream.chunk(c1) ++ Stream.chunk(c2) ++ Stream.chunk(c3) ++ Stream.chunk(c4))
+        .through(streams.decode)
+        .through(ResponseFrame.rewriteId(RequestID.Num(1), RequestID.Txt("f-99")))
+        .compile
+        .toVector
+    yield
+      assertEquals(firstThree.size, 3)
+      assertEquals(bytesOf(firstThree), """{"jsonrpc":"2.0","result":[1,2,3,4,5,6""")
+      assertEquals(bytesOf(full), """{"jsonrpc":"2.0","result":[1,2,3,4,5,6],"id":"f-99"}""")
+      full.last match
+        case ResponseFrame.BodyEnd(_, Some(ctx), _) => assertEquals(ctx.value, RequestID.Txt("f-99"))
+        case other                                  => fail(s"expected BodyEnd, got $other")
+  }
+
+  test("rewriteId streams ID-last string result in O(1) before BodyEnd arrives (via streams.decode)") {
+    for
+      gate <- Deferred[IO, Unit]
+      c1        = Chunk.array("""{"jsonrpc":"2.0","result":"0xaaaa""".getBytes("UTF-8"))
+      c2        = Chunk.array("bbbbbbbb".getBytes("UTF-8"))
+      c3        = Chunk.array("""cccc","id":42}""".getBytes("UTF-8"))
+      rawStream = Stream.chunk(c1) ++ Stream.chunk(c2) ++ Stream.exec(gate.get) ++ Stream.chunk(c3)
+      firstTwo <- rawStream
+        .through(streams.decode)
+        .through(ResponseFrame.rewriteId(RequestID.Num(42), RequestID.Num(7)))
+        .take(2)
+        .compile
+        .toVector
+      _    <- gate.complete(())
+      full <- (Stream.chunk(c1) ++ Stream.chunk(c2) ++ Stream.chunk(c3))
+        .through(streams.decode)
+        .through(ResponseFrame.rewriteId(RequestID.Num(42), RequestID.Num(7)))
+        .compile
+        .toVector
+    yield
+      assertEquals(firstTwo.size, 2)
+      assertEquals(bytesOf(firstTwo), """{"jsonrpc":"2.0","result":"0xaaaabbbbbbbb""")
+      assertEquals(bytesOf(full), """{"jsonrpc":"2.0","result":"0xaaaabbbbbbbbcccc","id":7}""")
+  }
+
+  test("rewriteId handles ID-last split across chunks and mid-stream ID with trailing O(1) body (via streams.decode)") {
+    val splitIdLast = List(
+      """{"jsonrpc":"2.0","result":[1,2""",
+      """,3],"i""",
+      """d":12""",
+      """3}"""
+    )
+    val midStreamId = List(
+      """{"jsonrpc":"2.0","result":[1,2""",
+      """,3],"id":12""",
+      """3,"extra":[4,5""",
+      """,6,7""",
+      """]}"""
+    )
+    val falseAlarmTopLevel = List(
+      """{"jsonrpc":"2.0","result":1,""",
+      """"extra":[1,2""",
+      """,3],"id":1}"""
+    )
+
+    def decodeAndRewrite(chunks: List[String], from: RequestID, to: RequestID): IO[Vector[ResponseFrame]] =
+      chunks
+        .map(s => Stream.chunk(Chunk.array(s.getBytes("UTF-8"))))
+        .reduce(_ ++ _)
+        .covary[IO]
+        .through(streams.decode)
+        .through(ResponseFrame.rewriteId(from, to))
+        .compile
+        .toVector
+
+    for
+      outSplit <- decodeAndRewrite(splitIdLast, RequestID.Num(123), RequestID.Txt("split-ok"))
+      outMid   <- decodeAndRewrite(midStreamId, RequestID.Num(123), RequestID.Num(999))
+      outFalse <- decodeAndRewrite(falseAlarmTopLevel, RequestID.Num(1), RequestID.Num(8))
+    yield
+      assertEquals(bytesOf(outSplit), """{"jsonrpc":"2.0","result":[1,2,3],"id":"split-ok"}""")
+      assertEquals(bytesOf(outMid), """{"jsonrpc":"2.0","result":[1,2,3],"id":999,"extra":[4,5,6,7]}""")
+      assertEquals(bytesOf(outFalse), """{"jsonrpc":"2.0","result":1,"extra":[1,2,3],"id":8}""")
+      // In midStreamId, the ",6,7" tail chunk must pass through as a separate Body frame (streamTail)
+      assert(outMid.exists(f => f.isInstanceOf[ResponseFrame.Body] && new String(f.bytes.toArray, "UTF-8") == ",6,7"))
   }
