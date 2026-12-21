@@ -23,7 +23,7 @@ class OutlierDetectionTest extends CatsEffectSuite:
   private def errorFrame(source: ErrorSource, code: Option[Int] = Some(-32603)): ResponseFrame =
     ResponseFrame.ErrorBodyEnd(
       Chunk.array("""{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"err"}}""".getBytes("UTF-8")),
-      Some(IDContext(RequestID.Num(1), 0, 0)),
+      IDContext(RequestID.Num(1), 0, 0),
       ErrorContext(source, code, Some("err"))
     )
 
@@ -158,7 +158,7 @@ class OutlierDetectionTest extends CatsEffectSuite:
       Chunk.array(
         """{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"daily limit exceeded"}}""".getBytes("UTF-8")
       ),
-      Some(IDContext(RequestID.Num(1), 0, 0)),
+      IDContext(RequestID.Num(1), 0, 0),
       ErrorContext(ErrorSource.Node, Some(-32005), Some("daily limit exceeded"))
     )
     val child = stubRemote(_ => Stream.emit(jsonRpcRateLimit))
@@ -261,7 +261,7 @@ class OutlierDetectionTest extends CatsEffectSuite:
   test("OutlierDetection resets consecutive failure streak on an interleaved success") {
     val okFrame = ResponseFrame.BodyEnd(
       Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"0x1"}""".getBytes("UTF-8")),
-      Some(IDContext(RequestID.Num(1), 0, 0))
+      IDContext(RequestID.Num(1), 0, 0)
     )
     val errFrame = errorFrame(ErrorSource.UpstreamHttp(503, "Service Unavailable"))
 

@@ -27,13 +27,13 @@ class AdaptiveRoutingLoadTest extends CatsEffectSuite:
   private def okFrame(tag: String): ResponseFrame =
     ResponseFrame.BodyEnd(
       Chunk.array(s"""{"jsonrpc":"2.0","id":1,"result":"$tag"}""".getBytes("UTF-8")),
-      Some(IDContext(RequestID.Num(1), 0, 0))
+      IDContext(RequestID.Num(1), 0, 0)
     )
 
   private def error503: ResponseFrame =
     ResponseFrame.ErrorBodyEnd(
       Chunk.array("""{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"503"}}""".getBytes("UTF-8")),
-      Some(IDContext(RequestID.Num(1), 0, 0)),
+      IDContext(RequestID.Num(1), 0, 0),
       ErrorContext(ErrorSource.UpstreamHttp(503, "Service Unavailable"), Some(-32603), Some("503"))
     )
 

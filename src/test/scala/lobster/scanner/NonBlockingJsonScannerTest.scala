@@ -8,6 +8,7 @@ import fs2.Chunk
 import fs2.Stream
 import java.nio.charset.StandardCharsets
 import lobster.ErrorSource
+import lobster.IDContext
 import lobster.RequestID
 import lobster.ResponseFrame
 import lobster.streams.decode
@@ -60,8 +61,8 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
   // IDs from boundary frames
   private def ids(frames: List[ResponseFrame]): List[Option[RequestID]] =
     frames.collect:
-      case ResponseFrame.BodyEnd(_, ctx, _)      => ctx.map(_.value)
-      case ResponseFrame.ErrorBodyEnd(_, ctx, _) => ctx.map(_.value)
+      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)      => Some(ctx.value)
+      case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => Some(ctx.value)
 
   // Concatenates all raw bytes from a list of frames (spanning one complete object)
   private def rawBytesOf(frames: List[ResponseFrame]): String =
@@ -73,8 +74,8 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     groupByObject(frames).flatMap { group =>
       val combined = group.flatMap(_.bytes.toArray.toSeq)
       val ctxOpt   = group.collectFirst {
-        case ResponseFrame.BodyEnd(_, Some(ctx), _)      => ctx
-        case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => ctx
+        case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)      => ctx
+        case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => ctx
       }
       ctxOpt.map(ctx => new String(combined.slice(ctx.from, ctx.to).toArray, StandardCharsets.UTF_8))
     }
@@ -538,7 +539,7 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
       assertEquals(rawBytesOf(frames), json)
       assert(frames.exists(_.isInstanceOf[ResponseFrame.ErrorBody]), s"expected streamed ErrorBody frames, got $frames")
       frames.last match
-        case ResponseFrame.ErrorBodyEnd(_, Some(ctx), err) =>
+        case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, err) =>
           assertEquals(ctx.value, RequestID.Num(7))
           assertEquals(err.source, ErrorSource.Node)
           assertEquals(err.code, Some(-32015))
@@ -629,9 +630,11 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
     import lobster.streams.encode
     val bodyChunk = Chunk.array(""""payload"""".getBytes(StandardCharsets.UTF_8))
     val frames    =
-      Stream.emit(ResponseFrame.Header(Chunk.array("""{"id":1,"result":""".getBytes(StandardCharsets.UTF_8)))) ++
-        Stream.emit(ResponseFrame.Body(bodyChunk)) ++
-        Stream.emit(ResponseFrame.BodyEnd(Chunk.array("}".getBytes(StandardCharsets.UTF_8)), None))
+      Stream.emit(
+        ResponseFrame.Header(Chunk.array("""{"id":1,"result":""".getBytes(StandardCharsets.UTF_8)), IDContext.Pending)
+      ) ++
+        Stream.emit(ResponseFrame.Body(bodyChunk, IDContext.Pending)) ++
+        Stream.emit(ResponseFrame.BodyEnd(Chunk.array("}".getBytes(StandardCharsets.UTF_8)), IDContext.Absent))
     frames
       .through(encode(Shape.Multiple))
       .compile
@@ -650,8 +653,8 @@ class NonBlockingJsonScannerTest extends CatsEffectSuite:
         .covary[IO]
         .through(decode)
         .evalTap {
-          case ResponseFrame.BodyEnd(_, Some(ctx), _) => seen.update(_ :+ ctx.value)
-          case _                                      => IO.unit
+          case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) => seen.update(_ :+ ctx.value)
+          case _                                                 => IO.unit
         }
         .compile
         .drain

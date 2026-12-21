@@ -31,7 +31,7 @@ object ResponseFrameTestSupport:
           frame match
             case ResponseFrame.Header(bytes, _) =>
               go(rest, acc ++ bytes)
-            case ResponseFrame.Body(bytes) =>
+            case ResponseFrame.Body(bytes, _) =>
               go(rest, acc ++ bytes)
             case ResponseFrame.ErrorHeader(bytes, _) =>
               go(rest, acc ++ bytes)

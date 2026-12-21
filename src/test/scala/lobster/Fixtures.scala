@@ -24,7 +24,7 @@ object Fixtures {
    * mirrors the depth/string-aware logic of the production scanner so cached entries store the
    * correct byte range.
    */
-  def idContextOf(bytes: Array[Byte], id: RequestID): IDContext =
+  def idContextOf(bytes: Array[Byte], id: RequestID): IDContext.Found =
     val needle = id match
       case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
       case RequestID.Txt(v) => s""""id":"$v"""".getBytes("UTF-8")
@@ -59,7 +59,7 @@ object Fixtures {
    * Build a BodyEnd whose IDContext is computed from the given bytes.
    */
   def bodyEnd(bytes: Array[Byte], id: RequestID): ResponseFrame.BodyEnd =
-    ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), Some(idContextOf(bytes, id)))
+    ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), idContextOf(bytes, id))
 
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)

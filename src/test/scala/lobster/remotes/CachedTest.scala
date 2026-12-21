@@ -390,9 +390,9 @@ class CachedTest extends munit.CatsEffectSuite {
                 val full = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"$bigBody"}""".getBytes("UTF-8")
                 val ctx  = Fixtures.idContextOf(full, r.id)
                 Stream(
-                  ResponseFrame.Header(fs2.Chunk.array(full.take(40))),
-                  ResponseFrame.Body(fs2.Chunk.array(full.slice(40, 100))),
-                  ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(100)), Some(ctx))
+                  ResponseFrame.Header(fs2.Chunk.array(full.take(40)), IDContext.Pending),
+                  ResponseFrame.Body(fs2.Chunk.array(full.slice(40, 100)), IDContext.Pending),
+                  ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(100)), ctx)
                 )
               else
                 val small = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":1}""".getBytes("UTF-8")
@@ -812,11 +812,11 @@ class CachedTest extends munit.CatsEffectSuite {
               val suffix = """"}""".getBytes("UTF-8")
               val full   = prefix ++ body1 ++ body2 ++ suffix
               val endCtx = Fixtures.idContextOf(full, r.id)
-              Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
+              Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), hCtx)) ++
                 Stream.exec(headerSent.complete(()).void *> followerJoined.get) ++
-                Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body1))) ++
-                Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body2))) ++
-                Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), Some(endCtx)))
+                Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body1), IDContext.Pending)) ++
+                Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body2), IDContext.Pending)) ++
+                Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), endCtx))
             }
           override def healthCheck: Check = Check.always
 
@@ -877,10 +877,10 @@ class CachedTest extends munit.CatsEffectSuite {
               val bodyEnd = s""":$idVal}""".getBytes("UTF-8") // ID value ends in BodyEnd!
               val full    = header ++ body ++ bodyEnd
               val endCtx  = Fixtures.idContextOf(full, r.id)
-              Stream.emit(ResponseFrame.Header(fs2.Chunk.array(header), None)) ++
-                Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body))) ++
+              Stream.emit(ResponseFrame.Header(fs2.Chunk.array(header), IDContext.Pending)) ++
+                Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body), IDContext.Pending)) ++
                 Stream.exec(bodyEmitted.complete(()).void *> releaseBodyEnd.get) ++
-                Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(bodyEnd), Some(endCtx)))
+                Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(bodyEnd), endCtx))
             }
           override def healthCheck: Check = Check.always
 
@@ -933,10 +933,13 @@ class CachedTest extends munit.CatsEffectSuite {
               val suffix = """"}""".getBytes("UTF-8")
               val full   = prefix ++ (piece * chunksCount).getBytes("UTF-8") ++ suffix
               val endCtx = Fixtures.idContextOf(full, r.id)
-              Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
+              Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), hCtx)) ++
                 Stream.exec(followerJoined.get) ++
-                Stream.emits(List.fill(chunksCount)(ResponseFrame.Body(fs2.Chunk.array(piece.getBytes("UTF-8"))))) ++
-                Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), Some(endCtx)))
+                Stream.emits(
+                  List
+                    .fill(chunksCount)(ResponseFrame.Body(fs2.Chunk.array(piece.getBytes("UTF-8")), IDContext.Pending))
+                ) ++
+                Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), endCtx))
             }
           override def healthCheck: Check = Check.always
 
@@ -991,8 +994,8 @@ class CachedTest extends munit.CatsEffectSuite {
               if n == 1 then
                 val bogusCtx = IDContext(r.id, from = 0, to = bytes.length + 50) // Out of range!
                 Stream.exec(started.complete(()).void *> release.get) ++
-                  Stream.emit(ResponseFrame.Header(fs2.Chunk.empty, None)) ++
-                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), Some(bogusCtx)))
+                  Stream.emit(ResponseFrame.Header(fs2.Chunk.empty, IDContext.Pending)) ++
+                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(bytes), bogusCtx))
               else Stream.emit(Fixtures.bodyEnd(bytes, r.id))
             }
           override def healthCheck: Check = Check.always
@@ -1109,10 +1112,10 @@ class CachedTest extends munit.CatsEffectSuite {
             val full   = prefix ++ body ++ suffix
             val endCtx = Fixtures.idContextOf(full, r.id)
             // Yield between Header and Body so the intra-batch follower can grab rpcObjectSyncPipe(sem) first
-            Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
+            Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), hCtx)) ++
               Stream.exec(headerEmitted.complete(()).void *> IO.sleep(40.millis)) ++
-              Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body))) ++
-              Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), Some(endCtx)))
+              Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body), IDContext.Pending)) ++
+              Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), endCtx))
           override def healthCheck: Check = Check.always
 
         _ <- Cached.resource(inner, cache, 30.seconds, "test-batch-dup-deadlock").use { cached =>
@@ -1157,13 +1160,13 @@ class CachedTest extends munit.CatsEffectSuite {
               val full   = prefix ++ body ++ suffix
               val endCtx = Fixtures.idContextOf(full, r.id)
               if r.method.value == "mA" then
-                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
+                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), hCtx)) ++
                   Stream.exec(headerSent.complete(()).void *> followerGotHdr.get *> batchCanceled.get) ++
-                  Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body))) ++
-                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), Some(endCtx)))
+                  Stream.emit(ResponseFrame.Body(fs2.Chunk.array(body), IDContext.Pending)) ++
+                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(suffix), endCtx))
               else
-                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
-                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(body ++ suffix), Some(endCtx)))
+                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), hCtx)) ++
+                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(body ++ suffix), endCtx))
             }
           override def healthCheck: Check = Check.always
 
@@ -1478,8 +1481,8 @@ class CachedTest extends munit.CatsEffectSuite {
           val prefix = """{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")
           val hCtx   = Fixtures.idContextOf(prefix, RequestID.Num(1))
           Stream(
-            ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx)),
-            ResponseFrame.Body(fs2.Chunk.array("truncated".getBytes("UTF-8")))
+            ResponseFrame.Header(fs2.Chunk.array(prefix), hCtx),
+            ResponseFrame.Body(fs2.Chunk.array("truncated".getBytes("UTF-8")), IDContext.Pending)
           )
         override def healthCheck: Check = Check.always
 
@@ -1514,7 +1517,7 @@ class CachedTest extends munit.CatsEffectSuite {
                 Stream.exec(started.complete(()).void *> release.get) ++ Stream(
                   ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx),
                   ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx),
-                  ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx)
+                  ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), idCtx, errCtx)
                 )
               else
                 val ok = jsonResp(r.id, "recovered".asJson).noSpaces.getBytes("UTF-8")
@@ -1570,7 +1573,7 @@ class CachedTest extends munit.CatsEffectSuite {
               case 2 =>
                 val prefix = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"""".getBytes("UTF-8")
                 val hCtx   = Fixtures.idContextOf(prefix, r.id)
-                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx))) ++
+                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(prefix), hCtx)) ++
                   Stream.exec(hdrEmitted.complete(()).void *> folGotHdr.get) ++
                   Stream.raiseError[IO](boom)
               case _ =>
@@ -1615,9 +1618,9 @@ class CachedTest extends munit.CatsEffectSuite {
           val end    = s"""","id":${r.id.show}}""".getBytes("UTF-8")
           val endCtx = Fixtures.idContextOf(header ++ body ++ end, r.id)
           Stream(
-            ResponseFrame.Header(fs2.Chunk.array(header), None),
-            ResponseFrame.Body(fs2.Chunk.array(body)),
-            ResponseFrame.BodyEnd(fs2.Chunk.array(end), Some(endCtx))
+            ResponseFrame.Header(fs2.Chunk.array(header), IDContext.Pending),
+            ResponseFrame.Body(fs2.Chunk.array(body), IDContext.Pending),
+            ResponseFrame.BodyEnd(fs2.Chunk.array(end), endCtx)
           )
         override def healthCheck: Check = Check.always
 
@@ -1663,9 +1666,9 @@ class CachedTest extends munit.CatsEffectSuite {
                     val hCtx = Fixtures.idContextOf(h, r.id)
                     val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
                     Stream(
-                      ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx)),
-                      ResponseFrame.Body(fs2.Chunk.array(b)),
-                      ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                      ResponseFrame.Header(fs2.Chunk.array(h), hCtx),
+                      ResponseFrame.Body(fs2.Chunk.array(b), IDContext.Pending),
+                      ResponseFrame.BodyEnd(fs2.Chunk.array(e), eCtx)
                     )
                   else
                     val h    = """{"jsonrpc":"2.0","result":"""".getBytes("UTF-8")
@@ -1673,9 +1676,9 @@ class CachedTest extends munit.CatsEffectSuite {
                     val e    = s"""","id":${r.id.show}}""".getBytes("UTF-8")
                     val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
                     Stream(
-                      ResponseFrame.Header(fs2.Chunk.array(h), None),
-                      ResponseFrame.Body(fs2.Chunk.array(b)),
-                      ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                      ResponseFrame.Header(fs2.Chunk.array(h), IDContext.Pending),
+                      ResponseFrame.Body(fs2.Chunk.array(b), IDContext.Pending),
+                      ResponseFrame.BodyEnd(fs2.Chunk.array(e), eCtx)
                     )
                 }
             }
@@ -1772,9 +1775,9 @@ class CachedTest extends munit.CatsEffectSuite {
                 val e    = """"}""".getBytes("UTF-8")
                 val hCtx = Fixtures.idContextOf(h, r.id)
                 val eCtx = Fixtures.idContextOf(h ++ e, r.id)
-                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx))) ++
+                Stream.emit(ResponseFrame.Header(fs2.Chunk.array(h), hCtx)) ++
                   Stream.exec(overflowedOnce.complete(()).void *> releaseFirst.get) ++
-                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx)))
+                  Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(e), eCtx))
               case 2 =>
                 // Second single request for "mErr" enters ErrorStreaming on ErrorHeader
                 val r     = req.body.values.head
@@ -1785,7 +1788,7 @@ class CachedTest extends munit.CatsEffectSuite {
                 Stream.emit(ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx)) ++
                   Stream.exec(releaseFirst.get) ++
                   Stream.emit(ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx)) ++
-                  Stream.emit(ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx))
+                  Stream.emit(ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), idCtx, errCtx))
               case _ =>
                 // Batch call: both mBig (oversized) and mErr (multi-frame error) are Slot.Fallback or Slot.Leader!
                 Stream.emits(req.body.toList).flatMap { r =>
@@ -1796,9 +1799,9 @@ class CachedTest extends munit.CatsEffectSuite {
                     val hCtx = Fixtures.idContextOf(h, r.id)
                     val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
                     Stream(
-                      ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx)),
-                      ResponseFrame.Body(fs2.Chunk.array(b)),
-                      ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                      ResponseFrame.Header(fs2.Chunk.array(h), hCtx),
+                      ResponseFrame.Body(fs2.Chunk.array(b), IDContext.Pending),
+                      ResponseFrame.BodyEnd(fs2.Chunk.array(e), eCtx)
                     )
                   else
                     val e0    = s"""{"jsonrpc":"2.0","id":${r.id.show},"error":{"code":-32001,"""
@@ -1808,7 +1811,7 @@ class CachedTest extends munit.CatsEffectSuite {
                     Stream(
                       ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx),
                       ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx),
-                      ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx)
+                      ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), idCtx, errCtx)
                     )
                 }
             }
@@ -1870,7 +1873,7 @@ class CachedTest extends munit.CatsEffectSuite {
               Stream(
                 ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx),
                 ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx),
-                ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx)
+                ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), idCtx, errCtx)
               )
             else Stream.emit(Fixtures.bodyEnd(jsonResp(r.id, 1.asJson).noSpaces.getBytes("UTF-8"), r.id))
           }
@@ -1956,16 +1959,16 @@ class CachedTest extends munit.CatsEffectSuite {
                 val eCtx = Fixtures.idContextOf(h ++ e, r.id)
                 val gate = if n == 1 then Stream.exec(started.complete(()).void *> release.get) else Stream.empty
                 gate ++ Stream(
-                  ResponseFrame.Header(fs2.Chunk.array(h), None),
-                  ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                  ResponseFrame.Header(fs2.Chunk.array(h), IDContext.Pending),
+                  ResponseFrame.BodyEnd(fs2.Chunk.array(e), eCtx)
                 )
               else
                 val h    = """{"jsonrpc":"2.0","result":"""".getBytes("UTF-8")
                 val e    = s"""$bigPayload","id":${r.id.show}}""".getBytes("UTF-8")
                 val eCtx = Fixtures.idContextOf(h ++ e, r.id)
                 Stream(
-                  ResponseFrame.Header(fs2.Chunk.array(h), None),
-                  ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                  ResponseFrame.Header(fs2.Chunk.array(h), IDContext.Pending),
+                  ResponseFrame.BodyEnd(fs2.Chunk.array(e), eCtx)
                 )
             }
           override def healthCheck: Check = Check.always
@@ -2016,9 +2019,9 @@ class CachedTest extends munit.CatsEffectSuite {
               val hCtx = Fixtures.idContextOf(h, r.id)
               val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
               Stream(
-                ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx)),
-                ResponseFrame.Body(fs2.Chunk.array(b)),
-                ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                ResponseFrame.Header(fs2.Chunk.array(h), hCtx),
+                ResponseFrame.Body(fs2.Chunk.array(b), IDContext.Pending),
+                ResponseFrame.BodyEnd(fs2.Chunk.array(e), eCtx)
               )
             else
               val e0    = s"""{"jsonrpc":"2.0","id":${r.id.show},"error":{"code":-32005,"""
@@ -2028,7 +2031,7 @@ class CachedTest extends munit.CatsEffectSuite {
               Stream(
                 ResponseFrame.ErrorHeader(fs2.Chunk.array(e0.getBytes("UTF-8")), errCtx),
                 ResponseFrame.ErrorBody(fs2.Chunk.array(e1.getBytes("UTF-8")), errCtx),
-                ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), Some(idCtx), errCtx)
+                ResponseFrame.ErrorBodyEnd(fs2.Chunk.array(e2.getBytes("UTF-8")), idCtx, errCtx)
               )
           }
         override def healthCheck: Check = Check.always
@@ -2079,10 +2082,10 @@ class CachedTest extends munit.CatsEffectSuite {
             val full = f0 ++ f1 ++ f2
             val ctx  = Fixtures.idContextOf(full, r.id)
             Stream.eval(calls.update(_ + 1)).flatMap { _ =>
-              Stream.emit(ResponseFrame.Header(fs2.Chunk.array(f0), None)) ++
-                Stream.emit(ResponseFrame.Body(fs2.Chunk.array(f1))) ++
+              Stream.emit(ResponseFrame.Header(fs2.Chunk.array(f0), IDContext.Pending)) ++
+                Stream.emit(ResponseFrame.Body(fs2.Chunk.array(f1), IDContext.Pending)) ++
                 Stream.exec(bodySent.complete(()).void *> release.get) ++
-                Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(f2), Some(ctx)))
+                Stream.emit(ResponseFrame.BodyEnd(fs2.Chunk.array(f2), ctx))
             }
           override def healthCheck: Check = Check.always
 
@@ -2210,8 +2213,8 @@ class CachedTest extends munit.CatsEffectSuite {
           val prefix = s"""{"jsonrpc":"2.0","id":${r1.id.show},"result":"""".getBytes("UTF-8")
           val hCtx   = Fixtures.idContextOf(prefix, r1.id)
           Stream(
-            ResponseFrame.Header(fs2.Chunk.array(prefix), Some(hCtx)),
-            ResponseFrame.Body(fs2.Chunk.array("truncated".getBytes("UTF-8")))
+            ResponseFrame.Header(fs2.Chunk.array(prefix), hCtx),
+            ResponseFrame.Body(fs2.Chunk.array("truncated".getBytes("UTF-8")), IDContext.Pending)
           )
         override def healthCheck: Check = Check.always
 
@@ -2245,9 +2248,9 @@ class CachedTest extends munit.CatsEffectSuite {
             val eCtx = Fixtures.idContextOf(h ++ b ++ e, r.id)
             Stream.eval(calls.update(_ + 1)).flatMap { _ =>
               Stream(
-                ResponseFrame.Header(fs2.Chunk.array(h), Some(hCtx)),
-                ResponseFrame.Body(fs2.Chunk.array(b)),
-                ResponseFrame.BodyEnd(fs2.Chunk.array(e), Some(eCtx))
+                ResponseFrame.Header(fs2.Chunk.array(h), hCtx),
+                ResponseFrame.Body(fs2.Chunk.array(b), IDContext.Pending),
+                ResponseFrame.BodyEnd(fs2.Chunk.array(e), eCtx)
               )
             }
           override def healthCheck: Check = Check.always
@@ -2280,9 +2283,9 @@ class CachedTest extends munit.CatsEffectSuite {
     val full     = hdrBytes ++ bdyBytes ++ endBytes
     val fullCtx  = Fixtures.idContextOf(full, RequestID.Num(1))
     val frames   = List(
-      ResponseFrame.Header(fs2.Chunk.array(hdrBytes), Some(Fixtures.idContextOf(hdrBytes, RequestID.Num(1)))),
-      ResponseFrame.Body(fs2.Chunk.array(bdyBytes)),
-      ResponseFrame.BodyEnd(fs2.Chunk.array(endBytes), Some(fullCtx), None)
+      ResponseFrame.Header(fs2.Chunk.array(hdrBytes), Fixtures.idContextOf(hdrBytes, RequestID.Num(1))),
+      ResponseFrame.Body(fs2.Chunk.array(bdyBytes), IDContext.Pending),
+      ResponseFrame.BodyEnd(fs2.Chunk.array(endBytes), fullCtx, None)
     )
 
     def runWithMaxBytes(wsTransport: Transport, maxBytes: Long): IO[Int] =
@@ -2567,9 +2570,9 @@ object CachedTest:
           val third = full.length / 3
           val ctx   = Fixtures.idContextOf(full, r.id)
           List(
-            ResponseFrame.Header(fs2.Chunk.array(full.take(third))),
-            ResponseFrame.Body(fs2.Chunk.array(full.slice(third, third * 2))),
-            ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(third * 2)), Some(ctx))
+            ResponseFrame.Header(fs2.Chunk.array(full.take(third)), IDContext.Pending),
+            ResponseFrame.Body(fs2.Chunk.array(full.slice(third, third * 2)), IDContext.Pending),
+            ResponseFrame.BodyEnd(fs2.Chunk.array(full.drop(third * 2)), ctx)
           )
         }
         Stream.emits(frames)
@@ -2586,8 +2589,8 @@ object CachedTest:
           val full = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
           val ctx  = Fixtures.idContextOf(full, r.id)
           List(
-            ResponseFrame.Header(fs2.Chunk.array(full)),
-            ResponseFrame.BodyEnd(fs2.Chunk.empty, Some(ctx))
+            ResponseFrame.Header(fs2.Chunk.array(full), IDContext.Pending),
+            ResponseFrame.BodyEnd(fs2.Chunk.empty, ctx)
           )
         }
         Stream.emits(frames)
@@ -2611,8 +2614,8 @@ object CachedTest:
           val full         = headerBytes ++ bodyEndBytes
           val ctx          = Fixtures.idContextOf(full, r.id)
           List(
-            ResponseFrame.Header(fs2.Chunk.array(headerBytes)),
-            ResponseFrame.BodyEnd(fs2.Chunk.array(bodyEndBytes), Some(ctx))
+            ResponseFrame.Header(fs2.Chunk.array(headerBytes), IDContext.Pending),
+            ResponseFrame.BodyEnd(fs2.Chunk.array(bodyEndBytes), ctx)
           )
         }
         Stream.emits(frames)

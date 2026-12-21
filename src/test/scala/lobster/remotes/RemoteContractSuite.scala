@@ -58,7 +58,7 @@ trait RemoteContractSuite extends CatsEffectSuite:
       blockingInner = new Remote:
         override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
           val hdrBytes = """{"jsonrpc":"2.0","id":1,"result":""".getBytes(UTF_8)
-          val hdr = ResponseFrame.Header(Chunk.array(hdrBytes), Some(Fixtures.idContextOf(hdrBytes, RequestID.Num(1))))
+          val hdr      = ResponseFrame.Header(Chunk.array(hdrBytes), Fixtures.idContextOf(hdrBytes, RequestID.Num(1)))
           Stream.emit(hdr) ++ Stream.exec(started.complete(()) *> release.get)
         override val healthCheck: Check = Check(true)
       _ <- wrapRemote(blockingInner).use { remote =>
@@ -79,7 +79,7 @@ trait RemoteContractSuite extends CatsEffectSuite:
     val failingInner = new Remote:
       override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
         val hdrBytes = """{"jsonrpc":"2.0","id":1,"result":""".getBytes(UTF_8)
-        val hdr = ResponseFrame.Header(Chunk.array(hdrBytes), Some(Fixtures.idContextOf(hdrBytes, RequestID.Num(1))))
+        val hdr      = ResponseFrame.Header(Chunk.array(hdrBytes), Fixtures.idContextOf(hdrBytes, RequestID.Num(1)))
         Stream.emit(hdr) ++ Stream.raiseError[IO](boom)
       override val healthCheck: Check = Check(true)
 

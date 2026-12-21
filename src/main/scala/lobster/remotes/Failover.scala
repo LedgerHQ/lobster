@@ -87,8 +87,8 @@ class Failover(
               case Left(frame)     => Stream.emit(frame)
               case Right(errChunk) =>
                 val retries = errChunk.flatMap {
-                  case ResponseFrame.ErrorBodyEnd(_, Some(ctx), _) => Chunk.from(req.byID.get(ctx.value))
-                  case _                                           => Chunk.empty
+                  case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => Chunk.from(req.byID.get(ctx.value))
+                  case _                                                      => Chunk.empty
                 }
                 if retries.isEmpty then Stream.chunk(errChunk)
                 else

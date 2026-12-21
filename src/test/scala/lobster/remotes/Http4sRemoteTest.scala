@@ -111,7 +111,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   test("__lobster_origin is not present when BodyEnd carries no metadata") {
     // frames produced by decode + no injectOriginMetadata pipe (metadata = None by default)
     val raw    = """{"jsonrpc":"2.0","id":1,"result":99}""".getBytes("UTF-8")
-    val frames = List[ResponseFrame](ResponseFrame.BodyEnd(fs2.Chunk.array(raw), None))
+    val frames = List[ResponseFrame](ResponseFrame.BodyEnd(fs2.Chunk.array(raw), IDContext.Absent))
     Stream
       .emits[IO, ResponseFrame](frames)
       .through(encode(Shape.Single))

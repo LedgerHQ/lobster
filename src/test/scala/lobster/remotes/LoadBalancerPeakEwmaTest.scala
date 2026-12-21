@@ -25,7 +25,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
   private def okFrame(tag: String): ResponseFrame =
     ResponseFrame.BodyEnd(
       Chunk.array(s"""{"jsonrpc":"2.0","id":1,"result":"$tag"}""".getBytes("UTF-8")),
-      Some(IDContext(RequestID.Num(1), 0, 0))
+      IDContext(RequestID.Num(1), 0, 0)
     )
 
   private def timedRemote(tag: String, delay: FiniteDuration, hits: Ref[IO, Int], check: Check = Check.always): Remote =
@@ -123,7 +123,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
   test("LoadBalancer.peakEwma ignores latency for JSON-RPC errors matched by custom isFailure predicate") {
     val rateLimitFrame = ResponseFrame.ErrorBodyEnd(
       Chunk.array("""{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"rate limit"}}""".getBytes("UTF-8")),
-      Some(IDContext(RequestID.Num(1), 0, 0)),
+      IDContext(RequestID.Num(1), 0, 0),
       ErrorContext(ErrorSource.Node, Some(-32005), Some("rate limit"))
     )
     for
@@ -294,7 +294,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
               .as(
                 ResponseFrame.ErrorBodyEnd(
                   Chunk.empty,
-                  None,
+                  IDContext.Absent,
                   ErrorContext(ErrorSource.UpstreamHttp(503, "Service Unavailable"))
                 )
               )
@@ -363,7 +363,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
               case true =>
                 ResponseFrame.ErrorBodyEnd(
                   Chunk.empty,
-                  None,
+                  IDContext.Absent,
                   ErrorContext(ErrorSource.UpstreamHttp(503, "Service Unavailable"))
                 )
               case false => okFrame("flaky")
@@ -455,7 +455,12 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     val fastUpstream = new Remote:
       override val healthCheck: Check                                = Check.always
       override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-        Stream.emit(ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")))) ++
+        Stream.emit(
+          ResponseFrame.Header(
+            Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")),
+            IDContext.Pending
+          )
+        ) ++
           Stream.emit(okFrame("ok"))
 
     for

@@ -65,12 +65,14 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
                     val frame = chunk(idx)
                     val next  = pending + frame.byteSize
                     frame match
-                      case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
+                      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) =>
                         loop(idx + 1, 0L, recordSuccess(req, ctx.value, next) :: actions)
-                      case ResponseFrame.BodyEnd(_, None, _) =>
+                      case ResponseFrame.BodyEnd(_, IDContext.Absent, _) =>
                         loop(idx + 1, 0L, actions)
-                      case ResponseFrame.ErrorBodyEnd(_, ctx, _) =>
-                        loop(idx + 1, 0L, recordError(req, ctx.map(_.value).getOrElse(RequestID.Num(0))) :: actions)
+                      case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) =>
+                        loop(idx + 1, 0L, recordError(req, ctx.value) :: actions)
+                      case ResponseFrame.ErrorBodyEnd(_, IDContext.Absent, _) =>
+                        loop(idx + 1, 0L, recordError(req, RequestID.Num(0)) :: actions)
                       case _ =>
                         loop(idx + 1, next, actions)
                 loop(0, pendingBytes, Nil)
@@ -88,10 +90,12 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
                   if idx == len then Instrumented.evalActions(actions, Pull.output(chunk) >> go(tail))
                   else
                     chunk(idx) match
-                      case ResponseFrame.BodyEnd(_, Some(ctx), _) =>
+                      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) =>
                         loop(idx + 1, recordSuccess(req, ctx.value, 0L) :: actions)
-                      case ResponseFrame.ErrorBodyEnd(_, ctx, _) =>
-                        loop(idx + 1, recordError(req, ctx.map(_.value).getOrElse(RequestID.Num(0))) :: actions)
+                      case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) =>
+                        loop(idx + 1, recordError(req, ctx.value) :: actions)
+                      case ResponseFrame.ErrorBodyEnd(_, IDContext.Absent, _) =>
+                        loop(idx + 1, recordError(req, RequestID.Num(0)) :: actions)
                       case _ =>
                         loop(idx + 1, actions)
                 loop(0, Nil)

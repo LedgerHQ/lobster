@@ -94,7 +94,7 @@ private[lobster] object FlightRouter:
     case Complete(target: Target)
     case Fail(target: Target, err: Throwable)
 
-  type StoreFn = (RequestID, Array[Byte], IDContext, Option[Chunk[Byte]]) => IO[Unit]
+  type StoreFn = (RequestID, Array[Byte], IDContext.Found, Option[Chunk[Byte]]) => IO[Unit]
 
   private def stepResultAcc(
       t: Target,
@@ -183,10 +183,10 @@ private[lobster] object FlightRouter:
     def soleTarget(rem: Map[RequestID, Target]): Option[Target] =
       if rem.size == 1 then Some(rem.values.head) else None
 
-    def resolve(rem: Map[RequestID, Target], id: Option[IDContext]): Option[Target] =
+    def resolve(rem: Map[RequestID, Target], id: IDContext.Final): Option[Target] =
       id match
-        case Some(ctx) => rem.get(ctx.value)
-        case None      => if st.singleTarget then soleTarget(rem) else None
+        case ctx: IDContext.Found => rem.get(ctx.value)
+        case IDContext.Absent     => if st.singleTarget then soleTarget(rem) else None
 
     def recordFallbackError(frames: NonEmptyList[ResponseFrame]): EofFallback =
       st.eofFallback match
@@ -198,7 +198,7 @@ private[lobster] object FlightRouter:
 
     def startHeader(base: RouterState.Active, h: ResponseFrame.Header): (RouterState.Active, List[Action]) =
       h.id match
-        case Some(ctx) =>
+        case ctx: IDContext.Found =>
           base.remaining.get(ctx.value) match
             case Some(t) =>
               val (acc, actions) =
@@ -206,7 +206,7 @@ private[lobster] object FlightRouter:
               (base.copy(phase = StreamingResult(t, acc)), actions)
             case None =>
               (base.copy(phase = Skipping), Nil)
-        case None =>
+        case IDContext.Absent | IDContext.Pending =>
           if base.singleTarget then
             soleTarget(base.remaining) match
               case Some(t) =>
@@ -287,7 +287,7 @@ private[lobster] object FlightRouter:
           case None => (st, Nil)
       case (Idle, errEnd: ResponseFrame.ErrorBodyEnd) =>
         errEnd.id match
-          case Some(ctx) =>
+          case ctx: IDContext.Found =>
             st.remaining.get(ctx.value) match
               case Some(t) =>
                 (
@@ -295,7 +295,7 @@ private[lobster] object FlightRouter:
                   List(Action.Evict(t), Action.Publish(t, errEnd), Action.Complete(t))
                 )
               case None => (st, Nil)
-          case None =>
+          case IDContext.Absent =>
             if errEnd.byteSize <= maxBufferBytes then
               (st.copy(phase = Idle, eofFallback = recordFallbackError(NonEmptyList.one(errEnd))), Nil)
             else (st.copy(phase = Idle), Nil)
@@ -305,7 +305,10 @@ private[lobster] object FlightRouter:
         val (nextAcc, actions) = stepResultAcc(t, acc, b, maxBytes, shouldStore, isEnd = false)
         (st.copy(phase = StreamingResult(t, nextAcc)), actions)
       case (StreamingResult(t, acc), e: ResponseFrame.BodyEnd) =>
-        if e.id.forall(_.value == t.id) then
+        val matchesTarget = e.id match
+          case ctx: IDContext.Found => ctx.value == t.id
+          case IDContext.Absent     => true
+        if matchesTarget then
           val (_, actions) = stepResultAcc(t, acc, e, maxBytes, shouldStore, isEnd = true)
           (st.copy(phase = Idle, remaining = st.remaining - t.id), actions)
         else failStreaming(t, "upstream BodyEnd id mismatched active target")
@@ -316,7 +319,10 @@ private[lobster] object FlightRouter:
       case (StreamingError(t), eb: ResponseFrame.ErrorBody) =>
         (st, List(Action.Publish(t, eb)))
       case (StreamingError(t), errEnd: ResponseFrame.ErrorBodyEnd) =>
-        if errEnd.id.forall(_.value == t.id) then
+        val matchesTarget = errEnd.id match
+          case ctx: IDContext.Found => ctx.value == t.id
+          case IDContext.Absent     => true
+        if matchesTarget then
           (
             st.copy(phase = Idle, remaining = st.remaining - t.id),
             List(Action.Publish(t, errEnd), Action.Complete(t))
@@ -356,20 +362,25 @@ private[lobster] object FlightRouter:
         else (st.copy(phase = BufferingError(frames :+ eb, nextBytes)), Nil)
       case (BufferingError(frames, bytes), errEnd: ResponseFrame.ErrorBodyEnd) =>
         if bytes + errEnd.byteSize > maxBufferBytes then
-          errEnd.id.flatMap(ctx => st.remaining.get(ctx.value)) match
-            case Some(t) =>
-              (
-                st.copy(phase = Idle, remaining = st.remaining - t.id),
-                List(Action.Fail(t, new IOException(s"buffered batch error exceeded maxBufferBytes=$maxBufferBytes")))
-              )
-            case None => (st.copy(phase = Idle), Nil)
+          errEnd.id match
+            case ctx: IDContext.Found =>
+              st.remaining.get(ctx.value) match
+                case Some(t) =>
+                  (
+                    st.copy(phase = Idle, remaining = st.remaining - t.id),
+                    List(
+                      Action.Fail(t, new IOException(s"buffered batch error exceeded maxBufferBytes=$maxBufferBytes"))
+                    )
+                  )
+                case None => (st.copy(phase = Idle), Nil)
+            case IDContext.Absent => (st.copy(phase = Idle), Nil)
         else
           errEnd.id match
-            case Some(ctx) =>
+            case ctx: IDContext.Found =>
               st.remaining.get(ctx.value) match
                 case Some(t) => finishBufferedError(t, frames :+ errEnd)
                 case None    => (st.copy(phase = Idle), Nil)
-            case None =>
+            case IDContext.Absent =>
               val errFrames = NonEmptyList.fromList(frames.toList) match
                 case Some(nel) => nel.append(errEnd)
                 case None      => NonEmptyList.one(errEnd)
@@ -389,13 +400,16 @@ private[lobster] object FlightRouter:
             )
           case None => (st.copy(phase = Idle), Nil)
       case (Oversized, errEnd: ResponseFrame.ErrorBodyEnd) =>
-        errEnd.id.flatMap(ctx => st.remaining.get(ctx.value)) match
-          case Some(t) =>
-            (
-              st.copy(phase = Idle, remaining = st.remaining - t.id),
-              List(Action.Fail(t, new IOException(s"buffered batch error exceeded maxBufferBytes=$maxBufferBytes")))
-            )
-          case None => (st.copy(phase = Idle), Nil)
+        errEnd.id match
+          case ctx: IDContext.Found =>
+            st.remaining.get(ctx.value) match
+              case Some(t) =>
+                (
+                  st.copy(phase = Idle, remaining = st.remaining - t.id),
+                  List(Action.Fail(t, new IOException(s"buffered batch error exceeded maxBufferBytes=$maxBufferBytes")))
+                )
+              case None => (st.copy(phase = Idle), Nil)
+          case IDContext.Absent => (st.copy(phase = Idle), Nil)
 
       // --- Skipping ---
       case (Skipping, _: ResponseFrame.Body | _: ResponseFrame.ErrorBody) =>
