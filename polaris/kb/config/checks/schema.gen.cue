@@ -36,16 +36,6 @@ configSchemaCatalog: {
 				{name: "maxBytes", scalaType: "Long", required: true},
 			]
 		}
-		"#Coalesce": {
-			cueDef:        "#Coalesce"
-			scalaClass:    "RemoteDesc.Coalesce"
-			discriminator: "Coalesce"
-			fields: [
-				{name: "remote", scalaType: "RemoteDesc", required: true},
-				{name: "name", scalaType: "String", required: true},
-				{name: "batchObjectMaxBytes", scalaType: "Int", required: false},
-			]
-		}
 		"#Deny": {
 			cueDef:        "#Deny"
 			scalaClass:    "RemoteDesc.Deny"
@@ -319,6 +309,6 @@ configSchemaCatalog: {
 		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
-		Remote:               ["Backpressure", "Cache", "Coalesce", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
+		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
 	}
 }
