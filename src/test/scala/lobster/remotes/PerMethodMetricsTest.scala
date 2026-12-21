@@ -275,41 +275,49 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
     val r1        = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("method_a", id = 1))))
     val r2        = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("method_a", id = 2))))
 
-    MetricsProbe
-      .collect { meter =>
-        for
-          started <- cats.effect.Deferred[IO, Unit]
-          release <- cats.effect.Deferred[IO, Unit]
-          _       <- ResponseCache.of(cacheDesc).use { cache =>
-            Instruments.init(meter).flatMap { instruments =>
-              val inner = new Remote:
-                override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-                  Stream.exec(started.complete(()).void *> release.get) ++
-                    Stream.emits(req.body.toList.map { r =>
-                      val bytes = jsonRespBytes(r.id, 42)
-                      Fixtures.bodyEnd(bytes, r.id)
-                    })
-                override def healthCheck: Check = Check.always
+    org.typelevel.otel4s.sdk.testkit.metrics.MetricsTestkit.inMemory[IO]().use { testkit =>
+      def awaitCoalesced: IO[Unit] =
+        testkit.collectMetrics.flatMap { metrics =>
+          val joined = MetricsProbe
+            .counterPoints(metrics.toList, "lobster_remote_cache_hit_number")
+            .exists(p => p.attributes.get("outcome").contains("coalesced") && p.value >= 1L)
+          if joined then IO.unit else IO.sleep(5.millis) *> awaitCoalesced
+        }
 
-              Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
-                for
-                  f1 <- cached(r1).compile.drain.start
-                  _  <- started.get
-                  f2 <- cached(r2).compile.drain.start
-                  _  <- IO.sleep(50.millis) *> release.complete(())
-                  _  <- f1.joinWithNever
-                  _  <- f2.joinWithNever
-                yield ()
-              }
+      for
+        meter   <- testkit.meterProvider.get("test")
+        started <- cats.effect.Deferred[IO, Unit]
+        release <- cats.effect.Deferred[IO, Unit]
+        _       <- ResponseCache.of(cacheDesc).use { cache =>
+          Instruments.init(meter).flatMap { instruments =>
+            val inner = new Remote:
+              override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+                Stream.exec(started.complete(()).void *> release.get) ++
+                  Stream.emits(req.body.toList.map { r =>
+                    val bytes = jsonRespBytes(r.id, 42)
+                    Fixtures.bodyEnd(bytes, r.id)
+                  })
+              override def healthCheck: Check = Check.always
+
+            Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
+              for
+                f1 <- cached(r1).compile.drain.start
+                _  <- started.get.timeout(5.seconds)
+                f2 <- cached(r2).compile.drain.start
+                _  <- awaitCoalesced.timeout(5.seconds)
+                _  <- release.complete(())
+                _  <- f1.joinWithNever
+                _  <- f2.joinWithNever
+              yield ()
             }
           }
-        yield ()
-      }
-      .map { metrics =>
-        val points = MetricsProbe.counterPoints(metrics, "lobster_remote_cache_hit_number")
+        }
+        metrics <- testkit.collectMetrics
+      yield
+        val points = MetricsProbe.counterPoints(metrics.toList, "lobster_remote_cache_hit_number")
         val byOut  = points.map(p => attr(p, "outcome") -> p.value).toMap
         assertEquals(byOut, Map("miss" -> 1L, "coalesced" -> 1L))
-      }
+    }
   }
 }
 

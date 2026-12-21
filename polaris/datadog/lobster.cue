@@ -124,11 +124,10 @@ dashboards: lobster: #Dashboard & {
 				#Value & {
 					title: "Cache Hit Rate"
 					queries: {
-						hits:      "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:hit}.as_count()"
-						coalesced: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:coalesced}.as_count()"
-						misses:    "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:miss}.as_count()"
+						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)}.as_count()"
+						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method}.as_count()"
 					}
-					formula:    "100 * (default_zero(hits) + default_zero(coalesced)) / (default_zero(hits) + default_zero(coalesced) + default_zero(misses))"
+					formula:    "100 * default_zero(served) / total"
 					aggregator: "sum"
 					unit:       #Percent
 					precision:  1
@@ -500,11 +499,10 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Cache Hit Rate (%) by Remote"
 					queries: {
-						hits:      "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:hit} by {instance_name,datacenter,remote.name}.as_count()"
-						coalesced: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:coalesced} by {instance_name,datacenter,remote.name}.as_count()"
-						misses:    "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:miss} by {instance_name,datacenter,remote.name}.as_count()"
+						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)} by {instance_name,datacenter,remote.name}.as_count()"
+						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method} by {instance_name,datacenter,remote.name}.as_count()"
 					}
-					formulas: [{formula: "100 * (default_zero(hits) + default_zero(coalesced)) / (default_zero(hits) + default_zero(coalesced) + default_zero(misses))", alias: "hit rate %"}]
+					formulas: [{formula: "100 * default_zero(served) / total", alias: "hit rate %"}]
 					unit:     #Percent
 					palette:  "green"
 					yaxis:    {include_zero: true, max: "100"}
@@ -519,11 +517,10 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Cache Hit Rate (%) by Method"
 					queries: {
-						hits:      "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:hit} by {method,remote.name}.as_count()"
-						coalesced: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:coalesced} by {method,remote.name}.as_count()"
-						misses:    "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:miss} by {method,remote.name}.as_count()"
+						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)} by {method,remote.name}.as_count()"
+						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method} by {method,remote.name}.as_count()"
 					}
-					formulas:    [{formula: "100 * (default_zero(hits) + default_zero(coalesced)) / (default_zero(hits) + default_zero(coalesced) + default_zero(misses))", alias: "hit rate %"}]
+					formulas:    [{formula: "100 * default_zero(served) / total", alias: "hit rate %"}]
 					unit:        #Percent
 					palette:     "green"
 					yaxis:       {include_zero: true, max: "100"}
