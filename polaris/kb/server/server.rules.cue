@@ -45,7 +45,6 @@ serverChecks: {
 		"lobster_incoming_batch_rejected_number",
 		"lobster_remote_response_bytes",
 		"lobster_remote_cache_hit_number",
-		"lobster_remote_coalesce_joined_number",
 		"lobster_backpressure_rejected_number",
 		"lobster_backpressure_tokens_available",
 		"lobster_remote_http_ttfb",

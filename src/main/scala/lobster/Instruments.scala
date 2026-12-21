@@ -16,6 +16,11 @@ import org.typelevel.otel4s.metrics.Gauge
 import org.typelevel.otel4s.metrics.Histogram
 import org.typelevel.otel4s.metrics.Meter
 
+enum CacheOutcome(val value: String):
+  case Hit       extends CacheOutcome("hit")
+  case Coalesced extends CacheOutcome("coalesced")
+  case Miss      extends CacheOutcome("miss")
+
 case class Instruments(
     health: Gauge[IO, Long],
     batchCount: Counter[IO, Long],
@@ -23,8 +28,7 @@ case class Instruments(
     requestCount: Counter[IO, Long],
     incomingRequestCount: Counter[IO, Long],
     responseBytes: Histogram[IO, Long],
-    cacheHitCount: Counter[IO, Long],
-    coalesceJoinedCount: Counter[IO, Long]
+    cacheHitCount: Counter[IO, Long]
 ):
   def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
     if check then health.record(1L, attributes) else health.record(0L, attributes)
@@ -32,11 +36,11 @@ case class Instruments(
   def recordResponseBytes(bytes: Long, attributes: Attribute[?]*): IO[Unit] =
     responseBytes.record(bytes, attributes)
 
-  def recordCacheOutcome(reqs: List[WireRequest], hit: Boolean, attributes: Attribute[?]*): IO[Unit] =
-    Instruments.addByMethod(cacheHitCount, reqs, attributes :+ Attribute("hit", hit))
+  def recordCacheOutcome(reqs: List[WireRequest], outcome: CacheOutcome, attributes: Attribute[?]*): IO[Unit] =
+    Instruments.addByMethod(cacheHitCount, reqs, attributes :+ Attribute("outcome", outcome.value))
 
-  def recordCoalesceJoined(method: RpcMethod, attributes: Attribute[?]*): IO[Unit] =
-    coalesceJoinedCount.inc((attributes :+ Attribute("method", method.value))*)
+  def recordCacheOutcome(method: RpcMethod, outcome: CacheOutcome, attributes: Attribute[?]*): IO[Unit] =
+    cacheHitCount.inc((attributes :+ Attribute("method", method.value) :+ Attribute("outcome", outcome.value))*)
 
   def recordBatch(attributes: Attribute[?]*): Resource[IO, Unit] =
     val base      = Attributes.fromSpecific(attributes)
@@ -105,13 +109,9 @@ object Instruments {
 
     val cacheHitNumber = meter
       .counter[Long]("lobster_remote_cache_hit_number")
-      .withDescription("Number of JSON-RPC calls looked up in the response cache, split by hit and miss")
-      .withUnit("{request}")
-      .create
-
-    val coalesceJoinedNumber = meter
-      .counter[Long]("lobster_remote_coalesce_joined_number")
-      .withDescription("Number of JSON-RPC requests deduplicated by joining an identical in-flight upstream call")
+      .withDescription(
+        "Number of JSON-RPC calls looked up in the response cache, split by outcome (hit, coalesced, miss)"
+      )
       .withUnit("{request}")
       .create
 
@@ -122,8 +122,7 @@ object Instruments {
       requestNumber,
       incomingRequestNumber,
       responseBytes,
-      cacheHitNumber,
-      coalesceJoinedNumber
+      cacheHitNumber
     ).mapN(Instruments.apply)
 
   def noop: Instruments = Instruments(
@@ -133,7 +132,6 @@ object Instruments {
     requestCount = Counter.noop[IO, Long],
     incomingRequestCount = Counter.noop[IO, Long],
     responseBytes = Histogram.noop[IO, Long],
-    cacheHitCount = Counter.noop[IO, Long],
-    coalesceJoinedCount = Counter.noop[IO, Long]
+    cacheHitCount = Counter.noop[IO, Long]
   )
 }

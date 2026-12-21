@@ -73,8 +73,12 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     def loop: IO[Unit] =
       testkit.collectMetrics.flatMap { metrics =>
         val joined = MetricsProbe
-          .counterPoints(metrics.toList, "lobster_remote_coalesce_joined_number")
-          .exists(p => p.attributes.get("method").contains(method) && p.value >= 1L)
+          .counterPoints(metrics.toList, "lobster_remote_cache_hit_number")
+          .exists(p =>
+            p.attributes.get("method").contains(method) &&
+              p.attributes.get("outcome").contains("coalesced") &&
+              p.value >= 1L
+          )
         if joined then IO.unit else IO.sleep(5.millis) *> loop
       }
     loop.timeout(5.seconds)

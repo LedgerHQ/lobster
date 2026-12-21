@@ -124,10 +124,10 @@ dashboards: lobster: #Dashboard & {
 				#Value & {
 					title: "Cache Hit Rate"
 					queries: {
-						hits:   "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:true}.as_count()"
-						misses: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:false}.as_count()"
+						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)}.as_count()"
+						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method}.as_count()"
 					}
-					formula:    "100 * default_zero(hits) / (default_zero(hits) + default_zero(misses))"
+					formula:    "100 * default_zero(served) / total"
 					aggregator: "sum"
 					unit:       #Percent
 					precision:  1
@@ -178,8 +178,8 @@ dashboards: lobster: #Dashboard & {
 					title: "Request Handling Breakdown (Upstream / Cache / Coalesce / Rejected)"
 					queries: {
 						upstream:     "sum:\(M.lobster_remote_request_number){\(BackendRemote)}.as_rate()"
-						cache_hit:    "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:true}.as_rate()"
-						coalesced:    "sum:\(M.lobster_remote_coalesce_joined_number){\(Remote),$method}.as_rate()"
+						cache_hit:    "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:hit}.as_rate()"
+						coalesced:    "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:coalesced}.as_rate()"
 						backpressure: "sum:\(M.lobster_backpressure_rejected_number){\(Remote),$method}.as_rate()"
 						oversized:    "sum:\(M.lobster_incoming_batch_rejected_number){\(Base),$method}.as_rate()"
 					}
@@ -499,17 +499,17 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Cache Hit Rate (%) by Remote"
 					queries: {
-						hits:   "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:true} by {instance_name,datacenter,remote.name}.as_count()"
-						misses: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:false} by {instance_name,datacenter,remote.name}.as_count()"
+						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)} by {instance_name,datacenter,remote.name}.as_count()"
+						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method} by {instance_name,datacenter,remote.name}.as_count()"
 					}
-					formulas: [{formula: "100 * default_zero(hits) / (default_zero(hits) + default_zero(misses))", alias: "hit rate %"}]
+					formulas: [{formula: "100 * default_zero(served) / total", alias: "hit rate %"}]
 					unit:     #Percent
 					palette:  "green"
 					yaxis:    {include_zero: true, max: "100"}
 					markers:  [{label: "50% target", value: "y = 50", display_type: "ok dashed"}]
 					#humanize: {
 						_header:    "Cache Hit Rate % by Remote"
-						purpose:    "Percentage of Cache lookups answered directly from memory."
+						purpose:    "Percentage of Cache lookups answered from memory or in-flight coalescing without hitting upstream."
 						firefight:  "A sudden drop sends all missed traffic to upstream nodes. Usually caused by a pod restart, TTL expiry, or a new uncacheable query pattern."
 						check_next: "Cache Hit Rate (%) by Method."
 					}
@@ -517,17 +517,17 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Cache Hit Rate (%) by Method"
 					queries: {
-						hits:   "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:true} by {method,remote.name}.as_count()"
-						misses: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,hit:false} by {method,remote.name}.as_count()"
+						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)} by {method,remote.name}.as_count()"
+						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method} by {method,remote.name}.as_count()"
 					}
-					formulas:    [{formula: "100 * default_zero(hits) / (default_zero(hits) + default_zero(misses))", alias: "hit rate %"}]
+					formulas:    [{formula: "100 * default_zero(served) / total", alias: "hit rate %"}]
 					unit:        #Percent
 					palette:     "green"
 					yaxis:       {include_zero: true, max: "100"}
 					show_legend: false
 					#humanize: {
 						_header:    "Cache Hit Rate % by Method"
-						purpose:    "Per-method cache efficiency percentage."
+						purpose:    "Per-method cache efficiency percentage (including in-flight coalescing)."
 						firefight:  "A low hit % on a supposedly cacheable method points to high-cardinality params, too-short TTL, or oversized responses exceeding `cache.maxBytes`."
 						check_next: "Response Size per Method."
 					}
@@ -535,7 +535,7 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Coalesce Deduplication Rate (%)"
 					queries: {
-						joined: "sum:\(M.lobster_remote_coalesce_joined_number){\(Base),$method} by {instance_name,datacenter}.as_count()"
+						joined: "sum:\(M.lobster_remote_cache_hit_number){\(Base),$method,outcome:coalesced} by {instance_name,datacenter}.as_count()"
 						total:  "sum:\(M.lobster_remote_request_number){\(Frontend)} by {instance_name,datacenter}.as_count()"
 					}
 					formulas: [{formula: "100 * default_zero(joined) / total", alias: "dedup %"}]

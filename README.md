@@ -421,8 +421,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 | `lobster_incoming_request_number` | counter | `user_agent.name` | Requests received before routing |
 | `lobster_incoming_batch_rejected_number` | counter | `method`, `user_agent.name` | JSON-RPC calls in batches over `maxIncomingBatchSize` |
 | `lobster_remote_response_bytes` | histogram | `method` | Distribution of JSON-RPC response sizes in bytes (`frontend` layer only; 7 compact buckets up to 8 MiB) |
-| `lobster_remote_cache_hit_number` | counter | `method`, `hit` | `Cache` lookups, split by hit and miss |
-| `lobster_remote_coalesce_joined_number` | counter | `method` | Calls deduplicated by joining an in-flight call |
+| `lobster_remote_cache_hit_number` | counter | `method`, `outcome` | `Cache` lookups, split by `outcome` (`hit`, `coalesced`, `miss`) |
 | `lobster_backpressure_tokens_available` | gauge | — | Tokens left in a `Backpressure` bucket |
 | `lobster_backpressure_rejected_number` | counter | `method` | JSON-RPC calls rejected by `Backpressure` |
 | `lobster_remote_http_ttfb` | histogram | — | Time to first byte from the remote |
@@ -434,8 +433,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 Each metric counts one thing only. Per-method traffic is a sum of disjoint parts:
 
 - `lobster_remote_request_number` counts calls that a remote answered.
-- `lobster_remote_cache_hit_number{hit="true"}` counts calls that a `Cache` answered. A `Cache` does not report to `lobster_remote_request_number`.
-- `lobster_remote_coalesce_joined_number` counts follower calls that `Cache` served from an in-flight fetch without an extra upstream call.
+- `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from Caffeine), `coalesced` (follower served from an in-flight fetch without an extra upstream call), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
 - `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
 
 ### Caller Identification
