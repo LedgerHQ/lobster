@@ -100,7 +100,13 @@ final class ReplayTopic[A] private (
         .flatMap {
           case Some(start) =>
             Ref.of[IO, Option[Deferred[IO, Step[A]]]](Some(start)).map { cursor =>
-              val release = cursor.set(None) *> state.update(st => st.copy(subscribers = st.subscribers - 1))
+              val release = cursor.set(None) *> state.update { st =>
+                val nextSubs = st.subscribers - 1
+                // Seal head atomically when the last subscriber leaves an open channel so no follower
+                // can join during the window between `subscribers == 0` and the producer's `abort`.
+                if nextSubs == 0 && st.tail.isDefined then st.copy(head = None, subscribers = 0)
+                else st.copy(subscribers = nextSubs)
+              }
               (Some(streamFrom(cursor)), release)
             }
           case None =>

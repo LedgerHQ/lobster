@@ -352,19 +352,32 @@ class ReplayTopicTest extends BroadcastContractSuite:
     (0 until 15).toList.traverse_(i => runRound(100L + i.toLong))
   }
 
-  test("subscribeResource atomically checks head and increments subscribers under concurrent seal/abort") {
-    def runRound(useAbort: Boolean): IO[Unit] =
+  test("last subscriber leaving an open topic seals head atomically before pending producer abort") {
+    Supervisor[IO](await = false).use { sup =>
       for
-        topic    <- ReplayTopic.create[Int]
-        accepted <- Ref.of[IO, Int](0)
-        closeOp = if useAbort then topic.abort() else topic.seal
-        joiner  = topic.subscribeResource.use {
-          case Some(_) => accepted.update(_ + 1)
-          case None    => IO.unit
+        started     <- Deferred[IO, Unit]
+        interrupted <- Deferred[IO, Unit]
+        allowAbort  <- Deferred[IO, Unit]
+        aborted     <- Deferred[IO, Unit]
+        topic       <- ReplayTopic.create[Int]
+        upstream = Stream.exec(started.complete(()).void *> IO.never)
+        _ <- topic.subscribeResource.use { _ =>
+          sup.supervise(
+            upstream
+              .interruptWhen(topic.subscribers.map(_ == 0))
+              .compile
+              .drain
+              .guarantee(interrupted.complete(()) *> allowAbort.get *> topic.abort() *> aborted.complete(()).void)
+          ) *> started.get
         }
-        _       <- (closeOp :: List.fill(16)(joiner)).parSequence_
-        endSubs <- topic.subscribers.head.compile.onlyOrError
-      yield assertEquals(endSubs, 0)
-
-    (0 until 20).toList.traverse_(i => runRound(useAbort = i % 2 == 0))
+        // Producer has observed subscribers == 0 and is interrupted, but writer.abort has NOT run yet.
+        _           <- interrupted.get.timeout(2.seconds)
+        followerOpt <- topic.subscribeResource.use(IO.pure)
+        _           <- allowAbort.complete(())
+        _           <- aborted.get.timeout(2.seconds)
+        endSubs     <- topic.subscribers.head.compile.onlyOrError
+      yield
+        assertEquals(followerOpt, None)
+        assertEquals(endSubs, 0)
+    }
   }
