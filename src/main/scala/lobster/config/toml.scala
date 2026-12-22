@@ -339,6 +339,15 @@ given Codec[UserAgentDesc] =
       else if Try(client.pattern.r).isFailure then Left(s"Invalid userAgents pattern: ${client.pattern}")
       else Right(client)
 
+given Codec[SamplerDesc] =
+  Codec
+    .derived[SamplerDesc]
+    .emap: desc =>
+      if desc.salt.isEmpty then Left("sampler.salt must not be empty")
+      else if desc.maxDuration <= Duration.Zero then
+        Left(s"sampler.maxDuration must be positive, got ${desc.maxDuration}")
+      else Right(desc)
+
 given Codec[LobsterDesc] =
   val derived = Codec.derived[LobsterDesc]
   derived.emap: desc =>

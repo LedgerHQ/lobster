@@ -22,6 +22,7 @@ _cueConfigDefs: {
 	"#RpcErrorLog":        cfg.#RpcErrorLog
 	"#CacheBudget":        cfg.#CacheBudget
 	"#UserAgent":          cfg.#UserAgent
+	"#SamplerConfig":      cfg.#SamplerConfig
 	"#WeightedRemote":     cfg.#WeightedRemote
 	"#SwitchBranch":       cfg.#SwitchBranch
 	"#QueryParamBranch":   cfg.#QueryParamBranch

@@ -118,6 +118,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#RpcErrorLog", classOf[FrontendRpcErrorLogDesc], None),
       ("#CacheBudget", classOf[CacheDesc], None),
       ("#UserAgent", classOf[UserAgentDesc], None),
+      ("#SamplerConfig", classOf[SamplerDesc], None),
       ("#WeightedRemote", classOf[WeightedRemote], None),
       ("#SwitchBranch", classOf[SwitchBranch], None),
       ("#QueryParamBranch", classOf[QueryParamBranch], None),

@@ -241,12 +241,13 @@ object LobsterServer {
       maxBatchSize: Int,
       oversizedBatchInstruments: OversizedBatchInstruments,
       userAgents: UserAgent.Matcher,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType
+      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
+      sampler: RequestSampler = RequestSampler.noop
   ): HttpRoutes[IO] =
     val dispatch =
       frontends.view
         .mapValues(frontend =>
-          branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, requestIdMode)
+          branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, requestIdMode, sampler)
         )
         .toMap
     Kleisli: req =>
@@ -282,7 +283,8 @@ object LobsterServer {
       maxBatchSize: Int = 1000,
       oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType
+      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
+      sampler: RequestSampler = RequestSampler.noop
   ): HttpRoutes[IO] =
     given ParserMode                                  = parserMode
     given RequestIdMode                               = requestIdMode
@@ -322,7 +324,8 @@ object LobsterServer {
                   )
                   .through(streams.encode(request.shape))
                   .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
-                logRequestBodyDebug(uri, request, userAgent) *>
+                sampler.record(request) *>
+                  logRequestBodyDebug(uri, request, userAgent) *>
                   DeferredResponse.ok(body)(using jsonBytesEncoder)
           }
     }
@@ -386,7 +389,8 @@ object LobsterServer {
       path: String,
       metadata: Map[String, String],
       userAgent: UserAgent,
-      session: WsSession
+      session: WsSession,
+      sampler: RequestSampler
   )(frame: WebSocketFrame.Text)(using ParserMode, RequestIdMode): IO[Unit] =
     val output = session.output
     decodeWsFrame(frame) match
@@ -412,7 +416,8 @@ object LobsterServer {
                 WebSocketFrame.Text(f.bytes.toByteVector)
               )
             )
-          logRequestBodyDebug(path, body, userAgent) *>
+          sampler.record(body) *>
+            logRequestBodyDebug(path, body, userAgent) *>
             output.send(response).handleErrorWith(failure).guarantee(written.complete(()).void)
         }
 
@@ -421,7 +426,8 @@ object LobsterServer {
       path: String,
       metadata: Map[String, String],
       userAgent: UserAgent,
-      clients: WsClients
+      clients: WsClients,
+      sampler: RequestSampler = RequestSampler.noop
   )(using ParserMode, RequestIdMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
       Stream.resource(clients.connect(userAgent)).flatMap {
@@ -429,7 +435,7 @@ object LobsterServer {
           Stream.exec(warn(withUserAgent(userAgent)(s"[WS] $path rejected: too many clients"))) ++
             Stream.fromEither[IO](WebSocketFrame.Close(WsCloseCode.TryAgainLater, "too many clients"))
         case Some(session) =>
-          val handle   = onWsRequest(frontend, path, metadata, userAgent, session)
+          val handle   = onWsRequest(frontend, path, metadata, userAgent, session, sampler)
           val requests = inbound
             .collect { case text: WebSocketFrame.Text => text }
             .parEvalMapUnordered(clients.maxInFlightPerClient)(handle)
@@ -442,7 +448,8 @@ object LobsterServer {
       clients: WsClients,
       wsb: WebSocketBuilder2[IO],
       userAgents: UserAgent.Matcher,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType
+      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
+      sampler: RequestSampler = RequestSampler.noop
   ): HttpRoutes[IO] =
     given ParserMode    = parserMode
     given RequestIdMode = requestIdMode
@@ -452,7 +459,7 @@ object LobsterServer {
           val path      = req.uri.path.renderString
           val userAgent = userAgents.fromHeaders(req.headers)
           val pipe      =
-            wsPipe(frontend, path, req.params, userAgent, clients)
+            wsPipe(frontend, path, req.params, userAgent, clients, sampler)
           OptionT.liftF(
             logUnlistedUserAgent(req.headers, userAgent) *>
               debug(withUserAgent(userAgent)(s"[WS] upgrade $path")) *>
@@ -470,7 +477,8 @@ object LobsterServer {
       maxWsClients: Int = 10_000,
       maxWsInFlightPerClient: Int = 64,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType
+      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
+      sampler: RequestSampler = RequestSampler.noop
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
@@ -482,8 +490,16 @@ object LobsterServer {
         .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
         .withOnWriteFailure(DeferredResponse.onWriteFailure)
         .withHttpWebSocketApp { wsb =>
-          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, requestIdMode) <+>
-            wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, requestIdMode)).orNotFound
+          (routes(
+            frontends.http,
+            parserMode,
+            maxBatchSize,
+            oversizedBatchInstruments,
+            userAgents,
+            requestIdMode,
+            sampler
+          ) <+>
+            wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, requestIdMode, sampler)).orNotFound
         }
         .build
     yield server
@@ -518,12 +534,16 @@ object LobsterServer {
     }
   }
 
-  def multiAdminRoutes(frontends: Map[Uri.Path, Frontend]): HttpRoutes[IO] = {
+  def multiAdminRoutes(
+      frontends: Map[Uri.Path, Frontend],
+      sampler: RequestSampler = RequestSampler.noop
+  ): HttpRoutes[IO] = {
     val rootCheck: Check = Check.anyOf(frontends.values.map(_.remote.healthCheck))
 
     val rootAdmin = HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
       case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck.get)
+      case req @ GET -> Root / "admin" / "rpc-sample"   => sampler.handle(req)
     }
 
     def adminForFrontend(path: Uri.Path, frontend: Frontend): HttpRoutes[IO] =
@@ -536,13 +556,19 @@ object LobsterServer {
     frontends.map(adminForFrontend).foldLeft(rootAdmin)(_ <+> _)
   }
 
-  def multiAdmin(host: Host, port: Port, frontends: ResolvedFrontends): Resource[IO, Server] =
-    val app = multiAdminRoutes(frontends.admin).orNotFound
+  def multiAdmin(
+      host: Host,
+      port: Port,
+      frontends: ResolvedFrontends,
+      sampler: RequestSampler = RequestSampler.noop
+  ): Resource[IO, Server] =
+    val app = multiAdminRoutes(frontends.admin, sampler).orNotFound
     EmberServerBuilder
       .default[IO]
       .withHost(host)
       .withPort(port)
       .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
+      .withOnWriteFailure(DeferredResponse.onWriteFailure)
       .withHttpApp(app)
       .build
 }
