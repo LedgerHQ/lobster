@@ -47,6 +47,13 @@ package config
 	pattern: string
 }
 
+// Opt-in admin RPC deduplication sampler (`GET /admin/rpc-sample` on `adminPort`).
+// Disabled when omitted. `salt` is typically expanded from a shared secret env var (`${...}`).
+#SamplerConfig: {
+	salt:         string & !=""
+	maxDuration?: #Duration
+}
+
 // Root config; only `remote` is required, the rest fall back to Scala defaults.
 #LobsterConfig: {
 	remote:                       #Topology
@@ -62,6 +69,7 @@ package config
 	cache?:                       #CacheBudget
 	maxIncomingBatchSize?:        int & >0
 	userAgents?:                  [...#UserAgent]
+	sampler?:                     #SamplerConfig
 }
 
 // Referential integrity tests

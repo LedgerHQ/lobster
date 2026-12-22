@@ -241,12 +241,13 @@ object LobsterServer {
       maxBatchSize: Int,
       oversizedBatchInstruments: OversizedBatchInstruments,
       userAgents: UserAgent.Matcher,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType
+      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
+      sampler: RequestSampler = RequestSampler.noop
   ): HttpRoutes[IO] =
     val dispatch =
       frontends.view
         .mapValues(frontend =>
-          branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, requestIdMode)
+          branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, requestIdMode, sampler)
         )
         .toMap
     Kleisli: req =>
@@ -282,7 +283,8 @@ object LobsterServer {
       maxBatchSize: Int = 1000,
       oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType
+      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
+      sampler: RequestSampler = RequestSampler.noop
   ): HttpRoutes[IO] =
     given ParserMode                                  = parserMode
     given RequestIdMode                               = requestIdMode
@@ -322,7 +324,8 @@ object LobsterServer {
                   )
                   .through(streams.encode(request.shape))
                   .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
-                logRequestBodyDebug(uri, request, userAgent) *>
+                sampler.record(request) *>
+                  logRequestBodyDebug(uri, request, userAgent) *>
                   DeferredResponse.ok(body)(using jsonBytesEncoder)
           }
     }
@@ -470,7 +473,8 @@ object LobsterServer {
       maxWsClients: Int = 10_000,
       maxWsInFlightPerClient: Int = 64,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType
+      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
+      sampler: RequestSampler = RequestSampler.noop
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
@@ -482,7 +486,15 @@ object LobsterServer {
         .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
         .withOnWriteFailure(DeferredResponse.onWriteFailure)
         .withHttpWebSocketApp { wsb =>
-          (routes(frontends.http, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, requestIdMode) <+>
+          (routes(
+            frontends.http,
+            parserMode,
+            maxBatchSize,
+            oversizedBatchInstruments,
+            userAgents,
+            requestIdMode,
+            sampler
+          ) <+>
             wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, requestIdMode)).orNotFound
         }
         .build
@@ -518,12 +530,16 @@ object LobsterServer {
     }
   }
 
-  def multiAdminRoutes(frontends: Map[Uri.Path, Frontend]): HttpRoutes[IO] = {
+  def multiAdminRoutes(
+      frontends: Map[Uri.Path, Frontend],
+      sampler: RequestSampler = RequestSampler.noop
+  ): HttpRoutes[IO] = {
     val rootCheck: Check = Check.anyOf(frontends.values.map(_.remote.healthCheck))
 
     val rootAdmin = HttpRoutes.of[IO] {
       case GET -> Root / "admin" / "probes" / "healthz" => Ok()
       case GET -> Root / "admin" / "probes" / "health"  => health(rootCheck.get)
+      case req @ GET -> Root / "admin" / "rpc-sample"   => sampler.handle(req)
     }
 
     def adminForFrontend(path: Uri.Path, frontend: Frontend): HttpRoutes[IO] =
@@ -536,8 +552,13 @@ object LobsterServer {
     frontends.map(adminForFrontend).foldLeft(rootAdmin)(_ <+> _)
   }
 
-  def multiAdmin(host: Host, port: Port, frontends: ResolvedFrontends): Resource[IO, Server] =
-    val app = multiAdminRoutes(frontends.admin).orNotFound
+  def multiAdmin(
+      host: Host,
+      port: Port,
+      frontends: ResolvedFrontends,
+      sampler: RequestSampler = RequestSampler.noop
+  ): Resource[IO, Server] =
+    val app = multiAdminRoutes(frontends.admin, sampler).orNotFound
     EmberServerBuilder
       .default[IO]
       .withHost(host)

@@ -39,7 +39,8 @@ object Lobster extends IOApp:
       _     <-
         for
           remotes <- MultiInterpreter(meter, desc.cache).runA(desc.remote)
-          _       <- (
+          sampler = desc.sampler.fold(RequestSampler.noop)(RequestSampler.of)
+          _ <- (
             LobsterServer
               .multiEntrypoint(
                 desc.host,
@@ -49,11 +50,12 @@ object Lobster extends IOApp:
                 meter,
                 desc.maxIncomingBatchSize,
                 userAgents = UserAgent.Matcher(desc.userAgents),
-                requestIdMode = RequestIdMode.fromPreserveFlag(desc.tempFfPreserveRequestIdType)
+                requestIdMode = RequestIdMode.fromPreserveFlag(desc.tempFfPreserveRequestIdType),
+                sampler = sampler
               )
               .onFinalize(info("Lobster server stopped")),
             LobsterServer
-              .multiAdmin(desc.adminHost, desc.adminPort, remotes)
+              .multiAdmin(desc.adminHost, desc.adminPort, remotes, sampler)
               .onFinalize(info("Admin server stopped"))
           ).parTupled
         yield ()

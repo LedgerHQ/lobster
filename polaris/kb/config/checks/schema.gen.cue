@@ -125,6 +125,7 @@ configSchemaCatalog: {
 				{name: "cache", scalaType: "CacheDesc", required: false},
 				{name: "maxIncomingBatchSize", scalaType: "Int", required: false},
 				{name: "userAgents", scalaType: "List<UserAgentDesc>", required: false},
+				{name: "sampler", scalaType: "Option<SamplerDesc>", required: false},
 			]
 		}
 		"#MethodFilter": {
@@ -221,6 +222,14 @@ configSchemaCatalog: {
 			scalaClass: "FrontendRpcErrorLogDesc"
 			fields: [
 				{name: "method", scalaType: "String", required: true},
+			]
+		}
+		"#SamplerConfig": {
+			cueDef:     "#SamplerConfig"
+			scalaClass: "SamplerDesc"
+			fields: [
+				{name: "salt", scalaType: "String", required: true},
+				{name: "maxDuration", scalaType: "FiniteDuration", required: false},
 			]
 		}
 		"#Switch": {
