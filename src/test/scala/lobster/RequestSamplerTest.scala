@@ -78,9 +78,20 @@ class RequestSamplerTest extends CatsEffectSuite:
       assertEquals(hA, hB)
       assertNotEquals(hA, hC)
 
+  test("rejects missing or invalid methods parameter with 400 Bad Request"):
+    val sampler = RequestSampler.of(SamplerDesc(salt = "s", maxDuration = 5.seconds))
+    val missing = Request[IO](Method.GET, Uri.unsafeFromString("/admin/rpc-sample?duration=1s"))
+    val invalid = Request[IO](Method.GET, Uri.unsafeFromString("/admin/rpc-sample?duration=1s&methods=bad%20method"))
+    for
+      r1 <- sampler.handle(missing)
+      r2 <- sampler.handle(invalid)
+    yield
+      assertEquals(r1.status, Status.BadRequest)
+      assertEquals(r2.status, Status.BadRequest)
+
   test("rejects concurrent capture with 409 Conflict and releases cleanly on completion"):
     val sampler   = RequestSampler.of(SamplerDesc(salt = "s", maxDuration = 5.seconds))
-    val sampleReq = Request[IO](Method.GET, Uri.unsafeFromString("/admin/rpc-sample?duration=1s"))
+    val sampleReq = Request[IO](Method.GET, Uri.unsafeFromString("/admin/rpc-sample?duration=1s&methods=getBlock"))
 
     for
       first <- sampler.handle(sampleReq)
@@ -91,6 +102,19 @@ class RequestSamplerTest extends CatsEffectSuite:
       third <- sampler.handle(sampleReq)
       _ = assertEquals(third.status, Status.Ok)
       _ <- third.body.compile.drain
+    yield ()
+
+  test("releases active slot automatically at deadline even if response body is never consumed"):
+    val sampler   = RequestSampler.of(SamplerDesc(salt = "s", maxDuration = 5.seconds))
+    val sampleReq = Request[IO](Method.GET, Uri.unsafeFromString("/admin/rpc-sample?duration=1s&methods=getBlock"))
+
+    for
+      first <- sampler.handle(sampleReq)
+      _ = assertEquals(first.status, Status.Ok)
+      _      <- IO.sleep(1150.millis)
+      second <- sampler.handle(sampleReq)
+      _ = assertEquals(second.status, Status.Ok)
+      _ <- second.body.compile.drain
     yield ()
 
   test("TOML config parses optional [sampler] with env var expansion"):

@@ -564,6 +564,7 @@ object LobsterServer {
       .withHost(host)
       .withPort(port)
       .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
+      .withOnWriteFailure(DeferredResponse.onWriteFailure)
       .withHttpApp(app)
       .build
 }
