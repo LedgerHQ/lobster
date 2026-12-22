@@ -49,22 +49,13 @@ class Failover(
   private def errorLog(size: Int): String =
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
 
+  // The secondary is the last resort, so its health never prevents trying it.
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     Stream
       .eval(primary.healthCheck.get)
       .flatMap:
-        case false =>
-          Stream
-            .eval(secondary.healthCheck.get)
-            .flatMap:
-              case true  => secondary(req)
-              case false => Remote.unavailable(req.body.parsed)
-        case true =>
-          Stream
-            .eval(secondary.healthCheck.get)
-            .flatMap:
-              case true  => failoverErrors(primary(req), req, secondary)
-              case false => primary(req)
+        case true  => failoverErrors(primary(req), req, secondary)
+        case false => secondary(req)
 
   private def failoverErrors(
       body: Stream[IO, ResponseFrame],

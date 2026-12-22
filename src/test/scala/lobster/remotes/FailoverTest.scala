@@ -122,6 +122,30 @@ class FailoverTest extends munit.CatsEffectSuite {
     remote.process(someRequest).flatMap(res => IO(assertEquals(res, expected)))
   }
 
+  test("when primary is healthy but in error, an unhealthy secondary is still tried") {
+    val remote = RemoteClient(Failover(ErrorRemoteMock(1, healthy = true), RemoteMock(2, healthy = false)))
+
+    remote
+      .process(someRequest)
+      .flatMap(res => IO(assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
+  }
+
+  test("when primary is healthy but returns an empty result, an unhealthy secondary is still tried") {
+    val remote = RemoteClient(Failover(EmptyResultRemoteMock(healthy = true), RemoteMock(2, healthy = false)))
+
+    remote
+      .process(someRequest)
+      .flatMap(res => IO(assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
+  }
+
+  test("when both remotes are unhealthy, secondary is tried instead of returning unavailable") {
+    val remote = RemoteClient(Failover(RemoteMock(1, healthy = false), RemoteMock(2, healthy = false)))
+
+    remote
+      .process(someRequest)
+      .flatMap(res => IO(assertEquals(res, CompletedResponse.simpleMockWithID(someJrpcRequest.id, 2))))
+  }
+
   test("batched requests when primary is healthy but some responses are in error") {
     val primaryRemote = SemiErrorRemoteMock(1, healthy = true)
     val remote        = RemoteClient(
@@ -341,6 +365,18 @@ object FailoverTest:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / "coded", Query.empty)
     override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
       Stream(nodeErrorResponse(RequestID.Num(1), JrpcError(code, "fake", None)))
+
+    override val healthCheck: Check = Check(healthy)
+
+  case class EmptyResultRemoteMock(healthy: Boolean) extends Remote:
+    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      Stream(
+        ResponseFrame.ErrorBodyEnd(
+          Chunk.array("""{"jsonrpc":"2.0","id":1,"result":null}""".getBytes("UTF-8")),
+          IDContext(RequestID.Num(1), 0, 0),
+          ErrorContext(ErrorSource.EmptyResult)
+        )
+      )
 
     override val healthCheck: Check = Check(healthy)
 
