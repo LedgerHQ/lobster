@@ -32,8 +32,7 @@ _invariantSuites: [
 	}
 
 	page: pportal.#DocPage & {
-		slug:        "invariants"
-		title:       "Invariants & Rules"
+		title:       "Invariants"
 		description: "CUE rules checked against Scala tests."
 		footer:      Intro.footer
 		blocks: [

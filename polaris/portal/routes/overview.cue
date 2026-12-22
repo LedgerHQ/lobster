@@ -22,7 +22,6 @@ import (
 	let AdminPort = server.serverCatalog.defaults.adminPort
 
 	page: pportal.#DocPage & {
-		slug:        "overview"
 		title:       "Overview"
 		description: "JSON-RPC proxy server in Scala 3."
 		blocks: [
