@@ -389,7 +389,8 @@ object LobsterServer {
       path: String,
       metadata: Map[String, String],
       userAgent: UserAgent,
-      session: WsSession
+      session: WsSession,
+      sampler: RequestSampler
   )(frame: WebSocketFrame.Text)(using ParserMode, RequestIdMode): IO[Unit] =
     val output = session.output
     decodeWsFrame(frame) match
@@ -415,7 +416,8 @@ object LobsterServer {
                 WebSocketFrame.Text(f.bytes.toByteVector)
               )
             )
-          logRequestBodyDebug(path, body, userAgent) *>
+          sampler.record(body) *>
+            logRequestBodyDebug(path, body, userAgent) *>
             output.send(response).handleErrorWith(failure).guarantee(written.complete(()).void)
         }
 
@@ -424,7 +426,8 @@ object LobsterServer {
       path: String,
       metadata: Map[String, String],
       userAgent: UserAgent,
-      clients: WsClients
+      clients: WsClients,
+      sampler: RequestSampler = RequestSampler.noop
   )(using ParserMode, RequestIdMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
       Stream.resource(clients.connect(userAgent)).flatMap {
@@ -432,7 +435,7 @@ object LobsterServer {
           Stream.exec(warn(withUserAgent(userAgent)(s"[WS] $path rejected: too many clients"))) ++
             Stream.fromEither[IO](WebSocketFrame.Close(WsCloseCode.TryAgainLater, "too many clients"))
         case Some(session) =>
-          val handle   = onWsRequest(frontend, path, metadata, userAgent, session)
+          val handle   = onWsRequest(frontend, path, metadata, userAgent, session, sampler)
           val requests = inbound
             .collect { case text: WebSocketFrame.Text => text }
             .parEvalMapUnordered(clients.maxInFlightPerClient)(handle)
@@ -445,7 +448,8 @@ object LobsterServer {
       clients: WsClients,
       wsb: WebSocketBuilder2[IO],
       userAgents: UserAgent.Matcher,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType
+      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
+      sampler: RequestSampler = RequestSampler.noop
   ): HttpRoutes[IO] =
     given ParserMode    = parserMode
     given RequestIdMode = requestIdMode
@@ -455,7 +459,7 @@ object LobsterServer {
           val path      = req.uri.path.renderString
           val userAgent = userAgents.fromHeaders(req.headers)
           val pipe      =
-            wsPipe(frontend, path, req.params, userAgent, clients)
+            wsPipe(frontend, path, req.params, userAgent, clients, sampler)
           OptionT.liftF(
             logUnlistedUserAgent(req.headers, userAgent) *>
               debug(withUserAgent(userAgent)(s"[WS] upgrade $path")) *>
@@ -495,7 +499,7 @@ object LobsterServer {
             requestIdMode,
             sampler
           ) <+>
-            wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, requestIdMode)).orNotFound
+            wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, requestIdMode, sampler)).orNotFound
         }
         .build
     yield server

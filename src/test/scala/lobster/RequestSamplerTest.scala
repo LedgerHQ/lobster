@@ -54,7 +54,12 @@ class RequestSamplerTest extends CatsEffectSuite:
     val bodyA = RequestBody.multiple(
       NonEmptyList.of(
         wireReq(1, "getTransaction", """["sig1", {"encoding": "json", "maxSupportedTransactionVersion": 0}]"""),
-        wireReq(2, "getSlot", "[]") // filtered out
+        wireReq(
+          2,
+          "GETTRANSACTION",
+          """["sig1", {"encoding": "json", "maxSupportedTransactionVersion": 0}]"""
+        ),                          // wrong case
+        wireReq(3, "getSlot", "[]") // filtered out
       )
     )
     val bodyB = RequestBody.single(

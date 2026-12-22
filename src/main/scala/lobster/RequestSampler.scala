@@ -33,7 +33,8 @@ import scala.util.Try
  * allocations. While a session is active, matching incoming JSON-RPC calls are hashed in memory
  * with HMAC-SHA256 using a key derived from the configured shared salt and streamed as
  * `<timestamp_ms> <method> <hmac16>` lines. Only operator-supplied allowlisted method labels
- * are ever emitted; raw client method strings are never written to the output.
+ * (matched case-sensitively per JSON-RPC) are ever emitted; raw client method strings are never
+ * written to the output.
  */
 trait RequestSampler:
   def record(body: RequestBody): IO[Unit]
@@ -54,8 +55,8 @@ object RequestSampler:
     def handle(req: Request[IO]): IO[Response[IO]] = NotFound("Sampler is not enabled\n")
 
   private final class ActiveSession(
-      // Maps lowercased RPC method name -> trusted operator-supplied label to emit.
-      val allowedMethods: Map[String, String],
+      // Exact case-sensitive set of trusted operator-supplied JSON-RPC method names.
+      val allowedMethods: Set[String],
       val deadlineNanos: Long,
       val queue: ArrayBlockingQueue[String],
       val dropped: AtomicLong
@@ -119,7 +120,7 @@ object RequestSampler:
               case fd: FiniteDuration if fd >= 1.second => Right(fd.min(desc.maxDuration))
               case _                                    => Left(s"Duration must be >= 1s, got '$raw'")
 
-    def parseMethods(req: Request[IO]): Either[String, Map[String, String]] =
+    def parseMethods(req: Request[IO]): Either[String, Set[String]] =
       req.uri.query.params.get("methods") match
         case None      => Left("Query parameter 'methods' is required (comma-separated RPC method names)")
         case Some(raw) =>
@@ -128,20 +129,31 @@ object RequestSampler:
           else
             labels.find(m => !SafeMethodPattern.matches(m)) match
               case Some(bad) => Left(s"Invalid method name '$bad' (allowed: [A-Za-z0-9_.-]{1,64})")
-              case None      => Right(labels.map(m => m.toLowerCase -> m).toMap)
+              case None      => Right(labels.toSet)
 
-    def tryAcquire(allowedMethods: Map[String, String], duration: FiniteDuration): IO[Option[ActiveSession]] =
+    def tryAcquire(allowedMethods: Set[String], duration: FiniteDuration): IO[Option[ActiveSession]] =
       IO.delay {
         val nowNanos = System.nanoTime()
         val existing = active.get()
-        if existing != null && existing.isExpired(nowNanos) then active.compareAndSet(existing, null)
-        val session = new ActiveSession(
-          allowedMethods = allowedMethods,
-          deadlineNanos = nowNanos + duration.toNanos,
-          queue = new ArrayBlockingQueue[String](QueueCapacity),
-          dropped = new AtomicLong(0L)
-        )
-        if active.compareAndSet(null, session) then Some(session) else None
+        if existing != null then
+          if !existing.isExpired(nowNanos) then None
+          else
+            active.compareAndSet(existing, null)
+            val session = new ActiveSession(
+              allowedMethods = allowedMethods,
+              deadlineNanos = nowNanos + duration.toNanos,
+              queue = new ArrayBlockingQueue[String](QueueCapacity),
+              dropped = new AtomicLong(0L)
+            )
+            if active.compareAndSet(null, session) then Some(session) else None
+        else
+          val session = new ActiveSession(
+            allowedMethods = allowedMethods,
+            deadlineNanos = nowNanos + duration.toNanos,
+            queue = new ArrayBlockingQueue[String](QueueCapacity),
+            dropped = new AtomicLong(0L)
+          )
+          if active.compareAndSet(null, session) then Some(session) else None
       }
 
     new RequestSampler:
@@ -156,42 +168,41 @@ object RequestSampler:
               val iter  = body.values.iterator
               while iter.hasNext do
                 val wr = iter.next()
-                session.allowedMethods.get(wr.method.value.toLowerCase) match
-                  case Some(trustedLabel) =>
-                    val h = hashCall(trustedLabel, wr.params)
-                    if !session.queue.offer(s"$nowMs $trustedLabel $h\n") then session.dropped.incrementAndGet()
-                  case None => ()
+                val m  = wr.method.value
+                if session.allowedMethods.contains(m) then
+                  val h = hashCall(m, wr.params)
+                  if !session.queue.offer(s"$nowMs $m $h\n") then session.dropped.incrementAndGet()
           }
 
       override def handle(req: Request[IO]): IO[Response[IO]] =
         (parseDuration(req), parseMethods(req)).tupled match
-          case Left(err)                    => BadRequest(s"$err\n")
-          case Right((duration, methodMap)) =>
+          case Left(err)                  => BadRequest(s"$err\n")
+          case Right((duration, methods)) =>
             IO.uncancelable { _ =>
-              tryAcquire(methodMap, duration).flatMap:
+              tryAcquire(methods, duration).flatMap:
                 case None          => Conflict("A sampling session is already running on this pod\n")
                 case Some(session) =>
-                  val cleanup                        = release(session)
-                  val bodyStream: Stream[IO, String] =
-                    val loop = Stream
-                      .repeatEval(IO.delay(!session.isExpired(System.nanoTime())))
-                      .takeWhile(identity)
-                      .evalMap(_ => IO.sleep(PollInterval) *> IO.delay(drainQueue(session.queue, MaxDrainBatch)))
-                      .filter(_.nonEmpty)
+                  // Independent timer clears active at deadline even if the client never pulls the body;
+                  // cancelled immediately on normal completion, disconnect, or header write failure.
+                  (IO.sleep(duration) *> release(session)).start.map { timerFiber =>
+                    val cleanup                        = release(session) *> timerFiber.cancel
+                    val bodyStream: Stream[IO, String] =
+                      val loop = Stream
+                        .repeatEval(IO.delay(!session.isExpired(System.nanoTime())))
+                        .takeWhile(identity)
+                        .evalMap(_ => IO.sleep(PollInterval) *> IO.delay(drainQueue(session.queue, MaxDrainBatch)))
+                        .filter(_.nonEmpty)
 
-                    val tail = Stream
-                      .eval(IO.delay {
-                        val rem     = drainQueue(session.queue, QueueCapacity)
-                        val dropped = session.dropped.get()
-                        if dropped > 0 then rem + s"# dropped=$dropped\n" else rem
-                      })
-                      .filter(_.nonEmpty)
+                      val tail = Stream
+                        .eval(IO.delay {
+                          val rem     = drainQueue(session.queue, QueueCapacity)
+                          val dropped = session.dropped.get()
+                          if dropped > 0 then rem + s"# dropped=$dropped\n" else rem
+                        })
+                        .filter(_.nonEmpty)
 
-                    (loop ++ tail).onFinalize(cleanup)
+                      (loop ++ tail).onFinalize(cleanup)
 
-                  // Independent timer ensures active slot is cleared at deadline even if the client
-                  // stalls or disconnects before response body evaluation begins.
-                  (IO.sleep(duration) *> cleanup).start.as {
                     Response[IO](Status.Ok)
                       .withEntity(bodyStream.through(fs2.text.utf8.encode))
                       .withContentType(`Content-Type`(MediaType.text.plain))
