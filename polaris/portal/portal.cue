@@ -21,20 +21,20 @@ portal: pportal.#Portal & {
 	overrides: "theme"
 	groups: [
 		{
-			title: "Start"
+			// Start
 			pages: [
 				routes.#Overview.page,
 				routes.#Quickstart.page,
 			]
 		},
 		{
-			title: "Remotes"
+			// Remotes
 			pages: [
 				routes.#Remotes.page,
 			]
 		},
 		{
-			title: "Developer"
+			// Developer
 			pages: [
 				routes.#Developer.page,
 				routes.#Configuration.page,

@@ -22,7 +22,6 @@ import (
 	}
 
 	page: pportal.#DocPage & {
-		slug:        "quickstart"
 		title:       "Quickstart"
 		description: "Build, configure, and run Lobster on your machine."
 		footer:      Intro.footer

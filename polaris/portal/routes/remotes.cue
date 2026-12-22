@@ -25,8 +25,7 @@ import (
 	let AllRemotes = [for _, r in remotes.remotesCatalog.remotes {r}]
 
 	page: pportal.#DocPage & {
-		slug:        "remotes"
-		title:       "All Remotes"
+		title:       "Remotes"
 		description: "Every Remote node in Lobster."
 		footer:      Intro.footer
 		blocks: [
