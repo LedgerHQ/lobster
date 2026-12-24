@@ -38,21 +38,38 @@ package config
 // are stored, `policies` say which responses and for how long. A #Cache node says where in the
 // topology the policies apply.
 #CacheConfig: {
+	// Name of the chain, such as `evm:1`. Required with a `postgresql` connector: it separates the
+	// entries of Lobster instances that share a database.
+	network?:    string & !=""
 	connectors?: [...#CacheConnector]
 	policies?:   [...#CachePolicy]
 }
 
-#CacheDriver: "memory"
+#CacheDriver: "memory" | "postgresql"
 
-// `id` defaults to `cache-<driver>`.
+// `id` defaults to `cache-<driver>`. The `postgresql` driver needs its `postgresql` table.
 #CacheConnector: {
-	id?:     string & !=""
-	driver:  #CacheDriver
-	memory?: #MemoryConnector
+	id?:         string & !=""
+	driver:      #CacheDriver
+	memory?:     #MemoryConnector
+	postgresql?: #PostgresqlConnector
 }
 
 #MemoryConnector: {
 	maxTotalSize?: #ByteSize
+}
+
+// Without a password in `connectionUri`, Lobster reads `PGPASSWORD`.
+// `skipSchemaSetup` is for a role that cannot create the table: Lobster does not delete expired rows either.
+#PostgresqlConnector: {
+	connectionUri:    string & !=""
+	table?:           =~"^[A-Za-z_][A-Za-z0-9_]{0,47}$"
+	minConns?:        int & >=0
+	maxConns?:        int & >=1
+	initTimeout?:     #Duration
+	getTimeout?:      #Duration
+	setTimeout?:      #Duration
+	skipSchemaSetup?: bool
 }
 
 #CacheEmptyMode: "ignore" | "allow" | "only"

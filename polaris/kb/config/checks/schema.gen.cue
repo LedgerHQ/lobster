@@ -34,6 +34,7 @@ configSchemaCatalog: {
 			fields: [
 				{name: "connectors", scalaType: "List<CacheConnectorDesc>", required: false},
 				{name: "policies", scalaType: "List<CachePolicyDesc>", required: false},
+				{name: "network", scalaType: "Option<String>", required: false},
 			]
 		}
 		"#CacheConnector": {
@@ -43,6 +44,7 @@ configSchemaCatalog: {
 				{name: "driver", scalaType: "CacheDriver", required: true},
 				{name: "id", scalaType: "Option<String>", required: false},
 				{name: "memory", scalaType: "MemoryConnectorDesc", required: false},
+				{name: "postgresql", scalaType: "Option<PostgresqlConnectorDesc>", required: false},
 			]
 		}
 		"#CachePolicy": {
@@ -210,6 +212,20 @@ configSchemaCatalog: {
 				{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
 			]
 		}
+		"#PostgresqlConnector": {
+			cueDef:     "#PostgresqlConnector"
+			scalaClass: "PostgresqlConnectorDesc"
+			fields: [
+				{name: "connectionUri", scalaType: "PostgresUri", required: true},
+				{name: "table", scalaType: "String", required: false},
+				{name: "minConns", scalaType: "Int", required: false},
+				{name: "maxConns", scalaType: "Int", required: false},
+				{name: "initTimeout", scalaType: "FiniteDuration", required: false},
+				{name: "getTimeout", scalaType: "FiniteDuration", required: false},
+				{name: "setTimeout", scalaType: "FiniteDuration", required: false},
+				{name: "skipSchemaSetup", scalaType: "Boolean", required: false},
+			]
+		}
 		"#QueryParamBranch": {
 			cueDef:     "#QueryParamBranch"
 			scalaClass: "QueryParamBranch"
@@ -336,7 +352,7 @@ configSchemaCatalog: {
 	}
 	enums: {
 		"#CacheAppliesTo":     ["both", "get", "set"]
-		"#CacheDriver":        ["memory"]
+		"#CacheDriver":        ["memory", "postgresql"]
 		"#CacheEmptyMode":     ["ignore", "allow", "only"]
 		"#FailoverHealthMode": ["All", "Any"]
 		"#MethodFilterMode":   ["Allow", "Deny"]

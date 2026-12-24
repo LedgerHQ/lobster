@@ -16,39 +16,40 @@ import (
 
 // Every hand-written CUE config struct definition under polaris/kb/config/.
 _cueConfigDefs: {
-	"#LobsterConfig":      cfg.#LobsterConfig
-	"#Topology":           cfg.#Topology
-	"#Frontend":           cfg.#Frontend
-	"#RpcErrorLog":        cfg.#RpcErrorLog
-	"#CacheConfig":        cfg.#CacheConfig
-	"#CacheConnector":     cfg.#CacheConnector
-	"#MemoryConnector":    cfg.#MemoryConnector
-	"#CachePolicy":        cfg.#CachePolicy
-	"#UserAgent":          cfg.#UserAgent
-	"#SamplerConfig":      cfg.#SamplerConfig
-	"#WeightedRemote":     cfg.#WeightedRemote
-	"#SwitchBranch":       cfg.#SwitchBranch
-	"#QueryParamBranch":   cfg.#QueryParamBranch
-	"#ParamBranch":        cfg.#ParamBranch
-	"#HttpEndpoint":       cfg.#HttpEndpoint
-	"#WsEndpoint":         cfg.#WsEndpoint
-	"#LoadBalancer":       cfg.#LoadBalancer
-	"#WeightedRoundRobin": cfg.#WeightedRoundRobin
-	"#PeakEwma":           cfg.#PeakEwma
-	"#FallBack":           cfg.#FallBack
-	"#JrpcFailover":       cfg.#JrpcFailover
-	"#Switch":             cfg.#Switch
-	"#QueryParamSwitch":   cfg.#QueryParamSwitch
-	"#ParamSwitch":        cfg.#ParamSwitch
-	"#Rewrite":            cfg.#Rewrite
-	"#Instrumented":       cfg.#Instrumented
-	"#Cache":              cfg.#Cache
-	"#Backpressure":       cfg.#Backpressure
-	"#OutlierDetection":   cfg.#OutlierDetection
-	"#Deny":               cfg.#Deny
-	"#MethodFilter":       cfg.#MethodFilter
-	"#RefreshConfig":      cfg.#RefreshConfig
-	"#TokenBucket":        cfg.#TokenBucket
+	"#LobsterConfig":       cfg.#LobsterConfig
+	"#Topology":            cfg.#Topology
+	"#Frontend":            cfg.#Frontend
+	"#RpcErrorLog":         cfg.#RpcErrorLog
+	"#CacheConfig":         cfg.#CacheConfig
+	"#CacheConnector":      cfg.#CacheConnector
+	"#MemoryConnector":     cfg.#MemoryConnector
+	"#PostgresqlConnector": cfg.#PostgresqlConnector
+	"#CachePolicy":         cfg.#CachePolicy
+	"#UserAgent":           cfg.#UserAgent
+	"#SamplerConfig":       cfg.#SamplerConfig
+	"#WeightedRemote":      cfg.#WeightedRemote
+	"#SwitchBranch":        cfg.#SwitchBranch
+	"#QueryParamBranch":    cfg.#QueryParamBranch
+	"#ParamBranch":         cfg.#ParamBranch
+	"#HttpEndpoint":        cfg.#HttpEndpoint
+	"#WsEndpoint":          cfg.#WsEndpoint
+	"#LoadBalancer":        cfg.#LoadBalancer
+	"#WeightedRoundRobin":  cfg.#WeightedRoundRobin
+	"#PeakEwma":            cfg.#PeakEwma
+	"#FallBack":            cfg.#FallBack
+	"#JrpcFailover":        cfg.#JrpcFailover
+	"#Switch":              cfg.#Switch
+	"#QueryParamSwitch":    cfg.#QueryParamSwitch
+	"#ParamSwitch":         cfg.#ParamSwitch
+	"#Rewrite":             cfg.#Rewrite
+	"#Instrumented":        cfg.#Instrumented
+	"#Cache":               cfg.#Cache
+	"#Backpressure":        cfg.#Backpressure
+	"#OutlierDetection":    cfg.#OutlierDetection
+	"#Deny":                cfg.#Deny
+	"#MethodFilter":        cfg.#MethodFilter
+	"#RefreshConfig":       cfg.#RefreshConfig
+	"#TokenBucket":         cfg.#TokenBucket
 }
 
 _enumConstraints: {

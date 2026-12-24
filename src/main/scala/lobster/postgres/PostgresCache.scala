@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package lobster.postgres
+
+import _root_.scribe.cats.io.*
+import cats.effect.IO
+import cats.effect.Ref
+import cats.effect.Resource
+import cats.effect.std.Semaphore
+import cats.effect.std.Supervisor
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
+import fs2.Chunk
+import io.circe.Json
+import java.nio.charset.StandardCharsets.UTF_8
+import java.security.MessageDigest
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
+import java.sql.SQLException
+import java.sql.Types
+import java.util.HexFormat
+import lobster.cache.ResponseCache
+import lobster.cache.ResponseCache.Entry
+import lobster.cache.ResponseCache.Key
+import lobster.desc.PostgresqlConnectorDesc
+import org.postgresql.ds.PGSimpleDataSource
+import scala.concurrent.duration.*
+import scala.util.Using
+
+/**
+ * Responses in a Postgres table that several Lobster instances share.
+ *
+ * The database never slows a request more than `getTimeout`, and never fails one. Writes run in the background.
+ * After a failure, the connector is offline: reads are misses and writes are dropped, until a background check
+ * finds the table again. This also covers a database that is not there yet when Lobster starts.
+ */
+final class PostgresCache private (
+    id: String,
+    network: String,
+    desc: PostgresqlConnectorDesc,
+    pool: HikariDataSource,
+    background: Supervisor[IO],
+    connections: Semaphore[IO],
+    writes: Semaphore[IO],
+    pendingBytes: Ref[IO, Long],
+    online: Ref[IO, Boolean]
+) extends ResponseCache:
+
+  import PostgresCache.*
+
+  private val table = desc.table
+
+  val maxBytes: Long = MaxPendingBytes
+
+  def getAll(keys: List[Key]): IO[Map[Key, Entry]] =
+    online.get.flatMap {
+      case false => IO.pure(Map.empty)
+      case true  =>
+        IO.delay(keys.map(key => RowId.of(network, key) -> key).toMap)
+          .flatMap(byRow => query(desc.getTimeout)(select(_, byRow)))
+          .handleErrorWith(err => goOffline(err).as(Map.empty))
+    }
+
+  def put(
+      key: Key,
+      bytes: Array[Byte],
+      bounds: (Int, Int),
+      ttl: Option[FiniteDuration],
+      metadata: Option[Chunk[Byte]]
+  ): IO[Unit] =
+    val size  = bytes.length.toLong
+    val write = online.get.flatMap(
+      IO.whenA(_)(
+        query(desc.setTimeout)(upsert(_, RowId.of(network, key), bytes, bounds, ttl, metadata))
+          .handleErrorWith(goOffline)
+      )
+    )
+    val reserve = pendingBytes.modify(pending =>
+      if pending + size > MaxPendingBytes then (pending, false) else (pending + size, true)
+    )
+    IO.uncancelable(_ =>
+      online.get
+        .ifM(reserve, IO.pure(false))
+        .flatMap(
+          IO.whenA(_)(
+            background.supervise(writes.permit.surround(write).guarantee(pendingBytes.update(_ - size))).void
+          )
+        )
+    )
+
+  def cleanUp: IO[Unit] =
+    query(MaintenanceTimeout)(deleteExpired).flatMap(deleted => IO.whenA(deleted == CleanUpBatch)(cleanUp))
+
+  // JDBC blocks its thread and cannot be interrupted. On a timeout, the caller goes on at once, and the thread ends
+  // later, with the statement or socket timeout. The semaphore keeps the number of blocked threads low.
+  private def query[A](limit: FiniteDuration)(run: Connection => A): IO[A] =
+    connections.permit
+      .surround(IO.blocking(Using.resource(pool.getConnection)(run)))
+      .timeoutAndForget(limit)
+
+  private def select(connection: Connection, byRow: Map[RowId, Key]): Map[Key, Entry] =
+    val (partitions, ranges) = byRow.keys.toArray.map(row => (row.partition, row.range)).unzip
+    Using.resource(
+      prepare(
+        connection,
+        desc.getTimeout,
+        s"""SELECT partition_key, range_key, value, id_from, id_to, metadata
+           |FROM $table JOIN unnest(?, ?) AS wanted(p, r) ON partition_key = p AND range_key = r
+           |WHERE expires_at IS NULL OR expires_at > now()""".stripMargin
+      )
+    ) { statement =>
+      statement.setArray(1, connection.createArrayOf("text", partitions.map(identity[AnyRef])))
+      statement.setArray(2, connection.createArrayOf("text", ranges.map(identity[AnyRef])))
+      Using.resource(statement.executeQuery()) { rows =>
+        Iterator
+          .continually(rows)
+          .takeWhile(_.next())
+          .map(row => byRow(RowId(row.getString(1), row.getString(2))) -> entryOf(row))
+          .toMap
+      }
+    }
+
+  private def entryOf(row: ResultSet): Entry =
+    Entry(row.getBytes(3), (row.getInt(4), row.getInt(5)), Option(row.getBytes(6)).map(Chunk.array(_)))
+
+  // The database clock sets the expiry, so instances with different clocks agree.
+  private def upsert(
+      connection: Connection,
+      row: RowId,
+      bytes: Array[Byte],
+      bounds: (Int, Int),
+      ttl: Option[FiniteDuration],
+      metadata: Option[Chunk[Byte]]
+  ): Unit =
+    Using.resource(
+      prepare(
+        connection,
+        desc.setTimeout,
+        s"""INSERT INTO $table (partition_key, range_key, value, id_from, id_to, metadata, expires_at)
+           |VALUES (?, ?, ?, ?, ?, ?, now() + make_interval(secs => ?))
+           |ON CONFLICT (partition_key, range_key) DO UPDATE SET
+           |  value = EXCLUDED.value, id_from = EXCLUDED.id_from, id_to = EXCLUDED.id_to,
+           |  metadata = EXCLUDED.metadata, expires_at = EXCLUDED.expires_at""".stripMargin
+      )
+    ) { statement =>
+      statement.setString(1, row.partition)
+      statement.setString(2, row.range)
+      statement.setBytes(3, bytes)
+      statement.setInt(4, bounds._1)
+      statement.setInt(5, bounds._2)
+      metadata.fold(statement.setNull(6, Types.BINARY))(chunk => statement.setBytes(6, chunk.toArray))
+      ttl.fold(statement.setNull(7, Types.DOUBLE))(t => statement.setDouble(7, t.toMillis / 1000.0))
+      val _ = statement.executeUpdate()
+    }
+
+  // SKIP LOCKED: instances that clean at the same time share the work.
+  private def deleteExpired(connection: Connection): Int =
+    Using.resource(
+      prepare(
+        connection,
+        MaintenanceTimeout,
+        s"""DELETE FROM $table WHERE ctid = ANY(ARRAY(
+           |  SELECT ctid FROM $table WHERE expires_at <= now() LIMIT $CleanUpBatch FOR UPDATE SKIP LOCKED
+           |))""".stripMargin
+      )
+    )(_.executeUpdate())
+
+  // UNLOGGED: a cache can be lost in a crash, so it does not need the WAL. The statements run in one transaction,
+  // and the lock makes instances that start together create the table one after the other.
+  private def createSchema(connection: Connection): Unit =
+    Using.resource(connection.createStatement()) { statement =>
+      val _ = statement.execute(
+        s"""SELECT pg_advisory_xact_lock(hashtext('$table'));
+           |CREATE UNLOGGED TABLE IF NOT EXISTS $table (
+           |  partition_key TEXT NOT NULL,
+           |  range_key     TEXT NOT NULL,
+           |  value         BYTEA NOT NULL,
+           |  id_from       INT NOT NULL,
+           |  id_to         INT NOT NULL,
+           |  metadata      BYTEA,
+           |  expires_at    TIMESTAMPTZ,
+           |  PRIMARY KEY (partition_key, range_key)
+           |);
+           |CREATE INDEX IF NOT EXISTS ${table}_expires_at_idx ON $table (expires_at) WHERE expires_at IS NOT NULL
+           |""".stripMargin
+      )
+    }
+
+  private def checkTable(connection: Connection): Unit =
+    Using.resource(connection.createStatement()) { statement =>
+      val _ = statement.execute(
+        s"SELECT partition_key, range_key, value, id_from, id_to, metadata, expires_at FROM $table LIMIT 0"
+      )
+    }
+
+  private def goOffline(err: Throwable): IO[Unit] =
+    online.getAndSet(false).flatMap {
+      case false => IO.unit
+      case true  =>
+        warn(s"[cache $id] offline: ${describe(err)}") *>
+          background.supervise(IO.sleep(MinRetryDelay) *> goOnline(MinRetryDelay)).void
+    }
+
+  private def goOnline(retryDelay: FiniteDuration): IO[Unit] =
+    val check = query(desc.initTimeout)(checkTable)
+    val setUp = check.recoverWith {
+      case err: SQLException if err.getSQLState == UndefinedTable && !desc.skipSchemaSetup =>
+        query(desc.initTimeout)(createSchema) *> check
+    }
+    setUp.attempt.flatMap {
+      case Right(_)  => online.set(true) *> info(s"[cache $id] online")
+      case Left(err) =>
+        warn(s"[cache $id] still offline: ${describe(err)}") *>
+          IO.sleep(retryDelay) *> goOnline((retryDelay * 2).min(MaxRetryDelay))
+    }
+
+  private val cleanUpLoop: IO[Unit] =
+    (IO.sleep(CleanUpInterval) *> online.get.flatMap(IO.whenA(_)(cleanUp.handleErrorWith(goOffline)))).foreverM
+
+object PostgresCache:
+
+  // Responses that wait for a write stay in memory: over this budget, new ones are dropped.
+  private val MaxPendingBytes    = 64L * 1024L * 1024L
+  private val MinRetryDelay      = 1.second
+  private val MaxRetryDelay      = 10.seconds
+  private val CleanUpInterval    = 5.minutes
+  private val CleanUpBatch       = 10_000
+  private val MaintenanceTimeout = 30.seconds
+  private val UndefinedTable     = "42P01"
+
+  /**
+   * Returns at once. The connection opens in the background, and the cache is empty until then.
+   */
+  def resource(id: String, network: String, desc: PostgresqlConnectorDesc): Resource[IO, PostgresCache] =
+    for
+      pool        <- Resource.make(IO.blocking(openPool(id, desc)))(pool => IO.blocking(pool.close()))
+      background  <- Supervisor[IO](await = false)
+      connections <- Resource.eval(Semaphore[IO](desc.maxConns.toLong))
+      // Half of the connections at most, so that writes cannot block all the reads.
+      writes  <- Resource.eval(Semaphore[IO]((desc.maxConns / 2).max(1).toLong))
+      pending <- Resource.eval(IO.ref(0L))
+      online  <- Resource.eval(IO.ref(false))
+      cache = PostgresCache(id, network, desc, pool, background, connections, writes, pending, online)
+      _ <- Resource.eval(background.supervise(cache.goOnline(MinRetryDelay)))
+      _ <- Resource.eval(IO.unlessA(desc.skipSchemaSetup)(background.supervise(cache.cleanUpLoop).void))
+    yield cache
+
+  private def openPool(id: String, desc: PostgresqlConnectorDesc): HikariDataSource =
+    val source = PGSimpleDataSource()
+    source.setApplicationName("lobster")
+    source.setTcpKeepAlive(true)
+    source.setConnectTimeout(ceilSeconds(desc.initTimeout))
+    source.setSocketTimeout(ceilSeconds(MaintenanceTimeout))
+    source.setURL(desc.connectionUri.jdbcUrl) // after the defaults: the parameters of the URI win
+    desc.connectionUri.user.foreach(source.setUser)
+    desc.connectionUri.password.orElse(sys.env.get("PGPASSWORD")).foreach(source.setPassword)
+
+    val config = HikariConfig()
+    config.setDataSource(source)
+    config.setPoolName(s"cache-$id")
+    config.setMinimumIdle(desc.minConns)
+    config.setMaximumPoolSize(desc.maxConns)
+    config.setConnectionTimeout(desc.initTimeout.toMillis.max(250L)) // 250 ms is the minimum of HikariCP
+    config.setInitializationFailTimeout(-1L)                         // start without the database
+    HikariDataSource(config)
+
+  private def prepare(connection: Connection, limit: FiniteDuration, sql: String): PreparedStatement =
+    val statement = connection.prepareStatement(sql)
+    statement.setQueryTimeout(ceilSeconds(limit))
+    statement
+
+  private def ceilSeconds(duration: FiniteDuration): Int = (duration.toMillis / 1000.0).ceil.toInt.max(1)
+
+  private def describe(err: Throwable): String =
+    val cause = Option(err.getCause).filter(_ ne err).fold("")(c => s" (${c.getMessage})")
+    s"${err.getClass.getSimpleName}: ${err.getMessage}$cause"
+
+  /**
+   * Primary key of a cached response. The client controls the method and the params, so they only appear as a
+   * hash, except for a method name that is safe to show.
+   */
+  final case class RowId(partition: String, range: String)
+
+  object RowId:
+    private val readableMethod = "[A-Za-z0-9_.-]{1,64}".r
+
+    def of(network: String, key: Key): RowId =
+      val identity = Json.obj(
+        "method"   -> Json.fromString(key.method),
+        "params"   -> key.params.fold(Json.arr())(Json.arr(_)), // no params and `null` are different calls
+        "metadata" -> Json.fromFields(key.metadata.view.mapValues(Json.fromString))
+      )
+      val hash   = MessageDigest.getInstance("SHA-256").digest(identity.noSpacesSortKeys.getBytes(UTF_8))
+      val method = if readableMethod.matches(key.method) then key.method else "other"
+      RowId(s"$network:${key.cacheName}", s"$method:${HexFormat.of().formatHex(hash)}")

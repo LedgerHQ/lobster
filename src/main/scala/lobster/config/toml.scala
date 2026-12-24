@@ -162,9 +162,29 @@ given Codec[ParamPattern] =
   Codec((value, _, _) => decode(value).left.map(Nil -> _))
 
 given Codec[MemoryConnectorDesc] = Codec.derived
-given Codec[CacheConnectorDesc]  = Codec.derived
-given Codec[CachePolicyDesc]     = Codec.derived
-given Codec[CacheDesc]           =
+given Codec[PostgresUri]         = Codec.stringCodec.emap(PostgresUri.parse)
+
+// The table name goes into SQL text, and leaves room for the suffix of the index name (63 characters at most).
+private val postgresTable = "[A-Za-z_][A-Za-z0-9_]{0,47}".r
+
+given Codec[PostgresqlConnectorDesc] =
+  Codec
+    .derived[PostgresqlConnectorDesc]
+    .emap: pg =>
+      if !postgresTable.matches(pg.table) then Left(s"Invalid postgresql table '${pg.table}'")
+      else if pg.maxConns < 1 || pg.minConns < 0 then Left("postgresql needs maxConns >= 1 and minConns >= 0")
+      else Right(pg)
+
+given Codec[CacheConnectorDesc] =
+  Codec
+    .derived[CacheConnectorDesc]
+    .emap: connector =>
+      if connector.driver == CacheDriver.Postgresql && connector.postgresql.isEmpty then
+        Left(s"Cache connector '${connector.connectorId}' needs a 'postgresql' table")
+      else Right(connector)
+
+given Codec[CachePolicyDesc] = Codec.derived
+given Codec[CacheDesc]       =
   Codec
     .derived[CacheDesc]
     .emap: cache =>
@@ -174,6 +194,8 @@ given Codec[CacheDesc]           =
       if duplicates.nonEmpty then
         Left(s"Cache connector ids must be unique, found duplicates: ${duplicates.mkString(", ")}")
       else if unknown.nonEmpty then Left(s"Cache policies use unknown connectors: ${unknown.mkString(", ")}")
+      else if cache.network.isEmpty && cache.connectors.exists(_.driver == CacheDriver.Postgresql) then
+        Left("cache.network is required with a postgresql connector, for example \"evm:1\"")
       else Right(cache)
 
 given Codec[RemoteDesc.Ref]          = Codec.derived

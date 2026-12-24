@@ -47,11 +47,10 @@ class Cached private (
   private def store(
       key: ResponseCache.Key,
       bytes: Array[Byte],
-      wr: WireRequest,
       ctx: IDContext.Found,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
-    if ctx.isValidFor(bytes.length) then cache.put(key, bytes, wr.id, (ctx.from, ctx.to), metadata)
+    if ctx.isValidFor(bytes.length) then cache.put(key, bytes, (ctx.from, ctx.to), metadata)
     else IO.unit
 
   private def writeThrough(req: RPCRequest): Stream[IO, ResponseFrame] =
@@ -104,7 +103,7 @@ class Cached private (
 
       val byId                          = items.map(wr => wr.id -> wr).toMap
       val keyById                       = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
-      val storeFn: FlightRouter.StoreFn = (id, bytes, ctx, meta) => store(keyById(id), bytes, byId(id), ctx, meta)
+      val storeFn: FlightRouter.StoreFn = (id, bytes, ctx, meta) => store(keyById(id), bytes, ctx, meta)
 
       Stream
         .resource(
@@ -198,7 +197,7 @@ class Cached private (
             end.id match
               case ctx: IDContext.Found =>
                 missByID.get(ctx.value).traverse_ { wr =>
-                  store(keyFor(wr, metadata), bytes, wr, ctx, end.metadata).attempt.void
+                  store(keyFor(wr, metadata), bytes, ctx, end.metadata).attempt.void
                 }
               case IDContext.Absent => IO.unit
           }

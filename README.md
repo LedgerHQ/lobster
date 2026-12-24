@@ -378,7 +378,48 @@ A response is written to every policy that matches. A read asks the connectors i
 
 > **Warning:** Lobster does not check that a policy is safe. `method = "*"` with a long `ttl` also freezes `latest` and `eth_blockNumber`.
 
-Differences from eRPC: there is no `finality` and no `network`, the only driver is `memory`, and a memory connector has no `maxItems`. eRPC decides per method which results are empty, and it applies the size limits to `result` only.
+##### Share the cache between instances
+
+The `postgresql` driver stores the responses in a Postgres table, so all the Lobster instances with the same database share them.
+
+```toml
+[cache]
+network = "evm:1"                     # required with postgresql
+
+[[cache.connectors]]
+id = "db"
+driver = "postgresql"
+
+[cache.connectors.postgresql]
+connectionUri = "postgresql://lobster@db.example.com:5432/lobster?sslmode=require"
+
+[[cache.policies]]
+connector = "db"
+method = "eth_getBlockByHash"
+ttl = "1h"
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `connectionUri` | required | Without a password in the URI, Lobster reads `PGPASSWORD` |
+| `table` | `"lobster_cache"` | Table name. Lobster creates the table if it does not exist |
+| `minConns`, `maxConns` | `4`, `32` | Connections of **each** instance |
+| `initTimeout` | `"5s"` | Time to open a connection and create the table |
+| `getTimeout` | `"1s"` | The most time that a read can add to a request |
+| `setTimeout` | `"2s"` | Time for a write. Writes run in the background |
+| `skipSchemaSetup` | `false` | Use an existing table. Lobster does not create it and does not delete expired rows |
+
+`network` names the chain, for example `evm:1`. It is part of the key, so instances for different chains can share a table. Two chains with the same `network` and the same `Cache` name would read each other's responses.
+
+Lobster does not need the database to start or to serve requests. When the database is slow or down, reads are misses and writes are dropped. Lobster then tries to connect again every 1 to 10 seconds.
+
+Lobster deletes expired rows every 5 minutes. Rows without a `ttl` stay until you delete them, and nothing limits the size of the table. The table is `UNLOGGED`: Postgres empties it after a crash and does not replicate it. If PgBouncer runs in transaction mode, add `prepareThreshold=0` to the URI.
+
+To read from memory first, add a `memory` connector and put its policy before the `postgresql` policy. A hit in Postgres is not copied to memory.
+
+##### Differences from eRPC
+
+There is no `finality`. `network` is one value for the whole `[cache]` section, not a policy field. The drivers are `memory` and `postgresql`, and a memory connector has no `maxItems`. The `postgresql` table has other columns than the table of eRPC, so the two cannot share one, and there is no `compression` setting. eRPC decides per method which results are empty, and it applies the size limits to `result` only.
 
 The cache key is `(name, method, params, metadata)`, where `name` is the name of the `Cache` remote and `metadata` holds the query parameters. `name` must be unique across all `Cache` remotes: Lobster rejects a configuration with duplicates. Lobster does not cache error responses, `result: null`, or responses larger than `maxTotalSize`. It also skips calls with duplicate JSON-RPC IDs in a batch.
 

@@ -28,7 +28,7 @@ class CacheConfigTest extends munit.FunSuite {
   private val memory = "[[cache.connectors]]\ndriver = \"memory\"\n"
 
   test("without a [cache] section, nothing is stored") {
-    assertEquals(cacheOf(""), CacheDesc(Nil, Nil))
+    assertEquals(cacheOf(""), CacheDesc())
   }
 
   test("a connector and a policy only need driver and connector") {
@@ -99,6 +99,66 @@ class CacheConfigTest extends munit.FunSuite {
   test("a policy on an unknown connector and a duplicate connector id are rejected") {
     assert(error(config(memory + "[[cache.policies]]\nconnector = \"redis\"\n")).contains("redis"))
     assert(error(config(memory + memory)).contains("cache-memory"))
+  }
+
+  private def postgres(fields: String, network: String = "network = \"evm:1\""): String =
+    s"""[cache]
+       |$network
+       |[[cache.connectors]]
+       |id = "store"
+       |driver = "postgresql"
+       |$fields
+       |""".stripMargin
+
+  private val uri = "postgresql://erpc-eth@intnodes-rw.ns.svc:5432/erpc-eth?sslmode=require"
+
+  test("a postgresql connector has the defaults of eRPC") {
+    val cache = cacheOf(postgres(s"""postgresql = { connectionUri = "$uri" }"""))
+    assertEquals(cache.network, Some("evm:1"))
+    assertEquals(
+      cache.connectors.flatMap(_.postgresql),
+      List(
+        PostgresqlConnectorDesc(
+          PostgresUri(
+            "jdbc:postgresql://intnodes-rw.ns.svc:5432/erpc-eth?sslmode=require",
+            Some("erpc-eth"),
+            None
+          ),
+          "lobster_cache",
+          4,
+          32,
+          5.seconds,
+          1.second,
+          2.seconds,
+          skipSchemaSetup = false
+        )
+      )
+    )
+  }
+
+  test("a connection URI gives JDBC a URL without credentials") {
+    assertEquals(
+      PostgresUri.parse("postgres://us%40er:p%3Aw+%2F@h1:5432,h2/db"),
+      Right(PostgresUri("jdbc:postgresql://h1:5432,h2/db", Some("us@er"), Some("p:w+/")))
+    )
+    assertEquals(PostgresUri.parse("postgresql://h/db"), Right(PostgresUri("jdbc:postgresql://h/db", None, None)))
+  }
+
+  test("a password never shows in an error or in the text of the configuration") {
+    List("mysql://u:s3cret@h/db", "postgresql://u:s3cret@h", "postgresql://u:s3cret%zz@h/db").foreach { bad =>
+      val err = error(config(postgres(s"""postgresql = { connectionUri = "$bad" }""")))
+      assert(err.contains("connectionUri") && !err.contains("s3cret"), err)
+    }
+    assert(!PostgresUri.parse("postgresql://u:s3cret@h/db").toString.contains("s3cret"))
+  }
+
+  test("a postgresql connector needs its table, a network, a safe table name and connections") {
+    val pg = s"""postgresql = { connectionUri = "$uri" }"""
+    assert(error(config(postgres(""))).contains("store"))
+    assert(error(config(postgres(pg, network = ""))).contains("network"))
+    List("table = \"a; drop\"", "table = \"public.t\"", "maxConns = 0", "minConns = -1").foreach { field =>
+      assert(parse(config(postgres(pg.replace(" }", s", $field }")))).isLeft, field)
+    }
   }
 
   test("an unknown driver, a bad pattern and a bad size are rejected") {

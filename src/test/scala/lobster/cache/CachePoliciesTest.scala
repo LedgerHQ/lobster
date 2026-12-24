@@ -34,13 +34,12 @@ class CachePoliciesTest extends munit.CatsEffectSuite {
     def put(
         key: Key,
         bytes: Array[Byte],
-        id: RequestID,
         bounds: (Int, Int),
         ttl: Option[FiniteDuration],
         metadata: Option[Chunk[Byte]]
     ): IO[Unit] =
       failure.traverse_(IO.raiseError) *> ttls.update(_ :+ ttl) *>
-        entries.update(_ + (key -> Entry(bytes, id, bounds, java.time.Duration.ZERO, bytes.length, metadata)))
+        entries.update(_ + (key -> Entry(bytes, bounds, metadata)))
     def cleanUp: IO[Unit] = IO.unit
 
   private def stub(failure: Option[Throwable] = None, maxBytes: Long = 1024L): IO[Stub] =
@@ -58,7 +57,7 @@ class CachePoliciesTest extends munit.CatsEffectSuite {
     private def store(key: Key, result: String = "1", id: Int = 7): IO[Unit] =
       val bytes = s"""{"jsonrpc":"2.0","id":$id,"result":$result}""".getBytes("UTF-8")
       val ctx   = Fixtures.idContextOf(bytes, RequestID.Num(id))
-      cache.put(key, bytes, RequestID.Num(id), (ctx.from, ctx.to), None)
+      cache.put(key, bytes, (ctx.from, ctx.to), None)
 
   test("a response goes to every policy that matches, each with its own ttl") {
     for
@@ -170,7 +169,7 @@ class CachePoliciesTest extends munit.CatsEffectSuite {
     val ctx   = Fixtures.idContextOf(bytes, id)
     for
       c      <- stub()
-      _      <- CachePolicies(List(Policy(c, policy()))).put(key("m"), bytes, id, (ctx.from, ctx.to), None)
+      _      <- CachePolicies(List(Policy(c, policy()))).put(key("m"), bytes, (ctx.from, ctx.to), None)
       stored <- c.entries.get
     yield assertEquals(stored.keySet, Set.empty[Key])
   }

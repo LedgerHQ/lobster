@@ -119,6 +119,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#CacheConfig", classOf[CacheDesc], None),
       ("#CacheConnector", classOf[CacheConnectorDesc], None),
       ("#MemoryConnector", classOf[MemoryConnectorDesc], None),
+      ("#PostgresqlConnector", classOf[PostgresqlConnectorDesc], None),
       ("#CachePolicy", classOf[CachePolicyDesc], None),
       ("#UserAgent", classOf[UserAgentDesc], None),
       ("#SamplerConfig", classOf[SamplerDesc], None),

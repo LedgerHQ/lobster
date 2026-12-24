@@ -11,13 +11,14 @@ import cats.syntax.all.*
 import fs2.Chunk
 import io.circe.Json
 import io.circe.parser
-import lobster.RequestID
 import lobster.desc.CacheAppliesTo
+import lobster.desc.CacheConnectorDesc
 import lobster.desc.CacheDesc
 import lobster.desc.CacheDriver
 import lobster.desc.CacheEmptyMode
 import lobster.desc.CachePolicyDesc
 import lobster.desc.MemoryConnectorDesc
+import lobster.postgres.PostgresCache
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
 
@@ -61,7 +62,6 @@ final class CachePolicies(policies: List[CachePolicies.Policy]):
   def put(
       key: ResponseCache.Key,
       bytes: Array[Byte],
-      id: RequestID,
       bounds: (Int, Int),
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
@@ -71,7 +71,7 @@ final class CachePolicies(policies: List[CachePolicies.Policy]):
         IO.delay(hasEmptyResult(bytes, bounds)).flatMap { empty =>
           matching
             .filter(_.acceptsEmptiness(empty))
-            .traverse_(p => p.connector.put(key, bytes, id, bounds, p.ttl, metadata).attempt.void)
+            .traverse_(p => p.connector.put(key, bytes, bounds, p.ttl, metadata).attempt.void)
         }
 
 object CachePolicies:
@@ -97,22 +97,27 @@ object CachePolicies:
 
   def of(desc: CacheDesc): Resource[IO, CachePolicies] =
     desc.connectors
-      .traverse(c =>
-        (c.driver match
-          case CacheDriver.Memory => ResponseCache.memory(c.memory)
-        ).map(c.connectorId -> _)
-      )
+      .traverse(c => open(desc.network, c).map(c.connectorId -> _))
       .map(_.toMap)
       .evalMap(connectors =>
         desc.policies
-          .traverse(p =>
-            connectors
-              .get(p.connector)
-              .map(Policy(_, p))
-              .liftTo[IO](IllegalArgumentException(s"Unknown cache connector '${p.connector}'"))
-          )
+          .traverse(p => required(connectors.get(p.connector), s"cache connector '${p.connector}'").map(Policy(_, p)))
           .map(CachePolicies(_))
       )
+
+  private def open(network: Option[String], connector: CacheConnectorDesc): Resource[IO, ResponseCache] =
+    connector.driver match
+      case CacheDriver.Memory     => ResponseCache.memory(connector.memory)
+      case CacheDriver.Postgresql =>
+        for
+          net   <- Resource.eval(required(network, "cache.network"))
+          pg    <- Resource.eval(required(connector.postgresql, s"postgresql of '${connector.connectorId}'"))
+          cache <- PostgresCache.resource(connector.connectorId, net, pg)
+        yield cache
+
+  // The configuration parser already rejects these cases.
+  private def required[A](value: Option[A], what: String): IO[A] =
+    value.liftTo[IO](IllegalArgumentException(s"Missing $what"))
 
   // An empty result leaves only the JSON-RPC envelope, so a larger response is not parsed.
   private val maxEnvelopeBytes = 256
