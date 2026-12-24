@@ -148,11 +148,11 @@ given Codec[CacheDriver]    = namedCodec("cache driver", CacheDriver.values)(_.n
 given Codec[CacheEmptyMode] = namedCodec("cache policy empty", CacheEmptyMode.values)(_.name)
 given Codec[CacheAppliesTo] = namedCodec("cache policy appliesTo", CacheAppliesTo.values)(_.name)
 given Codec[ByteSize]       = Codec.stringCodec.emap(ByteSize.parse)
-given Codec[MatchPattern]   = Codec.stringCodec.emap(MatchPattern.parse)
+given Codec[RegexPattern]   = Codec.stringCodec.emap(RegexPattern.parse)
 
 given Codec[ParamPattern] =
   def decode(value: Value): Either[String, ParamPattern] = value match
-    case Str(text)   => MatchPattern.parse(text).map(ParamPattern.Text(_))
+    case Str(text)   => RegexPattern.parse(text).map(ParamPattern.Text(_))
     case Num(number) => Right(ParamPattern.Literal(number.toString))
     case Real(value) => Right(ParamPattern.Literal(value.toString))
     case Bool(value) => Right(ParamPattern.Literal(value.toString))

@@ -64,7 +64,7 @@ enum CacheAppliesTo(val name: String):
 
 final case class CachePolicyDesc(
     connector: String,
-    method: MatchPattern = MatchPattern.Any,
+    methods: List[RegexPattern] = List(RegexPattern.Any),
     params: List[ParamPattern] = Nil,
     empty: CacheEmptyMode = CacheEmptyMode.Ignore,
     appliesTo: CacheAppliesTo = CacheAppliesTo.Both,

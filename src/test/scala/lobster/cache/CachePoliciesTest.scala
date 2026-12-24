@@ -46,10 +46,8 @@ class CachePoliciesTest extends munit.CatsEffectSuite {
     (IO.ref(Map.empty[Key, Entry]), IO.ref(List.empty[Option[FiniteDuration]]), IO.ref(List.empty[List[Key]]))
       .mapN(Stub(_, _, _, failure, maxBytes))
 
-  private def pattern(text: String): MatchPattern = MatchPattern.parse(text).fold(fail(_), identity)
-
-  private def policy(method: String = "*", ttl: FiniteDuration = 1.second): CachePolicyDesc =
-    CachePolicyDesc(connector = "c", method = pattern(method), ttl = ttl)
+  private def policy(method: String = ".*", ttl: FiniteDuration = 1.second): CachePolicyDesc =
+    CachePolicyDesc(connector = "c", methods = List(RegexPattern(method)), ttl = ttl)
 
   private def key(method: String, params: Json*): Key = Key("cache", method, Some(Json.fromValues(params)))
 
@@ -63,7 +61,7 @@ class CachePoliciesTest extends munit.CatsEffectSuite {
     for
       a <- stub()
       b <- stub()
-      cache = CachePolicies(List(Policy(a, policy(ttl = 1.second)), Policy(b, policy("eth_*", 0.seconds))))
+      cache = CachePolicies(List(Policy(a, policy(ttl = 1.second)), Policy(b, policy("eth_.*", 0.seconds))))
       _     <- cache.store(key("eth_call"))
       _     <- cache.store(key("getSlot"))
       aTtls <- a.ttls.get
@@ -79,7 +77,7 @@ class CachePoliciesTest extends munit.CatsEffectSuite {
       a <- stub()
       b <- stub()
       cache = CachePolicies(
-        List(Policy(a, policy("eth_a")), Policy(b, policy("eth_*")), Policy(a, policy("eth_b")))
+        List(Policy(a, policy("eth_a")), Policy(b, policy("eth_.*")), Policy(a, policy("eth_b")))
       )
       _      <- CachePolicies(List(Policy(a, policy()))).store(k1)
       _      <- CachePolicies(List(Policy(b, policy()))).store(k2)
@@ -128,8 +126,8 @@ class CachePoliciesTest extends munit.CatsEffectSuite {
   }
 
   test("params patterns are positional, and named params count as missing") {
-    val latest = policy().copy(params = List(ParamPattern.Text(pattern("latest"))))
-    val absent = policy().copy(params = List(ParamPattern.Text(pattern("<empty>"))))
+    val latest = policy().copy(params = List(ParamPattern.Text(RegexPattern("latest"))))
+    val absent = policy().copy(params = List(ParamPattern.Text(RegexPattern(""))))
     val named  = Key("cache", "m", Some(Json.obj("block" := "latest")))
     for c <- stub()
     yield
@@ -138,6 +136,15 @@ class CachePoliciesTest extends munit.CatsEffectSuite {
       assert(!Policy(c, latest).matches(named))
       assert(Policy(c, absent).matches(named))
       assert(Policy(c, absent).matches(Key("cache", "m", None)))
+  }
+
+  test("a policy matches when one of its regexes matches the whole method name") {
+    val desc = policy().copy(methods = List("eth_get.*", "net_version").map(RegexPattern(_)))
+    for c <- stub()
+    yield
+      val matched = List("eth_getLogs", "net_version", "net_versions", "x_eth_getLogs", "eth_call")
+        .filter(method => Policy(c, desc).matches(key(method)))
+      assertEquals(matched, List("eth_getLogs", "net_version"))
   }
 
   test("empty chooses what happens to empty results") {
@@ -200,7 +207,7 @@ class CachePoliciesTest extends munit.CatsEffectSuite {
   test("of builds one store per connector, and an entry without ttl stays") {
     val desc = CacheDesc(
       connectors = List(CacheConnectorDesc(CacheDriver.Memory)),
-      policies = List(CachePolicyDesc(connector = "cache-memory", method = pattern("eth_*")))
+      policies = List(CachePolicyDesc(connector = "cache-memory", methods = List(RegexPattern("eth_.*"))))
     )
     CachePolicies.of(desc).use { cache =>
       for

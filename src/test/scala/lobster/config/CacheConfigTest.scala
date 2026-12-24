@@ -40,7 +40,7 @@ class CacheConfigTest extends munit.FunSuite {
       List(
         CachePolicyDesc(
           "cache-memory",
-          MatchPattern.Any,
+          List(RegexPattern(".*")),
           Nil,
           CacheEmptyMode.Ignore,
           CacheAppliesTo.Both,
@@ -61,8 +61,8 @@ class CacheConfigTest extends munit.FunSuite {
         |
         |[[cache.policies]]
         |connector = "mem"
-        |method = "eth_call | eth_getLogs"
-        |params = [{ to = "0xa*" }, ["latest"], true, 5]
+        |methods = ["eth_call", "eth_get.*"]
+        |params = [{ to = "0xa.*" }, ["latest"], true, 5]
         |empty = "allow"
         |appliesTo = "set"
         |minItemSize = "1KB"
@@ -70,7 +70,6 @@ class CacheConfigTest extends munit.FunSuite {
         |ttl = "10s"
         |""".stripMargin
     )
-    def glob(parts: String*) = MatchPattern.Glob(parts.toList)
     assertEquals(
       cache,
       CacheDesc(
@@ -78,10 +77,10 @@ class CacheConfigTest extends munit.FunSuite {
         List(
           CachePolicyDesc(
             connector = "mem",
-            method = MatchPattern.Or(glob("eth_call"), glob("eth_getLogs")),
+            methods = List(RegexPattern("eth_call"), RegexPattern("eth_get.*")),
             params = List(
-              ParamPattern.Obj(Map("to" -> ParamPattern.Text(glob("0xa", "")))),
-              ParamPattern.Arr(List(ParamPattern.Text(glob("latest")))),
+              ParamPattern.Obj(Map("to" -> ParamPattern.Text(RegexPattern("0xa.*")))),
+              ParamPattern.Arr(List(ParamPattern.Text(RegexPattern("latest")))),
               ParamPattern.Literal("true"),
               ParamPattern.Literal("5")
             ),
@@ -110,7 +109,7 @@ class CacheConfigTest extends munit.FunSuite {
        |$fields
        |""".stripMargin
 
-  private val uri = "postgresql://erpc-eth@intnodes-rw.ns.svc:5432/erpc-eth?sslmode=require"
+  private val uri = "postgresql://lobster@db.example.com:5432/cache?sslmode=require"
 
   test("a postgresql connector has the defaults of eRPC") {
     val cache = cacheOf(postgres(s"""postgresql = { connectionUri = "$uri" }"""))
@@ -120,8 +119,8 @@ class CacheConfigTest extends munit.FunSuite {
       List(
         PostgresqlConnectorDesc(
           PostgresUri(
-            "jdbc:postgresql://intnodes-rw.ns.svc:5432/erpc-eth?sslmode=require",
-            Some("erpc-eth"),
+            "jdbc:postgresql://db.example.com:5432/cache?sslmode=require",
+            Some("lobster"),
             None
           ),
           "lobster_cache",
@@ -161,10 +160,10 @@ class CacheConfigTest extends munit.FunSuite {
     }
   }
 
-  test("an unknown driver, a bad pattern and a bad size are rejected") {
+  test("an unknown driver, a bad regex and a bad size are rejected") {
     assert(error(config("[[cache.connectors]]\ndriver = \"redis\"\n")).contains("redis"))
     val policy = memory + "[[cache.policies]]\nconnector = \"cache-memory\"\n"
-    assert(error(config(policy + "method = \"a &\"\n")).contains("a &"))
+    assert(error(config(policy + "methods = [\"*\"]\n")).contains("Invalid regex: *"))
     assert(error(config(policy + "maxItemSize = \"big\"\n")).contains("big"))
   }
 

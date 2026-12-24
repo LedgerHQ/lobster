@@ -19,7 +19,6 @@ import lobster.desc.CacheDesc
 import lobster.desc.CacheDriver
 import lobster.desc.CacheEmptyMode
 import lobster.desc.CachePolicyDesc
-import lobster.desc.MatchPattern
 import lobster.desc.MemoryConnectorDesc
 import org.http4s.*
 import org.http4s.ember.server.EmberServerBuilder
@@ -39,7 +38,7 @@ object Fixtures {
    * A policy that matches no request: `cache` only bounds the size of a response in flight.
    */
   def cacheNothing(cache: ResponseCache): CachePolicies =
-    val policy = CachePolicyDesc(connector = "mem", method = MatchPattern.Not(MatchPattern.Any))
+    val policy = CachePolicyDesc(connector = "mem", methods = Nil)
     CachePolicies(List(CachePolicies.Policy(cache, policy)))
 
   /**

@@ -52,7 +52,7 @@ configSchemaCatalog: {
 			scalaClass: "CachePolicyDesc"
 			fields: [
 				{name: "connector", scalaType: "String", required: true},
-				{name: "method", scalaType: "MatchPattern", required: false},
+				{name: "methods", scalaType: "List<RegexPattern>", required: false},
 				{name: "params", scalaType: "List<ParamPattern>", required: false},
 				{name: "empty", scalaType: "CacheEmptyMode", required: false},
 				{name: "appliesTo", scalaType: "CacheAppliesTo", required: false},
