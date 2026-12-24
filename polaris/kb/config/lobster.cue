@@ -58,11 +58,11 @@ package config
 #CacheEmptyMode: "ignore" | "allow" | "only"
 #CacheAppliesTo: "both" | "get" | "set"
 
-// `method` and the texts of `params` are patterns: `|`, `&`, `!`, parentheses and `*`.
+// `methods` and the texts of `params` are regexes that match the whole text, as in #MethodFilter.
 // Without `ttl`, or with `0s`, an entry does not expire.
 #CachePolicy: {
 	connector:    string & !=""
-	method?:      string & !=""
+	methods?:     [...string]
 	params?:      [...]
 	empty?:       #CacheEmptyMode
 	appliesTo?:   #CacheAppliesTo

@@ -17,8 +17,8 @@ examples: "cached": lobster.#LobsterConfig & {
 	cache: {
 		connectors: [{id: "mem", driver: "memory", memory: maxTotalSize: "1GB"}]
 		policies: [
-			{connector: "mem", method: "eth_blockNumber | eth_gasPrice", ttl: "1s"},
-			{connector: "mem", method: "eth_getBlockByHash", ttl: "1h"},
+			{connector: "mem", methods: ["eth_blockNumber", "eth_gasPrice"], ttl: "1s"},
+			{connector: "mem", methods: ["eth_getBlockByHash"], ttl: "1h"},
 		]
 	}
 	remote: {

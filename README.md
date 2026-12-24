@@ -347,38 +347,38 @@ memory = { maxTotalSize = "256MB" }   # default: 64 MiB
 
 [[cache.policies]]
 connector = "mem"
-method = "eth_blockNumber | eth_gasPrice"
+methods = ["eth_blockNumber", "eth_gasPrice"]
 ttl = "1s"
 
 [[cache.policies]]
 connector = "mem"
-method = "eth_getBlockByNumber"
+methods = ["eth_getBlockByNumber"]
 params = ["latest"]                   # only when the first param is "latest"
 ttl = "1s"
 
 [[cache.policies]]
 connector = "mem"
-method = "eth_getBlockByHash"
+methods = ["eth_getBlockByHash"]
 ttl = "1h"
 ```
 
 | Policy field | Default | Meaning |
 | --- | --- | --- |
 | `connector` | required | `id` of the connector that stores the response |
-| `method` | `"*"` | Method pattern |
-| `params` | `[]` | One pattern per positional param. Params without a pattern are ignored. An object matches when each of its keys matches |
+| `methods` | `[".*"]` | Regexes for the method name. One of them must match |
+| `params` | `[]` | One regex per positional param. Params without a regex are ignored. An object matches when each of its keys matches |
 | `empty` | `"ignore"` | What to do with an empty result (`[]`, `{}`, `""`): `ignore`, `allow` or `only` |
 | `appliesTo` | `"both"` | Use the policy for reads (`get`), writes (`set`) or `both` |
 | `minItemSize`, `maxItemSize` | none | Limits on the size of the JSON-RPC response, such as `"100KB"` |
 | `ttl` | `"0s"` | Lifetime of the entry. `"0s"` means no expiry |
 
-Patterns use `|` (or), `&` (and), `!` (not), parentheses, and `*` for any text, for example `eth_* & !(eth_call | eth_getLogs)`. In `params`, `<empty>` matches a missing param, and `>=0x10` compares numbers (also `>`, `<`, `<=`, `=`).
+As in `MethodFilter`, a regex must match the whole text. In `params`, a missing param is an empty text, so `""` matches it.
 
 A response is written to every policy that matches. A read asks the connectors in the order of the policies, and the first hit wins. A call that no policy matches is not stored: it only gets in-flight deduplication.
 
-> **Warning:** Lobster does not check that a policy is safe. `method = "*"` with a long `ttl` also freezes `latest` and `eth_blockNumber`.
+> **Warning:** Lobster does not check that a policy is safe. `methods = [".*"]` with a long `ttl` also freezes `latest` and `eth_blockNumber`.
 
-Differences from eRPC: there is no `finality` and no `network`, the only driver is `memory`, and a memory connector has no `maxItems`. eRPC decides per method which results are empty, and it applies the size limits to `result` only.
+Differences from eRPC: a policy has `methods`, a list of regexes, instead of one `method` with the pattern syntax of eRPC. There is no `finality` and no `network`, the only driver is `memory`, and a memory connector has no `maxItems`. eRPC decides per method which results are empty, and it applies the size limits to `result` only.
 
 The cache key is `(name, method, params, metadata)`, where `name` is the name of the `Cache` remote and `metadata` holds the query parameters. `name` must be unique across all `Cache` remotes: Lobster rejects a configuration with duplicates. Lobster does not cache error responses, `result: null`, or responses larger than `maxTotalSize`. It also skips calls with duplicate JSON-RPC IDs in a batch.
 

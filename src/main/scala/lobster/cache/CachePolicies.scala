@@ -81,7 +81,7 @@ object CachePolicies:
     val ttl: Option[FiniteDuration] = Option.when(desc.ttl > Duration.Zero)(desc.ttl)
 
     def matches(key: ResponseCache.Key): Boolean =
-      desc.method.matches(key.method) && {
+      desc.methods.exists(_.matches(key.method)) && {
         // Named params (an object) have no position, so a positional pattern sees them as missing.
         lazy val values = key.params.flatMap(_.asArray).getOrElse(Vector.empty)
         desc.params.zipWithIndex.forall((pattern, i) => pattern.matches(values.lift(i)))

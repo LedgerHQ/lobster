@@ -245,7 +245,7 @@ remoteGuides: {
 
 			[[cache.policies]]
 			connector = "mem"
-			method = "eth_blockNumber"
+			methods = ["eth_blockNumber"]
 			ttl = "1s"
 			"""
 		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/core/Broadcast.scala", "src/main/scala/lobster/core/ReplayTopic.scala", "src/main/scala/lobster/cache/FlightRouter.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/CachePolicies.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/main/scala/lobster/desc/CacheDesc.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]

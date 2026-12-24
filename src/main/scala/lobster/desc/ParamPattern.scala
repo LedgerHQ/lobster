@@ -7,11 +7,11 @@ package lobster.desc
 import io.circe.Json
 
 /**
- * Pattern for one positional JSON-RPC param, with the same rules as eRPC: an object matches when each of its
- * keys matches, an array matches element by element, and a text pattern sees a missing param as `""`.
+ * Pattern for one positional JSON-RPC param: a text is a regex and sees a missing param as `""`, an object matches
+ * when each of its keys matches, and an array matches element by element.
  */
 enum ParamPattern:
-  case Text(pattern: MatchPattern)
+  case Text(pattern: RegexPattern)
   case Literal(value: String)
   case Arr(items: List[ParamPattern])
   case Obj(fields: Map[String, ParamPattern])
