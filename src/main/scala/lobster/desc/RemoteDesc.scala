@@ -17,7 +17,26 @@ case class SwitchBranch(name: RpcMethod, remote: RemoteDesc)
 case class QueryParamBranch(value: String, remote: RemoteDesc)
 case class ParamBranch(value: String, remote: RemoteDesc)
 
-sealed trait RemoteDesc
+sealed trait RemoteDesc:
+
+  /**
+   * Remotes declared directly inside this one. A `Ref` has none: its target is declared elsewhere.
+   */
+  def children: List[RemoteDesc] = this match
+    case _: RemoteDesc.Ref | _: RemoteDesc.HttpEndpoint | _: RemoteDesc.WsEndpoint | RemoteDesc.Deny => Nil
+    case RemoteDesc.LoadBalancer(s: LoadBalancerStrategyDesc.WeightedRoundRobin) => s.remotes.map(_.remote)
+    case RemoteDesc.LoadBalancer(s: LoadBalancerStrategyDesc.PeakEwma)           => s.remotes
+    case d: RemoteDesc.FallBack                                                  => List(d.primary, d.fallback)
+    case d: RemoteDesc.Failover                                                  => List(d.primary, d.fallback)
+    case d: RemoteDesc.Switch                                                    => d.default :: d.remotes.map(_.remote)
+    case d: RemoteDesc.QueryParamSwitch                                          => d.default :: d.remotes.map(_.remote)
+    case d: RemoteDesc.ParamSwitch                                               => d.default :: d.remotes.map(_.remote)
+    case d: RemoteDesc.Rewrite                                                   => List(d.remote)
+    case d: RemoteDesc.Instrumented                                              => List(d.remote)
+    case d: RemoteDesc.Cache                                                     => List(d.remote)
+    case d: RemoteDesc.Backpressure                                              => List(d.remote)
+    case d: RemoteDesc.OutlierDetection                                          => List(d.remote)
+    case d: RemoteDesc.MethodFilter                                              => List(d.remote)
 
 object RemoteDesc:
 
