@@ -288,7 +288,13 @@ given remoteDescCodec: Codec[RemoteDesc] =
 
 given Codec[FrontendRpcErrorLogDesc] = Codec.derived
 given Codec[FrontendDesc]            = Codec.derived
-given Codec[TopologyDesc]            = Codec.derived
+given Codec[TopologyDesc]            =
+  Codec
+    .derived[TopologyDesc]
+    .emap: topology =>
+      topology.duplicateCacheNames match
+        case Nil   => Right(topology)
+        case names => Left(s"Cache names must be unique, found duplicates: ${names.mkString(", ")}")
 
 given Codec[Host] =
   Codec.stringCodec.emap: str =>
