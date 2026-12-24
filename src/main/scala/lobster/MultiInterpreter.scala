@@ -7,9 +7,11 @@ package lobster
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
-import lobster.cache.CachePolicies
+import lobster.cache.ResponseCache
 import lobster.desc.CacheDesc
+import lobster.desc.StoreDesc
 import lobster.desc.TopologyDesc
+import lobster.postgres.PostgresCache
 import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
 import scala.util.matching.Regex
@@ -29,11 +31,12 @@ final case class ResolvedFrontends(
 class MultiInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
 
   def run(desc: TopologyDesc): Eff[ResolvedFrontends] =
-    Eff.fromResourceIO(CachePolicies.of(cacheDesc)).flatMap { sharedCache =>
+    val stores = desc.stores.toList.traverse((name, store) => open(name, store).tupleLeft(name)).map(_.toMap)
+    Eff.fromResourceIO((ResponseCache.of(cacheDesc), stores).tupled).flatMap { (memory, stores) =>
       desc.frontends.toList
         .traverse: (name, frontend) =>
           val pattern = frontend.logRpcError.map(l => new Regex(l.method))
-          SimpleInterpreter(meter, sharedCache)
+          SimpleInterpreter(meter, memory, stores)
             .runAndInstrument(name, frontend.remote, desc.backends, frontend.exposeMetadata)
             .map(remote => frontend -> Frontend(remote, pattern))
         .map { built =>
@@ -42,6 +45,9 @@ class MultiInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
           ResolvedFrontends(http, ws)
         }
     }
+
+  private def open(name: String, desc: StoreDesc): Resource[IO, ResponseCache] = desc match
+    case pg: StoreDesc.Postgresql => PostgresCache.resource(name, pg)
 
   def runA(desc: TopologyDesc): Resource[IO, ResolvedFrontends] =
     run(desc).runA(Map.empty)

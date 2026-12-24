@@ -49,6 +49,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
   private lazy val scalaRemoteValueSubtypes: List[String]       = sealedSubtypeNames[RemoteDesc.Value]
   private lazy val scalaLoadBalancerSubtypes: List[String]      = sealedSubtypeNames[LoadBalancerStrategyDesc]
   private lazy val scalaBackpressureSubtypes: List[String]      = sealedSubtypeNames[BackpressureStrategyDesc]
+  private lazy val scalaStoreSubtypes: List[String]             = sealedSubtypeNames[StoreDesc]
   private lazy val scalaHealthCheckSubtypes: List[String]       = sealedSubtypeNames[HealthCheckDesc]
   private lazy val scalaHealthCheckActionSubtypes: List[String] = sealedSubtypeNames[HealthCheckActionDesc]
 
@@ -116,11 +117,8 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#Topology", classOf[TopologyDesc], None),
       ("#Frontend", classOf[FrontendDesc], None),
       ("#RpcErrorLog", classOf[FrontendRpcErrorLogDesc], None),
-      ("#CacheConfig", classOf[CacheDesc], None),
-      ("#CacheConnector", classOf[CacheConnectorDesc], None),
-      ("#MemoryConnector", classOf[MemoryConnectorDesc], None),
-      ("#PostgresqlConnector", classOf[PostgresqlConnectorDesc], None),
-      ("#CachePolicy", classOf[CachePolicyDesc], None),
+      ("#CacheBudget", classOf[CacheDesc], None),
+      ("#PostgresqlStore", classOf[StoreDesc.Postgresql], Some("Postgresql")),
       ("#UserAgent", classOf[UserAgentDesc], None),
       ("#SamplerConfig", classOf[SamplerDesc], None),
       ("#WeightedRemote", classOf[WeightedRemote], None),
@@ -180,10 +178,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
     "#RoutingMode"        -> RoutingMode.values.map(_.toString).toList,
     "#SwitchHealthMode"   -> SwitchHealthMode.values.map(_.toString).toList,
     "#FailoverHealthMode" -> FailoverHealthMode.values.map(_.toString).toList,
-    "#MethodFilterMode"   -> MethodFilterMode.values.map(_.toString).toList,
-    "#CacheDriver"        -> CacheDriver.values.map(_.name).toList,
-    "#CacheEmptyMode"     -> CacheEmptyMode.values.map(_.name).toList,
-    "#CacheAppliesTo"     -> CacheAppliesTo.values.map(_.name).toList
+    "#MethodFilterMode"   -> MethodFilterMode.values.map(_.toString).toList
   )
 
   private lazy val extractedUnions: List[(String, List[String])] = List(
@@ -197,6 +192,10 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       .sorted,
     "BackpressureStrategy" -> extractedStructs
       .filter(_.scalaClass.startsWith("BackpressureStrategyDesc."))
+      .flatMap(_.discriminator)
+      .sorted,
+    "Store" -> extractedStructs
+      .filter(_.scalaClass.startsWith("StoreDesc."))
       .flatMap(_.discriminator)
       .sorted,
     "HealthCheck"       -> scalaHealthCheckSubtypes.sorted,
@@ -307,6 +306,12 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       .map(_.scalaClass.stripPrefix("BackpressureStrategyDesc."))
       .toSet
     assertEquals(coveredBackpressure, scalaBackpressureSubtypes.toSet)
+
+    val coveredStores = extractedStructs
+      .filter(_.scalaClass.startsWith("StoreDesc."))
+      .map(_.scalaClass.stripPrefix("StoreDesc."))
+      .toSet
+    assertEquals(coveredStores, scalaStoreSubtypes.toSet)
 
     val coveredLoadBalancer = extractedStructs
       .filter(_.scalaClass.startsWith("LoadBalancerStrategyDesc."))

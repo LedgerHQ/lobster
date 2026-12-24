@@ -25,40 +25,16 @@ configSchemaCatalog: {
 			discriminator: "Cache"
 			fields: [
 				{name: "remote", scalaType: "RemoteDesc", required: true},
+				{name: "ttl", scalaType: "FiniteDuration", required: true},
 				{name: "name", scalaType: "String", required: true},
+				{name: "store", scalaType: "Option<String>", required: false},
 			]
 		}
-		"#CacheConfig": {
-			cueDef:     "#CacheConfig"
+		"#CacheBudget": {
+			cueDef:     "#CacheBudget"
 			scalaClass: "CacheDesc"
 			fields: [
-				{name: "connectors", scalaType: "List<CacheConnectorDesc>", required: false},
-				{name: "policies", scalaType: "List<CachePolicyDesc>", required: false},
-				{name: "network", scalaType: "Option<String>", required: false},
-			]
-		}
-		"#CacheConnector": {
-			cueDef:     "#CacheConnector"
-			scalaClass: "CacheConnectorDesc"
-			fields: [
-				{name: "driver", scalaType: "CacheDriver", required: true},
-				{name: "id", scalaType: "Option<String>", required: false},
-				{name: "memory", scalaType: "MemoryConnectorDesc", required: false},
-				{name: "postgresql", scalaType: "Option<PostgresqlConnectorDesc>", required: false},
-			]
-		}
-		"#CachePolicy": {
-			cueDef:     "#CachePolicy"
-			scalaClass: "CachePolicyDesc"
-			fields: [
-				{name: "connector", scalaType: "String", required: true},
-				{name: "methods", scalaType: "List<RegexPattern>", required: false},
-				{name: "params", scalaType: "List<ParamPattern>", required: false},
-				{name: "empty", scalaType: "CacheEmptyMode", required: false},
-				{name: "appliesTo", scalaType: "CacheAppliesTo", required: false},
-				{name: "minItemSize", scalaType: "Option<Long>", required: false},
-				{name: "maxItemSize", scalaType: "Option<Long>", required: false},
-				{name: "ttl", scalaType: "FiniteDuration", required: false},
+				{name: "maxBytes", scalaType: "Long", required: true},
 			]
 		}
 		"#Deny": {
@@ -153,13 +129,6 @@ configSchemaCatalog: {
 				{name: "sampler", scalaType: "Option<SamplerDesc>", required: false},
 			]
 		}
-		"#MemoryConnector": {
-			cueDef:     "#MemoryConnector"
-			scalaClass: "MemoryConnectorDesc"
-			fields: [
-				{name: "maxTotalSize", scalaType: "Long", required: false},
-			]
-		}
 		"#MethodFilter": {
 			cueDef:        "#MethodFilter"
 			scalaClass:    "RemoteDesc.MethodFilter"
@@ -212,11 +181,13 @@ configSchemaCatalog: {
 				{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
 			]
 		}
-		"#PostgresqlConnector": {
-			cueDef:     "#PostgresqlConnector"
-			scalaClass: "PostgresqlConnectorDesc"
+		"#PostgresqlStore": {
+			cueDef:        "#PostgresqlStore"
+			scalaClass:    "StoreDesc.Postgresql"
+			discriminator: "Postgresql"
 			fields: [
 				{name: "connectionUri", scalaType: "PostgresUri", required: true},
+				{name: "network", scalaType: "String", required: true},
 				{name: "table", scalaType: "String", required: false},
 				{name: "minConns", scalaType: "Int", required: false},
 				{name: "maxConns", scalaType: "Int", required: false},
@@ -312,6 +283,7 @@ configSchemaCatalog: {
 			fields: [
 				{name: "backends", scalaType: "Map<String, RemoteDesc>", required: true},
 				{name: "frontends", scalaType: "Map<String, FrontendDesc>", required: true},
+				{name: "stores", scalaType: "Map<String, StoreDesc>", required: false},
 			]
 		}
 		"#UserAgent": {
@@ -351,9 +323,6 @@ configSchemaCatalog: {
 		}
 	}
 	enums: {
-		"#CacheAppliesTo":     ["both", "get", "set"]
-		"#CacheDriver":        ["memory", "postgresql"]
-		"#CacheEmptyMode":     ["ignore", "allow", "only"]
 		"#FailoverHealthMode": ["All", "Any"]
 		"#MethodFilterMode":   ["Allow", "Deny"]
 		"#ParserMode":         ["Lenient", "Strict"]
@@ -368,5 +337,6 @@ configSchemaCatalog: {
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
 		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
+		Store:                ["Postgresql"]
 	}
 }

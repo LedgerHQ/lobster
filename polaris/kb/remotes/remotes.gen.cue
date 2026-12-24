@@ -33,9 +33,11 @@ remotesCatalog: remotes: {
 		supportsBatch:   true
 		fields: [
 			{name: "remote", scalaType: "RemoteDesc", required: true},
+			{name: "ttl", scalaType: "FiniteDuration", required: true},
 			{name: "name", scalaType: "String", required: true},
+			{name: "store", scalaType: "Option<String>", required: false},
 		]
-		exampleConfigs: ["config/cached.cue"]
+		exampleConfigs: ["config/cached.cue", "config/shared-cache.cue"]
 	}
 	Deny: {
 		tomlType:        "Deny"
@@ -81,7 +83,7 @@ remotesCatalog: remotes: {
 			{name: "timeout", scalaType: "Option<FiniteDuration>", required: false},
 			{name: "retries", scalaType: "Int", required: false},
 		]
-		exampleConfigs: ["config/backpressure.cue", "config/bitcoin-nodes.cue", "config/cached.cue", "config/health-checks.cue", "config/load-balancer.cue", "config/method-filter.cue", "config/method-routing.cue", "config/mev-protection.cue", "config/mev-query-param.cue", "config/multiple-endpoints.cue", "config/query-param-routing.cue", "config/regexp-routing.cue", "config/rpc-error-logging.cue", "config/simple.cue", "config/solana-routing.cue", "config/template.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
+		exampleConfigs: ["config/backpressure.cue", "config/bitcoin-nodes.cue", "config/cached.cue", "config/health-checks.cue", "config/load-balancer.cue", "config/method-filter.cue", "config/method-routing.cue", "config/mev-protection.cue", "config/mev-query-param.cue", "config/multiple-endpoints.cue", "config/query-param-routing.cue", "config/regexp-routing.cue", "config/rpc-error-logging.cue", "config/shared-cache.cue", "config/simple.cue", "config/solana-routing.cue", "config/template.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
 	}
 	Instrumented: {
 		tomlType:        "Instrumented"
@@ -187,7 +189,7 @@ remotesCatalog: remotes: {
 		fields: [
 			{name: "name", scalaType: "String", required: true},
 		]
-		exampleConfigs: ["config/backpressure.cue", "config/bitcoin-nodes.cue", "config/cached.cue", "config/health-checks.cue", "config/load-balancer.cue", "config/method-filter.cue", "config/method-routing.cue", "config/mev-protection.cue", "config/mev-query-param.cue", "config/multiple-endpoints.cue", "config/query-param-routing.cue", "config/regexp-routing.cue", "config/rpc-error-logging.cue", "config/simple.cue", "config/solana-routing.cue", "config/template.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
+		exampleConfigs: ["config/backpressure.cue", "config/bitcoin-nodes.cue", "config/cached.cue", "config/health-checks.cue", "config/load-balancer.cue", "config/method-filter.cue", "config/method-routing.cue", "config/mev-protection.cue", "config/mev-query-param.cue", "config/multiple-endpoints.cue", "config/query-param-routing.cue", "config/regexp-routing.cue", "config/rpc-error-logging.cue", "config/shared-cache.cue", "config/simple.cue", "config/solana-routing.cue", "config/template.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
 	}
 	Rewrite: {
 		tomlType:        "Rewrite"
@@ -217,7 +219,7 @@ remotesCatalog: remotes: {
 			{name: "healthMode", scalaType: "SwitchHealthMode", required: false},
 			{name: "routing", scalaType: "RoutingMode", required: false},
 		]
-		exampleConfigs: ["config/method-routing.cue", "config/mev-protection.cue", "config/regexp-routing.cue", "config/solana-routing.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
+		exampleConfigs: ["config/method-routing.cue", "config/mev-protection.cue", "config/regexp-routing.cue", "config/shared-cache.cue", "config/solana-routing.cue", "config/websocket-allowlist.cue", "config/websocket.cue"]
 	}
 	WsEndpoint: {
 		tomlType:        "WsEndpoint"

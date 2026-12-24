@@ -253,9 +253,10 @@ object Flowchart {
           .andThen(Context.define(desc, node(s"Instrumented 📊 ($name)")))
           .andThen(Context.addRelation(desc, childDesc, "instruments"))
 
-      case RemoteDesc.Cache(childDesc, name) =>
+      case RemoteDesc.Cache(childDesc, ttl, _, store) =>
+        val in = store.fold("")(name => s", store=$name")
         run(childDesc)
-          .andThen(Context.define(desc, node(s"Cache 🗄️ ($name)")))
+          .andThen(Context.define(desc, node(s"Cache 🗄️ (ttl=$ttl$in)")))
           .andThen(Context.addRelation(desc, childDesc, "caches"))
 
       case RemoteDesc.Backpressure(childDesc, strategy, _) =>

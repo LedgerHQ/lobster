@@ -15,8 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import lobster.Fixtures.*
 import lobster.MetricsProbe.Point
 import lobster.cache.ResponseCache
-import lobster.desc.ByteSize
-import lobster.desc.MemoryConnectorDesc
+import lobster.desc.CacheDesc
 import lobster.remotes.PerMethodMetricsTest.*
 import scala.concurrent.duration.*
 
@@ -212,16 +211,16 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
   // ---- 4. per-method cache hit and miss ------------------------------------
 
   test("cache hits and misses are counted per method") {
-    val cacheDesc = MemoryConnectorDesc(ByteSize(64L * 1024L))
+    val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
     val warm      = batchOf(List("method_a", "method_b"))
     val mixed     = batchOf(List("method_a", "method_b", "method_c"))
 
     MetricsProbe
       .collect { meter =>
-        ResponseCache.memory(cacheDesc).use { cache =>
+        ResponseCache.of(cacheDesc).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
-            Cached.resource(inner, cacheAll(cache, 60.seconds), "cache", instruments).use { cached =>
+            Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
               cached(warm).compile.drain *> cached(mixed).compile.drain
             }
           }
@@ -247,15 +246,15 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
   }
 
   test("a cache hit is counted once, not twice") {
-    val cacheDesc = MemoryConnectorDesc(ByteSize(64L * 1024L))
+    val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
     val req       = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("method_a", id = 1))))
 
     MetricsProbe
       .collect { meter =>
-        ResponseCache.memory(cacheDesc).use { cache =>
+        ResponseCache.of(cacheDesc).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
-            Cached.resource(inner, cacheAll(cache, 60.seconds), "cache", instruments).use { cached =>
+            Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
               // First call misses and warms the cache. Second call hits.
               cached(req).compile.drain *> cached(req).compile.drain
             }
@@ -272,7 +271,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
   }
 
   test("a singleflight follower is counted once as coalesced, not as a miss") {
-    val cacheDesc = MemoryConnectorDesc(ByteSize(64L * 1024L))
+    val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
     val r1        = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("method_a", id = 1))))
     val r2        = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("method_a", id = 2))))
 
@@ -289,7 +288,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         meter   <- testkit.meterProvider.get("test")
         started <- cats.effect.Deferred[IO, Unit]
         release <- cats.effect.Deferred[IO, Unit]
-        _       <- ResponseCache.memory(cacheDesc).use { cache =>
+        _       <- ResponseCache.of(cacheDesc).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = new Remote:
               override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
@@ -300,7 +299,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
                   })
               override def healthCheck: Check = Check.always
 
-            Cached.resource(inner, cacheAll(cache, 60.seconds), "cache", instruments).use { cached =>
+            Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
               for
                 f1 <- cached(r1).compile.drain.start
                 _  <- started.get.timeout(5.seconds)

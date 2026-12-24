@@ -44,7 +44,7 @@ import "strings"
 			if T == "ParamSwitch" {"ParamSwitch: \(b.path)"},
 			if T == "Rewrite" {"Rewrite"},
 			if T == "Instrumented" {"Instrumented: \(b.name)"},
-			if T == "Cache" {"Cache"},
+			if T == "Cache" {"Cache (\(b.ttl))"},
 			if T == "Backpressure" {"Backpressure (\(b.strategy.capacity) / \(b.strategy.refresh.interval))"},
 			if T == "OutlierDetection" {"OutlierDetection"},
 			if T == "MethodFilter" {"MethodFilter (\(b.mode))"},

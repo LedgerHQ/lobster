@@ -237,7 +237,7 @@ class FlightRouterTest extends CatsEffectSuite:
       assertEquals(acts, Nil)
   }
 
-  test("shouldStore = false still emits Evict when response exceeds maxBytes") {
+  test("shouldStore = false (ttl = 0s) still emits Evict when response exceeds maxBytes") {
     val t1  = targetFor(1)
     val hdr = headerWithId(1)
     val big = body("x" * 100)

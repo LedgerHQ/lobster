@@ -25,7 +25,7 @@ import java.util.HexFormat
 import lobster.cache.ResponseCache
 import lobster.cache.ResponseCache.Entry
 import lobster.cache.ResponseCache.Key
-import lobster.desc.PostgresqlConnectorDesc
+import lobster.desc.StoreDesc
 import org.postgresql.ds.PGSimpleDataSource
 import scala.concurrent.duration.*
 import scala.util.Using
@@ -34,13 +34,12 @@ import scala.util.Using
  * Responses in a Postgres table that several Lobster instances share.
  *
  * The database never slows a request more than `getTimeout`, and never fails one. Writes run in the background.
- * After a failure, the connector is offline: reads are misses and writes are dropped, until a background check
+ * After a failure, the store is offline: reads are misses and writes are dropped, until a background check
  * finds the table again. This also covers a database that is not there yet when Lobster starts.
  */
 final class PostgresCache private (
     id: String,
-    network: String,
-    desc: PostgresqlConnectorDesc,
+    desc: StoreDesc.Postgresql,
     pool: HikariDataSource,
     background: Supervisor[IO],
     connections: Semaphore[IO],
@@ -59,7 +58,7 @@ final class PostgresCache private (
     online.get.flatMap {
       case false => IO.pure(Map.empty)
       case true  =>
-        IO.delay(keys.map(key => RowId.of(network, key) -> key).toMap)
+        IO.delay(keys.map(key => RowId.of(desc.network, key) -> key).toMap)
           .flatMap(byRow => query(desc.getTimeout)(select(_, byRow)))
           .handleErrorWith(err => goOffline(err).as(Map.empty))
     }
@@ -68,13 +67,13 @@ final class PostgresCache private (
       key: Key,
       bytes: Array[Byte],
       bounds: (Int, Int),
-      ttl: Option[FiniteDuration],
+      ttl: FiniteDuration,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
     val size  = bytes.length.toLong
     val write = online.get.flatMap(
       IO.whenA(_)(
-        query(desc.setTimeout)(upsert(_, RowId.of(network, key), bytes, bounds, ttl, metadata))
+        query(desc.setTimeout)(upsert(_, RowId.of(desc.network, key), bytes, bounds, ttl, metadata))
           .handleErrorWith(goOffline)
       )
     )
@@ -109,7 +108,7 @@ final class PostgresCache private (
         desc.getTimeout,
         s"""SELECT partition_key, range_key, value, id_from, id_to, metadata
            |FROM $table JOIN unnest(?, ?) AS wanted(p, r) ON partition_key = p AND range_key = r
-           |WHERE expires_at IS NULL OR expires_at > now()""".stripMargin
+           |WHERE expires_at > now()""".stripMargin
       )
     ) { statement =>
       statement.setArray(1, connection.createArrayOf("text", partitions.map(identity[AnyRef])))
@@ -132,7 +131,7 @@ final class PostgresCache private (
       row: RowId,
       bytes: Array[Byte],
       bounds: (Int, Int),
-      ttl: Option[FiniteDuration],
+      ttl: FiniteDuration,
       metadata: Option[Chunk[Byte]]
   ): Unit =
     Using.resource(
@@ -152,7 +151,7 @@ final class PostgresCache private (
       statement.setInt(4, bounds._1)
       statement.setInt(5, bounds._2)
       metadata.fold(statement.setNull(6, Types.BINARY))(chunk => statement.setBytes(6, chunk.toArray))
-      ttl.fold(statement.setNull(7, Types.DOUBLE))(t => statement.setDouble(7, t.toMillis / 1000.0))
+      statement.setDouble(7, ttl.toMillis / 1000.0)
       val _ = statement.executeUpdate()
     }
 
@@ -181,10 +180,10 @@ final class PostgresCache private (
            |  id_from       INT NOT NULL,
            |  id_to         INT NOT NULL,
            |  metadata      BYTEA,
-           |  expires_at    TIMESTAMPTZ,
+           |  expires_at    TIMESTAMPTZ NOT NULL,
            |  PRIMARY KEY (partition_key, range_key)
            |);
-           |CREATE INDEX IF NOT EXISTS ${table}_expires_at_idx ON $table (expires_at) WHERE expires_at IS NOT NULL
+           |CREATE INDEX IF NOT EXISTS ${table}_expires_at_idx ON $table (expires_at)
            |""".stripMargin
       )
     }
@@ -234,7 +233,7 @@ object PostgresCache:
   /**
    * Returns at once. The connection opens in the background, and the cache is empty until then.
    */
-  def resource(id: String, network: String, desc: PostgresqlConnectorDesc): Resource[IO, PostgresCache] =
+  def resource(id: String, desc: StoreDesc.Postgresql): Resource[IO, PostgresCache] =
     for
       pool        <- Resource.make(IO.blocking(openPool(id, desc)))(pool => IO.blocking(pool.close()))
       background  <- Supervisor[IO](await = false)
@@ -243,12 +242,12 @@ object PostgresCache:
       writes  <- Resource.eval(Semaphore[IO]((desc.maxConns / 2).max(1).toLong))
       pending <- Resource.eval(IO.ref(0L))
       online  <- Resource.eval(IO.ref(false))
-      cache = PostgresCache(id, network, desc, pool, background, connections, writes, pending, online)
+      cache = PostgresCache(id, desc, pool, background, connections, writes, pending, online)
       _ <- Resource.eval(background.supervise(cache.goOnline(MinRetryDelay)))
       _ <- Resource.eval(IO.unlessA(desc.skipSchemaSetup)(background.supervise(cache.cleanUpLoop).void))
     yield cache
 
-  private def openPool(id: String, desc: PostgresqlConnectorDesc): HikariDataSource =
+  private def openPool(id: String, desc: StoreDesc.Postgresql): HikariDataSource =
     val source = PGSimpleDataSource()
     source.setApplicationName("lobster")
     source.setTcpKeepAlive(true)

@@ -12,7 +12,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import lobster.*
-import lobster.cache.CachePolicies
+import lobster.cache.ResponseCache
 import lobster.config.parse as parseToml
 import lobster.desc.*
 import lobster.mermaid.Flowchart
@@ -20,6 +20,7 @@ import lobster.remotes.*
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.implicits.*
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.sys.process.*
 
@@ -193,9 +194,9 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       mfDown <- MethodFilter(down, MethodFilterMode.Allow, List("eth_.*")).healthCheck.get
       _      <- IO(assertEquals((mfUp, mfDown), (true, false)))
 
-      cache = CachePolicies(Nil)
-      caUp   <- Cached.resource(up, cache, "c").use(_.healthCheck.get)
-      caDown <- Cached.resource(down, cache, "c").use(_.healthCheck.get)
+      cache = ResponseCache.make(CacheDesc(1024L))
+      caUp   <- Cached.resource(up, cache, 5.seconds, "c").use(_.healthCheck.get)
+      caDown <- Cached.resource(down, cache, 5.seconds, "c").use(_.healthCheck.get)
       _      <- IO(assertEquals((caUp, caDown), (true, false)))
 
       admitAll = new BackpressureStrategy:
@@ -336,7 +337,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        """{ type = "Cache", name = "c", remote = "leaf" }"""
+        """{ type = "Cache", name = "c", ttl = "10s", remote = "leaf" }"""
       ),
       (
         "Backpressure",
@@ -501,7 +502,8 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Health & fallback",
         "Run periodic JSON-RPC probes on a primary backend and switch to a backup on error."
       ),
-      ("cached", "Response caching", "Cache responses in memory, with one TTL per method pattern."),
+      ("cached", "Response caching", "Cache successful responses in memory with a TTL and a global byte budget."),
+      ("shared-cache", "Shared cache", "Read from memory, then from a Postgres table that all instances share."),
       (
         "backpressure",
         "Rate limiting",
@@ -667,7 +669,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "log"                  -> Json.fromString(defaults.log.name.toUpperCase),
         "telemetry"            -> Json.fromString(defaults.telemetry.toString),
         "parsing"              -> Json.fromString(defaults.parsing.toString),
-        "cacheMaxBytes"        -> Json.fromLong(MemoryConnectorDesc.DefaultMaxTotalSize.bytes),
+        "cacheMaxBytes"        -> Json.fromLong(defaults.cache.maxBytes),
         "maxIncomingBatchSize" -> Json.fromInt(defaults.maxIncomingBatchSize)
       ),
       "errorCodes" -> Json.fromValues(
@@ -768,7 +770,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |\t\tlog:                  ${q(defaults.log.name.toUpperCase)}
        |\t\ttelemetry:            ${q(defaults.telemetry.toString)}
        |\t\tparsing:              ${q(defaults.parsing.toString)}
-       |\t\tcacheMaxBytes:        ${MemoryConnectorDesc.DefaultMaxTotalSize.bytes}
+       |\t\tcacheMaxBytes:        ${defaults.cache.maxBytes}
        |\t\tmaxIncomingBatchSize: ${defaults.maxIncomingBatchSize}
        |\t}
        |\terrorCodes: [

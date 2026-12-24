@@ -16,40 +16,37 @@ import (
 
 // Every hand-written CUE config struct definition under polaris/kb/config/.
 _cueConfigDefs: {
-	"#LobsterConfig":       cfg.#LobsterConfig
-	"#Topology":            cfg.#Topology
-	"#Frontend":            cfg.#Frontend
-	"#RpcErrorLog":         cfg.#RpcErrorLog
-	"#CacheConfig":         cfg.#CacheConfig
-	"#CacheConnector":      cfg.#CacheConnector
-	"#MemoryConnector":     cfg.#MemoryConnector
-	"#PostgresqlConnector": cfg.#PostgresqlConnector
-	"#CachePolicy":         cfg.#CachePolicy
-	"#UserAgent":           cfg.#UserAgent
-	"#SamplerConfig":       cfg.#SamplerConfig
-	"#WeightedRemote":      cfg.#WeightedRemote
-	"#SwitchBranch":        cfg.#SwitchBranch
-	"#QueryParamBranch":    cfg.#QueryParamBranch
-	"#ParamBranch":         cfg.#ParamBranch
-	"#HttpEndpoint":        cfg.#HttpEndpoint
-	"#WsEndpoint":          cfg.#WsEndpoint
-	"#LoadBalancer":        cfg.#LoadBalancer
-	"#WeightedRoundRobin":  cfg.#WeightedRoundRobin
-	"#PeakEwma":            cfg.#PeakEwma
-	"#FallBack":            cfg.#FallBack
-	"#JrpcFailover":        cfg.#JrpcFailover
-	"#Switch":              cfg.#Switch
-	"#QueryParamSwitch":    cfg.#QueryParamSwitch
-	"#ParamSwitch":         cfg.#ParamSwitch
-	"#Rewrite":             cfg.#Rewrite
-	"#Instrumented":        cfg.#Instrumented
-	"#Cache":               cfg.#Cache
-	"#Backpressure":        cfg.#Backpressure
-	"#OutlierDetection":    cfg.#OutlierDetection
-	"#Deny":                cfg.#Deny
-	"#MethodFilter":        cfg.#MethodFilter
-	"#RefreshConfig":       cfg.#RefreshConfig
-	"#TokenBucket":         cfg.#TokenBucket
+	"#LobsterConfig":      cfg.#LobsterConfig
+	"#Topology":           cfg.#Topology
+	"#Frontend":           cfg.#Frontend
+	"#RpcErrorLog":        cfg.#RpcErrorLog
+	"#CacheBudget":        cfg.#CacheBudget
+	"#PostgresqlStore":    cfg.#PostgresqlStore
+	"#UserAgent":          cfg.#UserAgent
+	"#SamplerConfig":      cfg.#SamplerConfig
+	"#WeightedRemote":     cfg.#WeightedRemote
+	"#SwitchBranch":       cfg.#SwitchBranch
+	"#QueryParamBranch":   cfg.#QueryParamBranch
+	"#ParamBranch":        cfg.#ParamBranch
+	"#HttpEndpoint":       cfg.#HttpEndpoint
+	"#WsEndpoint":         cfg.#WsEndpoint
+	"#LoadBalancer":       cfg.#LoadBalancer
+	"#WeightedRoundRobin": cfg.#WeightedRoundRobin
+	"#PeakEwma":           cfg.#PeakEwma
+	"#FallBack":           cfg.#FallBack
+	"#JrpcFailover":       cfg.#JrpcFailover
+	"#Switch":             cfg.#Switch
+	"#QueryParamSwitch":   cfg.#QueryParamSwitch
+	"#ParamSwitch":        cfg.#ParamSwitch
+	"#Rewrite":            cfg.#Rewrite
+	"#Instrumented":       cfg.#Instrumented
+	"#Cache":              cfg.#Cache
+	"#Backpressure":       cfg.#Backpressure
+	"#OutlierDetection":   cfg.#OutlierDetection
+	"#Deny":               cfg.#Deny
+	"#MethodFilter":       cfg.#MethodFilter
+	"#RefreshConfig":      cfg.#RefreshConfig
+	"#TokenBucket":        cfg.#TokenBucket
 }
 
 _enumConstraints: {
@@ -60,9 +57,6 @@ _enumConstraints: {
 	"#SwitchHealthMode":   cfg.#SwitchHealthMode
 	"#FailoverHealthMode": cfg.#FailoverHealthMode
 	"#MethodFilterMode":   cfg.#MethodFilterMode
-	"#CacheDriver":        cfg.#CacheDriver
-	"#CacheEmptyMode":     cfg.#CacheEmptyMode
-	"#CacheAppliesTo":     cfg.#CacheAppliesTo
 }
 
 // Structural unification checks evaluated unconditionally by `cue vet ./polaris/... -c`:
@@ -85,7 +79,7 @@ _schemaFieldChecks: {
 	}
 }
 
-// Union checks: every Scala discriminator in RemoteDesc, BackpressureStrategyDesc,
+// Union checks: every Scala discriminator in RemoteDesc, StoreDesc, BackpressureStrategyDesc,
 // HealthCheckDesc, and HealthCheckActionDesc unifies with its unmodified CUE union.
 _unionChecks: {
 	remotes: {
@@ -101,6 +95,11 @@ _unionChecks: {
 	loadBalancer: {
 		for tag in configSchemaCatalog.unions.LoadBalancerStrategy {
 			(tag): cfg.#LoadBalancerStrategy & {type: tag, ...}
+		}
+	}
+	store: {
+		for tag in configSchemaCatalog.unions.Store {
+			(tag): cfg.#Store & {type: tag, ...}
 		}
 	}
 	healthCheck: {

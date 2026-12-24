@@ -220,17 +220,17 @@ remoteGuides: {
 	}
 
 	Cache: {
-		summary: "Caches successful JSON-RPC responses as `[cache]` policies say, and coalesces concurrent identical misses."
+		summary: "Caches successful JSON-RPC responses for `ttl` and coalesces concurrent identical misses."
 		behavior: """
 			The cache key is `(name, method, params, metadata)`, so `name` must be unique across the topology.
 			A lookup reads all calls of a batch at once. A failed lookup counts as a miss and goes upstream.
 			On a hit, `Cache` splices the caller `id` into the cached bytes without JSON re-parsing.
 			On concurrent HTTP misses, one supervised upstream producer streams frames into a shared `Singleflight` flight (backed by `Broadcast` / `ReplayTopic`) while all callers (initiator and followers) read uniformly (no `TTFB -> BodyEnd` gap, no duplicate buffering or `cache.put`).
-			`[cache]` has `connectors` (where responses are stored) and `policies` (which methods, for how long), with the same shape as eRPC's cache.
-			The `memory` driver keeps responses in the process. The `postgresql` driver shares them between instances, and `cache.network` separates the chains. When the database is slow or down, reads are misses and writes are dropped: requests go upstream.
-			A response is written to every policy that matches. A read asks the connectors in the order of the policies, and the first hit wins.
-			A call that no policy matches is not stored: it only gets in-flight deduplication. This replaces the removed `ttl` field and `cache.maxBytes`.
-			Errored responses, `result: null`, duplicate-ID batch items, and responses over the `maxTotalSize` of the connector (default 64 MiB) are not cached. Other empty results (`[]`, `{}`, `""`) are cached only if the policy sets `empty`.
+			Set `ttl = "0s"` for pure in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: use `Cache` with `ttl = "0s"`, or point an existing outer `Cache` directly at the former `Coalesce` child and drop `batchObjectMaxBytes`).
+			Without `store`, responses stay in memory (Caffeine). With `store = "db"`, they go to the store that `[remote.stores.db]` declares, and other Lobster instances can read them.
+			To read from memory first, put a `Cache` without `store` in front of a `Cache` with a store. An answer can then be as old as the two `ttl` added together.
+			When a store is slow or down, reads are misses and writes are dropped: requests go upstream.
+			Errored responses, duplicate-ID batch items, and responses over `cache.maxBytes` (default 64 MiB) are not cached.
 			`Cache` records `lobster_remote_cache_hit_number` with `outcome` (`hit`, `coalesced`, or `miss`).
 			"""
 		whenToUse: "Put `Cache` in front of read methods and outside `Backpressure` so hits and coalesced misses do not spend tokens."
@@ -238,18 +238,10 @@ remoteGuides: {
 			[remote.backends.cached_eth]
 			type = "Cache"
 			name = "eth-cache"
+			ttl = "10s"
 			remote = "eth_node"
-
-			[[cache.connectors]]
-			id = "mem"
-			driver = "memory"
-
-			[[cache.policies]]
-			connector = "mem"
-			methods = ["eth_blockNumber"]
-			ttl = "1s"
 			"""
-		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/core/Broadcast.scala", "src/main/scala/lobster/core/ReplayTopic.scala", "src/main/scala/lobster/cache/FlightRouter.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/CachePolicies.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/main/scala/lobster/postgres/PostgresCache.scala", "src/main/scala/lobster/desc/CacheDesc.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
+		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/core/Broadcast.scala", "src/main/scala/lobster/core/ReplayTopic.scala", "src/main/scala/lobster/cache/FlightRouter.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/main/scala/lobster/postgres/PostgresCache.scala", "src/main/scala/lobster/desc/StoreDesc.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
 		reviewedAt: "2026-12-24"
 	}
 

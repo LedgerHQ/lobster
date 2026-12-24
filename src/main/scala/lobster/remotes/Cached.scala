@@ -5,6 +5,7 @@
 package lobster
 package remotes
 
+import _root_.scribe.cats.io.*
 import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Resource
@@ -13,25 +14,27 @@ import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
 import fs2.Stream
-import lobster.cache.CachePolicies
 import lobster.cache.FlightRouter
 import lobster.cache.ResponseCache
 import lobster.core.ReplayTopic
 import lobster.core.Singleflight
 import lobster.core.Singleflight.Result
 import org.typelevel.otel4s.Attribute
+import scala.concurrent.duration.Duration
+import scala.concurrent.duration.FiniteDuration
 
 /**
- * Wraps an inner [[Remote]], serving recent successful responses from the cache and coalescing
+ * Wraps an inner [[Remote]], serving recent successful responses from a [[ResponseCache]] and coalescing
  * concurrent identical HTTP misses via [[Singleflight]]:
  *   - Cache hits are served directly from the cache with caller `id` spliced (zero JSON re-parsing).
  *   - On concurrent HTTP misses, one supervised upstream producer streams frames into a shared
  *     [[Singleflight]] flight while every caller reads uniformly through [[ResponseFrame.rewriteId]].
- *   - A request that no cache policy matches is not stored: it only gets in-flight deduplication.
+ *   - Setting `ttl <= 0` skips the storage and acts as pure in-flight request deduplication.
  */
 class Cached private (
     inner: Remote,
-    private[lobster] val cache: CachePolicies,
+    private[lobster] val cache: ResponseCache,
+    ttl: FiniteDuration,
     name: String,
     instruments: Instruments,
     singleflight: Singleflight[ResponseCache.Key, RequestID, ResponseFrame]
@@ -39,18 +42,29 @@ class Cached private (
 
   import Cached.*
 
-  private val nameAttribute = Attribute("remote.name", name)
+  private val nameAttribute        = Attribute("remote.name", name)
+  private val shouldStore: Boolean = ttl > Duration.Zero
+
+  private def readCache(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]] =
+    if shouldStore then
+      cache
+        .getAll(keys)
+        .handleErrorWith(err =>
+          warn(s"[cache $name] read failed, going upstream: ${err.getClass.getSimpleName}: ${err.getMessage}")
+            .as(Map.empty)
+        )
+    else IO.pure(Map.empty)
 
   private def keyFor(wr: WireRequest, metadata: Map[String, String]): ResponseCache.Key =
     ResponseCache.Key(name, wr.method.value, wr.params, metadata)
 
-  private def store(
+  private def storeIfEnabled(
       key: ResponseCache.Key,
       bytes: Array[Byte],
       ctx: IDContext.Found,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
-    if ctx.isValidFor(bytes.length) then cache.put(key, bytes, (ctx.from, ctx.to), metadata)
+    if shouldStore && ctx.isValidFor(bytes.length) then cache.put(key, bytes, (ctx.from, ctx.to), ttl, metadata)
     else IO.unit
 
   private def writeThrough(req: RPCRequest): Stream[IO, ResponseFrame] =
@@ -60,7 +74,7 @@ class Cached private (
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     val lookups = req.body.values.toList.map(wr => wr -> keyFor(wr, req.metadata))
     Stream
-      .eval(cache.getAll(lookups.map((_, key) => key)))
+      .eval(readCache(lookups.map((_, key) => key)))
       .flatMap { entries =>
         val (hits, misses) = lookups.partitionMap((wr, key) => entries.get(key).map(wr -> _).toLeft(wr))
 
@@ -101,15 +115,14 @@ class Cached private (
           if req.body.shape == Shape.Single then req else req.withBody(RequestBody.single(wrs.head))
         else req.withBody(RequestBody.multiple(wrs))
 
-      val byId                          = items.map(wr => wr.id -> wr).toMap
-      val keyById                       = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
-      val storeFn: FlightRouter.StoreFn = (id, bytes, ctx, meta) => store(keyById(id), bytes, ctx, meta)
+      val byId                        = items.map(wr => wr.id -> wr).toMap
+      val keyById                     = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
+      val store: FlightRouter.StoreFn = (id, bytes, ctx, meta) => storeIfEnabled(keyById(id), bytes, ctx, meta)
 
       Stream
         .resource(
           singleflight.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
-            cache
-              .getAll(jobs.toList.map(_.key))
+            readCache(jobs.toList.map(_.key))
               .flatMap(entries =>
                 jobs.traverse { job =>
                   entries.get(job.key) match
@@ -127,16 +140,9 @@ class Cached private (
                 NonEmptyList.fromList(maybeTargets.toList.flatten) match
                   case None          => IO.unit
                   case Some(targets) =>
-                    val shouldStore = targets.exists(t => cache.mayStore(keyById(t.id)))
                     IO.defer(
                       FlightRouter
-                        .route(
-                          targets,
-                          inner(reqFor(targets.map(t => byId(t.id)))),
-                          cache.maxBytes,
-                          shouldStore,
-                          storeFn
-                        )
+                        .route(targets, inner(reqFor(targets.map(t => byId(t.id)))), cache.maxBytes, shouldStore, store)
                     )
               }
               .handleErrorWith(err => jobs.traverse_(_.writer.fail(err).attempt.void))
@@ -148,7 +154,7 @@ class Cached private (
             case (w, Result.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
             case (w, Result.Bypass)                     =>
               val key = keyById(w.id)
-              Stream.eval(cache.getAll(List(key))).flatMap { entries =>
+              Stream.eval(readCache(List(key))).flatMap { entries =>
                 entries.get(key) match
                   case Some(entry) => coalescedHitStream(w, entry)
                   case None        =>
@@ -186,7 +192,7 @@ class Cached private (
       missByID: Map[RequestID, WireRequest],
       metadata: Map[String, String]
   ): Pipe[IO, ResponseFrame, ResponseFrame] =
-    if !missByID.values.exists(wr => cache.mayStore(keyFor(wr, metadata))) then identity
+    if !shouldStore then identity
     else
       val maxBytes = cache.maxBytes
       _.mapAccumulate(InterceptAcc.Empty) { (acc, frame) =>
@@ -197,7 +203,7 @@ class Cached private (
             end.id match
               case ctx: IDContext.Found =>
                 missByID.get(ctx.value).traverse_ { wr =>
-                  store(keyFor(wr, metadata), bytes, ctx, end.metadata).attempt.void
+                  storeIfEnabled(keyFor(wr, metadata), bytes, ctx, end.metadata).attempt.void
                 }
               case IDContext.Absent => IO.unit
           }
@@ -237,10 +243,11 @@ object Cached:
 
   def resource(
       inner: Remote,
-      cache: CachePolicies,
+      cache: ResponseCache,
+      ttl: FiniteDuration,
       name: String,
       instruments: Instruments = Instruments.noop
   ): Resource[IO, Cached] =
     Singleflight
       .resource[ResponseCache.Key, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame])
-      .map(sf => new Cached(inner, cache, name, instruments, sf))
+      .map(sf => new Cached(inner, cache, ttl, name, instruments, sf))

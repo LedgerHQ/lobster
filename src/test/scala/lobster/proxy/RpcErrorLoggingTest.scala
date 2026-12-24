@@ -124,7 +124,7 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
           scribe.Logger.root.withHandler(handler).replace()
         }
       )
-      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc()).runA(desc.remote)
+      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(desc.remote)
       _       <- (
         LobsterServer
           .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, Meter.noop[IO])

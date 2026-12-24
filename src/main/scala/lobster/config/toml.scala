@@ -138,66 +138,7 @@ given Codec[RoutingMode] =
 given Codec[Map[RpcMethod, RpcMethod]] =
   Codec.summon[Map[String, String]].map(_.map((k, v) => RpcMethod(k) -> RpcMethod(v)))
 
-private def namedCodec[A](label: String, values: Array[A])(name: A => String): Codec[A] =
-  Codec.stringCodec.emap: str =>
-    values
-      .find(name(_) == str)
-      .toRight(s"Expected ${values.map(v => s"'${name(v)}'").mkString(", ")} for $label, got: $str")
-
-given Codec[CacheDriver]    = namedCodec("cache driver", CacheDriver.values)(_.name)
-given Codec[CacheEmptyMode] = namedCodec("cache policy empty", CacheEmptyMode.values)(_.name)
-given Codec[CacheAppliesTo] = namedCodec("cache policy appliesTo", CacheAppliesTo.values)(_.name)
-given Codec[ByteSize]       = Codec.stringCodec.emap(ByteSize.parse)
-given Codec[RegexPattern]   = Codec.stringCodec.emap(RegexPattern.parse)
-
-given Codec[ParamPattern] =
-  def decode(value: Value): Either[String, ParamPattern] = value match
-    case Str(text)   => RegexPattern.parse(text).map(ParamPattern.Text(_))
-    case Num(number) => Right(ParamPattern.Literal(number.toString))
-    case Real(value) => Right(ParamPattern.Literal(value.toString))
-    case Bool(value) => Right(ParamPattern.Literal(value.toString))
-    case Arr(items)  => items.traverse(decode).map(ParamPattern.Arr(_))
-    case Tbl(fields) => fields.toList.traverse((k, v) => decode(v).map(k -> _)).map(kvs => ParamPattern.Obj(kvs.toMap))
-    case other       => Left(s"Unsupported value in cache policy params: $other")
-  Codec((value, _, _) => decode(value).left.map(Nil -> _))
-
-given Codec[MemoryConnectorDesc] = Codec.derived
-given Codec[PostgresUri]         = Codec.stringCodec.emap(PostgresUri.parse)
-
-// The table name goes into SQL text, and leaves room for the suffix of the index name (63 characters at most).
-private val postgresTable = "[A-Za-z_][A-Za-z0-9_]{0,47}".r
-
-given Codec[PostgresqlConnectorDesc] =
-  Codec
-    .derived[PostgresqlConnectorDesc]
-    .emap: pg =>
-      if !postgresTable.matches(pg.table) then Left(s"Invalid postgresql table '${pg.table}'")
-      else if pg.maxConns < 1 || pg.minConns < 0 then Left("postgresql needs maxConns >= 1 and minConns >= 0")
-      else Right(pg)
-
-given Codec[CacheConnectorDesc] =
-  Codec
-    .derived[CacheConnectorDesc]
-    .emap: connector =>
-      if connector.driver == CacheDriver.Postgresql && connector.postgresql.isEmpty then
-        Left(s"Cache connector '${connector.connectorId}' needs a 'postgresql' table")
-      else Right(connector)
-
-given Codec[CachePolicyDesc] = Codec.derived
-given Codec[CacheDesc]       =
-  Codec
-    .derived[CacheDesc]
-    .emap: cache =>
-      val ids        = cache.connectors.map(_.connectorId)
-      val duplicates = ids.diff(ids.distinct).distinct
-      val unknown    = cache.policies.map(_.connector).distinct.diff(ids)
-      if duplicates.nonEmpty then
-        Left(s"Cache connector ids must be unique, found duplicates: ${duplicates.mkString(", ")}")
-      else if unknown.nonEmpty then Left(s"Cache policies use unknown connectors: ${unknown.mkString(", ")}")
-      else if cache.network.isEmpty && cache.connectors.exists(_.driver == CacheDriver.Postgresql) then
-        Left("cache.network is required with a postgresql connector, for example \"evm:1\"")
-      else Right(cache)
-
+given Codec[CacheDesc]               = Codec.derived
 given Codec[RemoteDesc.Ref]          = Codec.derived
 given Codec[RemoteDesc.HttpEndpoint] =
   Codec
@@ -347,13 +288,33 @@ given remoteDescCodec: Codec[RemoteDesc] =
 
 given Codec[FrontendRpcErrorLogDesc] = Codec.derived
 given Codec[FrontendDesc]            = Codec.derived
-given Codec[TopologyDesc]            =
+
+given Codec[PostgresUri] = Codec.stringCodec.emap(PostgresUri.parse)
+
+// The table name goes into SQL text, and leaves room for the suffix of the index name (63 characters at most).
+private val postgresTable = "[A-Za-z_][A-Za-z0-9_]{0,47}".r
+
+given Codec[StoreDesc.Postgresql] =
+  Codec
+    .derived[StoreDesc.Postgresql]
+    .emap: pg =>
+      if pg.network.isEmpty then Left("A Postgresql store needs a network, for example \"evm:1\"")
+      else if !postgresTable.matches(pg.table) then Left(s"Invalid Postgresql table '${pg.table}'")
+      else if pg.maxConns < 1 || pg.minConns < 0 then Left("A Postgresql store needs maxConns >= 1 and minConns >= 0")
+      else Right(pg)
+
+given Codec[StoreDesc] =
+  Codec.discriminated("type"):
+    case "Postgresql" => Codec.summon[StoreDesc.Postgresql].widen
+
+given Codec[TopologyDesc] =
   Codec
     .derived[TopologyDesc]
     .emap: topology =>
-      topology.duplicateCacheNames match
-        case Nil   => Right(topology)
-        case names => Left(s"Cache names must be unique, found duplicates: ${names.mkString(", ")}")
+      (topology.duplicateCacheNames, topology.unknownStores) match
+        case (Nil, Nil)    => Right(topology)
+        case (Nil, stores) => Left(s"Cache remotes use unknown stores: ${stores.mkString(", ")}")
+        case (names, _)    => Left(s"Cache names must be unique, found duplicates: ${names.mkString(", ")}")
 
 given Codec[Host] =
   Codec.stringCodec.emap: str =>

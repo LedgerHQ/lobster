@@ -17,7 +17,6 @@ import lobster.CompletedResponse
 import lobster.Fixtures
 import lobster.RemoteClient
 import lobster.RequestID
-import lobster.cache.CachePolicies
 import lobster.cache.ResponseCache.Entry
 import lobster.cache.ResponseCache.Key
 import lobster.desc.*
@@ -43,18 +42,18 @@ class PostgresCacheTest extends CatsEffectSuite {
 
   private def newTable(): String = s"cache_${tables.incrementAndGet()}"
 
-  private def descOf(port: Int, table: String): PostgresqlConnectorDesc =
-    PostgresqlConnectorDesc(
+  private def descOf(port: Int, table: String): StoreDesc.Postgresql =
+    StoreDesc.Postgresql(
       connectionUri = PostgresUri.parse(s"postgresql://postgres@localhost:$port/postgres").fold(fail(_), identity),
+      network = "evm:1",
       table = table,
       minConns = 1,
       maxConns = 4
     )
 
-  private def descOf(table: String): PostgresqlConnectorDesc = descOf(database().getPort, table)
+  private def descOf(table: String): StoreDesc.Postgresql = descOf(database().getPort, table)
 
-  private def open(desc: PostgresqlConnectorDesc, network: String = "evm:1"): Resource[IO, PostgresCache] =
-    PostgresCache.resource("store", network, desc)
+  private def open(desc: StoreDesc.Postgresql): Resource[IO, PostgresCache] = PostgresCache.resource("store", desc)
 
   private def sql[A](run: Connection => A): IO[A] =
     IO.blocking(Using.resource(database().getPostgresDatabase.getConnection)(run))
@@ -81,11 +80,11 @@ class PostgresCacheTest extends CatsEffectSuite {
   private val bytes = """{"id":7,"result":"é"}""".getBytes("UTF-8")
 
   extension (cache: PostgresCache)
-    private def store(key: Key, ttl: Option[FiniteDuration] = Some(1.minute), metadata: Option[Chunk[Byte]] = None) =
+    private def store(key: Key, ttl: FiniteDuration = 1.minute, metadata: Option[Chunk[Byte]] = None) =
       cache.put(key, bytes, (1, 7), ttl, metadata)
 
-    // Writes are in the background, and the first ones are dropped until the connector is online.
-    private def stored(key: Key, ttl: Option[FiniteDuration] = Some(1.minute)): IO[Unit] =
+    // Writes are in the background, and the first ones are dropped until the store is online.
+    private def stored(key: Key, ttl: FiniteDuration = 1.minute): IO[Unit] =
       eventually(cache.store(key, ttl) *> cache.getAll(List(key)))(_.nonEmpty).void
 
   private def assertEntry(entry: Option[Entry], metadata: Option[Chunk[Byte]] = None): Unit =
@@ -111,7 +110,7 @@ class PostgresCacheTest extends CatsEffectSuite {
     open(descOf(newTable())).use { cache =>
       for
         _     <- cache.stored(k)
-        _     <- cache.put(k, "new".getBytes, (0, 1), None, None)
+        _     <- cache.put(k, "new".getBytes, (0, 1), 1.minute, None)
         found <- eventually(cache.getAll(List(k)))(_.get(k).exists(_.bytes.length == 3))
       yield assertEquals(found(k).bounds, (0, 1))
     }
@@ -127,7 +126,7 @@ class PostgresCacheTest extends CatsEffectSuite {
       k.copy(params = Some(Json.arr("0x2".asJson))),
       k.copy(metadata = Map("tier" -> "pro"))
     )
-    (open(descOf(table)), open(descOf(table), network = "evm:137")).tupled.use { (eth, polygon) =>
+    (open(descOf(table)), open(descOf(table).copy(network = "evm:137"))).tupled.use { (eth, polygon) =>
       for
         _            <- polygon.stored(key("warm-up"))
         _            <- eth.stored(k)
@@ -158,21 +157,20 @@ class PostgresCacheTest extends CatsEffectSuite {
   }
 
   test("an expired response is a miss, and cleanUp deletes only the expired rows") {
-    val table                 = newTable()
-    val (short, long, always) = (key("short"), key("long"), key("always"))
+    val table         = newTable()
+    val (short, long) = (key("short"), key("long"))
     open(descOf(table)).use { cache =>
       for
         _     <- cache.stored(long)
-        _     <- cache.stored(always, ttl = None)
-        _     <- cache.stored(short, ttl = Some(300.millis))
+        _     <- cache.stored(short, ttl = 300.millis)
         _     <- eventually(cache.getAll(List(short)))(_.isEmpty)
         rows  <- count(table)
         _     <- cache.cleanUp
         after <- count(table)
-        found <- cache.getAll(List(short, long, always))
+        found <- cache.getAll(List(short, long))
       yield
-        assertEquals((rows, after), (3, 2))
-        assertEquals(found.keySet, Set(long, always))
+        assertEquals((rows, after), (2, 1))
+        assertEquals(found.keySet, Set(long))
     }
   }
 
@@ -199,7 +197,7 @@ class PostgresCacheTest extends CatsEffectSuite {
     List.fill(6)(open(descOf(table))).sequence.use(_.parTraverse_(_.stored(key("eth_a"))))
   }
 
-  test("skipSchemaSetup does not create the table, and the connector starts when somebody else does") {
+  test("skipSchemaSetup does not create the table, and the store starts when somebody else does") {
     val table = newTable()
     open(descOf(table).copy(skipSchemaSetup = true)).use { cache =>
       for
@@ -275,21 +273,15 @@ class PostgresCacheTest extends CatsEffectSuite {
   test("a second Lobster answers from the database, with the id of its own caller") {
     val table = newTable()
 
-    def lobster(result: Int, appliesTo: CacheAppliesTo): Resource[IO, RemoteClient] =
-      val desc = CacheDesc(
-        connectors = List(CacheConnectorDesc(CacheDriver.Postgresql, Some("store"), postgresql = Some(descOf(table)))),
-        policies = List(CachePolicyDesc("store", appliesTo = appliesTo, ttl = 1.minute)),
-        network = Some("evm:1")
-      )
-      CachePolicies
-        .of(desc)
-        .flatMap(Cached.resource(CachedTest.CountingMock(AtomicInteger(0), result), _, "cache"))
+    def lobster(result: Int): Resource[IO, RemoteClient] =
+      open(descOf(table))
+        .flatMap(Cached.resource(CachedTest.CountingMock(AtomicInteger(0), result), _, 1.minute, "cache"))
         .map(RemoteClient(_))
 
     def call(client: RemoteClient, id: Int): IO[CompletedResponse] =
       client.process(CachedTest.httpRequestOf(Fixtures.mkJrpcRequest("eth_chainId", id)))
 
-    (lobster(42, CacheAppliesTo.Both), lobster(43, CacheAppliesTo.Get)).tupled.use { (first, second) =>
+    (lobster(42), lobster(43)).tupled.use { (first, second) =>
       val fromFirst = CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)
       eventually(call(first, 1) *> call(second, 99))(_ == fromFirst).void
     }

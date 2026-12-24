@@ -11,47 +11,12 @@ import com.comcast.ip4s.host
 import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
-import lobster.cache.CachePolicies
-import lobster.cache.ResponseCache
-import lobster.desc.ByteSize
-import lobster.desc.CacheConnectorDesc
-import lobster.desc.CacheDesc
-import lobster.desc.CacheDriver
-import lobster.desc.CacheEmptyMode
-import lobster.desc.CachePolicyDesc
-import lobster.desc.MemoryConnectorDesc
 import org.http4s.*
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Router
 import org.http4s.server.Server
-import scala.concurrent.duration.FiniteDuration
 
 object Fixtures {
-
-  /**
-   * One policy that stores every response in `cache` for `ttl`.
-   */
-  def cacheAll(cache: ResponseCache, ttl: FiniteDuration): CachePolicies =
-    CachePolicies(List(CachePolicies.Policy(cache, cacheAllPolicy(ttl))))
-
-  /**
-   * A policy that matches no request: `cache` only bounds the size of a response in flight.
-   */
-  def cacheNothing(cache: ResponseCache): CachePolicies =
-    val policy = CachePolicyDesc(connector = "mem", methods = Nil)
-    CachePolicies(List(CachePolicies.Policy(cache, policy)))
-
-  /**
-   * A configuration that stores every response in memory for `ttl`.
-   */
-  def cacheAllDesc(maxTotalSize: ByteSize, ttl: FiniteDuration): CacheDesc =
-    CacheDesc(
-      connectors = List(CacheConnectorDesc(CacheDriver.Memory, Some("mem"), MemoryConnectorDesc(maxTotalSize))),
-      policies = List(cacheAllPolicy(ttl))
-    )
-
-  private def cacheAllPolicy(ttl: FiniteDuration): CachePolicyDesc =
-    CachePolicyDesc(connector = "mem", empty = CacheEmptyMode.Allow, ttl = ttl)
 
   /**
    * Builds an [[IDContext]] pointing at the depth-1 `"id":value` token within `bytes`.

@@ -24,6 +24,8 @@ package config
 #Topology: {
 	backends:  {[string]: #Remote}
 	frontends: {[string]: #Frontend}
+	// Where #Cache nodes keep responses, when it is not in memory.
+	stores?: {[string]: #Store}
 
 	// Referential integrity tests
 	_backendNames: close({for k, _ in backends {(k): _}})
@@ -31,38 +33,19 @@ package config
 		for _, b in backends for r in (_#refsIn & {in: b}).out {r},
 		for _, f in frontends for r in (_#refsIn & {in: f.remote}).out {r},
 	]
-	_refExistence: _backendNames & {for r in _refs {(r): _}}
+	_refExistence:   _backendNames & {for r in _refs {(r): _}}
+	_storeNames:     close({if stores != _|_ for k, _ in stores {(k): _}})
+	_storeExistence: _storeNames & {for _, b in backends if (b.store & string) != _|_ {(b.store): _}}
 }
 
-// Response cache, with the same shape as eRPC's `evmJsonRpcCache`: `connectors` say where responses
-// are stored, `policies` say which responses and for how long. A #Cache node says where in the
-// topology the policies apply.
-#CacheConfig: {
-	// Name of the chain, such as `evm:1`. Required with a `postgresql` connector: it separates the
-	// entries of Lobster instances that share a database.
-	network?:    string & !=""
-	connectors?: [...#CacheConnector]
-	policies?:   [...#CachePolicy]
-}
-
-#CacheDriver: "memory" | "postgresql"
-
-// `id` defaults to `cache-<driver>`. The `postgresql` driver needs its `postgresql` table.
-#CacheConnector: {
-	id?:         string & !=""
-	driver:      #CacheDriver
-	memory?:     #MemoryConnector
-	postgresql?: #PostgresqlConnector
-}
-
-#MemoryConnector: {
-	maxTotalSize?: #ByteSize
-}
-
-// Without a password in `connectionUri`, Lobster reads `PGPASSWORD`.
-// `skipSchemaSetup` is for a role that cannot create the table: Lobster does not delete expired rows either.
-#PostgresqlConnector: {
+// Keeps responses in a Postgres table, shared by every Lobster instance that uses it. `network` names the
+// chain, such as `evm:1`: it separates the entries of the chains that share a table. Without a password in
+// `connectionUri`, Lobster reads `PGPASSWORD`. `skipSchemaSetup` is for a role that cannot create the table:
+// Lobster does not delete expired rows either.
+#PostgresqlStore: {
+	type:             "Postgresql"
 	connectionUri:    string & !=""
+	network:          string & !=""
 	table?:           =~"^[A-Za-z_][A-Za-z0-9_]{0,47}$"
 	minConns?:        int & >=0
 	maxConns?:        int & >=1
@@ -72,24 +55,13 @@ package config
 	skipSchemaSetup?: bool
 }
 
-#CacheEmptyMode: "ignore" | "allow" | "only"
-#CacheAppliesTo: "both" | "get" | "set"
+// Discriminated by `type`.
+#Store: #PostgresqlStore
 
-// `methods` and the texts of `params` are regexes that match the whole text, as in #MethodFilter.
-// Without `ttl`, or with `0s`, an entry does not expire.
-#CachePolicy: {
-	connector:    string & !=""
-	methods?:     [...string]
-	params?:      [...]
-	empty?:       #CacheEmptyMode
-	appliesTo?:   #CacheAppliesTo
-	minItemSize?: #ByteSize
-	maxItemSize?: #ByteSize
-	ttl?:         #Duration
+// Global memory budget shared by every #Cache node without a `store` (per-node TTL lives on #Cache).
+#CacheBudget: {
+	maxBytes: int & >0
 }
-
-// Units are powers of 1024.
-#ByteSize: =~"(?i)^\\s*[0-9]+\\s*(B|KB|MB|GB)?\\s*$"
 
 // A client name for the `user_agent.name` attribute. The `userAgents` list is tested in order and
 // the first match wins. `pattern` is a regex searched in the raw `User-Agent`: anchor it with `^`,
@@ -118,7 +90,7 @@ package config
 	telemetryServiceName?:        string
 	parsing?:                     #ParserMode
 	tempFfPreserveRequestIdType?: bool
-	cache?:                       #CacheConfig
+	cache?:                       #CacheBudget
 	maxIncomingBatchSize?:        int & >0
 	userAgents?:                  [...#UserAgent]
 	sampler?:                     #SamplerConfig

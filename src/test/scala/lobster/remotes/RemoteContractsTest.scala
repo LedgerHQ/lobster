@@ -8,8 +8,7 @@ import cats.effect.IO
 import cats.effect.Resource
 import lobster.*
 import lobster.cache.ResponseCache
-import lobster.desc.ByteSize
-import lobster.desc.MemoryConnectorDesc
+import lobster.desc.CacheDesc
 import scala.concurrent.duration.*
 
 class FallbackContractTest extends RemoteContractSuite:
@@ -44,5 +43,5 @@ class CachedContractTest extends RemoteContractSuite:
   protected val contractName: String                            = "Cached"
   protected def wrapRemote(inner: Remote): Resource[IO, Remote] =
     Resource
-      .eval(IO.delay(ResponseCache.make(MemoryConnectorDesc(ByteSize(1024 * 1024)))))
-      .flatMap(cache => Cached.resource(inner, Fixtures.cacheAll(cache, 10.seconds), "cached-contract"))
+      .eval(IO.delay(ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))))
+      .flatMap(cache => Cached.resource(inner, cache, ttl = 10.seconds, name = "cached-contract"))
