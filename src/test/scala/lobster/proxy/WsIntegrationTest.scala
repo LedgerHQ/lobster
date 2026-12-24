@@ -169,27 +169,26 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         "main" -> FrontendDesc(
           httpPath = Some(Uri.Path.unsafeFromString("/")),
           wsPath = Some(Uri.Path.unsafeFromString("/ws")),
-          remote =
-            wrap(
-              RemoteDesc.Switch(
-                remotes = wsRoutes(
-                  "eth_subscribe",
-                  "eth_unsubscribe",
-                  "eth_chainId",
-                  "debug_drop",
-                  "big_notify",
-                  "big_call",
-                  "big_call_slow",
-                  "slow_call",
-                  "stall_call",
-                  "never_call"
-                ) :+ SwitchBranch(
-                  RpcMethod("big_cached"),
-                  RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")
-                ) :+ SwitchBranch(RpcMethod("eth_gasPrice"), RemoteDesc.Ref("http")),
-                default = default
-              )
+          remote = wrap(
+            RemoteDesc.Switch(
+              remotes = wsRoutes(
+                "eth_subscribe",
+                "eth_unsubscribe",
+                "eth_chainId",
+                "debug_drop",
+                "big_notify",
+                "big_call",
+                "big_call_slow",
+                "slow_call",
+                "stall_call",
+                "never_call"
+              ) :+ SwitchBranch(
+                RpcMethod("big_cached"),
+                RemoteDesc.Cache(RemoteDesc.Ref("ws"), "ws-cache")
+              ) :+ SwitchBranch(RpcMethod("eth_gasPrice"), RemoteDesc.Ref("http")),
+              default = default
             )
+          )
         )
       )
     )
@@ -197,8 +196,9 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       stats   <- (IO.ref(0), IO.ref(0)).mapN(UpstreamStats.apply).toResource
       _       <- serveWs(wsUpstream(stats), wsPort)
       _       <- Fixtures.serve(httpUpstream, httpPort)
-      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 16L * 1024 * 1024)).runA(topology)
-      _       <- LobsterServer.multiEntrypoint(
+      remotes <- MultiInterpreter(Meter.noop[IO], Fixtures.cacheAllDesc(ByteSize(16L * 1024 * 1024), 1.minute))
+        .runA(topology)
+      _ <- LobsterServer.multiEntrypoint(
         host"0.0.0.0",
         lobsterPort,
         remotes,

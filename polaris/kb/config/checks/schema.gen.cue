@@ -25,15 +25,38 @@ configSchemaCatalog: {
 			discriminator: "Cache"
 			fields: [
 				{name: "remote", scalaType: "RemoteDesc", required: true},
-				{name: "ttl", scalaType: "FiniteDuration", required: true},
 				{name: "name", scalaType: "String", required: true},
 			]
 		}
-		"#CacheBudget": {
-			cueDef:     "#CacheBudget"
+		"#CacheConfig": {
+			cueDef:     "#CacheConfig"
 			scalaClass: "CacheDesc"
 			fields: [
-				{name: "maxBytes", scalaType: "Long", required: true},
+				{name: "connectors", scalaType: "List<CacheConnectorDesc>", required: false},
+				{name: "policies", scalaType: "List<CachePolicyDesc>", required: false},
+			]
+		}
+		"#CacheConnector": {
+			cueDef:     "#CacheConnector"
+			scalaClass: "CacheConnectorDesc"
+			fields: [
+				{name: "driver", scalaType: "CacheDriver", required: true},
+				{name: "id", scalaType: "Option<String>", required: false},
+				{name: "memory", scalaType: "MemoryConnectorDesc", required: false},
+			]
+		}
+		"#CachePolicy": {
+			cueDef:     "#CachePolicy"
+			scalaClass: "CachePolicyDesc"
+			fields: [
+				{name: "connector", scalaType: "String", required: true},
+				{name: "method", scalaType: "MatchPattern", required: false},
+				{name: "params", scalaType: "List<ParamPattern>", required: false},
+				{name: "empty", scalaType: "CacheEmptyMode", required: false},
+				{name: "appliesTo", scalaType: "CacheAppliesTo", required: false},
+				{name: "minItemSize", scalaType: "Option<Long>", required: false},
+				{name: "maxItemSize", scalaType: "Option<Long>", required: false},
+				{name: "ttl", scalaType: "FiniteDuration", required: false},
 			]
 		}
 		"#Deny": {
@@ -126,6 +149,13 @@ configSchemaCatalog: {
 				{name: "maxIncomingBatchSize", scalaType: "Int", required: false},
 				{name: "userAgents", scalaType: "List<UserAgentDesc>", required: false},
 				{name: "sampler", scalaType: "Option<SamplerDesc>", required: false},
+			]
+		}
+		"#MemoryConnector": {
+			cueDef:     "#MemoryConnector"
+			scalaClass: "MemoryConnectorDesc"
+			fields: [
+				{name: "maxTotalSize", scalaType: "Long", required: false},
 			]
 		}
 		"#MethodFilter": {
@@ -305,6 +335,9 @@ configSchemaCatalog: {
 		}
 	}
 	enums: {
+		"#CacheAppliesTo":     ["both", "get", "set"]
+		"#CacheDriver":        ["memory"]
+		"#CacheEmptyMode":     ["ignore", "allow", "only"]
 		"#FailoverHealthMode": ["All", "Any"]
 		"#MethodFilterMode":   ["Allow", "Deny"]
 		"#ParserMode":         ["Lenient", "Strict"]

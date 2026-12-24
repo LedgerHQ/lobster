@@ -741,13 +741,13 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
       s"""
          |[remote.backends]
          |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
-         |cached = { type = "Cache", name = "cache-short", ttl = "1s", remote = "node" }
+         |cached = { type = "Cache", name = "cache-short", remote = "node" }
          |
          |[remote.backends.router]
          |type = "Switch"
          |default = "cached"
          |remotes = [
-         |  { name = "getBlock", remote = { type = "Cache", name = "$inlineName", ttl = "60s", remote = "node" } }
+         |  { name = "getBlock", remote = { type = "Cache", name = "$inlineName", remote = "node" } }
          |]
          |
          |[remote.frontends]

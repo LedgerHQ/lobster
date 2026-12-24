@@ -10,7 +10,7 @@ import cats.effect.*
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
-import lobster.cache.ResponseCache
+import lobster.cache.CachePolicies
 import lobster.circe.given
 import lobster.desc.BackpressureStrategyDesc
 import lobster.desc.HealthCheckActionDesc
@@ -29,7 +29,7 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 import scribe.cats.io.*
 
-class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
+class SimpleInterpreter(meter: Meter[IO], cache: CachePolicies) {
 
   def compileHealthCheckAction(
       client: Client[IO],
@@ -254,7 +254,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
         next(remote.remote).flatMap { child =>
           for
             instruments <- Eff.fromIO(Instruments.init(meter))
-            cached      <- Eff.fromResourceIO(Cached.resource(child, cache, remote.ttl, remote.name, instruments))
+            cached      <- Eff.fromResourceIO(Cached.resource(child, cache, remote.name, instruments))
           yield cached
         }
 

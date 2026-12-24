@@ -138,7 +138,44 @@ given Codec[RoutingMode] =
 given Codec[Map[RpcMethod, RpcMethod]] =
   Codec.summon[Map[String, String]].map(_.map((k, v) => RpcMethod(k) -> RpcMethod(v)))
 
-given Codec[CacheDesc]               = Codec.derived
+private def namedCodec[A](label: String, values: Array[A])(name: A => String): Codec[A] =
+  Codec.stringCodec.emap: str =>
+    values
+      .find(name(_) == str)
+      .toRight(s"Expected ${values.map(v => s"'${name(v)}'").mkString(", ")} for $label, got: $str")
+
+given Codec[CacheDriver]    = namedCodec("cache driver", CacheDriver.values)(_.name)
+given Codec[CacheEmptyMode] = namedCodec("cache policy empty", CacheEmptyMode.values)(_.name)
+given Codec[CacheAppliesTo] = namedCodec("cache policy appliesTo", CacheAppliesTo.values)(_.name)
+given Codec[ByteSize]       = Codec.stringCodec.emap(ByteSize.parse)
+given Codec[MatchPattern]   = Codec.stringCodec.emap(MatchPattern.parse)
+
+given Codec[ParamPattern] =
+  def decode(value: Value): Either[String, ParamPattern] = value match
+    case Str(text)   => MatchPattern.parse(text).map(ParamPattern.Text(_))
+    case Num(number) => Right(ParamPattern.Literal(number.toString))
+    case Real(value) => Right(ParamPattern.Literal(value.toString))
+    case Bool(value) => Right(ParamPattern.Literal(value.toString))
+    case Arr(items)  => items.traverse(decode).map(ParamPattern.Arr(_))
+    case Tbl(fields) => fields.toList.traverse((k, v) => decode(v).map(k -> _)).map(kvs => ParamPattern.Obj(kvs.toMap))
+    case other       => Left(s"Unsupported value in cache policy params: $other")
+  Codec((value, _, _) => decode(value).left.map(Nil -> _))
+
+given Codec[MemoryConnectorDesc] = Codec.derived
+given Codec[CacheConnectorDesc]  = Codec.derived
+given Codec[CachePolicyDesc]     = Codec.derived
+given Codec[CacheDesc]           =
+  Codec
+    .derived[CacheDesc]
+    .emap: cache =>
+      val ids        = cache.connectors.map(_.connectorId)
+      val duplicates = ids.diff(ids.distinct).distinct
+      val unknown    = cache.policies.map(_.connector).distinct.diff(ids)
+      if duplicates.nonEmpty then
+        Left(s"Cache connector ids must be unique, found duplicates: ${duplicates.mkString(", ")}")
+      else if unknown.nonEmpty then Left(s"Cache policies use unknown connectors: ${unknown.mkString(", ")}")
+      else Right(cache)
+
 given Codec[RemoteDesc.Ref]          = Codec.derived
 given Codec[RemoteDesc.HttpEndpoint] =
   Codec

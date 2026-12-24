@@ -88,7 +88,7 @@ class WsLoadTest extends munit.CatsEffectSuite:
         .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
         .withHttpWebSocketApp(ws => node(ws).orNotFound)
         .build
-      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(topology)
+      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc()).runA(topology)
       _       <- LobsterServer.multiEntrypoint(host"0.0.0.0", lobsterPort, remotes, ParserMode.Strict, Meter.noop[IO])
       client  <- LobsterWsClient.of()
     yield client

@@ -48,7 +48,7 @@ import (
 								["`log`", "`\(D.log)`", "Minimum log level (`TRACE` to `FATAL`)."],
 								["`telemetry`", "`\(D.telemetry)`", "Telemetry mode (`Yes`, `No`, or `LoadTest`)."],
 								["`parsing`", "`\(D.parsing)`", "Request parser mode (`Strict` or `Lenient`)."],
-								["`cache.maxBytes`", "`\(D.cacheMaxBytes)` (64 MiB)", "Global byte budget for response caches."],
+								["`cache.connectors[].memory.maxTotalSize`", "`\(D.cacheMaxBytes)` (64 MiB)", "Size limit of a memory cache connector."],
 								["`maxIncomingBatchSize`", "`\(D.maxIncomingBatchSize)`", "Maximum calls per incoming JSON-RPC batch."],
 							]
 						}

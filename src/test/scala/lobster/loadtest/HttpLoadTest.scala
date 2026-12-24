@@ -56,7 +56,7 @@ class HttpLoadTest extends munit.CatsEffectSuite:
         .withAdditionalSocketOptions(List(SocketOption.noDelay(true)))
         .withHttpApp(node.orNotFound)
         .build
-      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(topology)
+      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc()).runA(topology)
       _       <- LobsterServer.multiEntrypoint(host"0.0.0.0", lobsterPort, remotes, ParserMode.Strict, Meter.noop[IO])
       client  <- EmberClientBuilder
         .default[IO]

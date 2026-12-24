@@ -116,7 +116,10 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#Topology", classOf[TopologyDesc], None),
       ("#Frontend", classOf[FrontendDesc], None),
       ("#RpcErrorLog", classOf[FrontendRpcErrorLogDesc], None),
-      ("#CacheBudget", classOf[CacheDesc], None),
+      ("#CacheConfig", classOf[CacheDesc], None),
+      ("#CacheConnector", classOf[CacheConnectorDesc], None),
+      ("#MemoryConnector", classOf[MemoryConnectorDesc], None),
+      ("#CachePolicy", classOf[CachePolicyDesc], None),
       ("#UserAgent", classOf[UserAgentDesc], None),
       ("#SamplerConfig", classOf[SamplerDesc], None),
       ("#WeightedRemote", classOf[WeightedRemote], None),
@@ -176,7 +179,10 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
     "#RoutingMode"        -> RoutingMode.values.map(_.toString).toList,
     "#SwitchHealthMode"   -> SwitchHealthMode.values.map(_.toString).toList,
     "#FailoverHealthMode" -> FailoverHealthMode.values.map(_.toString).toList,
-    "#MethodFilterMode"   -> MethodFilterMode.values.map(_.toString).toList
+    "#MethodFilterMode"   -> MethodFilterMode.values.map(_.toString).toList,
+    "#CacheDriver"        -> CacheDriver.values.map(_.name).toList,
+    "#CacheEmptyMode"     -> CacheEmptyMode.values.map(_.name).toList,
+    "#CacheAppliesTo"     -> CacheAppliesTo.values.map(_.name).toList
   )
 
   private lazy val extractedUnions: List[(String, List[String])] = List(

@@ -14,11 +14,11 @@ import fs2.Chunk
 import io.circe.Json
 import java.time.Duration
 import lobster.RequestID
-import lobster.desc.CacheDesc
+import lobster.desc.MemoryConnectorDesc
 import scala.concurrent.duration.FiniteDuration
 
 /**
- * Storage behind [[lobster.remotes.Cached]]. Callers wait for `getAll` and `put`, so an implementation
+ * One storage connector behind [[CachePolicies]]. Callers wait for `getAll` and `put`, so an implementation
  * that does I/O must bound its own latency. A failure is never fatal: reads count as misses and
  * writes are dropped.
  */
@@ -29,12 +29,16 @@ trait ResponseCache:
    * Looks up all `keys` at once and returns only the ones present.
    */
   def getAll(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]]
+
+  /**
+   * Stores one response. An entry without `ttl` does not expire.
+   */
   def put(
       key: ResponseCache.Key,
       bytes: Array[Byte],
       id: RequestID,
       bounds: (Int, Int),
-      ttl: FiniteDuration,
+      ttl: Option[FiniteDuration],
       metadata: Option[Chunk[Byte]] = None
   ): IO[Unit]
   def cleanUp: IO[Unit]
@@ -65,20 +69,20 @@ object ResponseCache:
     val metaBytes = key.metadata.foldLeft(0L)((acc, kv) => acc + kv._1.length + kv._2.length)
     math.min(Int.MaxValue.toLong, entry.weight.toLong + metaBytes).toInt
 
-  def of(desc: CacheDesc): Resource[IO, ResponseCache] =
+  def memory(desc: MemoryConnectorDesc): Resource[IO, ResponseCache] =
     Resource.eval(IO.delay(make(desc)))
 
-  def make(desc: CacheDesc, ticker: Ticker = Ticker.systemTicker()): ResponseCache =
+  def make(desc: MemoryConnectorDesc, ticker: Ticker = Ticker.systemTicker()): ResponseCache =
     val expiry: Expiry[Key, Entry] = Expiry.writing((_, value) => value.ttlNanos)
     val underlying                 = Caffeine
       .newBuilder()
       .ticker(ticker)
       .expireAfter(expiry)
-      .maximumWeight(desc.maxBytes)
+      .maximumWeight(desc.maxTotalSize.bytes)
       .weigher(weigher)
       .build[Key, Entry]()
     new ResponseCache:
-      val maxBytes: Long                               = desc.maxBytes
+      val maxBytes: Long                               = desc.maxTotalSize.bytes
       def getAll(keys: List[Key]): IO[Map[Key, Entry]] =
         IO.delay(keys.iterator.flatMap(key => Option(underlying.getIfPresent(key)).map(key -> _)).toMap)
       def put(
@@ -86,16 +90,17 @@ object ResponseCache:
           bytes: Array[Byte],
           id: RequestID,
           bounds: (Int, Int),
-          ttl: FiniteDuration,
+          ttl: Option[FiniteDuration],
           metadata: Option[Chunk[Byte]] = None
       ): IO[Unit] =
         IO.delay {
-          underlying.put(key, Entry(bytes, id, bounds, Duration.ofNanos(ttl.toNanos), bytes.length, metadata))
+          val lifetime = Duration.ofNanos(ttl.fold(Long.MaxValue)(_.toNanos))
+          underlying.put(key, Entry(bytes, id, bounds, lifetime, bytes.length, metadata))
         }
       def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
 
   /**
    * Test-only: provide a custom Ticker (e.g., a fake ticker) for deterministic TTL/eviction tests.
    */
-  def withTicker(desc: CacheDesc, ticker: Ticker): Resource[IO, ResponseCache] =
+  def withTicker(desc: MemoryConnectorDesc, ticker: Ticker): Resource[IO, ResponseCache] =
     Resource.eval(IO.delay(make(desc, ticker)))

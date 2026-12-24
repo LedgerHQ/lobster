@@ -34,10 +34,45 @@ package config
 	_refExistence: _backendNames & {for r in _refs {(r): _}}
 }
 
-// Global memory budget shared by every #Cache node (per-node TTL lives on #Cache).
-#CacheBudget: {
-	maxBytes: int & >0
+// Response cache, with the same shape as eRPC's `evmJsonRpcCache`: `connectors` say where responses
+// are stored, `policies` say which responses and for how long. A #Cache node says where in the
+// topology the policies apply.
+#CacheConfig: {
+	connectors?: [...#CacheConnector]
+	policies?:   [...#CachePolicy]
 }
+
+#CacheDriver: "memory"
+
+// `id` defaults to `cache-<driver>`.
+#CacheConnector: {
+	id?:     string & !=""
+	driver:  #CacheDriver
+	memory?: #MemoryConnector
+}
+
+#MemoryConnector: {
+	maxTotalSize?: #ByteSize
+}
+
+#CacheEmptyMode: "ignore" | "allow" | "only"
+#CacheAppliesTo: "both" | "get" | "set"
+
+// `method` and the texts of `params` are patterns: `|`, `&`, `!`, parentheses and `*`.
+// Without `ttl`, or with `0s`, an entry does not expire.
+#CachePolicy: {
+	connector:    string & !=""
+	method?:      string & !=""
+	params?:      [...]
+	empty?:       #CacheEmptyMode
+	appliesTo?:   #CacheAppliesTo
+	minItemSize?: #ByteSize
+	maxItemSize?: #ByteSize
+	ttl?:         #Duration
+}
+
+// Units are powers of 1024.
+#ByteSize: =~"(?i)^\\s*[0-9]+\\s*(B|KB|MB|GB)?\\s*$"
 
 // A client name for the `user_agent.name` attribute. The `userAgents` list is tested in order and
 // the first match wins. `pattern` is a regex searched in the raw `User-Agent`: anchor it with `^`,
@@ -66,7 +101,7 @@ package config
 	telemetryServiceName?:        string
 	parsing?:                     #ParserMode
 	tempFfPreserveRequestIdType?: bool
-	cache?:                       #CacheBudget
+	cache?:                       #CacheConfig
 	maxIncomingBatchSize?:        int & >0
 	userAgents?:                  [...#UserAgent]
 	sampler?:                     #SamplerConfig

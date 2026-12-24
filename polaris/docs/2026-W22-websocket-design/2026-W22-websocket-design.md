@@ -438,7 +438,7 @@ remotes = [
   { name = "eth_subscribe",   remote = "alchemy-ws" },
   { name = "eth_unsubscribe", remote = "alchemy-ws" },
 ]
-default = { type = "Cache", remote = "alchemy-http", ttl = "30s" }
+default = { type = "Cache", name = "alchemy-cache", remote = "alchemy-http" }
 ```
 
 The `Switch` branches route the configured WS-only methods to the WS endpoint; `default` carries everything else to HTTP. Subscription methods go **straight to a `WsRemote`** — no `Failover` on that path (§3.4). The Polaris CUE invariants (§4) then verify that each WS-only method resolves through this `Switch` to a `WsRemote` (I1) and never through `Cached` (I2).
@@ -529,7 +529,7 @@ The existing `#Endpoint` is renamed `#HttpEndpoint` with discriminator `type: "H
 	telemetry?:            lobster.#Telemetry
 	telemetryServiceName?: string
 	parsing?:              lobster.#ParserMode
-	cache?:                lobster.#CacheBudget
+	cache?:                lobster.#CacheConfig
 }
 ```
 
@@ -556,8 +556,8 @@ _exampleRouter: {
 	]
 	default: {
 		type:   "Cache"
+		name:   "alchemy-cache"
 		remote: "alchemy-http"
-		ttl:    "30s"
 	}
 }
 ```

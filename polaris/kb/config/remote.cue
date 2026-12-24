@@ -138,7 +138,6 @@ package config
 #Cache: {
 	type:   "Cache"
 	remote: #Remote
-	ttl:    #Duration
 	name:   string
 }
 

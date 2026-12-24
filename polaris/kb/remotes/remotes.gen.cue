@@ -33,7 +33,6 @@ remotesCatalog: remotes: {
 		supportsBatch:   true
 		fields: [
 			{name: "remote", scalaType: "RemoteDesc", required: true},
-			{name: "ttl", scalaType: "FiniteDuration", required: true},
 			{name: "name", scalaType: "String", required: true},
 		]
 		exampleConfigs: ["config/cached.cue"]

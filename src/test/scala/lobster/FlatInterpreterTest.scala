@@ -5,7 +5,7 @@
 package lobster
 
 import cats.effect.IO
-import lobster.cache.ResponseCache
+import lobster.cache.CachePolicies
 import lobster.desc.CacheDesc
 import lobster.desc.FrontendDesc
 import lobster.desc.HealthCheckDesc
@@ -14,7 +14,6 @@ import lobster.desc.TopologyDesc
 import lobster.remotes.Cached
 import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
-import scala.concurrent.duration.*
 
 class FlatInterpreterTest extends munit.CatsEffectSuite {
 
@@ -39,8 +38,8 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
     )
 
   val testMeter: Meter[IO] = Meter.noop[IO]
-  val testCacheDesc        = CacheDesc(maxBytes = 1024L)
-  val interpreter          = new SimpleInterpreter(testMeter, ResponseCache.make(testCacheDesc))
+  val testCacheDesc        = CacheDesc()
+  val interpreter          = new SimpleInterpreter(testMeter, CachePolicies(Nil))
 
   def testCompile(
       root: RemoteDesc,
@@ -116,8 +115,8 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       backends = Map(
         "ep1"    -> ep1,
         "ep2"    -> ep2,
-        "cacheA" -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), ttl = 10.seconds, name = "cache-a"),
-        "cacheB" -> RemoteDesc.Cache(RemoteDesc.Ref("ep2"), ttl = 60.seconds, name = "cache-b")
+        "cacheA" -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), "cache-a"),
+        "cacheB" -> RemoteDesc.Cache(RemoteDesc.Ref("ep2"), "cache-b")
       )
     )
 

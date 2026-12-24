@@ -16,7 +16,7 @@ SPDX-License-Identifier: Apache-2.0
 - **⚖️ Load Balancing**: Balance load across multiple backends with weighted round-robin.
 - **🔄 Failover**: Switch backends on health failures (`FallBack`) or JSON-RPC errors (`JrpcFailover`).
 - **📝 Method Rewriting and Filtering**: Rewrite method names and allow or deny methods with regex patterns.
-- **⚡ Caching, Coalescing, and Backpressure**: Cache responses in Caffeine, deduplicate identical in-flight HTTP calls, and enforce token-bucket rate limits.
+- **⚡ Caching, Coalescing, and Backpressure**: Cache responses per method, deduplicate identical in-flight HTTP calls, and enforce token-bucket rate limits.
 - **🔌 HTTP and WebSocket**: Proxy HTTP single or batch requests and WebSocket subscriptions.
 - **🏥 Health Checks**: Probe backends periodically over HTTP, JSON-RPC, or WebSocket.
 - **📊 Observability**: Export OpenTelemetry metrics and structured JSON logs.
@@ -42,7 +42,7 @@ Lobster uses a composable architecture. You build a proxy configuration by combi
 | **QueryParamSwitch** | Route by HTTP or WebSocket query parameter value                              | Parameter-based routing                    |
 | **Rewrite**          | Transform method names                                                        | API compatibility                          |
 | **Instrumented**     | Emit OpenTelemetry metrics for a wrapped remote                               | Per-remote observability                   |
-| **Cache**            | TTL-bounded response cache with in-flight HTTP deduplication (`ttl = "0s"` for dedup only) | Reduce upstream cost, bursts, and latency  |
+| **Cache**            | Response cache driven by `[cache]` policies, with in-flight HTTP deduplication | Reduce upstream cost, bursts, and latency  |
 | **Backpressure**     | Rate-limit a guarded remote with a pluggable strategy (Token Bucket)          | Respect a provider quota                   |
 | **Deny**             | Answer every method with `-32601 Method not found`                            | Allow only the branches of a `Switch`      |
 | **MethodFilter**     | Allow or deny methods that match regex patterns (`-32601` otherwise)          | Block `debug_.*` or expose only `eth_.*`   |
@@ -304,7 +304,7 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 - **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — replays JSON-RPC error responses on `fallback`, except codes in `nonFailoverErrorCodes` (empty by default).
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
-- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s" }` — caches successful responses in Caffeine and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
+- **Cache**: `{ type = "Cache", name = "...", remote = "..." }` — caches successful responses as the [`[cache]` policies](#response-cache) say, and deduplicates concurrent in-flight HTTP misses. Without a matching policy, it only deduplicates.
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
 - **Deny**: `{ type = "Deny" }` — as the `default` of a `Switch`, only the switch branches are allowed.
 - **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — each pattern is a regex that matches the full method name.
@@ -337,16 +337,54 @@ Example:
 
 #### Response Cache
 
-All `Cache` remotes share a single global Caffeine cache bounded by `[cache].maxBytes` (default: 64 MiB).
+A `Cache` remote says where in the topology responses are cached. The `[cache]` section says what is cached, for how long, and where it is stored. It has the same `connectors` and `policies` as [eRPC](https://docs.erpc.cloud/config/database/evm-json-rpc-cache).
 
 ```toml
-[cache]
-maxBytes = 1073741824  # global byte budget shared across all Cache remotes (default: 64 MiB)
+[[cache.connectors]]
+id = "mem"                            # default: "cache-<driver>"
+driver = "memory"
+memory = { maxTotalSize = "256MB" }   # default: 64 MiB
+
+[[cache.policies]]
+connector = "mem"
+method = "eth_blockNumber | eth_gasPrice"
+ttl = "1s"
+
+[[cache.policies]]
+connector = "mem"
+method = "eth_getBlockByNumber"
+params = ["latest"]                   # only when the first param is "latest"
+ttl = "1s"
+
+[[cache.policies]]
+connector = "mem"
+method = "eth_getBlockByHash"
+ttl = "1h"
 ```
 
-Each `Cache` remote sets its own `name` and `ttl`. The cache key is `(name, method, params, metadata)`, where `metadata` holds the query parameters. `name` must be unique across all `Cache` remotes: Lobster rejects a configuration with duplicates. Lobster does not cache error responses or responses larger than `maxBytes`. It also skips calls with duplicate JSON-RPC IDs in a batch.
+| Policy field | Default | Meaning |
+| --- | --- | --- |
+| `connector` | required | `id` of the connector that stores the response |
+| `method` | `"*"` | Method pattern |
+| `params` | `[]` | One pattern per positional param. Params without a pattern are ignored. An object matches when each of its keys matches |
+| `empty` | `"ignore"` | What to do with an empty result (`[]`, `{}`, `""`): `ignore`, `allow` or `only` |
+| `appliesTo` | `"both"` | Use the policy for reads (`get`), writes (`set`) or `both` |
+| `minItemSize`, `maxItemSize` | none | Limits on the size of the JSON-RPC response, such as `"100KB"` |
+| `ttl` | `"0s"` | Lifetime of the entry. `"0s"` means no expiry |
 
-Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstream fetch (`Singleflight` backed by `ReplayTopic`) and populate Caffeine once at `BodyEnd`, eliminating both duplicate upstream bursts and duplicate response buffering. Set `ttl = "0s"` for standalone in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: replace `type = "Coalesce"` with `type = "Cache"` + `ttl = "0s"`, or point an existing outer `Cache` directly at the inner remote and drop `batchObjectMaxBytes`). WebSocket requests pass through without coalescing.
+Patterns use `|` (or), `&` (and), `!` (not), parentheses, and `*` for any text, for example `eth_* & !(eth_call | eth_getLogs)`. In `params`, `<empty>` matches a missing param, and `>=0x10` compares numbers (also `>`, `<`, `<=`, `=`).
+
+A response is written to every policy that matches. A read asks the connectors in the order of the policies, and the first hit wins. A call that no policy matches is not stored: it only gets in-flight deduplication.
+
+> **Warning:** Lobster does not check that a policy is safe. `method = "*"` with a long `ttl` also freezes `latest` and `eth_blockNumber`.
+
+Differences from eRPC: there is no `finality` and no `network`, the only driver is `memory`, and a memory connector has no `maxItems`. eRPC decides per method which results are empty, and it applies the size limits to `result` only.
+
+The cache key is `(name, method, params, metadata)`, where `name` is the name of the `Cache` remote and `metadata` holds the query parameters. `name` must be unique across all `Cache` remotes: Lobster rejects a configuration with duplicates. Lobster does not cache error responses, `result: null`, or responses larger than `maxTotalSize`. It also skips calls with duplicate JSON-RPC IDs in a batch.
+
+Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstream fetch (`Singleflight` backed by `ReplayTopic`) and populate the cache once at `BodyEnd`, eliminating both duplicate upstream bursts and duplicate response buffering. WebSocket requests pass through without coalescing.
+
+**Migration:** `ttl` on a `Cache` remote and `[cache].maxBytes` are removed, and Lobster refuses to start with them. Move each `ttl` to a policy. For `ttl = "0s"`, just remove the field.
 
 #### Backpressure
 
@@ -433,7 +471,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 Each metric counts one thing only. Per-method traffic is a sum of disjoint parts:
 
 - `lobster_remote_request_number` counts calls that a remote answered.
-- `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from Caffeine), `coalesced` (follower served from an in-flight fetch without an extra upstream call), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
+- `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from the cache), `coalesced` (follower served from an in-flight fetch without an extra upstream call), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
 - `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
 
 ### Caller Identification

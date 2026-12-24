@@ -20,7 +20,10 @@ _cueConfigDefs: {
 	"#Topology":           cfg.#Topology
 	"#Frontend":           cfg.#Frontend
 	"#RpcErrorLog":        cfg.#RpcErrorLog
-	"#CacheBudget":        cfg.#CacheBudget
+	"#CacheConfig":        cfg.#CacheConfig
+	"#CacheConnector":     cfg.#CacheConnector
+	"#MemoryConnector":    cfg.#MemoryConnector
+	"#CachePolicy":        cfg.#CachePolicy
 	"#UserAgent":          cfg.#UserAgent
 	"#SamplerConfig":      cfg.#SamplerConfig
 	"#WeightedRemote":     cfg.#WeightedRemote
@@ -56,6 +59,9 @@ _enumConstraints: {
 	"#SwitchHealthMode":   cfg.#SwitchHealthMode
 	"#FailoverHealthMode": cfg.#FailoverHealthMode
 	"#MethodFilterMode":   cfg.#MethodFilterMode
+	"#CacheDriver":        cfg.#CacheDriver
+	"#CacheEmptyMode":     cfg.#CacheEmptyMode
+	"#CacheAppliesTo":     cfg.#CacheAppliesTo
 }
 
 // Structural unification checks evaluated unconditionally by `cue vet ./polaris/... -c`:
