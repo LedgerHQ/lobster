@@ -16,7 +16,7 @@ SPDX-License-Identifier: Apache-2.0
 - **⚖️ Load Balancing**: Balance load across multiple backends with weighted round-robin.
 - **🔄 Failover**: Switch backends on health failures (`FallBack`) or JSON-RPC errors (`JrpcFailover`).
 - **📝 Method Rewriting and Filtering**: Rewrite method names and allow or deny methods with regex patterns.
-- **⚡ Caching, Coalescing, and Backpressure**: Cache responses in Caffeine, deduplicate identical in-flight HTTP calls, and enforce token-bucket rate limits.
+- **⚡ Caching, Coalescing, and Backpressure**: Cache responses in memory or in Postgres, deduplicate identical in-flight HTTP calls, and enforce token-bucket rate limits.
 - **🔌 HTTP and WebSocket**: Proxy HTTP single or batch requests and WebSocket subscriptions.
 - **🏥 Health Checks**: Probe backends periodically over HTTP, JSON-RPC, or WebSocket.
 - **📊 Observability**: Export OpenTelemetry metrics and structured JSON logs.
@@ -304,7 +304,7 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 - **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — replays JSON-RPC error responses on `fallback`, except codes in `nonFailoverErrorCodes` (empty by default).
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
-- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s" }` — caches successful responses in Caffeine and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
+- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s", [store = "db"] }` — caches successful responses in memory, or in a [store](#shared-cache), and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
 - **Deny**: `{ type = "Deny" }` — as the `default` of a `Switch`, only the switch branches are allowed.
 - **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — each pattern is a regex that matches the full method name.
@@ -337,7 +337,7 @@ Example:
 
 #### Response Cache
 
-All `Cache` remotes share a single global Caffeine cache bounded by `[cache].maxBytes` (default: 64 MiB).
+All `Cache` remotes without a `store` share a single global Caffeine cache bounded by `[cache].maxBytes` (default: 64 MiB).
 
 ```toml
 [cache]
@@ -347,6 +347,52 @@ maxBytes = 1073741824  # global byte budget shared across all Cache remotes (def
 Each `Cache` remote sets its own `name` and `ttl`. The cache key is `(name, method, params, metadata)`, where `metadata` holds the query parameters. `name` must be unique across all `Cache` remotes: Lobster rejects a configuration with duplicates. Lobster does not cache error responses or responses larger than `maxBytes`. It also skips calls with duplicate JSON-RPC IDs in a batch.
 
 Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstream fetch (`Singleflight` backed by `ReplayTopic`) and populate Caffeine once at `BodyEnd`, eliminating both duplicate upstream bursts and duplicate response buffering. Set `ttl = "0s"` for standalone in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: replace `type = "Coalesce"` with `type = "Cache"` + `ttl = "0s"`, or point an existing outer `Cache` directly at the inner remote and drop `batchObjectMaxBytes`). WebSocket requests pass through without coalescing.
+
+#### Shared Cache
+
+A store keeps the responses of `Cache` remotes outside the process, so that several Lobster instances share them. Declare it in `[remote.stores]`, next to `backends` and `frontends`, and name it in the `Cache`. `Postgresql` is the only type of store.
+
+```toml
+[remote.stores.db]
+type = "Postgresql"
+connectionUri = "postgresql://lobster@db.example.com:5432/lobster?sslmode=require"
+network = "evm:1"
+
+[remote.backends.shared]
+type = "Cache"
+name = "blocks-shared"
+store = "db"          # look here first
+remote = "node"       # on a miss, go there and store the response in db
+ttl = "1h"
+
+[remote.backends.local]
+type = "Cache"
+name = "blocks-local"
+remote = "shared"     # optional: memory in front of Postgres
+ttl = "5s"
+```
+
+With memory in front of Postgres, an answer can be as old as the two `ttl` added together.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `connectionUri` | required | Without a password in the URI, Lobster reads `PGPASSWORD` |
+| `network` | required | Name of the chain, for example `evm:1` |
+| `table` | `"lobster_cache"` | Table name. Lobster creates the table if it does not exist |
+| `minConns`, `maxConns` | `4`, `32` | Connections of **each** instance |
+| `maxBytes` | none | Size limit. Over it, Lobster deletes the oldest responses |
+| `initTimeout` | `"5s"` | Time to open a connection and create the table |
+| `getTimeout` | `"1s"` | The most time that a read can add to a request |
+| `setTimeout` | `"2s"` | Time for a write. Writes run in the background |
+| `skipSchemaSetup` | `false` | Use an existing table. Lobster does not create it and never deletes rows |
+
+`network` is part of the key, so instances for different chains can share a table. Two chains with the same `network` and the same `Cache` name would read each other's responses.
+
+Lobster does not need the database to start or to serve requests. When the database is slow or down, reads are misses and writes are dropped. Lobster then tries to connect again every 1 to 10 seconds.
+
+Every 5 minutes, Lobster deletes the expired rows, then the oldest ones if the responses take more than `maxBytes`. Between two passes, the table can grow over the limit. The file on disk is larger than `maxBytes` and does not shrink: Postgres reuses the space. Keep some margin.
+
+The table is `UNLOGGED`: Postgres empties it after a crash and does not replicate it. If PgBouncer runs in transaction mode, add `prepareThreshold=0` to the URI.
 
 #### Backpressure
 
@@ -433,7 +479,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 Each metric counts one thing only. Per-method traffic is a sum of disjoint parts:
 
 - `lobster_remote_request_number` counts calls that a remote answered.
-- `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from Caffeine), `coalesced` (follower served from an in-flight fetch without an extra upstream call), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
+- `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from the cache), `coalesced` (follower served from an in-flight fetch without an extra upstream call), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
 - `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
 
 ### Caller Identification

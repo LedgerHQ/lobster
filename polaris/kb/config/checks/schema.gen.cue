@@ -27,6 +27,7 @@ configSchemaCatalog: {
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "ttl", scalaType: "FiniteDuration", required: true},
 				{name: "name", scalaType: "String", required: true},
+				{name: "store", scalaType: "Option<String>", required: false},
 			]
 		}
 		"#CacheBudget": {
@@ -180,6 +181,23 @@ configSchemaCatalog: {
 				{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
 			]
 		}
+		"#PostgresqlStore": {
+			cueDef:        "#PostgresqlStore"
+			scalaClass:    "StoreDesc.Postgresql"
+			discriminator: "Postgresql"
+			fields: [
+				{name: "connectionUri", scalaType: "PostgresUri", required: true},
+				{name: "network", scalaType: "String", required: true},
+				{name: "table", scalaType: "String", required: false},
+				{name: "minConns", scalaType: "Int", required: false},
+				{name: "maxConns", scalaType: "Int", required: false},
+				{name: "maxBytes", scalaType: "Option<Long>", required: false},
+				{name: "initTimeout", scalaType: "FiniteDuration", required: false},
+				{name: "getTimeout", scalaType: "FiniteDuration", required: false},
+				{name: "setTimeout", scalaType: "FiniteDuration", required: false},
+				{name: "skipSchemaSetup", scalaType: "Boolean", required: false},
+			]
+		}
 		"#QueryParamBranch": {
 			cueDef:     "#QueryParamBranch"
 			scalaClass: "QueryParamBranch"
@@ -266,6 +284,7 @@ configSchemaCatalog: {
 			fields: [
 				{name: "backends", scalaType: "Map<String, RemoteDesc>", required: true},
 				{name: "frontends", scalaType: "Map<String, FrontendDesc>", required: true},
+				{name: "stores", scalaType: "Map<String, StoreDesc>", required: false},
 			]
 		}
 		"#UserAgent": {
@@ -319,5 +338,6 @@ configSchemaCatalog: {
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
 		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
+		Store:                ["Postgresql"]
 	}
 }

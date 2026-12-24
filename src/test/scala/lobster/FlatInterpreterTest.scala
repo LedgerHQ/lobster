@@ -9,8 +9,11 @@ import lobster.cache.ResponseCache
 import lobster.desc.CacheDesc
 import lobster.desc.FrontendDesc
 import lobster.desc.HealthCheckDesc
+import lobster.desc.PostgresUri
 import lobster.desc.RemoteDesc
+import lobster.desc.StoreDesc
 import lobster.desc.TopologyDesc
+import lobster.postgres.PostgresCache
 import lobster.remotes.Cached
 import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
@@ -99,6 +102,12 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
     }
   }
 
+  private def collectCaches(r: Remote): List[Cached] =
+    val self = r match
+      case c: Cached => List(c)
+      case _         => Nil
+    self ++ r.dependencies.values.toList.flatMap(collectCaches)
+
   test("MultiInterpreter shares a single global ResponseCache across all Cache backends and frontends") {
     val topology = TopologyDesc(
       frontends = Map(
@@ -121,17 +130,32 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       )
     )
 
-    def collectCaches(r: Remote): List[Cached] =
-      val self = r match
-        case c: Cached => List(c)
-        case _         => Nil
-      self ++ r.dependencies.values.toList.flatMap(collectCaches)
-
     MultiInterpreter(testMeter, testCacheDesc).runA(topology).use { resolved =>
       IO {
         val caches = resolved.http.values.toList.flatMap(f => collectCaches(f.remote))
         assertEquals(caches.size, 2)
         assert(caches.head.cache eq caches(1).cache, "Expected all Cache backends to share one ResponseCache instance")
+      }
+    }
+  }
+
+  test("a Cache with a store uses it, and the Cache in front of it stays in memory") {
+    val uri      = PostgresUri.parse("postgresql://lobster@localhost:1/lobster").fold(fail(_), identity)
+    val topology = TopologyDesc(
+      frontends = Map("f" -> FrontendDesc(Uri.Path.unsafeFromString("/"), RemoteDesc.Ref("local"))),
+      backends = Map(
+        "ep1"    -> ep1,
+        "shared" -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), 1.hour, "shared", store = Some("db")),
+        "local"  -> RemoteDesc.Cache(RemoteDesc.Ref("shared"), 5.seconds, "local")
+      ),
+      stores = Map("db" -> StoreDesc.Postgresql(uri, network = "evm:1"))
+    )
+    MultiInterpreter(testMeter, testCacheDesc).runA(topology).use { resolved =>
+      IO {
+        val inPostgres = resolved.http.values.toList
+          .flatMap(f => collectCaches(f.remote))
+          .map(_.cache.isInstanceOf[PostgresCache])
+        assertEquals(inPostgres, List(false, true))
       }
     }
   }

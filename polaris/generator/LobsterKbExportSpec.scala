@@ -503,6 +503,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Run periodic JSON-RPC probes on a primary backend and switch to a backup on error."
       ),
       ("cached", "Response caching", "Cache successful responses in memory with a TTL and a global byte budget."),
+      ("shared-cache", "Shared cache", "Read from memory, then from a Postgres table that all instances share."),
       (
         "backpressure",
         "Rate limiting",

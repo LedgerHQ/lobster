@@ -21,6 +21,7 @@ _cueConfigDefs: {
 	"#Frontend":           cfg.#Frontend
 	"#RpcErrorLog":        cfg.#RpcErrorLog
 	"#CacheBudget":        cfg.#CacheBudget
+	"#PostgresqlStore":    cfg.#PostgresqlStore
 	"#UserAgent":          cfg.#UserAgent
 	"#SamplerConfig":      cfg.#SamplerConfig
 	"#WeightedRemote":     cfg.#WeightedRemote
@@ -78,7 +79,7 @@ _schemaFieldChecks: {
 	}
 }
 
-// Union checks: every Scala discriminator in RemoteDesc, BackpressureStrategyDesc,
+// Union checks: every Scala discriminator in RemoteDesc, StoreDesc, BackpressureStrategyDesc,
 // HealthCheckDesc, and HealthCheckActionDesc unifies with its unmodified CUE union.
 _unionChecks: {
 	remotes: {
@@ -94,6 +95,11 @@ _unionChecks: {
 	loadBalancer: {
 		for tag in configSchemaCatalog.unions.LoadBalancerStrategy {
 			(tag): cfg.#LoadBalancerStrategy & {type: tag, ...}
+		}
+	}
+	store: {
+		for tag in configSchemaCatalog.unions.Store {
+			(tag): cfg.#Store & {type: tag, ...}
 		}
 	}
 	healthCheck: {

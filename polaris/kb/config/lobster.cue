@@ -24,6 +24,8 @@ package config
 #Topology: {
 	backends:  {[string]: #Remote}
 	frontends: {[string]: #Frontend}
+	// Where #Cache nodes keep responses, when it is not in memory.
+	stores?: {[string]: #Store}
 
 	// Referential integrity tests
 	_backendNames: close({for k, _ in backends {(k): _}})
@@ -31,10 +33,33 @@ package config
 		for _, b in backends for r in (_#refsIn & {in: b}).out {r},
 		for _, f in frontends for r in (_#refsIn & {in: f.remote}).out {r},
 	]
-	_refExistence: _backendNames & {for r in _refs {(r): _}}
+	_refExistence:   _backendNames & {for r in _refs {(r): _}}
+	_storeNames:     close({if stores != _|_ for k, _ in stores {(k): _}})
+	_storeExistence: _storeNames & {for _, b in backends if (b.store & string) != _|_ {(b.store): _}}
 }
 
-// Global memory budget shared by every #Cache node (per-node TTL lives on #Cache).
+// Keeps responses in a Postgres table, shared by every Lobster instance that uses it. `network` names the
+// chain, such as `evm:1`: it separates the entries of the chains that share a table. Without a password in
+// `connectionUri`, Lobster reads `PGPASSWORD`. `skipSchemaSetup` is for a role that cannot create the table:
+// Lobster does not delete rows either. Over `maxBytes`, Lobster deletes the oldest responses.
+#PostgresqlStore: {
+	type:             "Postgresql"
+	connectionUri:    string & !=""
+	network:          string & !=""
+	table?:           =~"^[A-Za-z_][A-Za-z0-9_]{0,47}$"
+	minConns?:        int & >=0
+	maxConns?:        int & >=1
+	maxBytes?:        int & >=1
+	initTimeout?:     #Duration
+	getTimeout?:      #Duration
+	setTimeout?:      #Duration
+	skipSchemaSetup?: bool
+}
+
+// Discriminated by `type`.
+#Store: #PostgresqlStore
+
+// Global memory budget shared by every #Cache node without a `store` (per-node TTL lives on #Cache).
 #CacheBudget: {
 	maxBytes: int & >0
 }

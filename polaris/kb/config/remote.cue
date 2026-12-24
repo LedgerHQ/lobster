@@ -135,11 +135,13 @@ package config
 	name:   string
 }
 
+// Without `store`, responses stay in the memory of the process (see #CacheBudget).
 #Cache: {
 	type:   "Cache"
 	remote: #Remote
 	ttl:    #Duration
 	name:   string
+	store?: string & !=""
 }
 
 // Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side

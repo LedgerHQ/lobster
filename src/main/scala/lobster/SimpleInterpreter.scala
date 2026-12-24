@@ -29,7 +29,7 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 import scribe.cats.io.*
 
-class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
+class SimpleInterpreter(meter: Meter[IO], memory: ResponseCache, stores: Map[String, ResponseCache] = Map.empty) {
 
   def compileHealthCheckAction(
       client: Client[IO],
@@ -252,9 +252,13 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
       case remote: RemoteDesc.Cache =>
         next(remote.remote).flatMap { child =>
+          val cache = remote.store.fold(memory.pure[IO])(name =>
+            stores.get(name).liftTo[IO](IllegalArgumentException(s"Undefined store: $name"))
+          )
           for
+            store       <- Eff.fromIO(cache)
             instruments <- Eff.fromIO(Instruments.init(meter))
-            cached      <- Eff.fromResourceIO(Cached.resource(child, cache, remote.ttl, remote.name, instruments))
+            cached      <- Eff.fromResourceIO(Cached.resource(child, store, remote.ttl, remote.name, instruments))
           yield cached
         }
 

@@ -24,12 +24,12 @@ import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
 
 /**
- * Wraps an inner [[Remote]], serving recent successful responses from Caffeine and coalescing
+ * Wraps an inner [[Remote]], serving recent successful responses from a [[ResponseCache]] and coalescing
  * concurrent identical HTTP misses via [[Singleflight]]:
- *   - Cache hits are served directly from Caffeine with caller `id` spliced (zero JSON re-parsing).
+ *   - Cache hits are served directly from the cache with caller `id` spliced (zero JSON re-parsing).
  *   - On concurrent HTTP misses, one supervised upstream producer streams frames into a shared
  *     [[Singleflight]] flight while every caller reads uniformly through [[ResponseFrame.rewriteId]].
- *   - Setting `ttl <= 0` skips Caffeine storage and acts as pure in-flight request deduplication.
+ *   - Setting `ttl <= 0` skips the storage and acts as pure in-flight request deduplication.
  */
 class Cached private (
     inner: Remote,
@@ -61,11 +61,10 @@ class Cached private (
   private def storeIfEnabled(
       key: ResponseCache.Key,
       bytes: Array[Byte],
-      wr: WireRequest,
       ctx: IDContext.Found,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
-    if shouldStore && ctx.isValidFor(bytes.length) then cache.put(key, bytes, wr.id, (ctx.from, ctx.to), ttl, metadata)
+    if shouldStore && ctx.isValidFor(bytes.length) then cache.put(key, bytes, (ctx.from, ctx.to), ttl, metadata)
     else IO.unit
 
   private def writeThrough(req: RPCRequest): Stream[IO, ResponseFrame] =
@@ -118,8 +117,7 @@ class Cached private (
 
       val byId                        = items.map(wr => wr.id -> wr).toMap
       val keyById                     = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
-      val store: FlightRouter.StoreFn = (id, bytes, ctx, meta) =>
-        storeIfEnabled(keyById(id), bytes, byId(id), ctx, meta)
+      val store: FlightRouter.StoreFn = (id, bytes, ctx, meta) => storeIfEnabled(keyById(id), bytes, ctx, meta)
 
       Stream
         .resource(
@@ -205,7 +203,7 @@ class Cached private (
             end.id match
               case ctx: IDContext.Found =>
                 missByID.get(ctx.value).traverse_ { wr =>
-                  storeIfEnabled(keyFor(wr, metadata), bytes, wr, ctx, end.metadata).attempt.void
+                  storeIfEnabled(keyFor(wr, metadata), bytes, ctx, end.metadata).attempt.void
                 }
               case IDContext.Absent => IO.unit
           }

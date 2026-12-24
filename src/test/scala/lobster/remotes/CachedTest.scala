@@ -178,7 +178,6 @@ class CachedTest extends munit.CatsEffectSuite {
       def put(
           key: ResponseCache.Key,
           bytes: Array[Byte],
-          id: RequestID,
           bounds: (Int, Int),
           ttl: FiniteDuration,
           metadata: Option[Chunk[Byte]]
@@ -579,12 +578,11 @@ class CachedTest extends munit.CatsEffectSuite {
           override def put(
               key: ResponseCache.Key,
               bytes: Array[Byte],
-              id: RequestID,
               bounds: (Int, Int),
               ttl: FiniteDuration,
               metadata: Option[fs2.Chunk[Byte]]
           ): IO[Unit] =
-            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+            puts.update(_ + 1) *> underlying.put(key, bytes, bounds, ttl, metadata)
 
         payload = "b" * 2048
         inner   = new Remote:
@@ -647,12 +645,11 @@ class CachedTest extends munit.CatsEffectSuite {
           override def put(
               key: ResponseCache.Key,
               bytes: Array[Byte],
-              id: RequestID,
               bounds: (Int, Int),
               ttl: FiniteDuration,
               metadata: Option[fs2.Chunk[Byte]]
           ): IO[Unit] =
-            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+            puts.update(_ + 1) *> underlying.put(key, bytes, bounds, ttl, metadata)
 
         payload = "w" * 2048
         inner   = new Remote:
@@ -764,12 +761,11 @@ class CachedTest extends munit.CatsEffectSuite {
           override def put(
               key: ResponseCache.Key,
               bytes: Array[Byte],
-              id: RequestID,
               bounds: (Int, Int),
               ttl: FiniteDuration,
               metadata: Option[fs2.Chunk[Byte]]
           ): IO[Unit] =
-            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+            puts.update(_ + 1) *> underlying.put(key, bytes, bounds, ttl, metadata)
 
         payload = "c" * 2048
         inner   = new Remote:
@@ -1291,11 +1287,10 @@ class CachedTest extends munit.CatsEffectSuite {
           def put(
               key: ResponseCache.Key,
               bytes: Array[Byte],
-              id: RequestID,
               bounds: (Int, Int),
               ttl: FiniteDuration,
               metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
+          ): IO[Unit]           = baseCache.put(key, bytes, bounds, ttl, metadata)
           def cleanUp: IO[Unit] = baseCache.cleanUp
 
         inner = CountingMock(AtomicInteger(0), 42)
@@ -1329,11 +1324,10 @@ class CachedTest extends munit.CatsEffectSuite {
           def put(
               key: ResponseCache.Key,
               bytes: Array[Byte],
-              id: RequestID,
               bounds: (Int, Int),
               ttl: FiniteDuration,
               metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
+          ): IO[Unit]           = baseCache.put(key, bytes, bounds, ttl, metadata)
           def cleanUp: IO[Unit] = baseCache.cleanUp
 
         inner = CountingMock(AtomicInteger(0), 77)
@@ -1444,11 +1438,10 @@ class CachedTest extends munit.CatsEffectSuite {
           def put(
               key: ResponseCache.Key,
               bytes: Array[Byte],
-              id: RequestID,
               bounds: (Int, Int),
               ttl: FiniteDuration,
               metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
+          ): IO[Unit]           = baseCache.put(key, bytes, bounds, ttl, metadata)
           def cleanUp: IO[Unit] = baseCache.cleanUp
 
         inner = CountingMock(AtomicInteger(0), 42)
@@ -1500,7 +1493,6 @@ class CachedTest extends munit.CatsEffectSuite {
                   baseCache.put(
                     keys.head,
                     populatedBytes,
-                    RequestID.Num(0),
                     (populatedCtx.from, populatedCtx.to),
                     ttl,
                     None
@@ -1512,11 +1504,10 @@ class CachedTest extends munit.CatsEffectSuite {
           def put(
               key: ResponseCache.Key,
               bytes: Array[Byte],
-              id: RequestID,
               bounds: (Int, Int),
               ttl: FiniteDuration,
               metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
+          ): IO[Unit]           = baseCache.put(key, bytes, bounds, ttl, metadata)
           def cleanUp: IO[Unit] = baseCache.cleanUp
 
         inner = new Remote:
@@ -2631,7 +2622,6 @@ class CachedTest extends munit.CatsEffectSuite {
       def put(
           key: ResponseCache.Key,
           bytes: Array[Byte],
-          id: RequestID,
           bounds: (Int, Int),
           ttl: FiniteDuration,
           metadata: Option[Chunk[Byte]] = None
@@ -2654,7 +2644,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
 object CachedTest:
 
-  private def httpRequestOf(req: WireRequest): RPCRequest =
+  def httpRequestOf(req: WireRequest): RPCRequest =
     RPCRequest(body = WireBody.Built(RequestBody.single(req)))
 
   private def httpRequestOf(body: RequestBody): RPCRequest =
