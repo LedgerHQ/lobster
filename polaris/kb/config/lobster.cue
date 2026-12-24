@@ -41,7 +41,7 @@ package config
 // Keeps responses in a Postgres table, shared by every Lobster instance that uses it. `network` names the
 // chain, such as `evm:1`: it separates the entries of the chains that share a table. Without a password in
 // `connectionUri`, Lobster reads `PGPASSWORD`. `skipSchemaSetup` is for a role that cannot create the table:
-// Lobster does not delete expired rows either.
+// Lobster does not delete rows either. Over `maxBytes`, Lobster deletes the oldest responses.
 #PostgresqlStore: {
 	type:             "Postgresql"
 	connectionUri:    string & !=""
@@ -49,6 +49,7 @@ package config
 	table?:           =~"^[A-Za-z_][A-Za-z0-9_]{0,47}$"
 	minConns?:        int & >=0
 	maxConns?:        int & >=1
+	maxBytes?:        int & >=1
 	initTimeout?:     #Duration
 	getTimeout?:      #Duration
 	setTimeout?:      #Duration

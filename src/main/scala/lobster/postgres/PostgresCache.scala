@@ -10,6 +10,7 @@ import cats.effect.Ref
 import cats.effect.Resource
 import cats.effect.std.Semaphore
 import cats.effect.std.Supervisor
+import cats.syntax.foldable.*
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import fs2.Chunk
@@ -21,6 +22,7 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.Types
+import java.time.OffsetDateTime
 import java.util.HexFormat
 import lobster.cache.ResponseCache
 import lobster.cache.ResponseCache.Entry
@@ -91,7 +93,14 @@ final class PostgresCache private (
     )
 
   def cleanUp: IO[Unit] =
-    query(MaintenanceTimeout)(deleteExpired).flatMap(deleted => IO.whenA(deleted == CleanUpBatch)(cleanUp))
+    deleteAll("expires_at <= now()") *>
+      desc.maxBytes.traverse_(max =>
+        query(MaintenanceTimeout)(oldestToKeep(_, max)).flatMap(_.traverse_(t => deleteAll("created_at < ?", t)))
+      )
+
+  private def deleteAll(condition: String, args: OffsetDateTime*): IO[Unit] =
+    query(MaintenanceTimeout)(deleteBatch(_, condition, args))
+      .flatMap(deleted => IO.whenA(deleted == CleanUpBatch)(deleteAll(condition, args*)))
 
   // JDBC blocks its thread and cannot be interrupted. On a timeout, the caller goes on at once, and the thread ends
   // later, with the statement or socket timeout. The semaphore keeps the number of blocked threads low.
@@ -138,11 +147,11 @@ final class PostgresCache private (
       prepare(
         connection,
         desc.setTimeout,
-        s"""INSERT INTO $table (partition_key, range_key, value, id_from, id_to, metadata, expires_at)
-           |VALUES (?, ?, ?, ?, ?, ?, now() + make_interval(secs => ?))
+        s"""INSERT INTO $table (partition_key, range_key, value, id_from, id_to, metadata, created_at, expires_at)
+           |VALUES (?, ?, ?, ?, ?, ?, now(), now() + make_interval(secs => ?))
            |ON CONFLICT (partition_key, range_key) DO UPDATE SET
            |  value = EXCLUDED.value, id_from = EXCLUDED.id_from, id_to = EXCLUDED.id_to,
-           |  metadata = EXCLUDED.metadata, expires_at = EXCLUDED.expires_at""".stripMargin
+           |  metadata = EXCLUDED.metadata, created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at""".stripMargin
       )
     ) { statement =>
       statement.setString(1, row.partition)
@@ -156,16 +165,43 @@ final class PostgresCache private (
     }
 
   // SKIP LOCKED: instances that clean at the same time share the work.
-  private def deleteExpired(connection: Connection): Int =
+  private def deleteBatch(connection: Connection, condition: String, args: Seq[OffsetDateTime]): Int =
     Using.resource(
       prepare(
         connection,
         MaintenanceTimeout,
         s"""DELETE FROM $table WHERE ctid = ANY(ARRAY(
-           |  SELECT ctid FROM $table WHERE expires_at <= now() LIMIT $CleanUpBatch FOR UPDATE SKIP LOCKED
+           |  SELECT ctid FROM $table WHERE $condition LIMIT $CleanUpBatch FOR UPDATE SKIP LOCKED
            |))""".stripMargin
       )
-    )(_.executeUpdate())
+    ) { statement =>
+      args.zipWithIndex.foreach((arg, i) => statement.setObject(i + 1, arg))
+      statement.executeUpdate()
+    }
+
+  // Adds up the sizes from the newest response to the oldest, second by second, until the total is over `max`.
+  // `pg_column_size` does not read the large values: Postgres keeps their size in the row.
+  private def oldestToKeep(connection: Connection, max: Long): Option[OffsetDateTime] =
+    Using.resource(
+      prepare(
+        connection,
+        MaintenanceTimeout,
+        s"""SELECT max(second) + interval '1 second' FROM (
+           |  SELECT second, sum(bytes) OVER (ORDER BY second DESC) AS total FROM (
+           |    SELECT date_trunc('second', created_at) AS second,
+           |      sum(pg_column_size(value) + coalesce(pg_column_size(metadata), 0)
+           |        + pg_column_size(partition_key) + pg_column_size(range_key)) AS bytes
+           |    FROM $table GROUP BY 1
+           |  ) AS seconds
+           |) AS totals WHERE total > ?""".stripMargin
+      )
+    ) { statement =>
+      statement.setLong(1, max)
+      Using.resource(statement.executeQuery()) { rows =>
+        val _ = rows.next()
+        Option(rows.getObject(1, classOf[OffsetDateTime]))
+      }
+    }
 
   // UNLOGGED: a cache can be lost in a crash, so it does not need the WAL. The statements run in one transaction,
   // and the lock makes instances that start together create the table one after the other.
@@ -180,6 +216,7 @@ final class PostgresCache private (
            |  id_from       INT NOT NULL,
            |  id_to         INT NOT NULL,
            |  metadata      BYTEA,
+           |  created_at    TIMESTAMPTZ NOT NULL,
            |  expires_at    TIMESTAMPTZ NOT NULL,
            |  PRIMARY KEY (partition_key, range_key)
            |);
@@ -191,7 +228,7 @@ final class PostgresCache private (
   private def checkTable(connection: Connection): Unit =
     Using.resource(connection.createStatement()) { statement =>
       val _ = statement.execute(
-        s"SELECT partition_key, range_key, value, id_from, id_to, metadata, expires_at FROM $table LIMIT 0"
+        s"SELECT partition_key, range_key, value, id_from, id_to, metadata, created_at, expires_at FROM $table LIMIT 0"
       )
     }
 

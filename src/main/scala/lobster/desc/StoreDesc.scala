@@ -16,7 +16,7 @@ object StoreDesc:
 
   /**
    * `network` names the chain, such as `evm:1`. It separates the entries of Lobster instances that share a database.
-   * Without a password in `connectionUri`, `PGPASSWORD` is used.
+   * Without a password in `connectionUri`, `PGPASSWORD` is used. Without `maxBytes`, only `ttl` limits the table.
    */
   final case class Postgresql(
       connectionUri: PostgresUri,
@@ -24,6 +24,7 @@ object StoreDesc:
       table: String = "lobster_cache",
       minConns: Int = 4,
       maxConns: Int = 32,
+      maxBytes: Option[Long] = None,
       initTimeout: FiniteDuration = 5.seconds,
       getTimeout: FiniteDuration = 1.second,
       setTimeout: FiniteDuration = 2.seconds,

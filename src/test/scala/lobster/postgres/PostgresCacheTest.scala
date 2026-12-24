@@ -174,6 +174,35 @@ class PostgresCacheTest extends CatsEffectSuite {
     }
   }
 
+  test("over maxBytes, cleanUp deletes the oldest responses first") {
+    val table = newTable()
+    val keys  = List(3, 2, 1).map(age => age -> key(s"age_$age"))
+    open(descOf(table).copy(maxBytes = Some(2500))).use { cache =>
+      for
+        _ <- keys.traverse_ { (_, k) =>
+          eventually(cache.put(k, Array.fill(1000)('x'.toByte), (0, 1), 1.hour, None) *> cache.getAll(List(k)))(
+            _.nonEmpty
+          )
+        }
+        _ <- sql { c =>
+          Using.resource(c.createStatement()) { s =>
+            keys.foreach { (age, _) =>
+              s.executeUpdate(
+                s"UPDATE $table SET created_at = now() - interval '$age min' WHERE range_key LIKE 'age_$age:%'"
+              )
+            }
+          }
+        }
+        _      <- cache.cleanUp
+        found  <- cache.getAll(keys.map(_._2))
+        _      <- cache.cleanUp
+        stable <- count(table)
+      yield
+        assertEquals(found.keySet.map(_.method), Set("age_2", "age_1"))
+        assertEquals(stable, 2)
+    }
+  }
+
   test("the table is UNLOGGED, and a second start keeps its rows") {
     val table = newTable()
     val k     = key("eth_a")

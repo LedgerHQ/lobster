@@ -380,16 +380,19 @@ With memory in front of Postgres, an answer can be as old as the two `ttl` added
 | `network` | required | Name of the chain, for example `evm:1` |
 | `table` | `"lobster_cache"` | Table name. Lobster creates the table if it does not exist |
 | `minConns`, `maxConns` | `4`, `32` | Connections of **each** instance |
+| `maxBytes` | none | Size limit. Over it, Lobster deletes the oldest responses |
 | `initTimeout` | `"5s"` | Time to open a connection and create the table |
 | `getTimeout` | `"1s"` | The most time that a read can add to a request |
 | `setTimeout` | `"2s"` | Time for a write. Writes run in the background |
-| `skipSchemaSetup` | `false` | Use an existing table. Lobster does not create it and does not delete expired rows |
+| `skipSchemaSetup` | `false` | Use an existing table. Lobster does not create it and never deletes rows |
 
 `network` is part of the key, so instances for different chains can share a table. Two chains with the same `network` and the same `Cache` name would read each other's responses.
 
 Lobster does not need the database to start or to serve requests. When the database is slow or down, reads are misses and writes are dropped. Lobster then tries to connect again every 1 to 10 seconds.
 
-Lobster deletes expired rows every 5 minutes, and nothing limits the size of the table. The table is `UNLOGGED`: Postgres empties it after a crash and does not replicate it. If PgBouncer runs in transaction mode, add `prepareThreshold=0` to the URI.
+Every 5 minutes, Lobster deletes the expired rows, then the oldest ones if the responses take more than `maxBytes`. Between two passes, the table can grow over the limit. The file on disk is larger than `maxBytes` and does not shrink: Postgres reuses the space. Keep some margin.
+
+The table is `UNLOGGED`: Postgres empties it after a crash and does not replicate it. If PgBouncer runs in transaction mode, add `prepareThreshold=0` to the URI.
 
 #### Backpressure
 

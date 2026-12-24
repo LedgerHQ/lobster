@@ -41,6 +41,7 @@ class StoreConfigTest extends munit.FunSuite {
           "lobster_cache",
           4,
           32,
+          None,
           5.seconds,
           1.second,
           2.seconds,
@@ -69,7 +70,7 @@ class StoreConfigTest extends munit.FunSuite {
   test("a store needs a network, a safe table name and connections") {
     assert(error(config(s"""connectionUri = "$uri"""")).contains("network"))
     List("network = \"\"", "network = \"evm:1\", table = \"a; drop\"", "network = \"evm:1\", table = \"public.t\"")
-      .appendedAll(List("maxConns = 0", "minConns = -1").map(field => s"network = \"evm:1\", $field"))
+      .appendedAll(List("maxConns = 0", "minConns = -1", "maxBytes = 0").map(field => s"network = \"evm:1\", $field"))
       .foreach(fields => assert(parse(config(s"""connectionUri = "$uri", $fields""")).isLeft, fields))
   }
 

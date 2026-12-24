@@ -191,6 +191,7 @@ configSchemaCatalog: {
 				{name: "table", scalaType: "String", required: false},
 				{name: "minConns", scalaType: "Int", required: false},
 				{name: "maxConns", scalaType: "Int", required: false},
+				{name: "maxBytes", scalaType: "Option<Long>", required: false},
 				{name: "initTimeout", scalaType: "FiniteDuration", required: false},
 				{name: "getTimeout", scalaType: "FiniteDuration", required: false},
 				{name: "setTimeout", scalaType: "FiniteDuration", required: false},
