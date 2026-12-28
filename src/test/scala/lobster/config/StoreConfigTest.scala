@@ -84,15 +84,17 @@ class StoreConfigTest extends munit.FunSuite {
 
   test("a password can also be a parameter of the URI") {
     val uri = PostgresUri.parse("postgresql://u@h/db?sslmode=require&password=p%3Aw+")
-    assertEquals(uri.map(_.password), Right(Some("p:w+")))
+    assertEquals(uri, Right(PostgresUri("jdbc:postgresql://h/db?sslmode=require", Some("u"), Some("p:w+"))))
     assertEquals(PostgresUri.parse("postgresql://u@h/db?sslpassword=x").map(_.password), Right(None))
   }
 
   test("a password never shows in an error or in the text of the configuration") {
-    List("mysql://u:s3cret@h/db", "postgresql://u:s3cret@h", "postgresql://u:s3cret%zz@h/db").foreach { bad =>
-      val err = error(config(s"""connectionUri = "$bad", network = "evm:1""""))
-      assert(err.contains("connectionUri") && !err.contains("s3cret"), err)
-    }
+    List("postgresql://u@h:port/db?password=s3cret", "postgresql://u@h:port/db?sslpassword=s3cret")
+      .appendedAll(List("mysql://u:s3cret@h/db", "postgresql://u:s3cret@h", "postgresql://u:s3cret%zz@h/db"))
+      .foreach { bad =>
+        val err = error(config(s"""connectionUri = "$bad", network = "evm:1""""))
+        assert(err.contains("connectionUri") && !err.contains("s3cret"), err)
+      }
     assert(!PostgresUri.parse("postgresql://u:s3cret@h/db").toString.contains("s3cret"))
   }
 }
