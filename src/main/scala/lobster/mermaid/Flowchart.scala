@@ -115,6 +115,7 @@ object Flowchart {
       case _: remotes.MethodFilter     => "🚧 Method Filter"
       case _: remotes.OutlierDetection => "🛡️ Outlier Detection"
       case _: postgres.PostgresRemote  => "🐘"
+      case _: cache.MemoryRemote       => "🧠 Memory"
       case _                           => ""
 
   def apply(desc: RemoteDesc): String =
@@ -255,12 +256,14 @@ object Flowchart {
           .andThen(Context.addRelation(desc, childDesc, "instruments"))
 
       case RemoteDesc.Cache(childDesc, ttl, _, store) =>
-        val cache = run(childDesc)
+        run(childDesc)
           .andThen(Context.define(desc, node(s"Cache 🗄️ (ttl=$ttl)")))
           .andThen(Context.addRelation(desc, childDesc, "caches"))
-        store.foldLeft(cache)((cache, store) =>
-          cache.andThen(run(store)).andThen(Context.addRelation(desc, store, "stores in"))
-        )
+          .andThen(run(store))
+          .andThen(Context.addRelation(desc, store, "stores in"))
+
+      case RemoteDesc.Memory(maxBytes) =>
+        Context.define(desc, node(s"Memory 🧠 ($maxBytes bytes)"))
 
       case remote: RemoteDesc.Postgresql =>
         Context.define(desc, node(s"🐘 ${remote.name}"))

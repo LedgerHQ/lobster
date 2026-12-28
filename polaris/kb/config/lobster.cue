@@ -34,11 +34,6 @@ package config
 	_refExistence: _backendNames & {for r in _refs {(r): _}}
 }
 
-// Global memory budget shared by every #Cache node (per-node TTL lives on #Cache).
-#CacheBudget: {
-	maxBytes: int & >0
-}
-
 // A client name for the `user_agent.name` attribute. The `userAgents` list is tested in order and
 // the first match wins. `pattern` is a regex searched in the raw `User-Agent`: anchor it with `^`,
 // use `(?i)` to ignore case.
@@ -66,7 +61,6 @@ package config
 	telemetryServiceName?:        string
 	parsing?:                     #ParserMode
 	tempFfPreserveRequestIdType?: bool
-	cache?:                       #CacheBudget
 	maxIncomingBatchSize?:        int & >0
 	userAgents?:                  [...#UserAgent]
 	sampler?:                     #SamplerConfig

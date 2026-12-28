@@ -10,6 +10,7 @@ import cats.effect.*
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
+import lobster.cache.MemoryRemote
 import lobster.cache.RemoteStore
 import lobster.cache.ResponseCache
 import lobster.circe.given
@@ -31,7 +32,7 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 import scribe.cats.io.*
 
-class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
+class SimpleInterpreter(meter: Meter[IO]) {
 
   def compileHealthCheckAction(
       client: Client[IO],
@@ -255,12 +256,15 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       case remote: RemoteDesc.Cache =>
         for
           child     <- next(remote.remote)
-          responses <- remote.store.fold(Eff.fromIO(IO.pure(cache)))(store =>
-            next(store).flatMap(store => Eff.fromResourceIO(RemoteStore.resource(store, cache.maxBytes)))
-          )
+          store     <- next(remote.store)
+          responses <- Eff.fromResourceIO[ResponseCache](store match
+            case memory: MemoryRemote => Resource.pure(memory) // read directly, without building requests
+            case _                    => RemoteStore.resource(store))
           instruments <- Eff.fromIO(Instruments.init(meter))
           cached      <- Eff.fromResourceIO(Cached.resource(child, responses, remote.ttl, remote.name, instruments))
         yield cached
+
+      case remote: RemoteDesc.Memory => Eff.fromResourceIO(MemoryRemote.resource(remote))
 
       case remote: RemoteDesc.Postgresql =>
         Eff.fromResourceIO(

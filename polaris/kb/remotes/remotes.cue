@@ -226,12 +226,12 @@ remoteGuides: {
 			A lookup reads all calls of a batch at once. A failed lookup counts as a miss and goes upstream.
 			On a hit, `Cache` splices the caller `id` into the cached bytes without JSON re-parsing.
 			On concurrent HTTP misses, one supervised upstream producer streams frames into a shared `Singleflight` flight (backed by `Broadcast` / `ReplayTopic`) while all callers (initiator and followers) read uniformly (no `TTFB -> BodyEnd` gap, no duplicate buffering or `cache.put`).
-			Set `ttl = "0s"` for pure in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: use `Cache` with `ttl = "0s"`, or point an existing outer `Cache` directly at the former `Coalesce` child and drop `batchObjectMaxBytes`).
-			Without `store`, responses stay in memory (Caffeine). With `store = "db"`, they go to the remote `db`, such as a `Postgresql`, and other Lobster instances can read them.
-			To read from memory first, put a `Cache` without `store` in front of a `Cache` with a store. An answer can then be as old as the two `ttl` added together.
-			`store` is a remote like any other: put `OutlierDetection` or a `Switch` in front of it if you need to.
+			Set `ttl = "0s"` for pure in-flight deduplication without storing entries (migrating from the removed `Coalesce` backend: use `Cache` with `ttl = "0s"`, or point an existing outer `Cache` directly at the former `Coalesce` child and drop `batchObjectMaxBytes`).
+			`store` is the remote that keeps the responses: a `Memory` for this instance, or a `Postgresql` that all instances share.
+			To read from memory first, put a `Cache` with a `Memory` in front of a `Cache` with a `Postgresql`. An answer can then be as old as the two `ttl` added together.
+			Any block works in front of a store: put `OutlierDetection` or a `Switch` in front of it if you need to.
 			When the store is slow or down, reads are misses and writes are dropped: requests go upstream.
-			Errored responses, duplicate-ID batch items, and responses over `cache.maxBytes` (default 64 MiB) are not cached.
+			Errored responses, duplicate-ID batch items, and responses over `maxBytes` of a `Memory` (64 MiB for another store) are not cached.
 			`Cache` records `lobster_remote_cache_hit_number` with `outcome` (`hit`, `coalesced`, or `miss`).
 			"""
 		whenToUse: "Put `Cache` in front of read methods and outside `Backpressure` so hits and coalesced misses do not spend tokens."
@@ -239,10 +239,35 @@ remoteGuides: {
 			[remote.backends.cached_eth]
 			type = "Cache"
 			name = "eth-cache"
+			store = { type = "Memory", maxBytes = 1073741824 }
 			ttl = "10s"
 			remote = "eth_node"
 			"""
-		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/core/Broadcast.scala", "src/main/scala/lobster/core/ReplayTopic.scala", "src/main/scala/lobster/cache/FlightRouter.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/main/scala/lobster/cache/RemoteStore.scala", "src/test/scala/lobster/remotes/CachedTest.scala", "src/test/scala/lobster/cache/RemoteStoreTest.scala"]
+		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/core/Broadcast.scala", "src/main/scala/lobster/core/ReplayTopic.scala", "src/main/scala/lobster/cache/FlightRouter.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/main/scala/lobster/cache/MemoryRemote.scala", "src/main/scala/lobster/cache/RemoteStore.scala", "src/test/scala/lobster/remotes/CachedTest.scala", "src/test/scala/lobster/cache/RemoteStoreTest.scala"]
+		reviewedAt: "2026-12-28"
+	}
+
+	Memory: {
+		summary: "Keeps the responses of `Cache` remotes in the memory of the Lobster process, with Caffeine."
+		behavior: """
+			Use it as the `store` of a `Cache`. The caches that name the same `Memory` share its `maxBytes`.
+			Over `maxBytes`, Caffeine evicts the responses that are the least useful. A restart loses all responses.
+			A `Cache` that names a `Memory` directly reads it without a request, so a hit costs almost nothing.
+			"""
+		whenToUse: "Use `Memory` for short `ttl` values, or in front of a `Postgresql` for the most frequent calls."
+		minimalToml: """
+			[remote.backends.mem]
+			type = "Memory"
+			maxBytes = 1073741824
+
+			[remote.backends.cached_eth]
+			type = "Cache"
+			name = "eth-cache"
+			store = "mem"
+			remote = "eth_node"
+			ttl = "10s"
+			"""
+		about:      ["src/main/scala/lobster/cache/MemoryRemote.scala", "src/main/scala/lobster/remotes/Cached.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
 		reviewedAt: "2026-12-28"
 	}
 

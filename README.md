@@ -304,8 +304,9 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 - **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — replays JSON-RPC error responses on `fallback`, except codes in `nonFailoverErrorCodes` (empty by default).
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
-- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s", [store = "db"] }` — caches successful responses in memory, or in [another remote](#shared-cache), and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
+- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s", store = "..." }` — caches successful responses in its `store`, a `Memory` or a `Postgresql`, and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
+- **Memory**: `{ type = "Memory", maxBytes = N }` — a `store` for `Cache`, in the memory of the process. See [Response Cache](#response-cache).
 - **Postgresql**: `{ type = "Postgresql", name = "...", connectionUri = "postgresql://...", network = "evm:1", table = "...", maxConns = N, maxBytes = N, getTimeout = "...", setTimeout = "..." }` — a `store` for `Cache`, shared between instances. See [Shared Cache](#shared-cache).
 - **Deny**: `{ type = "Deny" }` — as the `default` of a `Switch`, only the switch branches are allowed.
 - **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — each pattern is a regex that matches the full method name.
@@ -338,20 +339,30 @@ Example:
 
 #### Response Cache
 
-All `Cache` remotes without a `store` share a single global Caffeine cache bounded by `[cache].maxBytes` (default: 64 MiB).
+A `Cache` keeps its responses in its `store`. `Memory` is a store in the memory of the process:
 
 ```toml
-[cache]
-maxBytes = 1073741824  # global byte budget shared across all Cache remotes (default: 64 MiB)
+[remote.backends.mem]
+type = "Memory"
+maxBytes = 1073741824  # shared by all the Cache remotes that use this store
+
+[remote.backends.cached]
+type = "Cache"
+name = "blocks"
+store = "mem"
+remote = "node"
+ttl = "5s"
 ```
 
-Each `Cache` remote sets its own `name` and `ttl`. The cache key is `(name, method, params, metadata)`, where `metadata` holds the query parameters. `name` must be unique across all `Cache` remotes: Lobster rejects a configuration with duplicates. Lobster does not cache error responses or responses larger than `maxBytes`. It also skips calls with duplicate JSON-RPC IDs in a batch.
+`store` and `maxBytes` are required. **Migration:** `[cache]` does not exist any more, and Lobster refuses to start with it. Move its `maxBytes` to a `Memory` remote, and use that remote as the `store` of each `Cache`. Without `[cache]`, the size was 67108864 (64 MiB).
 
-Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstream fetch (`Singleflight` backed by `ReplayTopic`) and populate Caffeine once at `BodyEnd`, eliminating both duplicate upstream bursts and duplicate response buffering. Set `ttl = "0s"` for standalone in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: replace `type = "Coalesce"` with `type = "Cache"` + `ttl = "0s"`, or point an existing outer `Cache` directly at the inner remote and drop `batchObjectMaxBytes`). WebSocket requests pass through without coalescing.
+Each `Cache` remote sets its own `name` and `ttl`. The cache key is `(name, method, params, metadata)`, where `metadata` holds the query parameters. `name` must be unique across all `Cache` remotes: Lobster rejects a configuration with duplicates. Lobster does not cache error responses or responses larger than `maxBytes` of the `Memory` (64 MiB for another store). It also skips calls with duplicate JSON-RPC IDs in a batch.
+
+Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstream fetch (`Singleflight` backed by `ReplayTopic`) and populate the store once at `BodyEnd`, eliminating both duplicate upstream bursts and duplicate response buffering. Set `ttl = "0s"` for standalone in-flight deduplication without storing entries (migrating from the removed `Coalesce` backend: replace `type = "Coalesce"` with `type = "Cache"` + `ttl = "0s"`, or point an existing outer `Cache` directly at the inner remote and drop `batchObjectMaxBytes`). WebSocket requests pass through without coalescing.
 
 #### Shared Cache
 
-A `Cache` with a `store` keeps its responses in another remote instead of memory, so that several Lobster instances share them. `Postgresql` is a remote that stores responses in a table.
+`Postgresql` is a store that keeps responses in a table, so that several Lobster instances share them.
 
 ```toml
 [remote.backends.db]
@@ -375,6 +386,7 @@ ttl = "1h"
 [remote.backends.local]
 type = "Cache"
 name = "blocks-local"
+store = "mem"
 remote = "shared"     # optional: memory in front of Postgres
 ttl = "5s"
 ```

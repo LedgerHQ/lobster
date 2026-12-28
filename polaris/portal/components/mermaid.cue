@@ -47,6 +47,7 @@ import "strings"
 			if T == "Cache" {"Cache (\(b.ttl))"},
 			if T == "Backpressure" {"Backpressure (\(b.strategy.capacity) / \(b.strategy.refresh.interval))"},
 			if T == "OutlierDetection" {"OutlierDetection"},
+			if T == "Memory" {"Memory (\(b.maxBytes) bytes)"},
 			if T == "Postgresql" {"Postgresql: \(b.name)"},
 			if T == "MethodFilter" {"MethodFilter (\(b.mode))"},
 			if T == "Deny" {"Deny (-32601)"},

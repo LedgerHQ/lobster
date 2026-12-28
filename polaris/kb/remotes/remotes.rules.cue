@@ -19,6 +19,7 @@ _knownRemoteTypes: [
 	"Instrumented",
 	"JrpcFailover",
 	"LoadBalancer",
+	"Memory",
 	"MethodFilter",
 	"OutlierDetection",
 	"Postgresql",

@@ -67,10 +67,7 @@ final class PostgresRemote private (
       calls   <- IO.delay(req.body.toList.map(call => call -> keyOf(desc.network, req, call)))
       entries <- query(sql.select, desc.getTimeout)(select(_, calls.map(_._2).distinct))
         .timeoutAndForget(desc.getTimeout)
-    yield
-      val (misses, hits) = calls.partitionMap((call, key) => entries.get(key).map(call -> _).toRight(call))
-      hits.flatMap((call, entry) => ResponseFrame.withId(entry.bytes, entry.bounds, call.id, entry.metadata).toList) ++
-        misses.map(call => ResponseFrame.emptyResponse(call.id))
+    yield StoreCall.answer(calls, entries)
 
   // A write counts as pending until its thread ends: JDBC cannot be interrupted.
   private def write(req: RPCRequest, response: StoredResponse): IO[List[ResponseFrame]] =

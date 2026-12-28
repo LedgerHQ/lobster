@@ -27,14 +27,7 @@ configSchemaCatalog: {
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "ttl", scalaType: "FiniteDuration", required: true},
 				{name: "name", scalaType: "String", required: true},
-				{name: "store", scalaType: "Option<RemoteDesc>", required: false},
-			]
-		}
-		"#CacheBudget": {
-			cueDef:     "#CacheBudget"
-			scalaClass: "CacheDesc"
-			fields: [
-				{name: "maxBytes", scalaType: "Long", required: true},
+				{name: "store", scalaType: "RemoteDesc", required: true},
 			]
 		}
 		"#Deny": {
@@ -123,10 +116,17 @@ configSchemaCatalog: {
 				{name: "telemetryServiceName", scalaType: "Option<String>", required: false},
 				{name: "parsing", scalaType: "ParserMode", required: false},
 				{name: "tempFfPreserveRequestIdType", scalaType: "Boolean", required: false},
-				{name: "cache", scalaType: "CacheDesc", required: false},
 				{name: "maxIncomingBatchSize", scalaType: "Int", required: false},
 				{name: "userAgents", scalaType: "List<UserAgentDesc>", required: false},
 				{name: "sampler", scalaType: "Option<SamplerDesc>", required: false},
+			]
+		}
+		"#Memory": {
+			cueDef:        "#Memory"
+			scalaClass:    "RemoteDesc.Memory"
+			discriminator: "Memory"
+			fields: [
+				{name: "maxBytes", scalaType: "Long", required: true},
 			]
 		}
 		"#MethodFilter": {
@@ -334,6 +334,6 @@ configSchemaCatalog: {
 		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
-		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "Postgresql", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
+		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "Memory", "MethodFilter", "OutlierDetection", "ParamSwitch", "Postgresql", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
 	}
 }

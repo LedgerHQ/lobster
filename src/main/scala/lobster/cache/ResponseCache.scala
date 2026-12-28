@@ -5,16 +5,9 @@
 package lobster.cache
 
 import cats.effect.IO
-import cats.effect.Resource
-import com.github.benmanes.caffeine.cache.Caffeine
-import com.github.benmanes.caffeine.cache.Expiry
-import com.github.benmanes.caffeine.cache.Ticker
-import com.github.benmanes.caffeine.cache.Weigher
 import fs2.Chunk
 import io.circe.Json
-import java.time.Duration
 import lobster.Remote
-import lobster.desc.CacheDesc
 import scala.concurrent.duration.FiniteDuration
 
 /**
@@ -26,7 +19,7 @@ trait ResponseCache:
   def maxBytes: Long
 
   /**
-   * Where the responses are, when they are not in memory.
+   * The remote that has the responses.
    */
   def remote: Option[Remote] = None
 
@@ -64,43 +57,3 @@ object ResponseCache:
       bounds: (Int, Int),
       metadata: Option[Chunk[Byte]] = None
   )
-
-  private final case class Expiring(entry: Entry, ttl: Duration)
-
-  private val weigher: Weigher[Key, Expiring] = (key, value) =>
-    val metaBytes = key.metadata.foldLeft(0L)((acc, kv) => acc + kv._1.length + kv._2.length)
-    math.min(Int.MaxValue.toLong, value.entry.bytes.length.toLong + metaBytes).toInt
-
-  def of(desc: CacheDesc): Resource[IO, ResponseCache] =
-    Resource.eval(IO.delay(make(desc)))
-
-  def make(desc: CacheDesc, ticker: Ticker = Ticker.systemTicker()): ResponseCache =
-    val expiry: Expiry[Key, Expiring] = Expiry.writing((_, value) => value.ttl)
-    val underlying                    = Caffeine
-      .newBuilder()
-      .ticker(ticker)
-      .expireAfter(expiry)
-      .maximumWeight(desc.maxBytes)
-      .weigher(weigher)
-      .build[Key, Expiring]()
-    new ResponseCache:
-      val maxBytes: Long                               = desc.maxBytes
-      def getAll(keys: List[Key]): IO[Map[Key, Entry]] =
-        IO.delay(keys.iterator.flatMap(key => Option(underlying.getIfPresent(key)).map(key -> _.entry)).toMap)
-      def put(
-          key: Key,
-          bytes: Array[Byte],
-          bounds: (Int, Int),
-          ttl: FiniteDuration,
-          metadata: Option[Chunk[Byte]] = None
-      ): IO[Unit] =
-        IO.delay {
-          underlying.put(key, Expiring(Entry(bytes, bounds, metadata), Duration.ofNanos(ttl.toNanos)))
-        }
-      def cleanUp: IO[Unit] = IO.delay(underlying.cleanUp())
-
-  /**
-   * Test-only: provide a custom Ticker (e.g., a fake ticker) for deterministic TTL/eviction tests.
-   */
-  def withTicker(desc: CacheDesc, ticker: Ticker): Resource[IO, ResponseCache] =
-    Resource.eval(IO.delay(make(desc, ticker)))

@@ -741,13 +741,14 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
       s"""
          |[remote.backends]
          |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
-         |cached = { type = "Cache", name = "cache-short", ttl = "1s", remote = "node" }
+         |mem = { type = "Memory", maxBytes = 1024 }
+         |cached = { type = "Cache", name = "cache-short", ttl = "1s", remote = "node", store = "mem" }
          |
          |[remote.backends.router]
          |type = "Switch"
          |default = "cached"
          |remotes = [
-         |  { name = "getBlock", remote = { type = "Cache", name = "$inlineName", ttl = "60s", remote = "node" } }
+         |  { name = "getBlock", remote = { type = "Cache", name = "$inlineName", ttl = "60s", remote = "node", store = "mem" } }
          |]
          |
          |[remote.frontends]
@@ -759,6 +760,24 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     parse(toml("cache-short")) match
       case Left(err) => assert(err.toString.contains("cache-short"), err.toString)
       case Right(_)  => fail("Expected duplicate Cache names to be rejected")
+  }
+
+  test("Parsing: an older configuration stops with a message that says what to write") {
+    def toml(top: String = "", store: String = ", store = { type = \"Memory\", maxBytes = 1024 }") =
+      s"""$top
+         |[remote.backends]
+         |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
+         |blocks = { type = "Cache", name = "blocks", ttl = "1s", remote = "node"$store }
+         |
+         |[remote.frontends]
+         |"/" = { httpPath = "/", remote = "blocks" }
+      """.stripMargin
+    def error(toml: String) = parse(toml).fold(_.toString, _ => fail("Expected the configuration to be rejected"))
+
+    assert(parse(toml()).isRight)
+    assert(error(toml(store = "")).contains("Cache 'blocks' needs a store"))
+    assert(error(toml(top = "[cache]\nmaxBytes = 1024")).contains("set maxBytes in a Memory remote"))
+    assert(error(toml(store = ", store = { type = \"Memory\", maxBytes = 0 }")).contains("maxBytes >= 1"))
   }
 
   test("Parsing FrontendDesc: logRpcError defaults to None") {

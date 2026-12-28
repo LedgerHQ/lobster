@@ -68,7 +68,7 @@ class PostgresRemoteTest extends CatsEffectSuite {
   private def open(desc: RemoteDesc.Postgresql): Resource[IO, Store] =
     PostgresRemote
       .resource(desc)
-      .flatMap(remote => RemoteStore.resource(remote, 64L * 1024 * 1024).map(Store(remote, _)))
+      .flatMap(remote => RemoteStore.resource(remote).map(Store(remote, _)))
 
   private def sql[A](run: Connection => A): IO[A] =
     IO.blocking(Using.resource(database().getPostgresDatabase.getConnection)(run))

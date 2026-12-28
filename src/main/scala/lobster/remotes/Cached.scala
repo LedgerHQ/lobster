@@ -15,6 +15,7 @@ import fs2.Chunk
 import fs2.Pipe
 import fs2.Stream
 import lobster.cache.FlightRouter
+import lobster.cache.RemoteStore
 import lobster.cache.ResponseCache
 import lobster.core.ReplayTopic
 import lobster.core.Singleflight
@@ -42,7 +43,11 @@ class Cached private (
 
   import Cached.*
 
-  private val nameAttribute        = Attribute("remote.name", name)
+  private val nameAttribute           = Attribute("remote.name", name)
+  private val readsCostACall: Boolean = cache match
+    case _: RemoteStore => true
+    case _              => false
+
   private val shouldStore: Boolean = ttl > Duration.Zero
 
   private def readCache(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]] =
@@ -75,7 +80,7 @@ class Cached private (
   // A request for the store of another `Cache` is not for this one.
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
     if req.store.isDefined then inner(req)
-    else if cache.remote.isDefined && req.transport == Transport.Http && hasUniqueIds(req.body.toList) then
+    else if readsCostACall && req.transport == Transport.Http && hasUniqueIds(req.body.toList) then
       handleHttpMisses(req, req.body.values)
     else readThenForward(req)
 

@@ -118,6 +118,15 @@ enum Transport:
 // Marks the calls that a `Cache` sends to its store. With `keep`, the store keeps this response of the only call of
 // the request, and answers nothing unless it fails. Without `keep`, it answers the calls that it has a response for.
 final case class StoreCall(cacheName: String, keep: Option[StoredResponse] = None)
+object StoreCall:
+  /**
+   * The stored responses first, then an empty result for each call without one.
+   */
+  def answer[K](calls: List[(WireRequest, K)], found: Map[K, ResponseCache.Entry]): List[ResponseFrame] =
+    val (misses, hits) = calls.partitionMap((call, key) => found.get(key).map(call -> _).toRight(call))
+    hits.flatMap((call, entry) => ResponseFrame.withId(entry.bytes, entry.bounds, call.id, entry.metadata).toList) ++
+      misses.map(call => ResponseFrame.emptyResponse(call.id))
+
 final case class StoredResponse(entry: ResponseCache.Entry, expiry: Deadline)
 
 final case class RPCRequest(

@@ -135,13 +135,18 @@ package config
 	name:   string
 }
 
-// Without `store`, responses stay in the memory of the process (see #CacheBudget).
 #Cache: {
 	type:   "Cache"
 	remote: #Remote
 	ttl:    #Duration
 	name:   string
-	store?: #Remote
+	store:  #Remote
+}
+
+// Keeps the responses of the #Cache remotes that have it as `store`, in the memory of the process.
+#Memory: {
+	type:     "Memory"
+	maxBytes: int & >0
 }
 
 // Keeps and reads the responses of the #Cache remotes that have it as `store`.
@@ -225,6 +230,7 @@ package config
 		#Cache |
 		#Backpressure |
 		#OutlierDetection |
+		#Memory |
 		#Postgresql |
 		#Deny |
 		#MethodFilter

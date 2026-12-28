@@ -38,7 +38,7 @@ class PostgresConfigTest extends munit.FunSuite {
     val topology = parse(config()).fold(err => fail(err.toString), _.remote)
     assertEquals(
       topology.backends("cached"),
-      RemoteDesc.Cache(RemoteDesc.Ref("node"), 1.hour, "cached", Some(RemoteDesc.Ref("db")))
+      RemoteDesc.Cache(RemoteDesc.Ref("node"), 1.hour, "cached", RemoteDesc.Ref("db"))
     )
     assertEquals(
       topology.backends("db"),
@@ -60,7 +60,7 @@ class PostgresConfigTest extends munit.FunSuite {
       .fold(err => fail(err.toString), _.remote)
     topology.backends("cached") match
       case cache: RemoteDesc.Cache =>
-        assertEquals(cache.store, Some(RemoteDesc.OutlierDetection(RemoteDesc.Ref("db"))))
+        assertEquals(cache.store, RemoteDesc.OutlierDetection(RemoteDesc.Ref("db")))
       case other => fail(other.toString)
   }
 

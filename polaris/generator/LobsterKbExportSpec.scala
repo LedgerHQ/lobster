@@ -12,7 +12,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import lobster.*
-import lobster.cache.ResponseCache
+import lobster.cache.MemoryRemote
 import lobster.config.parse as parseToml
 import lobster.desc.*
 import lobster.mermaid.Flowchart
@@ -194,7 +194,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       mfDown <- MethodFilter(down, MethodFilterMode.Allow, List("eth_.*")).healthCheck.get
       _      <- IO(assertEquals((mfUp, mfDown), (true, false)))
 
-      cache = ResponseCache.make(CacheDesc(1024L))
+      cache = MemoryRemote.make(RemoteDesc.Memory(1024L))
       caUp   <- Cached.resource(up, cache, 5.seconds, "c").use(_.healthCheck.get)
       caDown <- Cached.resource(down, cache, 5.seconds, "c").use(_.healthCheck.get)
       _      <- IO(assertEquals((caUp, caDown), (true, false)))
@@ -337,7 +337,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        """{ type = "Cache", name = "c", ttl = "10s", remote = "leaf" }"""
+        """{ type = "Cache", name = "c", ttl = "10s", remote = "leaf", store = { type = "Memory", maxBytes = 1024 } }"""
       ),
       (
         "Backpressure",
@@ -358,6 +358,16 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         true,
         true,
         """{ type = "OutlierDetection", remote = "leaf" }"""
+      ),
+      (
+        "Memory",
+        "memory",
+        classOf[RemoteDesc.Memory],
+        "leaf",
+        "AlwaysEnabled",
+        true,
+        true,
+        """{ type = "Memory", maxBytes = 1024 }"""
       ),
       (
         "Postgresql",
@@ -492,7 +502,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     case rw: RemoteDesc.Rewrite      => rw.copy(remote = inlineRefs(rw.remote, backends))
     case in: RemoteDesc.Instrumented => in.copy(remote = inlineRefs(in.remote, backends))
     case ca: RemoteDesc.Cache        =>
-      ca.copy(remote = inlineRefs(ca.remote, backends), store = ca.store.map(inlineRefs(_, backends)))
+      ca.copy(remote = inlineRefs(ca.remote, backends), store = inlineRefs(ca.store, backends))
     case bp: RemoteDesc.Backpressure     => bp.copy(remote = inlineRefs(bp.remote, backends))
     case od: RemoteDesc.OutlierDetection => od.copy(remote = inlineRefs(od.remote, backends))
     case mf: RemoteDesc.MethodFilter     => mf.copy(remote = inlineRefs(mf.remote, backends))
@@ -513,7 +523,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Health & fallback",
         "Run periodic JSON-RPC probes on a primary backend and switch to a backup on error."
       ),
-      ("cached", "Response caching", "Cache successful responses in memory with a TTL and a global byte budget."),
+      ("cached", "Response caching", "Cache successful responses in memory with a TTL and a byte budget."),
       ("shared-cache", "Shared cache", "Read from memory, then from a Postgres table that all instances share."),
       (
         "backpressure",
@@ -680,7 +690,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "log"                  -> Json.fromString(defaults.log.name.toUpperCase),
         "telemetry"            -> Json.fromString(defaults.telemetry.toString),
         "parsing"              -> Json.fromString(defaults.parsing.toString),
-        "cacheMaxBytes"        -> Json.fromLong(defaults.cache.maxBytes),
         "maxIncomingBatchSize" -> Json.fromInt(defaults.maxIncomingBatchSize)
       ),
       "errorCodes" -> Json.fromValues(
@@ -781,7 +790,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |\t\tlog:                  ${q(defaults.log.name.toUpperCase)}
        |\t\ttelemetry:            ${q(defaults.telemetry.toString)}
        |\t\tparsing:              ${q(defaults.parsing.toString)}
-       |\t\tcacheMaxBytes:        ${defaults.cache.maxBytes}
        |\t\tmaxIncomingBatchSize: ${defaults.maxIncomingBatchSize}
        |\t}
        |\terrorCodes: [

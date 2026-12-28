@@ -24,7 +24,7 @@ sealed trait RemoteDesc:
    */
   def children: List[RemoteDesc] = this match
     case _: RemoteDesc.Ref | _: RemoteDesc.HttpEndpoint | _: RemoteDesc.WsEndpoint | _: RemoteDesc.Postgresql |
-        RemoteDesc.Deny =>
+        _: RemoteDesc.Memory | RemoteDesc.Deny =>
       Nil
     case RemoteDesc.LoadBalancer(s: LoadBalancerStrategyDesc.WeightedRoundRobin) => s.remotes.map(_.remote)
     case RemoteDesc.LoadBalancer(s: LoadBalancerStrategyDesc.PeakEwma)           => s.remotes
@@ -35,7 +35,7 @@ sealed trait RemoteDesc:
     case d: RemoteDesc.ParamSwitch                                               => d.default :: d.remotes.map(_.remote)
     case d: RemoteDesc.Rewrite                                                   => List(d.remote)
     case d: RemoteDesc.Instrumented                                              => List(d.remote)
-    case d: RemoteDesc.Cache                                                     => d.remote :: d.store.toList
+    case d: RemoteDesc.Cache                                                     => List(d.remote, d.store)
     case d: RemoteDesc.Backpressure                                              => List(d.remote)
     case d: RemoteDesc.OutlierDetection                                          => List(d.remote)
     case d: RemoteDesc.MethodFilter                                              => List(d.remote)
@@ -107,9 +107,13 @@ object RemoteDesc:
   case class Rewrite(remote: RemoteDesc, mapping: Map[RpcMethod, RpcMethod]) extends Value
   case class Instrumented(remote: RemoteDesc, name: String)                  extends Value
 
-  // Without `store`, responses stay in the memory of the process.
-  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String, store: Option[RemoteDesc] = None)
-      extends Value
+  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String, store: RemoteDesc) extends Value
+
+  /**
+   * Keeps the responses of the `Cache` remotes that have it as `store`, in the memory of the process. They share
+   * `maxBytes`.
+   */
+  case class Memory(maxBytes: Long) extends Value
 
   /**
    * Keeps and reads the responses of the `Cache` remotes that have it as `store`. `network` names the chain, such as

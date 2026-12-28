@@ -38,7 +38,7 @@ object Lobster extends IOApp:
       meter <- Telemetry.initialize(desc.telemetry, desc.telemetryServiceName)
       _     <-
         for
-          remotes <- MultiInterpreter(meter, desc.cache).runA(desc.remote)
+          remotes <- MultiInterpreter(meter).runA(desc.remote)
           sampler = desc.sampler.fold(RequestSampler.noop)(RequestSampler.of)
           _ <- (
             LobsterServer

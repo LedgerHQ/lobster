@@ -17,7 +17,6 @@ import lobster "ledger.com/lobster/polaris/kb/config"
 	log!:                  lobster.#LogLevel
 	telemetry!:            lobster.#Telemetry
 	parsing!:              lobster.#ParserMode
-	cacheMaxBytes!:        int & >0
 	maxIncomingBatchSize!: int & >0
 }
 

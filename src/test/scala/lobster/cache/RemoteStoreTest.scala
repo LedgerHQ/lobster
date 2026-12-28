@@ -13,6 +13,7 @@ import cats.effect.testkit.TestControl
 import cats.syntax.all.*
 import fs2.Stream
 import java.util.concurrent.atomic.AtomicInteger
+import lobster.desc.RemoteDesc
 import lobster.remotes.*
 import lobster.remotes.CachedTest.CountingPerRequestMock
 import munit.CatsEffectSuite
@@ -57,7 +58,7 @@ class RemoteStoreTest extends CatsEffectSuite {
 
   private def cached(store: Remote, node: Remote, name: String = "cache"): Resource[IO, RemoteClient] =
     RemoteStore
-      .resource(store, 1024 * 1024)
+      .resource(store)
       .flatMap(Cached.resource(node, _, 1.minute, name))
       .map(RemoteClient(_))
 
@@ -180,6 +181,23 @@ class RemoteStoreTest extends CatsEffectSuite {
     yield assertEquals(asked.get(), 2)
   }
 
+  test("a Switch can send some methods to memory and the others to another store") {
+    val asked  = AtomicInteger(0)
+    val memory = MemoryRemote.make(RemoteDesc.Memory(1024 * 1024))
+    for
+      store <- fakeStore()
+      switch = Switch.method(IndexedSeq(RpcMethod("hot") -> memory), store, SwitchHealthMode.AllHealthy)
+      _ <- cached(switch, CountingPerRequestMock(asked)).use { client =>
+        for
+          _      <- client.process(batch(1 -> "hot", 2 -> "cold"))
+          _      <- eventually(store.methods)(_ == Set("cold"))
+          _      <- eventually(memory.getAll(List(ResponseCache.Key("cache", "hot", None))))(_.nonEmpty)
+          answer <- client.process(batch(3 -> "hot", 4 -> "cold"))
+        yield assertEquals(answer.body.toSet, answers(3 -> "hot", 4 -> "cold"))
+      }
+    yield assertEquals(asked.get(), 2)
+  }
+
   test("a method that a MethodFilter refuses is not stored, and still goes to the node") {
     for
       store <- fakeStore()
@@ -201,7 +219,7 @@ class RemoteStoreTest extends CatsEffectSuite {
     val asked = AtomicInteger(0)
     for
       store <- fakeStore()
-      memory = ResponseCache.make(lobster.desc.CacheDesc(1024 * 1024))
+      memory = MemoryRemote.make(RemoteDesc.Memory(1024 * 1024))
       _ <- Cached.resource(store, memory, 1.minute, "memory").use { nested =>
         cached(nested, CountingPerRequestMock(asked)).use { client =>
           for

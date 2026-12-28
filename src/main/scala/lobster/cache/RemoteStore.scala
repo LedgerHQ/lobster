@@ -20,7 +20,9 @@ import scala.concurrent.duration.FiniteDuration
  * Keeps responses in a remote: reads and writes are requests (see [[StoreCall]]), so any remote can stand in front
  * of the one that has the data. Writes run in the background.
  */
-final class RemoteStore private (store: Remote, val maxBytes: Long, background: Supervisor[IO]) extends ResponseCache:
+final class RemoteStore private (store: Remote, background: Supervisor[IO]) extends ResponseCache:
+
+  val maxBytes: Long = RemoteStore.MaxResponseBytes
 
   override val remote: Option[Remote] = Some(store)
 
@@ -68,5 +70,8 @@ final class RemoteStore private (store: Remote, val maxBytes: Long, background: 
     RPCRequest(WireBody.Built(body), key.metadata, store = Some(StoreCall(key.cacheName, keep)))
 
 object RemoteStore:
-  def resource(store: Remote, maxBytes: Long): Resource[IO, RemoteStore] =
-    Supervisor[IO](await = false).map(RemoteStore(store, maxBytes, _))
+  // A larger response is not kept.
+  private val MaxResponseBytes = 64L * 1024L * 1024L
+
+  def resource(store: Remote): Resource[IO, RemoteStore] =
+    Supervisor[IO](await = false).map(RemoteStore(store, _))

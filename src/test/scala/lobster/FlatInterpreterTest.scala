@@ -5,8 +5,6 @@
 package lobster
 
 import cats.effect.IO
-import lobster.cache.ResponseCache
-import lobster.desc.CacheDesc
 import lobster.desc.FrontendDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.PostgresUri
@@ -40,8 +38,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
     )
 
   val testMeter: Meter[IO] = Meter.noop[IO]
-  val testCacheDesc        = CacheDesc(maxBytes = 1024L)
-  val interpreter          = new SimpleInterpreter(testMeter, ResponseCache.make(testCacheDesc))
+  val interpreter          = new SimpleInterpreter(testMeter)
 
   def testCompile(
       root: RemoteDesc,
@@ -106,7 +103,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       case _         => Nil
     self ++ r.dependencies.values.toList.flatMap(collectCaches)
 
-  test("MultiInterpreter shares a single global ResponseCache across all Cache backends and frontends") {
+  test("Cache remotes that name the same Memory share it, across backends and frontends") {
     val topology = TopologyDesc(
       frontends = Map(
         "f1" -> FrontendDesc(
@@ -123,21 +120,22 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       backends = Map(
         "ep1"    -> ep1,
         "ep2"    -> ep2,
-        "cacheA" -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), ttl = 10.seconds, name = "cache-a"),
-        "cacheB" -> RemoteDesc.Cache(RemoteDesc.Ref("ep2"), ttl = 60.seconds, name = "cache-b")
+        "mem"    -> RemoteDesc.Memory(1024L),
+        "cacheA" -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), ttl = 10.seconds, name = "cache-a", RemoteDesc.Ref("mem")),
+        "cacheB" -> RemoteDesc.Cache(RemoteDesc.Ref("ep2"), ttl = 60.seconds, name = "cache-b", RemoteDesc.Ref("mem"))
       )
     )
 
-    MultiInterpreter(testMeter, testCacheDesc).runA(topology).use { resolved =>
+    MultiInterpreter(testMeter).runA(topology).use { resolved =>
       IO {
         val caches = resolved.http.values.toList.flatMap(f => collectCaches(f.remote))
         assertEquals(caches.size, 2)
-        assert(caches.head.cache eq caches(1).cache, "Expected all Cache backends to share one ResponseCache instance")
+        assert(caches.head.cache eq caches(1).cache, "Expected both caches to share one Memory")
       }
     }
   }
 
-  test("a Cache with a store reads it through the blocks in front of it, and other caches stay in memory") {
+  test("a Cache reads its store through the blocks in front of it, and a Memory directly") {
     val uri      = PostgresUri.parse("postgresql://lobster@localhost:1/lobster").fold(fail(_), identity)
     val topology = TopologyDesc(
       frontends = Map("f" -> FrontendDesc(Uri.Path.unsafeFromString("/"), RemoteDesc.Ref("local"))),
@@ -145,14 +143,14 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
         "ep1"     -> ep1,
         "db"      -> RemoteDesc.Postgresql("db", uri, "evm:1", "cache", maxConns = 1, 1024L, 1.second, 1.second),
         "db-safe" -> RemoteDesc.OutlierDetection(RemoteDesc.Ref("db")),
-        "shared"  -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), 1.hour, "shared", Some(RemoteDesc.Ref("db-safe"))),
-        "local"   -> RemoteDesc.Cache(RemoteDesc.Ref("shared"), 5.seconds, "local")
+        "shared"  -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), 1.hour, "shared", RemoteDesc.Ref("db-safe")),
+        "local"   -> RemoteDesc.Cache(RemoteDesc.Ref("shared"), 5.seconds, "local", RemoteDesc.Memory(1024L))
       )
     )
-    MultiInterpreter(testMeter, testCacheDesc).runA(topology).use { resolved =>
+    MultiInterpreter(testMeter).runA(topology).use { resolved =>
       IO {
         val stores = resolved.http.values.toList.flatMap(f => collectCaches(f.remote)).map(_.cache.remote)
-        assertEquals(stores.map(_.map(_.getClass.getSimpleName)), List(None, Some("OutlierDetection")))
+        assertEquals(stores.map(_.map(_.getClass.getSimpleName)), List(Some("MemoryRemote"), Some("OutlierDetection")))
       }
     }
   }

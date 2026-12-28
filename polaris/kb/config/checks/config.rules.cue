@@ -20,7 +20,6 @@ _cueConfigDefs: {
 	"#Topology":           cfg.#Topology
 	"#Frontend":           cfg.#Frontend
 	"#RpcErrorLog":        cfg.#RpcErrorLog
-	"#CacheBudget":        cfg.#CacheBudget
 	"#UserAgent":          cfg.#UserAgent
 	"#SamplerConfig":      cfg.#SamplerConfig
 	"#WeightedRemote":     cfg.#WeightedRemote
@@ -42,6 +41,7 @@ _cueConfigDefs: {
 	"#Cache":              cfg.#Cache
 	"#Backpressure":       cfg.#Backpressure
 	"#OutlierDetection":   cfg.#OutlierDetection
+	"#Memory":             cfg.#Memory
 	"#Postgresql":         cfg.#Postgresql
 	"#Deny":               cfg.#Deny
 	"#MethodFilter":       cfg.#MethodFilter

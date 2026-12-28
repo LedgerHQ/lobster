@@ -35,7 +35,7 @@ remotesCatalog: remotes: {
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "ttl", scalaType: "FiniteDuration", required: true},
 			{name: "name", scalaType: "String", required: true},
-			{name: "store", scalaType: "Option<RemoteDesc>", required: false},
+			{name: "store", scalaType: "RemoteDesc", required: true},
 		]
 		exampleConfigs: ["config/cached.cue", "config/shared-cache.cue"]
 	}
@@ -128,6 +128,19 @@ remotesCatalog: remotes: {
 			{name: "strategy", scalaType: "LoadBalancerStrategyDesc", required: true},
 		]
 		exampleConfigs: ["config/bitcoin-nodes.cue", "config/load-balancer.cue", "config/mev-protection.cue", "config/multiple-endpoints.cue"]
+	}
+	Memory: {
+		tomlType:        "Memory"
+		slug:            "memory"
+		scalaClass:      "RemoteDesc.Memory"
+		category:        "leaf"
+		healthSemantics: "AlwaysEnabled"
+		supportsWs:      true
+		supportsBatch:   true
+		fields: [
+			{name: "maxBytes", scalaType: "Long", required: true},
+		]
+		exampleConfigs: ["config/cached.cue", "config/shared-cache.cue"]
 	}
 	MethodFilter: {
 		tomlType:        "MethodFilter"
