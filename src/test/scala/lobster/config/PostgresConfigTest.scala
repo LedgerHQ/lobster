@@ -11,13 +11,20 @@ class PostgresConfigTest extends munit.FunSuite {
 
   private val uri = "postgresql://lobster@db.example.com:5432/cache?sslmode=require"
 
-  private def config(
-      fields: String = s"""connectionUri = "$uri", network = "evm:1"""",
-      store: String = "\"db\""
-  ): String =
+  private val fields = Map(
+    "connectionUri" -> s"\"$uri\"",
+    "network"       -> "\"evm:1\"",
+    "table"         -> "\"lobster_cache\"",
+    "maxConns"      -> "32",
+    "maxBytes"      -> "1000000000",
+    "getTimeout"    -> "\"1s\"",
+    "setTimeout"    -> "\"2s\""
+  )
+
+  private def config(fields: Map[String, String] = fields, store: String = "\"db\""): String =
     s"""[remote.backends]
        |node   = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
-       |db     = { type = "Postgresql", name = "db", $fields }
+       |db     = { type = "Postgresql", name = "db", ${fields.map((k, v) => s"$k = $v").mkString(", ")} }
        |cached = { type = "Cache", name = "cached", remote = "node", ttl = "1h", store = $store }
        |
        |[remote.frontends]
@@ -27,7 +34,7 @@ class PostgresConfigTest extends munit.FunSuite {
   private def error(toml: String): String =
     parse(toml).fold(_.toString, _ => fail("Expected the configuration to be rejected"))
 
-  test("a Cache names its store like any other remote, and Postgresql only needs a name, a URI and a network") {
+  test("a Cache names its store like any other remote") {
     val topology = parse(config()).fold(err => fail(err.toString), _.remote)
     assertEquals(
       topology.backends("cached"),
@@ -40,10 +47,8 @@ class PostgresConfigTest extends munit.FunSuite {
         PostgresUri("jdbc:postgresql://db.example.com:5432/cache?sslmode=require", Some("lobster"), None),
         "evm:1",
         "lobster_cache",
-        4,
         32,
-        None,
-        5.seconds,
+        1000000000L,
         1.second,
         2.seconds
       )
@@ -59,11 +64,13 @@ class PostgresConfigTest extends munit.FunSuite {
       case other => fail(other.toString)
   }
 
-  test("Postgresql needs a network, a safe table name and connections") {
-    assert(error(config(s"""connectionUri = "$uri"""")).contains("network"))
-    List("network = \"\"", "network = \"evm:1\", table = \"a; drop\"", "network = \"evm:1\", table = \"public.t\"")
-      .appendedAll(List("maxConns = 0", "minConns = -1", "maxBytes = 0").map(field => s"network = \"evm:1\", $field"))
-      .foreach(fields => assert(parse(config(s"""connectionUri = "$uri", $fields""")).isLeft, fields))
+  test("every field of Postgresql is required") {
+    fields.keys.foreach(field => assert(error(config(fields - field)).contains(field), field))
+  }
+
+  test("Postgresql needs a network, a safe table name, connections and a size") {
+    List("network" -> "\"\"", "table" -> "\"a; drop\"", "table" -> "\"public.t\"", "maxConns" -> "0", "maxBytes" -> "0")
+      .foreach((field, value) => assert(error(config(fields + (field -> value))).contains(field), field))
   }
 
   test("a connection URI gives JDBC a URL without credentials") {
@@ -84,7 +91,7 @@ class PostgresConfigTest extends munit.FunSuite {
     List("postgresql://u@h:port/db?password=s3cret", "postgresql://u@h:port/db?sslpassword=s3cret")
       .appendedAll(List("mysql://u:s3cret@h/db", "postgresql://u:s3cret@h", "postgresql://u:s3cret%zz@h/db"))
       .foreach { bad =>
-        val err = error(config(s"""connectionUri = "$bad", network = "evm:1""""))
+        val err = error(config(fields + ("connectionUri" -> s"\"$bad\"")))
         assert(err.contains("connectionUri") && !err.contains("s3cret"), err)
       }
     assert(!PostgresUri.parse("postgresql://u:s3cret@h/db").toString.contains("s3cret"))

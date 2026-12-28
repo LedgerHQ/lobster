@@ -367,7 +367,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "BuiltIn",
         true,
         true,
-        """{ type = "Postgresql", name = "db", connectionUri = "postgresql://localhost/lobster", network = "evm:1" }"""
+        """{ type = "Postgresql", name = "db", connectionUri = "postgresql://localhost/lobster", network = "evm:1", table = "lobster_cache", maxConns = 32, maxBytes = 1000000000, getTimeout = "1s", setTimeout = "2s" }"""
       ),
       (
         "Deny",

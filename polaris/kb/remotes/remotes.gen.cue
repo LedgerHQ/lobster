@@ -174,13 +174,11 @@ remotesCatalog: remotes: {
 			{name: "name", scalaType: "String", required: true},
 			{name: "connectionUri", scalaType: "PostgresUri", required: true},
 			{name: "network", scalaType: "String", required: true},
-			{name: "table", scalaType: "String", required: false},
-			{name: "minConns", scalaType: "Int", required: false},
-			{name: "maxConns", scalaType: "Int", required: false},
-			{name: "maxBytes", scalaType: "Option<Long>", required: false},
-			{name: "initTimeout", scalaType: "FiniteDuration", required: false},
-			{name: "getTimeout", scalaType: "FiniteDuration", required: false},
-			{name: "setTimeout", scalaType: "FiniteDuration", required: false},
+			{name: "table", scalaType: "String", required: true},
+			{name: "maxConns", scalaType: "Int", required: true},
+			{name: "maxBytes", scalaType: "Long", required: true},
+			{name: "getTimeout", scalaType: "FiniteDuration", required: true},
+			{name: "setTimeout", scalaType: "FiniteDuration", required: true},
 		]
 		exampleConfigs: ["config/shared-cache.cue"]
 	}

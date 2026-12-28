@@ -262,6 +262,11 @@ remoteGuides: {
 			name = "db"
 			connectionUri = "postgresql://lobster@db.example.com:5432/lobster"
 			network = "evm:1"
+			table = "lobster_cache"
+			maxConns = 32
+			maxBytes = 50000000000
+			getTimeout = "1s"
+			setTimeout = "2s"
 
 			[remote.backends.shared]
 			type = "Cache"

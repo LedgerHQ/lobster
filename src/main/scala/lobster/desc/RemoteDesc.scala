@@ -114,19 +114,17 @@ object RemoteDesc:
   /**
    * Keeps and reads the responses of the `Cache` remotes that have it as `store`. `network` names the chain, such as
    * `evm:1`: it separates the instances that share a table. Without a password in `connectionUri`, `PGPASSWORD` is
-   * used. Without `maxBytes`, only the `ttl` of the `Cache` limits the table.
+   * used.
    */
   case class Postgresql(
       name: String,
       connectionUri: PostgresUri,
       network: String,
-      table: String = "lobster_cache",
-      minConns: Int = 4,
-      maxConns: Int = 32,
-      maxBytes: Option[Long] = None,
-      initTimeout: FiniteDuration = 5.seconds,
-      getTimeout: FiniteDuration = 1.second,
-      setTimeout: FiniteDuration = 2.seconds
+      table: String,
+      maxConns: Int,
+      maxBytes: Long,
+      getTimeout: FiniteDuration,
+      setTimeout: FiniteDuration
   ) extends Value
 
   case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String) extends Value

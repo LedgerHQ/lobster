@@ -10,8 +10,18 @@ import lobster "ledger.com/lobster/polaris/kb/config"
 examples: "shared-cache": lobster.#LobsterConfig & {
 	remote: {
 		backends: {
-			node:      {type: "HttpEndpoint", name: "node", uri: "http://node:8545"}
-			db:        {type: "Postgresql", name: "db", connectionUri: "postgresql://lobster@db.example.com:5432/lobster", network: "evm:1"}
+			node: {type: "HttpEndpoint", name: "node", uri: "http://node:8545"}
+			db: {
+				type:          "Postgresql"
+				name:          "db"
+				connectionUri: "postgresql://lobster@db.example.com:5432/lobster"
+				network:       "evm:1"
+				table:         "lobster_cache"
+				maxConns:      32
+				maxBytes:      50000000000
+				getTimeout:    "1s"
+				setTimeout:    "2s"
+			}
 			"db-safe": {type: "OutlierDetection", remote: "db"}
 			shared:    {type: "Cache", name: "blocks-shared", store: "db-safe", remote: "node", ttl: "1h"}
 			local:     {type: "Cache", name: "blocks-local", remote: "shared", ttl: "5s"}

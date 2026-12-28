@@ -150,13 +150,11 @@ package config
 	name:          string
 	connectionUri: string & =~"^postgres(ql)?://"
 	network:       string & !=""
-	table?:        =~"^[A-Za-z_][A-Za-z0-9_]{0,47}$"
-	minConns?:     int & >=0
-	maxConns?:     int & >0
-	maxBytes?:     int & >0
-	initTimeout?:  #Duration
-	getTimeout?:   #Duration
-	setTimeout?:   #Duration
+	table:         =~"^[A-Za-z_][A-Za-z0-9_]{0,47}$"
+	maxConns:      int & >0
+	maxBytes:      int & >0
+	getTimeout:    #Duration
+	setTimeout:    #Duration
 }
 
 // Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side

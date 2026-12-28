@@ -261,8 +261,8 @@ given Codec[RemoteDesc.Postgresql] =
     .emap: pg =>
       if pg.network.isEmpty then Left("Postgresql needs a network, for example \"evm:1\"")
       else if !postgresTable.matches(pg.table) then Left(s"Invalid Postgresql table '${pg.table}'")
-      else if pg.maxConns < 1 || pg.minConns < 0 then Left("Postgresql needs maxConns >= 1 and minConns >= 0")
-      else if pg.maxBytes.exists(_ < 1) then Left("Postgresql needs maxBytes >= 1")
+      else if pg.maxConns < 1 then Left("Postgresql needs maxConns >= 1")
+      else if pg.maxBytes < 1 then Left("Postgresql needs maxBytes >= 1")
       else Right(pg)
 
 given Codec[RemoteDesc.OutlierDetection] =

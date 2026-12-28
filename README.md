@@ -306,7 +306,7 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
 - **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s", [store = "db"] }` — caches successful responses in memory, or in [another remote](#shared-cache), and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
-- **Postgresql**: `{ type = "Postgresql", name = "...", connectionUri = "postgresql://...", network = "evm:1", [table = "..."], [maxBytes = N] }` — a `store` for `Cache`, shared between instances. See [Shared Cache](#shared-cache).
+- **Postgresql**: `{ type = "Postgresql", name = "...", connectionUri = "postgresql://...", network = "evm:1", table = "...", maxConns = N, maxBytes = N, getTimeout = "...", setTimeout = "..." }` — a `store` for `Cache`, shared between instances. See [Shared Cache](#shared-cache).
 - **Deny**: `{ type = "Deny" }` — as the `default` of a `Switch`, only the switch branches are allowed.
 - **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — each pattern is a regex that matches the full method name.
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or `"reference_name"`
@@ -359,6 +359,11 @@ type = "Postgresql"
 name = "db"
 connectionUri = "postgresql://lobster@db.example.com:5432/lobster?sslmode=require"
 network = "evm:1"
+table = "lobster_cache"
+maxConns = 32
+maxBytes = 50000000000
+getTimeout = "1s"
+setTimeout = "2s"
 
 [remote.backends.shared]
 type = "Cache"
@@ -384,17 +389,18 @@ type = "OutlierDetection"
 remote = "db"         # then use store = "db-safe" in the Cache
 ```
 
-| `Postgresql` field | Default | Meaning |
-| --- | --- | --- |
-| `name` | required | Name in logs and metrics |
-| `connectionUri` | required | Without a password in the URI, Lobster reads `PGPASSWORD` |
-| `network` | required | Name of the chain, for example `evm:1` |
-| `table` | `"lobster_cache"` | Table name. Lobster creates the table if it does not exist |
-| `minConns`, `maxConns` | `4`, `32` | Connections of **each** instance |
-| `maxBytes` | none | Size limit. Over it, Lobster deletes the oldest responses |
-| `initTimeout` | `"5s"` | Time to open a connection and create the table |
-| `getTimeout` | `"1s"` | The most time that a read can add to a request |
-| `setTimeout` | `"2s"` | Time for a write. Writes run in the background |
+Every field of `Postgresql` is required:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Name in logs and metrics |
+| `connectionUri` | Without a password in the URI, Lobster reads `PGPASSWORD` |
+| `network` | Name of the chain, for example `evm:1` |
+| `table` | Table name. Lobster creates the table if it does not exist |
+| `maxConns` | Connections of **each** instance. They stay open |
+| `maxBytes` | Size limit. Over it, Lobster deletes the oldest responses |
+| `getTimeout` | The most time that a read can add to a request |
+| `setTimeout` | Time for a write. Writes run in the background |
 
 `network` is part of the key, so instances for different chains can share a table. Two chains with the same `network` and the same `Cache` name would read each other's responses.
 

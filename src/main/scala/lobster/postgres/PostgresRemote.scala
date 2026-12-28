@@ -135,24 +135,22 @@ private final class Database(desc: RemoteDesc.Postgresql, pool: HikariDataSource
    * Fails when the table cannot be read. Creates it when it does not exist.
    */
   def checkTable: IO[Unit] =
-    val check = query(sql.check, desc.initTimeout)(_.execute()).void
+    val check = query(sql.check, InitTimeout)(_.execute()).void
     check
       .recoverWith {
         case err: SQLException if err.getSQLState == UndefinedTable =>
           // Another instance can create the table at the same time. Then this one fails, but the table is there.
-          query(sql.create, desc.initTimeout)(_.execute()).void.handleErrorWith(err => check.adaptError(_ => err))
+          query(sql.create, InitTimeout)(_.execute()).void.handleErrorWith(err => check.adaptError(_ => err))
       }
-      .timeoutAndForget(desc.initTimeout)
+      .timeoutAndForget(InitTimeout)
 
   /**
    * Deletes the expired rows, then the oldest ones while the table is over `maxBytes`.
    */
   def cleanUp: IO[Unit] =
     deleteAll("expires_at <= now()") *>
-      desc.maxBytes.traverse_(max =>
-        query(sql.oldestToKeep, MaintenanceTimeout)(oldestToKeep(_, max))
-          .flatMap(_.traverse_(oldest => deleteAll("created_at < ?", oldest)))
-      )
+      query(sql.oldestToKeep, MaintenanceTimeout)(oldestToKeep(_, desc.maxBytes))
+        .flatMap(_.traverse_(oldest => deleteAll("created_at < ?", oldest)))
 
   private def deleteAll(condition: String, args: OffsetDateTime*): IO[Unit] =
     query(sql.deleteBatch(condition), MaintenanceTimeout) { statement =>
@@ -166,6 +164,7 @@ object PostgresRemote:
   private val MaxPendingBytes              = 64L * 1024L * 1024L
   private val MaxReadBytes                 = 16L * 1024L * 1024L
   private val HealthCheckPeriod            = 5.seconds
+  private[postgres] val InitTimeout        = 5.seconds
   private val WarningInterval              = 10.seconds
   private val CleanUpInterval              = 5.minutes
   private[postgres] val CleanUpBatch       = 10_000
@@ -200,7 +199,7 @@ object PostgresRemote:
     val source = PGSimpleDataSource()
     source.setApplicationName("lobster")
     source.setTcpKeepAlive(true)
-    source.setConnectTimeout(ceilSeconds(desc.initTimeout))
+    source.setConnectTimeout(ceilSeconds(InitTimeout))
     source.setSocketTimeout(ceilSeconds(MaintenanceTimeout))
     source.setURL(desc.connectionUri.jdbcUrl) // after the defaults: the parameters of the URI win
     desc.connectionUri.user.foreach(source.setUser)
@@ -209,10 +208,9 @@ object PostgresRemote:
     val config = HikariConfig()
     config.setDataSource(source)
     config.setPoolName(desc.name)
-    config.setMinimumIdle(desc.minConns)
     config.setMaximumPoolSize(desc.maxConns)
-    config.setConnectionTimeout(desc.initTimeout.toMillis.max(250L)) // 250 ms is the minimum of HikariCP
-    config.setInitializationFailTimeout(-1L)                         // start without the database
+    config.setConnectionTimeout(InitTimeout.toMillis)
+    config.setInitializationFailTimeout(-1L) // start without the database
     HikariDataSource(config)
 
   private def failure(req: RPCRequest, message: String): List[ResponseFrame] =

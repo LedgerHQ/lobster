@@ -143,7 +143,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       frontends = Map("f" -> FrontendDesc(Uri.Path.unsafeFromString("/"), RemoteDesc.Ref("local"))),
       backends = Map(
         "ep1"     -> ep1,
-        "db"      -> RemoteDesc.Postgresql("db", uri, network = "evm:1"),
+        "db"      -> RemoteDesc.Postgresql("db", uri, "evm:1", "cache", maxConns = 1, 1024L, 1.second, 1.second),
         "db-safe" -> RemoteDesc.OutlierDetection(RemoteDesc.Ref("db")),
         "shared"  -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), 1.hour, "shared", Some(RemoteDesc.Ref("db-safe"))),
         "local"   -> RemoteDesc.Cache(RemoteDesc.Ref("shared"), 5.seconds, "local")

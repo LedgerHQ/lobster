@@ -50,8 +50,10 @@ class PostgresRemoteTest extends CatsEffectSuite {
       connectionUri = PostgresUri.parse(s"postgresql://postgres@localhost:$port/postgres").fold(fail(_), identity),
       network = "evm:1",
       table = table,
-      minConns = 1,
-      maxConns = 4
+      maxConns = 4,
+      maxBytes = 1024L * 1024 * 1024,
+      getTimeout = 1.second,
+      setTimeout = 2.seconds
     )
 
   private def descOf(table: String): RemoteDesc.Postgresql = descOf(database().getPort, table)
@@ -235,7 +237,7 @@ class PostgresRemoteTest extends CatsEffectSuite {
   test("over maxBytes, cleanUp deletes the oldest responses first") {
     val table = newTable()
     val keys  = List(3, 2, 1).map(age => age -> key(s"age_$age"))
-    open(descOf(table).copy(maxBytes = Some(2500))).use { cache =>
+    open(descOf(table).copy(maxBytes = 2500)).use { cache =>
       for
         _ <- keys.traverse_ { (_, k) =>
           eventually(cache.put(k, Array.fill(1000)('x'.toByte), (0, 1), 1.hour, None) *> cache.getAll(List(k)))(
