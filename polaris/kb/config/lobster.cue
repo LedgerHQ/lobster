@@ -33,9 +33,13 @@ package config
 		for _, b in backends for r in (_#refsIn & {in: b}).out {r},
 		for _, f in frontends for r in (_#refsIn & {in: f.remote}).out {r},
 	]
-	_refExistence:   _backendNames & {for r in _refs {(r): _}}
-	_storeNames:     close({if stores != _|_ for k, _ in stores {(k): _}})
-	_storeExistence: _storeNames & {for _, b in backends if (b.store & string) != _|_ {(b.store): _}}
+	_refExistence: _backendNames & {for r in _refs {(r): _}}
+	_storeNames:   close({if stores != _|_ for k, _ in stores {(k): _}})
+	_storeRefs: [
+		for _, b in backends for s in (_#storesIn & {in: b}).out {s},
+		for _, f in frontends for s in (_#storesIn & {in: f.remote}).out {s},
+	]
+	_storeExistence: _storeNames & {for s in _storeRefs {(s): _}}
 }
 
 // Keeps responses in a Postgres table, shared by every Lobster instance that uses it. `network` names the
@@ -98,22 +102,39 @@ package config
 }
 
 // Referential integrity tests
+_#childrenOf: {
+	in: _
+	out: [
+		if (in.remote & _) != _|_ {in.remote},
+		if (in.primary & _) != _|_ {in.primary},
+		if (in.fallback & _) != _|_ {in.fallback},
+		if (in.default & _) != _|_ {in.default},
+		if (in.remotes & _) != _|_ for e in in.remotes {
+			if (e & string) != _|_ {e}
+			if (e & string) == _|_ && (e.type & string) != _|_ {e}
+			if (e & string) == _|_ && (e.type & string) == _|_ {e.remote}
+		},
+	]
+}
+
 _#refsIn: {
 	in:  _
 	out: [...string]
 	if (in & string) != _|_ {out: [in]}
 	if (in & string) == _|_ {
-		_kids: [
-			if (in.remote & _) != _|_ {in.remote},
-			if (in.primary & _) != _|_ {in.primary},
-			if (in.fallback & _) != _|_ {in.fallback},
-			if (in.default & _) != _|_ {in.default},
-			if (in.remotes & _) != _|_ for e in in.remotes {
-				if (e & string) != _|_ {e}
-				if (e & string) == _|_ && (e.type & string) != _|_ {e}
-				if (e & string) == _|_ && (e.type & string) == _|_ {e.remote}
-			},
+		out: [for k in (_#childrenOf & {"in": in}).out for r in (_#refsIn & {in: k}).out {r}]
+	}
+}
+
+// Stores named by a remote and by the remotes declared inside it.
+_#storesIn: {
+	in:  _
+	out: [...string]
+	if (in & string) != _|_ {out: []}
+	if (in & string) == _|_ {
+		out: [
+			if (in.store & string) != _|_ {in.store},
+			for k in (_#childrenOf & {"in": in}).out for s in (_#storesIn & {in: k}).out {s},
 		]
-		out: [for k in _kids for r in (_#refsIn & {in: k}).out {r}]
 	}
 }

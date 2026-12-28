@@ -390,6 +390,8 @@ With memory in front of Postgres, an answer can be as old as the two `ttl` added
 
 Lobster does not need the database to start or to serve requests. When the database is slow or down, reads are misses and writes are dropped. Lobster then tries to connect again every 1 to 10 seconds.
 
+One batch reads about 16 MiB from the database at most. The responses over that limit are misses.
+
 Every 5 minutes, Lobster deletes the expired rows, then the oldest ones if the responses take more than `maxBytes`. Between two passes, the table can grow over the limit. The file on disk is larger than `maxBytes` and does not shrink: Postgres reuses the space. Keep some margin.
 
 The table is `UNLOGGED`: Postgres empties it after a crash and does not replicate it. If PgBouncer runs in transaction mode, add `prepareThreshold=0` to the URI.

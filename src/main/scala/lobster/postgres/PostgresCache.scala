@@ -52,9 +52,15 @@ final class PostgresCache private (
 
   import PostgresCache.*
 
-  private val table = desc.table
+  // Quoted: a table can have the name of an SQL keyword.
+  private val table = s"\"${desc.table}\""
 
   val maxBytes: Long = MaxPendingBytes
+
+  /**
+   * Bytes held by the writes that did not end yet.
+   */
+  private[postgres] def pending: IO[Long] = pendingBytes.get
 
   def getAll(keys: List[Key]): IO[Map[Key, Entry]] =
     online.get.flatMap {
@@ -72,25 +78,31 @@ final class PostgresCache private (
       ttl: FiniteDuration,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
-    val size  = bytes.length.toLong
-    val write = online.get.flatMap(
+    online.get.flatMap(
       IO.whenA(_)(
-        query(desc.setTimeout)(upsert(_, RowId.of(desc.network, key), bytes, bounds, ttl, metadata))
-          .handleErrorWith(goOffline)
+        // The queue keeps the row id and not `key`, whose params can be larger than the response.
+        IO.delay((RowId.of(desc.network, key), ttl.fromNow))
+          .flatMap((row, expiry) =>
+            val size = bytes.length.toLong + metadata.fold(0)(_.size) + row.partition.length + row.range.length
+            enqueue(size) { connection =>
+              val left = expiry.timeLeft // the time spent in the queue counts
+              if left > Duration.Zero then upsert(connection, row, bytes, bounds, left, metadata)
+            }
+          )
       )
     )
+
+  // The bytes count as pending until the thread that holds them ends, which can be after the timeout.
+  private def enqueue(size: Long)(run: Connection => Unit): IO[Unit] =
     val reserve = pendingBytes.modify(pending =>
       if pending + size > MaxPendingBytes then (pending, false) else (pending + size, true)
     )
-    IO.uncancelable(_ =>
-      online.get
-        .ifM(reserve, IO.pure(false))
-        .flatMap(
-          IO.whenA(_)(
-            background.supervise(writes.permit.surround(write).guarantee(pendingBytes.update(_ - size))).void
-          )
-        )
-    )
+    val write = online.get
+      .flatMap(IO.whenA(_)(withConnection(run)))
+      .guarantee(pendingBytes.update(_ - size))
+      .timeoutAndForget(desc.setTimeout)
+      .handleErrorWith(goOffline)
+    IO.uncancelable(_ => reserve.flatMap(IO.whenA(_)(background.supervise(writes.permit.surround(write)).void)))
 
   def cleanUp: IO[Unit] =
     deleteAll("expires_at <= now()") *>
@@ -105,19 +117,26 @@ final class PostgresCache private (
   // JDBC blocks its thread and cannot be interrupted. On a timeout, the caller goes on at once, and the thread ends
   // later, with the statement or socket timeout. The semaphore keeps the number of blocked threads low.
   private def query[A](limit: FiniteDuration)(run: Connection => A): IO[A] =
-    connections.permit
-      .surround(IO.blocking(Using.resource(pool.getConnection)(run)))
-      .timeoutAndForget(limit)
+    withConnection(run).timeoutAndForget(limit)
 
+  private def withConnection[A](run: Connection => A): IO[A] =
+    connections.permit.surround(IO.blocking(Using.resource(pool.getConnection)(run)))
+
+  // Once the responses reach `MaxReadBytes`, the next ones are misses. The first one always fits, whatever its size.
+  // `octet_length` does not read the large values: Postgres keeps their size in the row.
   private def select(connection: Connection, byRow: Map[RowId, Key]): Map[Key, Entry] =
     val (partitions, ranges) = byRow.keys.toArray.map(row => (row.partition, row.range)).unzip
     Using.resource(
       prepare(
         connection,
         desc.getTimeout,
-        s"""SELECT partition_key, range_key, value, id_from, id_to, metadata
-           |FROM $table JOIN unnest(?, ?) AS wanted(p, r) ON partition_key = p AND range_key = r
-           |WHERE expires_at > now()""".stripMargin
+        s"""SELECT partition_key, range_key, value, id_from, id_to, metadata FROM (
+           |  SELECT cached.*, sum(octet_length(value) + coalesce(octet_length(metadata), 0))
+           |    OVER (ORDER BY n ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS bytes_before
+           |  FROM $table AS cached
+           |  JOIN unnest(?, ?) WITH ORDINALITY AS wanted(p, r, n) ON partition_key = p AND range_key = r
+           |  WHERE expires_at > now()
+           |) AS found WHERE coalesce(bytes_before, 0) < $MaxReadBytes""".stripMargin
       )
     ) { statement =>
       statement.setArray(1, connection.createArrayOf("text", partitions.map(identity[AnyRef])))
@@ -160,7 +179,7 @@ final class PostgresCache private (
       statement.setInt(4, bounds._1)
       statement.setInt(5, bounds._2)
       metadata.fold(statement.setNull(6, Types.BINARY))(chunk => statement.setBytes(6, chunk.toArray))
-      statement.setDouble(7, ttl.toMillis / 1000.0)
+      statement.setDouble(7, ttl.toMicros / 1e6)
       val _ = statement.executeUpdate()
     }
 
@@ -208,7 +227,7 @@ final class PostgresCache private (
   private def createSchema(connection: Connection): Unit =
     Using.resource(connection.createStatement()) { statement =>
       val _ = statement.execute(
-        s"""SELECT pg_advisory_xact_lock(hashtext('$table'));
+        s"""SELECT pg_advisory_xact_lock(hashtext('${desc.table}'));
            |CREATE UNLOGGED TABLE IF NOT EXISTS $table (
            |  partition_key TEXT NOT NULL,
            |  range_key     TEXT NOT NULL,
@@ -220,7 +239,7 @@ final class PostgresCache private (
            |  expires_at    TIMESTAMPTZ NOT NULL,
            |  PRIMARY KEY (partition_key, range_key)
            |);
-           |CREATE INDEX IF NOT EXISTS ${table}_expires_at_idx ON $table (expires_at)
+           |CREATE INDEX IF NOT EXISTS "${desc.table}_expires_at_idx" ON $table (expires_at)
            |""".stripMargin
       )
     }
@@ -232,13 +251,16 @@ final class PostgresCache private (
       )
     }
 
+  // Uncancelable: a request canceled between the two steps would leave the store offline forever.
   private def goOffline(err: Throwable): IO[Unit] =
-    online.getAndSet(false).flatMap {
-      case false => IO.unit
-      case true  =>
-        warn(s"[cache $id] offline: ${describe(err)}") *>
-          background.supervise(IO.sleep(MinRetryDelay) *> goOnline(MinRetryDelay)).void
-    }
+    IO.uncancelable(_ =>
+      online.getAndSet(false).flatMap {
+        case false => IO.unit
+        case true  =>
+          background.supervise(IO.sleep(MinRetryDelay) *> goOnline(MinRetryDelay)) *>
+            warn(s"[cache $id] offline: ${describe(err)}")
+      }
+    )
 
   private def goOnline(retryDelay: FiniteDuration): IO[Unit] =
     val check = query(desc.initTimeout)(checkTable)
@@ -260,6 +282,7 @@ object PostgresCache:
 
   // Responses that wait for a write stay in memory: over this budget, new ones are dropped.
   private val MaxPendingBytes    = 64L * 1024L * 1024L
+  private val MaxReadBytes       = 16L * 1024L * 1024L
   private val MinRetryDelay      = 1.second
   private val MaxRetryDelay      = 10.seconds
   private val CleanUpInterval    = 5.minutes
@@ -325,6 +348,8 @@ object PostgresCache:
 
     def of(network: String, key: Key): RowId =
       val identity = Json.obj(
+        "network"  -> Json.fromString(network),
+        "cache"    -> Json.fromString(key.cacheName),
         "method"   -> Json.fromString(key.method),
         "params"   -> key.params.fold(Json.arr())(Json.arr(_)), // no params and `null` are different calls
         "metadata" -> Json.fromFields(key.metadata.view.mapValues(Json.fromString))

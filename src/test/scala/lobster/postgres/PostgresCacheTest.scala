@@ -61,7 +61,7 @@ class PostgresCacheTest extends CatsEffectSuite {
   private def count(table: String): IO[Int] =
     sql { c =>
       Using.resource(c.createStatement()) { s =>
-        val rows = s.executeQuery(s"SELECT count(*) FROM $table")
+        val rows = s.executeQuery(s"SELECT count(*) FROM \"$table\"")
         rows.next()
         rows.getInt(1)
       }
@@ -135,6 +135,40 @@ class PostgresCacheTest extends CatsEffectSuite {
       yield
         assertEquals(sameNetwork.keySet, Set.empty[Key])
         assertEquals(otherNetwork.keySet, Set.empty[Key])
+    }
+  }
+
+  test("a network and a cache name that contain the separator do not mix with others") {
+    def row(network: String, cacheName: String) =
+      PostgresCache.RowId.of(network, key("eth_a").copy(cacheName = cacheName))
+    assertNotEquals(row("evm:1", "archive:cache"), row("evm:1:archive", "cache"))
+  }
+
+  test("a table can have the name of an SQL keyword, or capital letters") {
+    List("order", "Lobster_Cache").traverse_ { table =>
+      open(descOf(table))
+        .use(cache => cache.stored(key("eth_a")) *> cache.cleanUp *> count(table))
+        .assertEquals(1)
+    }
+  }
+
+  test("a large read stops after 16 MiB, and a response larger than that is still found") {
+    val large = Array.fill(9 * 1024 * 1024)('x'.toByte)
+    val huge  = Array.fill(20 * 1024 * 1024)('x'.toByte)
+    val keys  = List("a", "b", "c").map(key(_))
+    val desc  = descOf(newTable()).copy(getTimeout = 10.seconds, setTimeout = 10.seconds)
+    open(desc).use { cache =>
+      def storeBytes(k: Key, value: Array[Byte]) =
+        cache.put(k, value, (0, 1), 1.minute, None) *> eventually(cache.getAll(List(k)))(_.nonEmpty)
+      for
+        _     <- cache.stored(key("warm-up"))
+        _     <- keys.traverse_(storeBytes(_, large))
+        _     <- storeBytes(key("huge"), huge)
+        batch <- cache.getAll(keys)
+        alone <- cache.getAll(List(key("huge")))
+      yield
+        assertEquals(batch.size, 2)
+        assertEquals(alone.values.map(_.bytes.length).toList, List(huge.length))
     }
   }
 
@@ -280,6 +314,66 @@ class PostgresCacheTest extends CatsEffectSuite {
     }
   }
 
+  // Three 30 MiB writes do not fit in the 64 MiB budget: the third one is dropped.
+  test("a write that timed out keeps its place in the budget until its thread ends") {
+    val table = newTable()
+    val big   = Array.fill(30 * 1024 * 1024)('x'.toByte)
+    val desc  = descOf(table).copy(setTimeout = 300.millis)
+    open(desc).use { cache =>
+      for
+        _       <- cache.stored(key("eth_a"))
+        pending <- sql { c =>
+          c.setAutoCommit(false)
+          Using.resource(c.createStatement())(s => { val _ = s.execute(s"LOCK TABLE $table") })
+          val sizes = (List("b", "c", "d").traverse_(m => cache.put(key(m), big, (0, 1), 1.minute, None)) *>
+            cache.pending.product(IO.sleep(600.millis) *> cache.pending)).unsafeRunSync()(using munitIORuntime)
+          c.rollback()
+          sizes
+        }
+        _ <- eventually(cache.pending)(_ == 0L)
+      yield
+        val twoWrites = 2L * big.length
+        assert(pending._1 >= twoWrites && pending._1 < twoWrites + 1000, pending.toString)
+        assertEquals(pending._2, pending._1)
+    }
+  }
+
+  test("the parameters of a request that waits for its write do not stay in memory, and its row id counts") {
+    val table = newTable()
+    open(descOf(table)).use { cache =>
+      for
+        _       <- cache.stored(key("eth_a"))
+        pending <- sql { c =>
+          c.setAutoCommit(false)
+          Using.resource(c.createStatement())(s => { val _ = s.execute(s"LOCK TABLE $table") })
+          val size = (cache.store(key("eth_b", ("x" * 100_000).asJson)) *> cache.pending)
+            .unsafeRunSync()(using munitIORuntime)
+          c.rollback()
+          size
+        }
+      yield assert(pending > bytes.length && pending < 1000, pending.toString)
+    }
+  }
+
+  test("a response that expired before its turn is not written") {
+    val table = newTable()
+    // One connection, so one write at a time.
+    open(descOf(table).copy(maxConns = 1, setTimeout = 5.seconds)).use { cache =>
+      for
+        _ <- cache.stored(key("eth_a"))
+        _ <- sql { c =>
+          c.setAutoCommit(false)
+          Using.resource(c.createStatement())(s => { val _ = s.execute(s"LOCK TABLE $table") })
+          (cache.store(key("first")) *> IO.sleep(100.millis) *> cache.store(key("late"), ttl = 200.millis) *>
+            cache.store(key("last")) *> IO.sleep(500.millis)).unsafeRunSync()(using munitIORuntime)
+          c.rollback()
+        }
+        _    <- eventually(cache.getAll(List(key("last"))))(_.nonEmpty)
+        rows <- count(table)
+      yield assertEquals(rows, 3)
+    }
+  }
+
   test("starts without the database, then follows it when it comes, goes and comes back") {
     val k = key("eth_a")
     for
@@ -302,8 +396,10 @@ class PostgresCacheTest extends CatsEffectSuite {
   test("a second Lobster answers from the database, with the id of its own caller") {
     val table = newTable()
 
+    // The warm-up makes sure that both stores are online.
     def lobster(result: Int): Resource[IO, RemoteClient] =
       open(descOf(table))
+        .evalTap(_.stored(key("warm-up")))
         .flatMap(Cached.resource(CachedTest.CountingMock(AtomicInteger(0), result), _, 1.minute, "cache"))
         .map(RemoteClient(_))
 
@@ -311,8 +407,11 @@ class PostgresCacheTest extends CatsEffectSuite {
       client.process(CachedTest.httpRequestOf(Fixtures.mkJrpcRequest("eth_chainId", id)))
 
     (lobster(42), lobster(43)).tupled.use { (first, second) =>
-      val fromFirst = CompletedResponse.simpleMockWithID(RequestID.Num(99), 42)
-      eventually(call(first, 1) *> call(second, 99))(_ == fromFirst).void
+      for
+        _      <- call(first, 1)
+        _      <- eventually(count(table))(_ == 2)
+        answer <- call(second, 99)
+      yield assertEquals(answer, CompletedResponse.simpleMockWithID(RequestID.Num(99), 42))
     }
   }
 }

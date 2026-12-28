@@ -19,6 +19,8 @@ object PostgresUri:
 
   private val format = raw"postgres(?:ql)?://(?:([^:@/?]*)(?::([^@/?]*))?@)?([^@/?]+)/([^/?]+)(\?.*)?".r
 
+  private val passwordParameter = "[?&]password=([^&]+)".r.unanchored
+
   def parse(uri: String): Either[String, PostgresUri] =
     val parsed = uri match
       case format(user, password, hosts, database, query) =>
@@ -26,7 +28,10 @@ object PostgresUri:
           PostgresUri(
             s"jdbc:postgresql://$hosts/$database${Option(query).getOrElse("")}",
             Option(user).filter(_.nonEmpty).map(decode),
-            Option(password).filter(_.nonEmpty).map(decode)
+            Option(password)
+              .filter(_.nonEmpty)
+              .orElse(Option(query).collect { case passwordParameter(value) => value })
+              .map(decode)
           )
         ).toOption
       case _ => None
