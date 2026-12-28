@@ -139,7 +139,8 @@ private final class Database(desc: RemoteDesc.Postgresql, pool: HikariDataSource
     check
       .recoverWith {
         case err: SQLException if err.getSQLState == UndefinedTable =>
-          query(sql.create, desc.initTimeout)(_.execute()) *> check
+          // Another instance can create the table at the same time. Then this one fails, but the table is there.
+          query(sql.create, desc.initTimeout)(_.execute()).void.handleErrorWith(err => check.adaptError(_ => err))
       }
       .timeoutAndForget(desc.initTimeout)
 
@@ -305,7 +306,7 @@ object PostgresRemote:
          |  SELECT kept.*, row_number() OVER (ORDER BY n) AS position,
          |    sum(octet_length(value) + coalesce(octet_length(metadata), 0)) OVER (ORDER BY n) AS total
          |  FROM $table AS kept JOIN unnest(?) WITH ORDINALITY AS wanted(k, n) ON key = k
-         |  WHERE expires_at > now()
+         |  WHERE expires_at > clock_timestamp()
          |) AS found WHERE position = 1 OR total <= $MaxReadBytes""".stripMargin
 
     // The database clock sets the expiry, so instances with different clocks agree.

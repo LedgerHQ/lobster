@@ -33,13 +33,14 @@ final class RemoteStore private (store: Remote, val maxBytes: Long, background: 
 
   // The keys of a batch can come from calls with the same id, so the calls to the store have their own ids.
   private def read(keys: NonEmptyList[Key]): IO[List[(Key, Entry)]] =
-    val byId = keys.zipWithIndex.map((key, i) => RequestID.Num(i) -> key)
-    store(request(byId, None))
+    val calls = keys.zipWithIndex.map((key, i) => RequestID.Num(i) -> key)
+    val keyOf = calls.toList.toMap[RequestID, Key]
+    store(request(calls, None))
       .through(Cached.completeResponses(maxBytes))
       .map((bytes, end) =>
         end.id match
           case id: IDContext.Found if id.isValidFor(bytes.length) =>
-            byId.collectFirst { case (id.value, key) => key -> Entry(bytes, (id.from, id.to), end.metadata) }
+            keyOf.get(id.value).map(_ -> Entry(bytes, (id.from, id.to), end.metadata))
           case _ => None
       )
       .unNone

@@ -9,6 +9,7 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.Resource
+import cats.effect.testkit.TestControl
 import cats.syntax.all.*
 import fs2.Stream
 import java.util.concurrent.atomic.AtomicInteger
@@ -89,7 +90,8 @@ class RemoteStoreTest extends CatsEffectSuite {
 
   test("identical requests at the same time read the store once") {
     val asked = AtomicInteger(0)
-    for
+    // The time only advances when all the requests wait, so none of them comes after the read.
+    TestControl.executeEmbed(for
       store <- fakeStore()
       _     <- cached(store, CountingPerRequestMock(asked)).use { client =>
         for
@@ -104,7 +106,7 @@ class RemoteStoreTest extends CatsEffectSuite {
           assertEquals(answers.size, 50)
           assertEquals(asked.get(), 1)
       }
-    yield ()
+    yield ())
   }
 
   test("calls of a batch with the same id get their own answers") {
