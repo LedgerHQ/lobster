@@ -178,7 +178,7 @@ class PostgresRemoteTest extends CatsEffectSuite {
   }
 
   test("a large read stops after 16 MiB, and a response larger than that is still found") {
-    val large = responseOf("x" * (9 * 1024 * 1024))
+    val large = responseOf("x" * (7 * 1024 * 1024))
     val huge  = responseOf("x" * (20 * 1024 * 1024))
     val keys  = List("a", "b", "c").map(key(_))
     val desc  = descOf(newTable()).copy(getTimeout = 10.seconds, setTimeout = 10.seconds)
@@ -190,9 +190,11 @@ class PostgresRemoteTest extends CatsEffectSuite {
         _     <- keys.traverse_(storeBytes(_, large))
         _     <- storeBytes(key("huge"), huge)
         batch <- cache.getAll(keys)
+        mixed <- cache.getAll(List(keys.head, key("huge")))
         alone <- cache.getAll(List(key("huge")))
       yield
         assertEquals(batch.size, 2)
+        assertEquals(mixed.keySet, Set(keys.head))
         assertEquals(alone.values.map(_.bytes.length).toList, List(huge.length))
     }
   }

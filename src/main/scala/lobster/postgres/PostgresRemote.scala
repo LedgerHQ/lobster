@@ -298,15 +298,15 @@ object PostgresRemote:
          |);
          |CREATE INDEX IF NOT EXISTS "${name}_expires_at_idx" ON $table (expires_at)""".stripMargin
 
-    // Once the responses reach `MaxReadBytes`, the next ones are misses. The first one always fits, whatever its size.
+    // The responses that do not fit in `MaxReadBytes` are misses. The first one is always found, whatever its size.
     // `octet_length` does not read the large values: Postgres keeps their size in the row.
     val select: String =
       s"""SELECT key, value, id_from, id_to, metadata FROM (
-         |  SELECT kept.*, sum(octet_length(value) + coalesce(octet_length(metadata), 0))
-         |    OVER (ORDER BY n ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS bytes_before
+         |  SELECT kept.*, row_number() OVER (ORDER BY n) AS position,
+         |    sum(octet_length(value) + coalesce(octet_length(metadata), 0)) OVER (ORDER BY n) AS total
          |  FROM $table AS kept JOIN unnest(?) WITH ORDINALITY AS wanted(k, n) ON key = k
          |  WHERE expires_at > now()
-         |) AS found WHERE coalesce(bytes_before, 0) < $MaxReadBytes""".stripMargin
+         |) AS found WHERE position = 1 OR total <= $MaxReadBytes""".stripMargin
 
     // The database clock sets the expiry, so instances with different clocks agree.
     val upsert: String =
