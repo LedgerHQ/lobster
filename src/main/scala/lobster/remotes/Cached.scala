@@ -5,6 +5,7 @@
 package lobster
 package remotes
 
+import _root_.scribe.cats.io.*
 import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Resource
@@ -13,7 +14,6 @@ import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
 import fs2.Stream
-import java.util.concurrent.atomic.AtomicInteger
 import lobster.cache.FlightRouter
 import lobster.cache.ResponseCache
 import lobster.core.ReplayTopic
@@ -42,15 +42,21 @@ class Cached private (
 
   import Cached.*
 
-  private val nodeId: Int          = Cached.nextNodeId.incrementAndGet()
   private val nameAttribute        = Attribute("remote.name", name)
   private val shouldStore: Boolean = ttl > Duration.Zero
 
-  private def readCache(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]] =
-    if shouldStore then cache.get(key) else IO.pure(None)
+  private def readCache(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]] =
+    if shouldStore then
+      cache
+        .getAll(keys)
+        .handleErrorWith(err =>
+          warn(s"[cache $name] read failed, going upstream: ${err.getClass.getSimpleName}: ${err.getMessage}")
+            .as(Map.empty)
+        )
+    else IO.pure(Map.empty)
 
   private def keyFor(wr: WireRequest, metadata: Map[String, String]): ResponseCache.Key =
-    ResponseCache.Key(nodeId, wr.method.value, wr.params, metadata)
+    ResponseCache.Key(name, wr.method.value, wr.params, metadata)
 
   private def storeIfEnabled(
       key: ResponseCache.Key,
@@ -67,17 +73,11 @@ class Cached private (
     inner(req).through(intercept(missByID, req.metadata))
 
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    val lookups = req.body.values.toList.map(wr => wr -> keyFor(wr, req.metadata))
     Stream
-      .eval(
-        req.body.values.toList.traverse { wr =>
-          readCache(keyFor(wr, req.metadata)).tupleLeft(wr)
-        }
-      )
-      .flatMap { lookups =>
-        val (hits, misses) = lookups.partitionMap {
-          case (wr, Some(entry)) => Left(wr -> entry)
-          case (wr, None)        => Right(wr)
-        }
+      .eval(readCache(lookups.map((_, key) => key)))
+      .flatMap { entries =>
+        val (hits, misses) = lookups.partitionMap((wr, key) => entries.get(key).map(wr -> _).toLeft(wr))
 
         val recordHits = Stream.exec(
           instruments.recordCacheOutcome(hits.map((wr, _) => wr), CacheOutcome.Hit, nameAttribute)
@@ -124,19 +124,20 @@ class Cached private (
       Stream
         .resource(
           singleflight.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
-            jobs
-              .traverse { job =>
-                readCache(job.key).flatMap {
-                  case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
-                    val frames = ResponseFrame.withId(entry.bytes, entry.bounds, job.meta, entry.metadata).toList
-                    (instruments.recordCacheOutcome(byId(job.meta).method, CacheOutcome.Hit, nameAttribute) *>
-                      frames.traverse_(job.writer.publish) *> job.writer.complete).as(None)
-                  case _ =>
-                    instruments
-                      .recordCacheOutcome(byId(job.meta).method, CacheOutcome.Miss, nameAttribute)
-                      .as(Some(FlightRouter.Target(job.meta, job.writer)))
+            readCache(jobs.toList.map(_.key))
+              .flatMap(entries =>
+                jobs.traverse { job =>
+                  entries.get(job.key) match
+                    case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
+                      val frames = ResponseFrame.withId(entry.bytes, entry.bounds, job.meta, entry.metadata).toList
+                      (instruments.recordCacheOutcome(byId(job.meta).method, CacheOutcome.Hit, nameAttribute) *>
+                        frames.traverse_(job.writer.publish) *> job.writer.complete).as(None)
+                    case _ =>
+                      instruments
+                        .recordCacheOutcome(byId(job.meta).method, CacheOutcome.Miss, nameAttribute)
+                        .as(Some(FlightRouter.Target(job.meta, job.writer)))
                 }
-              }
+              )
               .flatMap { maybeTargets =>
                 NonEmptyList.fromList(maybeTargets.toList.flatten) match
                   case None          => IO.unit
@@ -154,11 +155,13 @@ class Cached private (
             case (_, Result.Fill(stream))               => stream
             case (w, Result.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
             case (w, Result.Bypass)                     =>
-              Stream.eval(readCache(keyFor(w, req.metadata))).flatMap {
-                case Some(entry) => coalescedHitStream(w, entry)
-                case None        =>
-                  Stream.exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute)) ++
-                    writeThrough(reqFor(NonEmptyList.one(w)))
+              val key = keyById(w.id)
+              Stream.eval(readCache(List(key))).flatMap { entries =>
+                entries.get(key) match
+                  case Some(entry) => coalescedHitStream(w, entry)
+                  case None        =>
+                    Stream.exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute)) ++
+                      writeThrough(reqFor(NonEmptyList.one(w)))
               }
           }
 
@@ -214,8 +217,6 @@ class Cached private (
   override def dependencies: Map[String, Remote] = Map("cached" -> inner)
 
 object Cached:
-
-  private val nextNodeId = new AtomicInteger(0)
 
   private final case class InterceptAcc(acc: Chunk[Byte], tooLarge: Boolean)
   private object InterceptAcc:

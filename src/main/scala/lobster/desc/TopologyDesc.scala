@@ -25,4 +25,17 @@ object FrontendDesc:
 case class TopologyDesc(
     backends: Map[String, RemoteDesc],
     frontends: Map[String, FrontendDesc]
-)
+):
+
+  /**
+   * `Cache` names used more than once. The name is part of the cache key, so it must be unique.
+   */
+  def duplicateCacheNames: List[String] =
+    def cacheNames(desc: RemoteDesc): List[String] =
+      val own = desc match
+        case cache: RemoteDesc.Cache => List(cache.name)
+        case _                       => Nil
+      own ++ desc.children.flatMap(cacheNames)
+
+    val names = (backends.values ++ frontends.values.map(_.remote)).toList.flatMap(cacheNames)
+    names.diff(names.distinct).distinct.sorted

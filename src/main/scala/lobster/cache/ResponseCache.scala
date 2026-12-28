@@ -17,9 +17,18 @@ import lobster.RequestID
 import lobster.desc.CacheDesc
 import scala.concurrent.duration.FiniteDuration
 
+/**
+ * Storage behind [[lobster.remotes.Cached]]. Callers wait for `getAll` and `put`, so an implementation
+ * that does I/O must bound its own latency. A failure is never fatal: reads count as misses and
+ * writes are dropped.
+ */
 trait ResponseCache:
   def maxBytes: Long
-  def get(key: ResponseCache.Key): IO[Option[ResponseCache.Entry]]
+
+  /**
+   * Looks up all `keys` at once and returns only the ones present.
+   */
+  def getAll(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]]
   def put(
       key: ResponseCache.Key,
       bytes: Array[Byte],
@@ -33,10 +42,11 @@ trait ResponseCache:
 object ResponseCache:
 
   /**
-   * Cache lookup key: isolates entries per [[lobster.remotes.Cached]] instance and per RPC call shape.
+   * Cache lookup key: isolates entries per `Cache` remote and per RPC call shape. `cacheName` comes from
+   * the configuration, so every process running the same topology computes the same key.
    */
   final case class Key(
-      nodeId: Int,
+      cacheName: String,
       method: String,
       params: Option[Json],
       metadata: Map[String, String] = Map.empty
@@ -68,8 +78,9 @@ object ResponseCache:
       .weigher(weigher)
       .build[Key, Entry]()
     new ResponseCache:
-      val maxBytes: Long                   = desc.maxBytes
-      def get(key: Key): IO[Option[Entry]] = IO.delay(Option(underlying.getIfPresent(key)))
+      val maxBytes: Long                               = desc.maxBytes
+      def getAll(keys: List[Key]): IO[Map[Key, Entry]] =
+        IO.delay(keys.iterator.flatMap(key => Option(underlying.getIfPresent(key)).map(key -> _)).toMap)
       def put(
           key: Key,
           bytes: Array[Byte],

@@ -222,7 +222,8 @@ remoteGuides: {
 	Cache: {
 		summary: "Caches successful JSON-RPC responses in Caffeine for `ttl` and coalesces concurrent identical misses."
 		behavior: """
-			The cache key is `(nodeId, method, params, metadata)`.
+			The cache key is `(name, method, params, metadata)`, so `name` must be unique across the topology.
+			A lookup reads all calls of a batch at once. A failed lookup counts as a miss and goes upstream.
 			On a hit, `Cache` splices the caller `id` into the cached bytes without JSON re-parsing.
 			On concurrent HTTP misses, one supervised upstream producer streams frames into a shared `Singleflight` flight (backed by `Broadcast` / `ReplayTopic`) while all callers (initiator and followers) read uniformly (no `TTFB -> BodyEnd` gap, no duplicate buffering or `cache.put`).
 			Set `ttl = "0s"` for pure in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: use `Cache` with `ttl = "0s"`, or point an existing outer `Cache` directly at the former `Coalesce` child and drop `batchObjectMaxBytes`).

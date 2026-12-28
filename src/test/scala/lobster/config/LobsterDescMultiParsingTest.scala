@@ -736,6 +736,31 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     }
   }
 
+  test("Parsing TopologyDesc: rejects duplicate Cache names, including inline remotes") {
+    def toml(inlineName: String) =
+      s"""
+         |[remote.backends]
+         |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
+         |cached = { type = "Cache", name = "cache-short", ttl = "1s", remote = "node" }
+         |
+         |[remote.backends.router]
+         |type = "Switch"
+         |default = "cached"
+         |remotes = [
+         |  { name = "getBlock", remote = { type = "Cache", name = "$inlineName", ttl = "60s", remote = "node" } }
+         |]
+         |
+         |[remote.frontends]
+         |"/a" = { httpPath = "/a", remote = "router" }
+         |"/b" = { httpPath = "/b", remote = "cached" }
+      """.stripMargin
+
+    assert(parse(toml("cache-static")).isRight)
+    parse(toml("cache-short")) match
+      case Left(err) => assert(err.toString.contains("cache-short"), err.toString)
+      case Right(_)  => fail("Expected duplicate Cache names to be rejected")
+  }
+
   test("Parsing FrontendDesc: logRpcError defaults to None") {
     val toml =
       """
