@@ -13,6 +13,7 @@ import com.github.benmanes.caffeine.cache.Weigher
 import fs2.Chunk
 import io.circe.Json
 import java.time.Duration
+import lobster.Remote
 import lobster.desc.CacheDesc
 import scala.concurrent.duration.FiniteDuration
 
@@ -23,6 +24,11 @@ import scala.concurrent.duration.FiniteDuration
  */
 trait ResponseCache:
   def maxBytes: Long
+
+  /**
+   * Where the responses are, when they are not in memory.
+   */
+  def remote: Option[Remote] = None
 
   /**
    * Looks up all `keys` at once and returns only the ones present.

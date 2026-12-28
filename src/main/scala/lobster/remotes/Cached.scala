@@ -71,7 +71,15 @@ class Cached private (
     val missByID = req.body.values.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
     inner(req).through(intercept(missByID, req.metadata))
 
+  // Reading a store costs a call, so identical requests join first and share it. Memory is free, so hits go first.
+  // A request for the store of another `Cache` is not for this one.
   override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    if req.store.isDefined then inner(req)
+    else if cache.remote.isDefined && req.transport == Transport.Http && hasUniqueIds(req.body.toList) then
+      handleHttpMisses(req, req.body.values)
+    else readThenForward(req)
+
+  private def readThenForward(req: RPCRequest): Stream[IO, ResponseFrame] =
     val lookups = req.body.values.toList.map(wr => wr -> keyFor(wr, req.metadata))
     Stream
       .eval(readCache(lookups.map((_, key) => key)))
@@ -106,7 +114,7 @@ class Cached private (
     val items = missList.toList
     // Duplicate JSON-RPC IDs within the same batch make response-to-request correlation ambiguous;
     // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
-    if items.tail.nonEmpty && items.map(_.id).distinct.size != items.size then
+    if !hasUniqueIds(items) then
       val batchReq = if missList.size == req.body.values.size then req else req.withBody(RequestBody.multiple(missList))
       Stream.exec(instruments.recordCacheOutcome(items, CacheOutcome.Miss, nameAttribute)) ++ writeThrough(batchReq)
     else
@@ -212,9 +220,22 @@ class Cached private (
 
   override def healthCheck: Check = inner.healthCheck
 
-  override def dependencies: Map[String, Remote] = Map("cached" -> inner)
+  override def dependencies: Map[String, Remote] = Map("cached" -> inner) ++ cache.remote.map("store" -> _)
 
 object Cached:
+
+  private def hasUniqueIds(calls: List[WireRequest]): Boolean =
+    calls.sizeIs == 1 || calls.map(_.id).distinct.sizeCompare(calls) == 0
+
+  /**
+   * The successful responses, each in one piece. Leaves out those over `maxBytes`.
+   */
+  private[lobster] def completeResponses(
+      maxBytes: Long
+  ): Pipe[IO, ResponseFrame, (Array[Byte], ResponseFrame.BodyEnd)] =
+    _.mapAccumulate(InterceptAcc.Empty)(stepIntercept(_, _, maxBytes))
+      .map { case (_, (_, response)) => response }
+      .unNone
 
   private final case class InterceptAcc(acc: Chunk[Byte], tooLarge: Boolean)
   private object InterceptAcc:

@@ -7,17 +7,18 @@ package lobster.config
 import lobster.desc.*
 import scala.concurrent.duration.*
 
-class StoreConfigTest extends munit.FunSuite {
+class PostgresConfigTest extends munit.FunSuite {
 
   private val uri = "postgresql://lobster@db.example.com:5432/cache?sslmode=require"
 
-  private def config(fields: String = s"""connectionUri = "$uri", network = "evm:1"""", store: String = "db"): String =
-    s"""[remote.stores]
-       |db = { type = "Postgresql", $fields }
-       |
-       |[remote.backends]
+  private def config(
+      fields: String = s"""connectionUri = "$uri", network = "evm:1"""",
+      store: String = "\"db\""
+  ): String =
+    s"""[remote.backends]
        |node   = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
-       |cached = { type = "Cache", name = "cached", remote = "node", ttl = "1h", store = "$store" }
+       |db     = { type = "Postgresql", name = "db", $fields }
+       |cached = { type = "Cache", name = "cached", remote = "node", ttl = "1h", store = $store }
        |
        |[remote.frontends]
        |"/" = { httpPath = "/", remote = "cached" }
@@ -26,48 +27,39 @@ class StoreConfigTest extends munit.FunSuite {
   private def error(toml: String): String =
     parse(toml).fold(_.toString, _ => fail("Expected the configuration to be rejected"))
 
-  test("a Cache names its store, and a store only needs a URI and a network") {
+  test("a Cache names its store like any other remote, and Postgresql only needs a name, a URI and a network") {
     val topology = parse(config()).fold(err => fail(err.toString), _.remote)
     assertEquals(
       topology.backends("cached"),
-      RemoteDesc.Cache(RemoteDesc.Ref("node"), 1.hour, "cached", Some("db"))
+      RemoteDesc.Cache(RemoteDesc.Ref("node"), 1.hour, "cached", Some(RemoteDesc.Ref("db")))
     )
     assertEquals(
-      topology.stores,
-      Map(
-        "db" -> StoreDesc.Postgresql(
-          PostgresUri("jdbc:postgresql://db.example.com:5432/cache?sslmode=require", Some("lobster"), None),
-          "evm:1",
-          "lobster_cache",
-          4,
-          32,
-          None,
-          5.seconds,
-          1.second,
-          2.seconds,
-          skipSchemaSetup = false
-        )
+      topology.backends("db"),
+      RemoteDesc.Postgresql(
+        "db",
+        PostgresUri("jdbc:postgresql://db.example.com:5432/cache?sslmode=require", Some("lobster"), None),
+        "evm:1",
+        "lobster_cache",
+        4,
+        32,
+        None,
+        5.seconds,
+        1.second,
+        2.seconds
       )
     )
   }
 
-  test("an unknown store is rejected, also in a Cache declared inside another remote") {
-    assert(error(config(store = "redis")).contains("redis"))
-    val inline =
-      """[remote.backends]
-        |[remote.frontends."/"]
-        |httpPath = "/"
-        |remote = { type = "Rewrite", mapping = {}, remote = { type = "Cache", name = "c", ttl = "1s", store = "nope", remote = { type = "Deny" } } }
-        |""".stripMargin
-    assert(error(inline).contains("nope"))
+  test("a store can be declared inside the Cache, behind another block") {
+    val topology = parse(config(store = "{ type = \"OutlierDetection\", remote = \"db\" }"))
+      .fold(err => fail(err.toString), _.remote)
+    topology.backends("cached") match
+      case cache: RemoteDesc.Cache =>
+        assertEquals(cache.store, Some(RemoteDesc.OutlierDetection(RemoteDesc.Ref("db"))))
+      case other => fail(other.toString)
   }
 
-  test("a store cannot be the target of a remote") {
-    val toml = config().replace("remote = \"cached\"", "remote = { type = \"Postgresql\" }")
-    assert(error(toml).contains("Postgresql"))
-  }
-
-  test("a store needs a network, a safe table name and connections") {
+  test("Postgresql needs a network, a safe table name and connections") {
     assert(error(config(s"""connectionUri = "$uri"""")).contains("network"))
     List("network = \"\"", "network = \"evm:1\", table = \"a; drop\"", "network = \"evm:1\", table = \"public.t\"")
       .appendedAll(List("maxConns = 0", "minConns = -1", "maxBytes = 0").map(field => s"network = \"evm:1\", $field"))

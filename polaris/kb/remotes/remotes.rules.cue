@@ -21,6 +21,7 @@ _knownRemoteTypes: [
 	"LoadBalancer",
 	"MethodFilter",
 	"OutlierDetection",
+	"Postgresql",
 	"QueryParamSwitch",
 	"Ref",
 	"Rewrite",

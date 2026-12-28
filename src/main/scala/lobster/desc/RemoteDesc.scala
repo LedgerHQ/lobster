@@ -23,7 +23,9 @@ sealed trait RemoteDesc:
    * Remotes declared directly inside this one. A `Ref` has none: its target is declared elsewhere.
    */
   def children: List[RemoteDesc] = this match
-    case _: RemoteDesc.Ref | _: RemoteDesc.HttpEndpoint | _: RemoteDesc.WsEndpoint | RemoteDesc.Deny => Nil
+    case _: RemoteDesc.Ref | _: RemoteDesc.HttpEndpoint | _: RemoteDesc.WsEndpoint | _: RemoteDesc.Postgresql |
+        RemoteDesc.Deny =>
+      Nil
     case RemoteDesc.LoadBalancer(s: LoadBalancerStrategyDesc.WeightedRoundRobin) => s.remotes.map(_.remote)
     case RemoteDesc.LoadBalancer(s: LoadBalancerStrategyDesc.PeakEwma)           => s.remotes
     case d: RemoteDesc.FallBack                                                  => List(d.primary, d.fallback)
@@ -33,7 +35,7 @@ sealed trait RemoteDesc:
     case d: RemoteDesc.ParamSwitch                                               => d.default :: d.remotes.map(_.remote)
     case d: RemoteDesc.Rewrite                                                   => List(d.remote)
     case d: RemoteDesc.Instrumented                                              => List(d.remote)
-    case d: RemoteDesc.Cache                                                     => List(d.remote)
+    case d: RemoteDesc.Cache                                                     => d.remote :: d.store.toList
     case d: RemoteDesc.Backpressure                                              => List(d.remote)
     case d: RemoteDesc.OutlierDetection                                          => List(d.remote)
     case d: RemoteDesc.MethodFilter                                              => List(d.remote)
@@ -106,7 +108,26 @@ object RemoteDesc:
   case class Instrumented(remote: RemoteDesc, name: String)                  extends Value
 
   // Without `store`, responses stay in the memory of the process.
-  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String, store: Option[String] = None) extends Value
+  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String, store: Option[RemoteDesc] = None)
+      extends Value
+
+  /**
+   * Keeps and reads the responses of the `Cache` remotes that have it as `store`. `network` names the chain, such as
+   * `evm:1`: it separates the instances that share a table. Without a password in `connectionUri`, `PGPASSWORD` is
+   * used. Without `maxBytes`, only the `ttl` of the `Cache` limits the table.
+   */
+  case class Postgresql(
+      name: String,
+      connectionUri: PostgresUri,
+      network: String,
+      table: String = "lobster_cache",
+      minConns: Int = 4,
+      maxConns: Int = 32,
+      maxBytes: Option[Long] = None,
+      initTimeout: FiniteDuration = 5.seconds,
+      getTimeout: FiniteDuration = 1.second,
+      setTimeout: FiniteDuration = 2.seconds
+  ) extends Value
 
   case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String) extends Value
 

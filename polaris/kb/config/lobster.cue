@@ -24,8 +24,6 @@ package config
 #Topology: {
 	backends:  {[string]: #Remote}
 	frontends: {[string]: #Frontend}
-	// Where #Cache nodes keep responses, when it is not in memory.
-	stores?: {[string]: #Store}
 
 	// Referential integrity tests
 	_backendNames: close({for k, _ in backends {(k): _}})
@@ -34,36 +32,9 @@ package config
 		for _, f in frontends for r in (_#refsIn & {in: f.remote}).out {r},
 	]
 	_refExistence: _backendNames & {for r in _refs {(r): _}}
-	_storeNames:   close({if stores != _|_ for k, _ in stores {(k): _}})
-	_storeRefs: [
-		for _, b in backends for s in (_#storesIn & {in: b}).out {s},
-		for _, f in frontends for s in (_#storesIn & {in: f.remote}).out {s},
-	]
-	_storeExistence: _storeNames & {for s in _storeRefs {(s): _}}
 }
 
-// Keeps responses in a Postgres table, shared by every Lobster instance that uses it. `network` names the
-// chain, such as `evm:1`: it separates the entries of the chains that share a table. Without a password in
-// `connectionUri`, Lobster reads `PGPASSWORD`. `skipSchemaSetup` is for a role that cannot create the table:
-// Lobster does not delete rows either. Over `maxBytes`, Lobster deletes the oldest responses.
-#PostgresqlStore: {
-	type:             "Postgresql"
-	connectionUri:    string & !=""
-	network:          string & !=""
-	table?:           =~"^[A-Za-z_][A-Za-z0-9_]{0,47}$"
-	minConns?:        int & >=0
-	maxConns?:        int & >=1
-	maxBytes?:        int & >=1
-	initTimeout?:     #Duration
-	getTimeout?:      #Duration
-	setTimeout?:      #Duration
-	skipSchemaSetup?: bool
-}
-
-// Discriminated by `type`.
-#Store: #PostgresqlStore
-
-// Global memory budget shared by every #Cache node without a `store` (per-node TTL lives on #Cache).
+// Global memory budget shared by every #Cache node (per-node TTL lives on #Cache).
 #CacheBudget: {
 	maxBytes: int & >0
 }
@@ -102,39 +73,23 @@ package config
 }
 
 // Referential integrity tests
-_#childrenOf: {
-	in: _
-	out: [
-		if (in.remote & _) != _|_ {in.remote},
-		if (in.primary & _) != _|_ {in.primary},
-		if (in.fallback & _) != _|_ {in.fallback},
-		if (in.default & _) != _|_ {in.default},
-		if (in.remotes & _) != _|_ for e in in.remotes {
-			if (e & string) != _|_ {e}
-			if (e & string) == _|_ && (e.type & string) != _|_ {e}
-			if (e & string) == _|_ && (e.type & string) == _|_ {e.remote}
-		},
-	]
-}
-
 _#refsIn: {
 	in:  _
 	out: [...string]
 	if (in & string) != _|_ {out: [in]}
 	if (in & string) == _|_ {
-		out: [for k in (_#childrenOf & {"in": in}).out for r in (_#refsIn & {in: k}).out {r}]
-	}
-}
-
-// Stores named by a remote and by the remotes declared inside it.
-_#storesIn: {
-	in:  _
-	out: [...string]
-	if (in & string) != _|_ {out: []}
-	if (in & string) == _|_ {
-		out: [
-			if (in.store & string) != _|_ {in.store},
-			for k in (_#childrenOf & {"in": in}).out for s in (_#storesIn & {in: k}).out {s},
+		_kids: [
+			if (in.remote & _) != _|_ {in.remote},
+			if (in.store & _) != _|_ {in.store},
+			if (in.primary & _) != _|_ {in.primary},
+			if (in.fallback & _) != _|_ {in.fallback},
+			if (in.default & _) != _|_ {in.default},
+			if (in.remotes & _) != _|_ for e in in.remotes {
+				if (e & string) != _|_ {e}
+				if (e & string) == _|_ && (e.type & string) != _|_ {e}
+				if (e & string) == _|_ && (e.type & string) == _|_ {e.remote}
+			},
 		]
+		out: [for k in _kids for r in (_#refsIn & {in: k}).out {r}]
 	}
 }

@@ -128,6 +128,9 @@ object ResponseFrame:
   def transportErrorResponse(id: RequestID, error: JrpcError, message: String): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Transport(message))
 
+  def emptyResponse(id: RequestID): ResponseFrame.ErrorBodyEnd =
+    errorResponse(id, JrpcErrors.internalError("No stored response"), ErrorSource.EmptyResult)
+
   def policyErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Policy)
 

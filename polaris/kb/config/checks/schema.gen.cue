@@ -27,7 +27,7 @@ configSchemaCatalog: {
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "ttl", scalaType: "FiniteDuration", required: true},
 				{name: "name", scalaType: "String", required: true},
-				{name: "store", scalaType: "Option<String>", required: false},
+				{name: "store", scalaType: "Option<RemoteDesc>", required: false},
 			]
 		}
 		"#CacheBudget": {
@@ -181,11 +181,12 @@ configSchemaCatalog: {
 				{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
 			]
 		}
-		"#PostgresqlStore": {
-			cueDef:        "#PostgresqlStore"
-			scalaClass:    "StoreDesc.Postgresql"
+		"#Postgresql": {
+			cueDef:        "#Postgresql"
+			scalaClass:    "RemoteDesc.Postgresql"
 			discriminator: "Postgresql"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "connectionUri", scalaType: "PostgresUri", required: true},
 				{name: "network", scalaType: "String", required: true},
 				{name: "table", scalaType: "String", required: false},
@@ -195,7 +196,6 @@ configSchemaCatalog: {
 				{name: "initTimeout", scalaType: "FiniteDuration", required: false},
 				{name: "getTimeout", scalaType: "FiniteDuration", required: false},
 				{name: "setTimeout", scalaType: "FiniteDuration", required: false},
-				{name: "skipSchemaSetup", scalaType: "Boolean", required: false},
 			]
 		}
 		"#QueryParamBranch": {
@@ -284,7 +284,6 @@ configSchemaCatalog: {
 			fields: [
 				{name: "backends", scalaType: "Map<String, RemoteDesc>", required: true},
 				{name: "frontends", scalaType: "Map<String, FrontendDesc>", required: true},
-				{name: "stores", scalaType: "Map<String, StoreDesc>", required: false},
 			]
 		}
 		"#UserAgent": {
@@ -337,7 +336,6 @@ configSchemaCatalog: {
 		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
-		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
-		Store:                ["Postgresql"]
+		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "Postgresql", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
 	}
 }

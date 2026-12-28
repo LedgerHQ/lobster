@@ -114,6 +114,7 @@ object Flowchart {
       case remotes.Deny                => "⛔ Deny"
       case _: remotes.MethodFilter     => "🚧 Method Filter"
       case _: remotes.OutlierDetection => "🛡️ Outlier Detection"
+      case _: postgres.PostgresRemote  => "🐘"
       case _                           => ""
 
   def apply(desc: RemoteDesc): String =
@@ -254,10 +255,15 @@ object Flowchart {
           .andThen(Context.addRelation(desc, childDesc, "instruments"))
 
       case RemoteDesc.Cache(childDesc, ttl, _, store) =>
-        val in = store.fold("")(name => s", store=$name")
-        run(childDesc)
-          .andThen(Context.define(desc, node(s"Cache 🗄️ (ttl=$ttl$in)")))
+        val cache = run(childDesc)
+          .andThen(Context.define(desc, node(s"Cache 🗄️ (ttl=$ttl)")))
           .andThen(Context.addRelation(desc, childDesc, "caches"))
+        store.foldLeft(cache)((cache, store) =>
+          cache.andThen(run(store)).andThen(Context.addRelation(desc, store, "stores in"))
+        )
+
+      case remote: RemoteDesc.Postgresql =>
+        Context.define(desc, node(s"🐘 ${remote.name}"))
 
       case RemoteDesc.Backpressure(childDesc, strategy, _) =>
         val label = strategy match

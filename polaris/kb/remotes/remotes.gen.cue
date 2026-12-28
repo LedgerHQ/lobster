@@ -35,7 +35,7 @@ remotesCatalog: remotes: {
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "ttl", scalaType: "FiniteDuration", required: true},
 			{name: "name", scalaType: "String", required: true},
-			{name: "store", scalaType: "Option<String>", required: false},
+			{name: "store", scalaType: "Option<RemoteDesc>", required: false},
 		]
 		exampleConfigs: ["config/cached.cue", "config/shared-cache.cue"]
 	}
@@ -160,7 +160,29 @@ remotesCatalog: remotes: {
 			{name: "nonErrorHttpStatusCodes", scalaType: "List<Int>", required: false},
 			{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
 		]
-		exampleConfigs: []
+		exampleConfigs: ["config/shared-cache.cue"]
+	}
+	Postgresql: {
+		tomlType:        "Postgresql"
+		slug:            "postgresql"
+		scalaClass:      "RemoteDesc.Postgresql"
+		category:        "leaf"
+		healthSemantics: "BuiltIn"
+		supportsWs:      true
+		supportsBatch:   true
+		fields: [
+			{name: "name", scalaType: "String", required: true},
+			{name: "connectionUri", scalaType: "PostgresUri", required: true},
+			{name: "network", scalaType: "String", required: true},
+			{name: "table", scalaType: "String", required: false},
+			{name: "minConns", scalaType: "Int", required: false},
+			{name: "maxConns", scalaType: "Int", required: false},
+			{name: "maxBytes", scalaType: "Option<Long>", required: false},
+			{name: "initTimeout", scalaType: "FiniteDuration", required: false},
+			{name: "getTimeout", scalaType: "FiniteDuration", required: false},
+			{name: "setTimeout", scalaType: "FiniteDuration", required: false},
+		]
+		exampleConfigs: ["config/shared-cache.cue"]
 	}
 	QueryParamSwitch: {
 		tomlType:        "QueryParamSwitch"

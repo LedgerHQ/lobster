@@ -360,6 +360,16 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         """{ type = "OutlierDetection", remote = "leaf" }"""
       ),
       (
+        "Postgresql",
+        "postgresql",
+        classOf[RemoteDesc.Postgresql],
+        "leaf",
+        "BuiltIn",
+        true,
+        true,
+        """{ type = "Postgresql", name = "db", connectionUri = "postgresql://localhost/lobster", network = "evm:1" }"""
+      ),
+      (
         "Deny",
         "deny",
         RemoteDesc.Deny.getClass,
@@ -479,9 +489,10 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         remotes = qp.remotes.map(b => b.copy(remote = inlineRefs(b.remote, backends))),
         default = inlineRefs(qp.default, backends)
       )
-    case rw: RemoteDesc.Rewrite          => rw.copy(remote = inlineRefs(rw.remote, backends))
-    case in: RemoteDesc.Instrumented     => in.copy(remote = inlineRefs(in.remote, backends))
-    case ca: RemoteDesc.Cache            => ca.copy(remote = inlineRefs(ca.remote, backends))
+    case rw: RemoteDesc.Rewrite      => rw.copy(remote = inlineRefs(rw.remote, backends))
+    case in: RemoteDesc.Instrumented => in.copy(remote = inlineRefs(in.remote, backends))
+    case ca: RemoteDesc.Cache        =>
+      ca.copy(remote = inlineRefs(ca.remote, backends), store = ca.store.map(inlineRefs(_, backends)))
     case bp: RemoteDesc.Backpressure     => bp.copy(remote = inlineRefs(bp.remote, backends))
     case od: RemoteDesc.OutlierDetection => od.copy(remote = inlineRefs(od.remote, backends))
     case mf: RemoteDesc.MethodFilter     => mf.copy(remote = inlineRefs(mf.remote, backends))

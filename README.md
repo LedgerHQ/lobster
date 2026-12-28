@@ -304,8 +304,9 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 - **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — replays JSON-RPC error responses on `fallback`, except codes in `nonFailoverErrorCodes` (empty by default).
 - **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
-- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s", [store = "db"] }` — caches successful responses in memory, or in a [store](#shared-cache), and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
+- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s", [store = "db"] }` — caches successful responses in memory, or in [another remote](#shared-cache), and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
+- **Postgresql**: `{ type = "Postgresql", name = "...", connectionUri = "postgresql://...", network = "evm:1", [table = "..."], [maxBytes = N] }` — a `store` for `Cache`, shared between instances. See [Shared Cache](#shared-cache).
 - **Deny**: `{ type = "Deny" }` — as the `default` of a `Switch`, only the switch branches are allowed.
 - **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — each pattern is a regex that matches the full method name.
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or `"reference_name"`
@@ -350,11 +351,12 @@ Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstrea
 
 #### Shared Cache
 
-A store keeps the responses of `Cache` remotes outside the process, so that several Lobster instances share them. Declare it in `[remote.stores]`, next to `backends` and `frontends`, and name it in the `Cache`. `Postgresql` is the only type of store.
+A `Cache` with a `store` keeps its responses in another remote instead of memory, so that several Lobster instances share them. `Postgresql` is a remote that stores responses in a table.
 
 ```toml
-[remote.stores.db]
+[remote.backends.db]
 type = "Postgresql"
+name = "db"
 connectionUri = "postgresql://lobster@db.example.com:5432/lobster?sslmode=require"
 network = "evm:1"
 
@@ -374,8 +376,17 @@ ttl = "5s"
 
 With memory in front of Postgres, an answer can be as old as the two `ttl` added together.
 
-| Field | Default | Meaning |
+`store` accepts any remote, so the usual blocks work in front of the database. For example, `OutlierDetection` stops using a database that fails or times out too often:
+
+```toml
+[remote.backends.db-safe]
+type = "OutlierDetection"
+remote = "db"         # then use store = "db-safe" in the Cache
+```
+
+| `Postgresql` field | Default | Meaning |
 | --- | --- | --- |
+| `name` | required | Name in logs and metrics |
 | `connectionUri` | required | Without a password in the URI, Lobster reads `PGPASSWORD` |
 | `network` | required | Name of the chain, for example `evm:1` |
 | `table` | `"lobster_cache"` | Table name. Lobster creates the table if it does not exist |
@@ -384,11 +395,10 @@ With memory in front of Postgres, an answer can be as old as the two `ttl` added
 | `initTimeout` | `"5s"` | Time to open a connection and create the table |
 | `getTimeout` | `"1s"` | The most time that a read can add to a request |
 | `setTimeout` | `"2s"` | Time for a write. Writes run in the background |
-| `skipSchemaSetup` | `false` | Use an existing table. Lobster does not create it and never deletes rows |
 
 `network` is part of the key, so instances for different chains can share a table. Two chains with the same `network` and the same `Cache` name would read each other's responses.
 
-Lobster does not need the database to start or to serve requests. When the database is slow or down, reads are misses and writes are dropped. Lobster then tries to connect again every 1 to 10 seconds.
+Lobster does not need the database to start or to serve requests. It checks the database every 5 seconds. While the check fails, requests go to `remote` directly. A read that fails or takes longer than `getTimeout` is a miss, and a write that fails is dropped.
 
 One batch reads about 16 MiB from the database at most. The responses over that limit are misses.
 
@@ -458,7 +468,7 @@ The tool replaces `${ENV_VAR}` placeholders with a dummy value before validation
 
 ### Metrics
 
-Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also add a `layer` attribute (`frontend` or `backend`). Server instruments (`lobster_incoming_*` and `lobster_ws_*`) carry `user_agent.name` instead.
+Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also add a `layer` attribute (`frontend`, `backend`, or `store` for a `Postgresql`). Server instruments (`lobster_incoming_*` and `lobster_ws_*`) carry `user_agent.name` instead.
 
 | Metric | Type | Extra attributes | Meaning |
 |--------|------|------------------|---------|

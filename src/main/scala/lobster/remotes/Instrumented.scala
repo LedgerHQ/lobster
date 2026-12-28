@@ -16,11 +16,12 @@ import scala.annotation.tailrec
 import scribe.cats.io.*
 
 enum Layer:
-  case Frontend, Backend
+  case Frontend, Backend, Store
 
   def value: String = this match
     case Frontend => "frontend"
     case Backend  => "backend"
+    case Store    => "store"
 
 case class Instrumented(name: String, layer: Layer, instruments: Instruments, downstream: Remote) extends Remote {
   private def methodAttribute(req: RPCRequest, id: RequestID): Attribute[String] =
@@ -42,7 +43,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
           val methodAttr = methodAttribute(req, id)
           instruments.requestCount.inc(success + methodAttr) *>
             instruments.responseBytes.record(bytes, base + methodAttr)
-      case Layer.Backend =>
+      case Layer.Backend | Layer.Store =>
         (req, id, _) => instruments.requestCount.inc(success + methodAttribute(req, id))
 
   private val recordError: (RPCRequest, RequestID) => IO[Unit] =
@@ -78,7 +79,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
                 loop(0, pendingBytes, Nil)
           go(stream, 0L).stream
 
-      case Layer.Backend =>
+      case Layer.Backend | Layer.Store =>
         (req, stream) =>
           def go(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
             s.pull.uncons.flatMap:

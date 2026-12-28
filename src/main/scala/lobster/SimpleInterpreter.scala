@@ -10,6 +10,7 @@ import cats.effect.*
 import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
+import lobster.cache.RemoteStore
 import lobster.cache.ResponseCache
 import lobster.circe.given
 import lobster.desc.BackpressureStrategyDesc
@@ -17,6 +18,7 @@ import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.LoadBalancerStrategyDesc
 import lobster.desc.RemoteDesc
+import lobster.postgres.PostgresRemote
 import lobster.remotes.*
 import lobster.streams.decode
 import org.http4s.*
@@ -29,7 +31,7 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 import scribe.cats.io.*
 
-class SimpleInterpreter(meter: Meter[IO], memory: ResponseCache, stores: Map[String, ResponseCache] = Map.empty) {
+class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
   def compileHealthCheckAction(
       client: Client[IO],
@@ -251,16 +253,19 @@ class SimpleInterpreter(meter: Meter[IO], memory: ResponseCache, stores: Map[Str
         }
 
       case remote: RemoteDesc.Cache =>
-        next(remote.remote).flatMap { child =>
-          val cache = remote.store.fold(memory.pure[IO])(name =>
-            stores.get(name).liftTo[IO](IllegalArgumentException(s"Undefined store: $name"))
+        for
+          child     <- next(remote.remote)
+          responses <- remote.store.fold(Eff.fromIO(IO.pure(cache)))(store =>
+            next(store).flatMap(store => Eff.fromResourceIO(RemoteStore.resource(store, cache.maxBytes)))
           )
-          for
-            store       <- Eff.fromIO(cache)
-            instruments <- Eff.fromIO(Instruments.init(meter))
-            cached      <- Eff.fromResourceIO(Cached.resource(child, store, remote.ttl, remote.name, instruments))
-          yield cached
-        }
+          instruments <- Eff.fromIO(Instruments.init(meter))
+          cached      <- Eff.fromResourceIO(Cached.resource(child, responses, remote.ttl, remote.name, instruments))
+        yield cached
+
+      case remote: RemoteDesc.Postgresql =>
+        Eff.fromResourceIO(
+          PostgresRemote.resource(remote).flatMap(Instrumented.init(meter, remote.name, Layer.Store, _))
+        )
 
       case remote: RemoteDesc.Backpressure =>
         next(remote.remote).flatMap { child =>
@@ -283,6 +288,7 @@ class SimpleInterpreter(meter: Meter[IO], memory: ResponseCache, stores: Map[Str
           case d: RemoteDesc.Instrumented => d.name
           case d: RemoteDesc.Cache        => d.name
           case d: RemoteDesc.Backpressure => d.name
+          case d: RemoteDesc.Postgresql   => d.name
           case _                          => "outlier_detection"
         next(remote.remote).flatMap { child =>
           for

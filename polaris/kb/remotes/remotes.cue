@@ -205,7 +205,7 @@ remoteGuides: {
 		summary: "Records OpenTelemetry request, batch, and health metrics for a wrapped remote."
 		behavior: """
 			`Instrumented` records `lobster_incoming_request_number`, `lobster_remote_batch_number`, `lobster_remote_batch_duration`, `lobster_remote_request_number`, and `lobster_remote_health`.
-			Lobster wraps every frontend (`layer="frontend"`) and every endpoint (`layer="backend"`) by default.
+			Lobster wraps every frontend (`layer="frontend"`) and every endpoint (`layer="backend"`) by default. A `Postgresql` endpoint has `layer="store"`.
 			An explicit `Instrumented` node adds `layer="backend"` metrics on any intermediate combinator.
 			"""
 		whenToUse: "Use `Instrumented` to monitor an intermediate combinator such as a `LoadBalancer` or `JrpcFailover`."
@@ -227,10 +227,10 @@ remoteGuides: {
 			On a hit, `Cache` splices the caller `id` into the cached bytes without JSON re-parsing.
 			On concurrent HTTP misses, one supervised upstream producer streams frames into a shared `Singleflight` flight (backed by `Broadcast` / `ReplayTopic`) while all callers (initiator and followers) read uniformly (no `TTFB -> BodyEnd` gap, no duplicate buffering or `cache.put`).
 			Set `ttl = "0s"` for pure in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: use `Cache` with `ttl = "0s"`, or point an existing outer `Cache` directly at the former `Coalesce` child and drop `batchObjectMaxBytes`).
-			Without `store`, responses stay in memory (Caffeine). With `store = "db"`, they go to the store that `[remote.stores.db]` declares, and other Lobster instances can read them.
+			Without `store`, responses stay in memory (Caffeine). With `store = "db"`, they go to the remote `db`, such as a `Postgresql`, and other Lobster instances can read them.
 			To read from memory first, put a `Cache` without `store` in front of a `Cache` with a store. An answer can then be as old as the two `ttl` added together.
-			A Postgres store deletes expired responses every 5 minutes, then the oldest ones if it is over its `maxBytes`.
-			When a store is slow or down, reads are misses and writes are dropped: requests go upstream.
+			`store` is a remote like any other: put `OutlierDetection` or a `Switch` in front of it if you need to.
+			When the store is slow or down, reads are misses and writes are dropped: requests go upstream.
 			Errored responses, duplicate-ID batch items, and responses over `cache.maxBytes` (default 64 MiB) are not cached.
 			`Cache` records `lobster_remote_cache_hit_number` with `outcome` (`hit`, `coalesced`, or `miss`).
 			"""
@@ -242,8 +242,36 @@ remoteGuides: {
 			ttl = "10s"
 			remote = "eth_node"
 			"""
-		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/core/Broadcast.scala", "src/main/scala/lobster/core/ReplayTopic.scala", "src/main/scala/lobster/cache/FlightRouter.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/main/scala/lobster/postgres/PostgresCache.scala", "src/main/scala/lobster/desc/StoreDesc.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
-		reviewedAt: "2026-12-24"
+		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/core/Broadcast.scala", "src/main/scala/lobster/core/ReplayTopic.scala", "src/main/scala/lobster/cache/FlightRouter.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/main/scala/lobster/cache/RemoteStore.scala", "src/test/scala/lobster/remotes/CachedTest.scala", "src/test/scala/lobster/cache/RemoteStoreTest.scala"]
+		reviewedAt: "2026-12-28"
+	}
+
+	Postgresql: {
+		summary: "Keeps the responses of `Cache` remotes in a Postgres table that all Lobster instances share."
+		behavior: """
+			Use it as the `store` of a `Cache`. It answers a call with the stored response, or with an empty result.
+			`network` is part of the key, so instances for different chains can share a table.
+			A health check creates the table if it does not exist, and runs again every 5 seconds. While it fails, `Cache` does not use the store.
+			A read that takes longer than `getTimeout` is a miss. Writes run in the background, for `setTimeout` at most.
+			Every 5 minutes, it deletes expired responses, then the oldest ones if they take more than `maxBytes`.
+			"""
+		whenToUse: "Use `Postgresql` when several Lobster instances ask a paid or slow upstream for the same data."
+		minimalToml: """
+			[remote.backends.db]
+			type = "Postgresql"
+			name = "db"
+			connectionUri = "postgresql://lobster@db.example.com:5432/lobster"
+			network = "evm:1"
+
+			[remote.backends.shared]
+			type = "Cache"
+			name = "blocks"
+			store = "db"
+			remote = "eth_node"
+			ttl = "1h"
+			"""
+		about:      ["src/main/scala/lobster/postgres/PostgresRemote.scala", "src/main/scala/lobster/desc/PostgresUri.scala", "src/main/scala/lobster/cache/RemoteStore.scala", "src/test/scala/lobster/postgres/PostgresRemoteTest.scala"]
+		reviewedAt: "2026-12-28"
 	}
 
 	Backpressure: {

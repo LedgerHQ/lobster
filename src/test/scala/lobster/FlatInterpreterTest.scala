@@ -11,9 +11,7 @@ import lobster.desc.FrontendDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.PostgresUri
 import lobster.desc.RemoteDesc
-import lobster.desc.StoreDesc
 import lobster.desc.TopologyDesc
-import lobster.postgres.PostgresCache
 import lobster.remotes.Cached
 import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
@@ -139,23 +137,22 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("a Cache with a store uses it, and the Cache in front of it stays in memory") {
+  test("a Cache with a store reads it through the blocks in front of it, and other caches stay in memory") {
     val uri      = PostgresUri.parse("postgresql://lobster@localhost:1/lobster").fold(fail(_), identity)
     val topology = TopologyDesc(
       frontends = Map("f" -> FrontendDesc(Uri.Path.unsafeFromString("/"), RemoteDesc.Ref("local"))),
       backends = Map(
-        "ep1"    -> ep1,
-        "shared" -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), 1.hour, "shared", store = Some("db")),
-        "local"  -> RemoteDesc.Cache(RemoteDesc.Ref("shared"), 5.seconds, "local")
-      ),
-      stores = Map("db" -> StoreDesc.Postgresql(uri, network = "evm:1"))
+        "ep1"     -> ep1,
+        "db"      -> RemoteDesc.Postgresql("db", uri, network = "evm:1"),
+        "db-safe" -> RemoteDesc.OutlierDetection(RemoteDesc.Ref("db")),
+        "shared"  -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), 1.hour, "shared", Some(RemoteDesc.Ref("db-safe"))),
+        "local"   -> RemoteDesc.Cache(RemoteDesc.Ref("shared"), 5.seconds, "local")
+      )
     )
     MultiInterpreter(testMeter, testCacheDesc).runA(topology).use { resolved =>
       IO {
-        val inPostgres = resolved.http.values.toList
-          .flatMap(f => collectCaches(f.remote))
-          .map(_.cache.isInstanceOf[PostgresCache])
-        assertEquals(inPostgres, List(false, true))
+        val stores = resolved.http.values.toList.flatMap(f => collectCaches(f.remote)).map(_.cache.remote)
+        assertEquals(stores.map(_.map(_.getClass.getSimpleName)), List(None, Some("OutlierDetection")))
       }
     }
   }

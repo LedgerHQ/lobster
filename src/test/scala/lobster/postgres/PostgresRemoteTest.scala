@@ -17,6 +17,8 @@ import lobster.CompletedResponse
 import lobster.Fixtures
 import lobster.RemoteClient
 import lobster.RequestID
+import lobster.StoreCall
+import lobster.cache.RemoteStore
 import lobster.cache.ResponseCache.Entry
 import lobster.cache.ResponseCache.Key
 import lobster.desc.*
@@ -29,7 +31,7 @@ import scala.util.Using
 /**
  * Runs against a real Postgres 17, started from the binaries of `embedded-postgres` (no Docker).
  */
-class PostgresCacheTest extends CatsEffectSuite {
+class PostgresRemoteTest extends CatsEffectSuite {
 
   private def startPostgres(port: Int = 0): Resource[IO, EmbeddedPostgres] =
     Resource.make(IO.blocking(EmbeddedPostgres.builder().setPort(port).start()))(pg => IO.blocking(pg.close()))
@@ -42,8 +44,9 @@ class PostgresCacheTest extends CatsEffectSuite {
 
   private def newTable(): String = s"cache_${tables.incrementAndGet()}"
 
-  private def descOf(port: Int, table: String): StoreDesc.Postgresql =
-    StoreDesc.Postgresql(
+  private def descOf(port: Int, table: String): RemoteDesc.Postgresql =
+    RemoteDesc.Postgresql(
+      name = "db",
       connectionUri = PostgresUri.parse(s"postgresql://postgres@localhost:$port/postgres").fold(fail(_), identity),
       network = "evm:1",
       table = table,
@@ -51,9 +54,19 @@ class PostgresCacheTest extends CatsEffectSuite {
       maxConns = 4
     )
 
-  private def descOf(table: String): StoreDesc.Postgresql = descOf(database().getPort, table)
+  private def descOf(table: String): RemoteDesc.Postgresql = descOf(database().getPort, table)
 
-  private def open(desc: StoreDesc.Postgresql): Resource[IO, PostgresCache] = PostgresCache.resource("store", desc)
+  // What a `Cache` sees of the remote.
+  private final class Store(remote: PostgresRemote, val cache: RemoteStore):
+    export cache.getAll
+    export cache.put
+    export remote.cleanUp
+    export remote.pending
+
+  private def open(desc: RemoteDesc.Postgresql): Resource[IO, Store] =
+    PostgresRemote
+      .resource(desc)
+      .flatMap(remote => RemoteStore.resource(remote, 64L * 1024 * 1024).map(Store(remote, _)))
 
   private def sql[A](run: Connection => A): IO[A] =
     IO.blocking(Using.resource(database().getPostgresDatabase.getConnection)(run))
@@ -77,18 +90,28 @@ class PostgresCacheTest extends CatsEffectSuite {
 
   private def key(method: String, params: Json*): Key = Key("cache", method, Some(Json.fromValues(params)))
 
-  private val bytes = """{"id":7,"result":"é"}""".getBytes("UTF-8")
+  private def responseOf(result: String): Array[Byte] = s"""{"id":7,"result":"$result"}""".getBytes("UTF-8")
 
-  extension (cache: PostgresCache)
+  private val idBounds = (1, 7)
+  private val bytes    = responseOf("é")
+
+  // The remote answers with the id of the call, so the id is not the stored one.
+  private def withoutId(entry: Entry): List[Byte] =
+    (entry.bytes.take(entry.bounds._1) ++ entry.bytes.drop(entry.bounds._2)).toList
+
+  extension (cache: Store)
     private def store(key: Key, ttl: FiniteDuration = 1.minute, metadata: Option[Chunk[Byte]] = None) =
-      cache.put(key, bytes, (1, 7), ttl, metadata)
+      cache.put(key, bytes, idBounds, ttl, metadata)
 
     // Writes are in the background, and the first ones are dropped until the store is online.
     private def stored(key: Key, ttl: FiniteDuration = 1.minute): IO[Unit] =
       eventually(cache.store(key, ttl) *> cache.getAll(List(key)))(_.nonEmpty).void
 
   private def assertEntry(entry: Option[Entry], metadata: Option[Chunk[Byte]] = None): Unit =
-    assertEquals(entry.map(e => (e.bytes.toList, e.bounds, e.metadata)), Some((bytes.toList, (1, 7), metadata)))
+    assertEquals(
+      entry.map(e => (withoutId(e), e.bounds, e.metadata)),
+      Some((withoutId(Entry(bytes, idBounds)), idBounds, metadata))
+    )
 
   test("two instances share the responses, with their id position and metadata") {
     val table    = newTable()
@@ -110,9 +133,9 @@ class PostgresCacheTest extends CatsEffectSuite {
     open(descOf(newTable())).use { cache =>
       for
         _     <- cache.stored(k)
-        _     <- cache.put(k, "new".getBytes, (0, 1), 1.minute, None)
-        found <- eventually(cache.getAll(List(k)))(_.get(k).exists(_.bytes.length == 3))
-      yield assertEquals(found(k).bounds, (0, 1))
+        _     <- cache.put(k, responseOf("new"), idBounds, 1.minute, None)
+        found <- eventually(cache.getAll(List(k)))(_.get(k).exists(_.bytes.length == responseOf("new").length))
+      yield assertEquals(withoutId(found(k)), withoutId(Entry(responseOf("new"), idBounds)))
     }
   }
 
@@ -138,10 +161,12 @@ class PostgresCacheTest extends CatsEffectSuite {
     }
   }
 
+  private def rowKey(network: String, cacheName: String, method: String, params: Option[Json]): String =
+    val call = Fixtures.mkJrpcRequest(method, 1).copy(params = params)
+    PostgresRemote.keyOf(network, CachedTest.httpRequestOf(call).copy(store = Some(StoreCall(cacheName))), call)
+
   test("a network and a cache name that contain the separator do not mix with others") {
-    def row(network: String, cacheName: String) =
-      PostgresCache.RowId.of(network, key("eth_a").copy(cacheName = cacheName))
-    assertNotEquals(row("evm:1", "archive:cache"), row("evm:1:archive", "cache"))
+    assertNotEquals(rowKey("evm:1", "archive:cache", "m", None), rowKey("evm:1:archive", "cache", "m", None))
   }
 
   test("a table can have the name of an SQL keyword, or capital letters") {
@@ -153,13 +178,13 @@ class PostgresCacheTest extends CatsEffectSuite {
   }
 
   test("a large read stops after 16 MiB, and a response larger than that is still found") {
-    val large = Array.fill(9 * 1024 * 1024)('x'.toByte)
-    val huge  = Array.fill(20 * 1024 * 1024)('x'.toByte)
+    val large = responseOf("x" * (9 * 1024 * 1024))
+    val huge  = responseOf("x" * (20 * 1024 * 1024))
     val keys  = List("a", "b", "c").map(key(_))
     val desc  = descOf(newTable()).copy(getTimeout = 10.seconds, setTimeout = 10.seconds)
     open(desc).use { cache =>
       def storeBytes(k: Key, value: Array[Byte]) =
-        cache.put(k, value, (0, 1), 1.minute, None) *> eventually(cache.getAll(List(k)))(_.nonEmpty)
+        cache.put(k, value, idBounds, 1.minute, None) *> eventually(cache.getAll(List(k)))(_.nonEmpty)
       for
         _     <- cache.stored(key("warm-up"))
         _     <- keys.traverse_(storeBytes(_, large))
@@ -173,17 +198,14 @@ class PostgresCacheTest extends CatsEffectSuite {
   }
 
   test("a row key does not depend on the order of object fields, and hides unsafe method names") {
-    def row(method: String, params: Json*) = PostgresCache.RowId.of("evm:1", key(method, params*))
+    def row(method: String, params: Json*) = rowKey("evm:1", "cache", method, Some(Json.fromValues(params)))
     assertEquals(row("m", Json.obj("a" := 1, "b" := 2)), row("m", Json.obj("b" := 2, "a" := 1)))
-    assertEquals(row("eth_call").partition, "evm:1:cache")
-    assert(row("eth_call").range.startsWith("eth_call:"))
-    assert(row("a\u0000b").range.startsWith("other:"))
-    assert(row("x" * 10_000).range.length < 100)
+    assert(row("eth_call").startsWith("evm:1:cache:eth_call:"))
+    assert(row("a\u0000b").startsWith("evm:1:cache:other:"))
+    assert(row("x" * 10_000).length < 100)
     assertNotEquals(row("a\u0000b"), row("a\u0000c"))
-    assertNotEquals(
-      PostgresCache.RowId.of("evm:1", Key("cache", "m", None)),
-      PostgresCache.RowId.of("evm:1", Key("cache", "m", Some(Json.Null)))
-    )
+    assertNotEquals(row("m", "\ud800".asJson), row("m", "?".asJson))
+    assertNotEquals(rowKey("evm:1", "cache", "m", None), rowKey("evm:1", "cache", "m", Some(Json.Null)))
   }
 
   test("a method name that Postgres cannot store as text is cached like the others") {
@@ -222,7 +244,7 @@ class PostgresCacheTest extends CatsEffectSuite {
           Using.resource(c.createStatement()) { s =>
             keys.foreach { (age, _) =>
               s.executeUpdate(
-                s"UPDATE $table SET created_at = now() - interval '$age min' WHERE range_key LIKE 'age_$age:%'"
+                s"UPDATE $table SET created_at = now() - interval '$age min' WHERE key LIKE '%:age_$age:%'"
               )
             }
           }
@@ -260,40 +282,45 @@ class PostgresCacheTest extends CatsEffectSuite {
     List.fill(6)(open(descOf(table))).sequence.use(_.parTraverse_(_.stored(key("eth_a"))))
   }
 
-  test("skipSchemaSetup does not create the table, and the store starts when somebody else does") {
+  test("a read over getTimeout is a miss, and the next read uses the database again") {
     val table = newTable()
-    open(descOf(table).copy(skipSchemaSetup = true)).use { cache =>
+    val k     = key("eth_a")
+    open(descOf(table).copy(getTimeout = 300.millis)).use { cache =>
       for
-        _     <- IO.sleep(500.millis)
-        early <- count(table).attempt
-        _     <- open(descOf(table)).use(_.stored(key("eth_a")))
-        _     <- cache.stored(key("eth_b"))
-      yield assert(early.isLeft)
+        _    <- cache.stored(k)
+        slow <- sql { c =>
+          c.setAutoCommit(false)
+          Using.resource(c.createStatement())(s => { val _ = s.execute(s"LOCK TABLE $table") })
+          val read = cache.getAll(List(k)).timed.unsafeRunSync()(using munitIORuntime)
+          c.rollback()
+          read
+        }
+        found <- cache.getAll(List(k))
+      yield
+        assertEquals(slow._2.size, 0)
+        assert(slow._1 < 1.second, slow._1.toString)
+        assertEntry(found.get(k))
     }
   }
 
-  test("a slow database costs at most getTimeout once, then reads are immediate misses until it answers again") {
+  test("a write that fails does not stop the reads") {
     val table = newTable()
     val k     = key("eth_a")
-    val desc  = descOf(table).copy(getTimeout = 300.millis)
-    open(desc).use { cache =>
+    open(descOf(table)).use { cache =>
       for
-        _      <- cache.stored(k)
-        locked <- sql { c =>
-          c.setAutoCommit(false)
-          Using.resource(c.createStatement())(s => { val _ = s.execute(s"LOCK TABLE $table") })
-          val timings = (cache.getAll(List(k)).timed, cache.getAll(List(k)).timed).tupled
-            .unsafeRunSync()(using munitIORuntime)
-          c.rollback()
-          timings
+        _ <- cache.stored(k)
+        _ <- sql { c =>
+          Using.resource(c.createStatement()) { s =>
+            s.execute(s"ALTER TABLE $table ADD CONSTRAINT full_disk CHECK (key LIKE '%eth_a%')")
+          }
         }
-        ((slow, first), (fast, second)) = locked
-        found <- eventually(cache.getAll(List(k)))(_.nonEmpty)
+        _     <- List.range(0, 20).traverse_(i => cache.store(key(s"eth_b$i")))
+        found <- cache.getAll(List(k)).replicateA(20)
+        _     <- eventually(cache.pending)(_ == 0L)
+        rows  <- count(table)
       yield
-        assertEquals((first.size, second.size), (0, 0))
-        assert(slow < 1.second, slow.toString)
-        assert(fast < 100.millis, fast.toString)
-        assertEntry(found.get(k))
+        assert(found.forall(_.contains(k)))
+        assertEquals(rows, 1)
     }
   }
 
@@ -314,44 +341,25 @@ class PostgresCacheTest extends CatsEffectSuite {
     }
   }
 
-  // Three 30 MiB writes do not fit in the 64 MiB budget: the third one is dropped.
-  test("a write that timed out keeps its place in the budget until its thread ends") {
+  test("over 64 MiB of pending writes, new responses are not kept") {
     val table = newTable()
     val big   = Array.fill(30 * 1024 * 1024)('x'.toByte)
-    val desc  = descOf(table).copy(setTimeout = 300.millis)
-    open(desc).use { cache =>
+    open(descOf(table).copy(setTimeout = 10.seconds)).use { cache =>
       for
         _       <- cache.stored(key("eth_a"))
         pending <- sql { c =>
           c.setAutoCommit(false)
           Using.resource(c.createStatement())(s => { val _ = s.execute(s"LOCK TABLE $table") })
-          val sizes = (List("b", "c", "d").traverse_(m => cache.put(key(m), big, (0, 1), 1.minute, None)) *>
-            cache.pending.product(IO.sleep(600.millis) *> cache.pending)).unsafeRunSync()(using munitIORuntime)
-          c.rollback()
-          sizes
-        }
-        _ <- eventually(cache.pending)(_ == 0L)
-      yield
-        val twoWrites = 2L * big.length
-        assert(pending._1 >= twoWrites && pending._1 < twoWrites + 1000, pending.toString)
-        assertEquals(pending._2, pending._1)
-    }
-  }
-
-  test("the parameters of a request that waits for its write do not stay in memory, and its row id counts") {
-    val table = newTable()
-    open(descOf(table)).use { cache =>
-      for
-        _       <- cache.stored(key("eth_a"))
-        pending <- sql { c =>
-          c.setAutoCommit(false)
-          Using.resource(c.createStatement())(s => { val _ = s.execute(s"LOCK TABLE $table") })
-          val size = (cache.store(key("eth_b", ("x" * 100_000).asJson)) *> cache.pending)
-            .unsafeRunSync()(using munitIORuntime)
+          val size = (List("b", "c", "d").traverse_(m => cache.put(key(m), big, (0, 1), 1.minute, None)) *>
+            IO.sleep(300.millis) *> cache.pending).unsafeRunSync()(using munitIORuntime)
           c.rollback()
           size
         }
-      yield assert(pending > bytes.length && pending < 1000, pending.toString)
+        _    <- eventually(cache.pending)(_ == 0L)
+        rows <- count(table)
+      yield
+        assertEquals(pending, 2L * big.length)
+        assertEquals(rows, 3)
     }
   }
 
@@ -374,7 +382,7 @@ class PostgresCacheTest extends CatsEffectSuite {
     }
   }
 
-  test("starts without the database, then follows it when it comes, goes and comes back") {
+  test("starts without the database, then follows it when it comes, goes and comes back empty") {
     val k = key("eth_a")
     for
       port <- IO.blocking(Using.resource(java.net.ServerSocket(0))(_.getLocalPort))
@@ -382,13 +390,11 @@ class PostgresCacheTest extends CatsEffectSuite {
         for
           before <- cache.getAll(List(k)).timed
           _      <- startPostgres(port).use(_ => cache.stored(k))
-          _      <- cache.getAll(List(k)) // goes offline
-          down   <- cache.getAll(List(k)).timed
+          _      <- eventually(cache.getAll(List(k)).timed)((time, found) => found.isEmpty && time < 50.millis)
           _      <- startPostgres(port).use(_ => cache.stored(k))
         yield
-          assertEquals((before._2.size, down._2.size), (0, 0))
+          assertEquals(before._2.size, 0)
           assert(before._1 < 100.millis, before._1.toString)
-          assert(down._1 < 100.millis, down._1.toString)
       }
     yield ()
   }
@@ -400,7 +406,9 @@ class PostgresCacheTest extends CatsEffectSuite {
     def lobster(result: Int): Resource[IO, RemoteClient] =
       open(descOf(table))
         .evalTap(_.stored(key("warm-up")))
-        .flatMap(Cached.resource(CachedTest.CountingMock(AtomicInteger(0), result), _, 1.minute, "cache"))
+        .flatMap(store =>
+          Cached.resource(CachedTest.CountingMock(AtomicInteger(0), result), store.cache, 1.minute, "cache")
+        )
         .map(RemoteClient(_))
 
     def call(client: RemoteClient, id: Int): IO[CompletedResponse] =
