@@ -4,7 +4,7 @@
 
 package lobster.response
 
-import Framing.Phase
+import ResponseStream.Phase
 import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.std.Semaphore
@@ -26,17 +26,17 @@ private[response] def synchronize(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, R
         if idx == chunk.size then Pull.pure(phase)
         else
           val frame = chunk(idx)
-          val edge  = Framing.step(phase, frame)
-          if edge.interrupts(phase) then Pull.raiseError[IO](Framing.invalid)
+          val next  = phase.step(frame)
+          if next == Phase.Invalid then Pull.raiseError[IO](ResponseStream.invalid)
           else
             val before = if phase == Phase.Idle then Pull.eval(acquire) else Pull.done
-            val after  = if edge.next == Phase.Idle then Pull.eval(release) else Pull.done
-            before >> Pull.output1(frame) >> after >> process(chunk, idx + 1, edge.next)
+            val after  = if next == Phase.Idle then Pull.eval(release) else Pull.done
+            before >> Pull.output1(frame) >> after >> process(chunk, idx + 1, next)
       def go(s: Stream[IO, ResponseFrame], phase: Phase): Pull[IO, ResponseFrame, Unit] =
         s.pull.uncons.flatMap:
-          case None if phase != Phase.Idle => Pull.raiseError[IO](Framing.truncated)
+          case None if phase != Phase.Idle => Pull.raiseError[IO](ResponseStream.truncated)
           case None                        => Pull.done
-          case Some((chunk, rest)) if phase == Phase.Idle && Framing.advance(chunk, phase).contains(Phase.Idle) =>
+          case Some((chunk, rest)) if phase == Phase.Idle && phase.advance(chunk) == Phase.Idle =>
             Pull.eval(acquire) >> Pull.output(chunk) >> Pull.eval(release) >> go(rest, Phase.Idle)
           case Some((chunk, rest)) => process(chunk, 0, phase).flatMap(next => go(rest, next))
       go(stream, Phase.Idle).stream.onFinalize(release)

@@ -290,20 +290,20 @@ private[response] def decode: Pipe[IO, Byte, ResponseFrame] =
 private[response] def recoverBetweenObjects(
     recover: (Throwable, Set[RequestID]) => Stream[IO, ResponseFrame]
 ): Pipe[IO, ResponseFrame, ResponseFrame] =
-  import Framing.Phase
+  import ResponseStream.Phase
   def go(s: Stream[IO, ResponseFrame], phase: Phase, answered: Set[RequestID]): Pull[IO, ResponseFrame, Unit] =
     s.pull.uncons.attempt.flatMap {
       case Right(Some((frames, rest))) =>
-        Framing.advance(frames, phase) match
-          case None       => Pull.raiseError[IO](Framing.invalid)
-          case Some(next) =>
+        phase.advance(frames) match
+          case Phase.Invalid => Pull.raiseError[IO](ResponseStream.invalid)
+          case next          =>
             val ids = frames.foldLeft(answered) {
               case (acc, ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _))      => acc + ctx.value
               case (acc, ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _)) => acc + ctx.value
               case (acc, _)                                                      => acc
             }
             Pull.output(frames) >> go(rest, next, ids)
-      case Right(None) if phase != Phase.Idle => Pull.raiseError[IO](Framing.truncated)
+      case Right(None) if phase != Phase.Idle => Pull.raiseError[IO](ResponseStream.truncated)
       case Right(None)                        => Pull.done
       case Left(e) if phase != Phase.Idle     => Pull.raiseError[IO](e)
       case Left(e)                            => recover(e, answered).pull.echo

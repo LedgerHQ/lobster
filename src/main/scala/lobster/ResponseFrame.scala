@@ -189,7 +189,7 @@ package response {
       expectedId: RequestID,
       targetId: RequestID
   ): Pipe[F, ResponseFrame, ResponseFrame] =
-    val checked = Framing.validate[F](Shape.Single)
+    val checked = ResponseStream.validate[F](Shape.Single)
     if targetId == expectedId then checked
     else
       def streamTail(s: Stream[F, ResponseFrame], ctx: IDContext.Found): Pull[F, ResponseFrame, Unit] =

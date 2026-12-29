@@ -26,9 +26,9 @@ private[response] object Retry:
   ): Stream[IO, ResponseFrame] =
     // None means that output has started. Never retry after forwarding the first byte.
     // Keep at most one candidate error until its ID arrives, then group requests, not payloads.
-    val decisions = Framing
+    val decisions = ResponseStream
       .perObject[Option[Vector[ResponseFrame]], Decision](
-        input.through(Framing.checked),
+        ResponseStream.checked(input),
         Some(Vector.empty)
       ) { (held, frame) =>
         def forward = (None, Some(Left(Chunk.singleton(frame))))

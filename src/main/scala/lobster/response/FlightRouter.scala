@@ -248,16 +248,11 @@ private[response] object FlightRouter:
       val actions = (Action.Evict(t) :: frames.map(Action.Publish(t, _)).toList) :+ Action.Complete(t)
       (st.copy(phase = Idle, remaining = st.remaining - t.id), actions)
 
-    val phase = st.phase match
-      case StreamingResult(_, _) | BufferingResult(_, _) => Framing.Phase.Result
-      case StreamingError(_) | BufferingError(_, _)      => Framing.Phase.Error
-      case Idle | Oversized | Skipping                   => Framing.Phase.Idle
-    val edge                                                                   = Framing.step(phase, frame)
     def begin(start: RouterState.Active => (RouterState.Active, List[Action])) =
       val (base, aborted) = st.phase match
-        case StreamingResult(t, _) if edge.interrupts(phase) =>
+        case StreamingResult(t, _) =>
           failStreaming(t, "upstream started new object before BodyEnd")
-        case StreamingError(t) if edge.interrupts(phase) =>
+        case StreamingError(t) =>
           failStreaming(t, "upstream started new object before ErrorBodyEnd")
         case _ => (st, Nil)
       val (next, actions) = start(base)

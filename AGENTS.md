@@ -28,7 +28,7 @@ context-specific — read the relevant one on demand when you touch matching fil
 
 - Use `observeCompleted` for metrics and `merge` for concurrent responses.
 - Use `collectSuccessful` or `tapSuccessful` with a byte limit for cache operations.
-- Keep frame iteration and object boundaries inside `lobster.response`. Use `Framing.step` for transitions.
+- Keep frame iteration inside `lobster.response`. Use `ResponseStream.perObject` for accumulation and `ResponseStream.Phase` for validation.
 - If an operation is missing, add it to `ResponseStream`. Test interrupted responses and different chunk boundaries.
 - Never expose raw frames through a conversion, a generic pipe, or a callback. Keep `TestStream` in test sources.
 

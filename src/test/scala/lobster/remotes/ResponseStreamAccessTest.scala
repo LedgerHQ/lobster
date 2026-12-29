@@ -22,6 +22,8 @@ class ResponseStreamAccessTest extends munit.FunSuite:
       )
     )
     assert(!typeChecks("(s: lobster.ResponseStream) => lobster.response.ResponseStream.raw(s)"))
+    assert(!typeChecks("lobster.response.ResponseStream.Phase.Idle"))
+    assert(!typeChecks("lobster.response.ResponseStream.perObject[Int, Int](fs2.Stream.empty, 0)((n, _) => (n, None))"))
     assert(!typeChecks("lobster.response.ResponseStream.wrap(fs2.Stream.empty)"))
     assert(!typeChecks("summon[lobster.ResponseStream <:< fs2.Stream[cats.effect.IO, lobster.ResponseFrame]]"))
   }

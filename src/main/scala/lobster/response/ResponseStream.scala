@@ -9,8 +9,11 @@ import cats.effect.Resource
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import fs2.Chunk
+import fs2.Pipe
 import fs2.Pull
+import fs2.RaiseThrowable
 import fs2.Stream
+import java.io.IOException
 import lobster.ErrorContext
 import lobster.ErrorSource
 import lobster.IDContext
@@ -82,7 +85,8 @@ object ResponseStream:
     Stream.chunk(ResponseFrame.withId(bytes, bounds, id, metadata))
 
   // A terminal frame can be a whole response. Never let it close another producer's prefix.
-  private def checked(s: Value): Stream[IO, ResponseFrame] = s.through(Framing.checked)
+  private[response] def checked(s: Stream[IO, ResponseFrame]): Stream[IO, ResponseFrame] =
+    s.through(validate[IO](Shape.Multiple))
 
   def concat(all: List[ResponseStream]): ResponseStream = Stream.emits(all).flatMap(checked)
 
@@ -154,5 +158,72 @@ object ResponseStream:
         finish: RequestOutcome => IO[Unit]
     ): ResponseStream = Observe.request(self, isFailure, start, finish)
 
-  private def tapEvents[A](batches: Stream[IO, Framing.Batch[A]])(f: A => IO[Unit]): ResponseStream =
+  private def tapEvents[A](batches: Stream[IO, Batch[A]])(f: A => IO[Unit]): ResponseStream =
     batches.evalTap(_.events.traverse_(f)).flatMap(b => Stream.chunk(b.chunk))
+
+  private[response] enum Phase:
+    case Idle, Result, Error, Invalid
+
+    def step(frame: ResponseFrame): Phase = frame match
+      case _: ResponseFrame.Header if this == Idle      => Result
+      case _: ResponseFrame.ErrorHeader if this == Idle => Error
+      case _: ResponseFrame.Body if this == Result      => Result
+      case _: ResponseFrame.ErrorBody if this == Error  => Error
+      // Local producers may emit a complete object in a single terminal frame.
+      case _: ResponseFrame.BodyEnd if this == Idle || this == Result     => Idle
+      case _: ResponseFrame.ErrorBodyEnd if this == Idle || this == Error => Idle
+      case _                                                              => Invalid
+
+    def advance(chunk: Chunk[ResponseFrame], shape: Shape = Shape.Multiple): Phase =
+      @scala.annotation.tailrec
+      def loop(i: Int, phase: Phase): Phase =
+        if i == chunk.size || phase == Invalid then phase
+        else
+          val next = phase.step(chunk(i))
+          if shape == Shape.Single && next == Idle && i + 1 < chunk.size then Invalid
+          else loop(i + 1, next)
+      loop(0, this)
+
+  private[response] def invalid   = new IOException("invalid response frame sequence")
+  private[response] def truncated = new IOException("remote stream ended mid-object")
+
+  private[response] def validate[F[_]: RaiseThrowable](shape: Shape): Pipe[F, ResponseFrame, ResponseFrame] =
+    def loop(s: Stream[F, ResponseFrame], phase: Phase, finished: Boolean): Pull[F, ResponseFrame, Unit] =
+      s.pull.uncons.flatMap:
+        case None if phase != Phase.Idle => Pull.raiseError[F](truncated)
+        case None                        => Pull.done
+        case Some(_) if finished         => Pull.raiseError[F](invalid)
+        case Some((chunk, tail))         =>
+          phase.advance(chunk, shape) match
+            case Phase.Invalid => Pull.raiseError[F](invalid)
+            case next          => Pull.output(chunk) >> loop(tail, next, shape == Shape.Single && next == Phase.Idle)
+    in => loop(in, Phase.Idle, finished = false).stream
+
+  private[response] final case class Batch[A](chunk: Chunk[ResponseFrame], events: List[A])
+  private final case class Cursor[A](phase: Phase, state: A)
+
+  // Observers can discard a broken prefix on a new header. Writers cannot retract bytes already sent.
+  private[response] def perObject[A, B](input: Stream[IO, ResponseFrame], initial: A)(
+      consume: (A, ResponseFrame) => (A, Option[B])
+  ): Stream[IO, Batch[B]] =
+    val idle = Cursor(Phase.Idle, initial)
+    input.chunks
+      .mapAccumulate(idle) { (cursor, chunk) =>
+        val events = List.newBuilder[B]
+        val next   = chunk.foldLeft(cursor) { (current, frame) =>
+          val base = frame match
+            case _: ResponseFrame.Header | _: ResponseFrame.ErrorHeader => idle
+            case _                                                      => current
+          base.phase.step(frame) match
+            case Phase.Invalid =>
+              frame match
+                case _: ResponseFrame.BodyEnd | _: ResponseFrame.ErrorBodyEnd => idle
+                case _                                                        => Cursor(Phase.Invalid, initial)
+            case phase =>
+              val (state, event) = consume(base.state, frame)
+              event.foreach(events += _)
+              if phase == Phase.Idle then idle else Cursor(phase, state)
+        }
+        (next, Batch(chunk, events.result()))
+      }
+      .map(_._2)
