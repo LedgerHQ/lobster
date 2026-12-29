@@ -236,6 +236,24 @@ backend = { type = "HttpEndpoint", name = "backend", uri = "${BACKEND_URI}" }
 LOG_LEVEL=INFO BACKEND_URI=http://backend:8545 java -jar target/lobster-uber.jar config.toml
 ```
 
+### Backend Authentication
+
+An `HttpEndpoint` or a `WsEndpoint` sends `authToken` in the `Authorization` header of each backend request (on the handshake for WebSocket). `authScheme` sets the format:
+
+| `authScheme`      | `authToken`                      | Header sent                    |
+| ----------------- | -------------------------------- | ------------------------------ |
+| `Basic` (default) | base64 of `user:password`        | `Authorization: Basic <token>` |
+| `Bearer`          | opaque token (API key, JWT, ...) | `Authorization: Bearer <token>`|
+
+Keep the token out of the file with an environment variable:
+
+```toml
+[remote.backends]
+api = { type = "HttpEndpoint", name = "api", uri = "https://api.example.com/rpc", authScheme = "Bearer", authToken = "${API_TOKEN}" }
+```
+
+With `authScheme = "Bearer"`, Lobster fails to start if `authToken` is empty or contains whitespace. Lobster does not forward the `Authorization` header of the client.
+
 ## 🌐 API Reference
 
 ### HTTP and WebSocket Endpoints
@@ -295,8 +313,8 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 
 #### Remote Types
 
-- **HttpEndpoint**: `{ type = "HttpEndpoint", name = "...", uri = "...", [path = "..."], [authToken = "..."], [version = "V1"|"V2"], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
-- **WsEndpoint**: `{ type = "WsEndpoint", name = "...", uri = "...", [authToken = "..."], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
+- **HttpEndpoint**: `{ type = "HttpEndpoint", name = "...", uri = "...", [path = "..."], [authToken = "..."], [authScheme = "Basic"|"Bearer"], [version = "V1"|"V2"], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
+- **WsEndpoint**: `{ type = "WsEndpoint", name = "...", uri = "...", [authToken = "..."], [authScheme = "Basic"|"Bearer"], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
 - **LoadBalancer**: `{ type = "LoadBalancer", remotes = [{ remote = "...", weight = N }] }`
 - **Switch**: `{ type = "Switch", remotes = [{ name = "method", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"], [routing = "Exact"|"Regexp"] }`
 - **QueryParamSwitch**: `{ type = "QueryParamSwitch", key = "...", remotes = [{ value = "...", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"] }`

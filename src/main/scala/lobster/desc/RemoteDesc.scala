@@ -49,6 +49,7 @@ object RemoteDesc:
       uri: String,
       path: String = "",
       authToken: String = "",
+      authScheme: AuthSchemeDesc = AuthSchemeDesc.Basic,
       healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
       version: Version = Version.V2,
       ignoreInvalidCert: Boolean = false,
@@ -60,6 +61,7 @@ object RemoteDesc:
       name: String,
       uri: String,
       authToken: String = "",
+      authScheme: AuthSchemeDesc = AuthSchemeDesc.Basic,
       healthDesc: HealthCheckDesc = HealthCheckDesc.AlwaysEnabled,
       ignoreInvalidCert: Boolean = false,
       timeout: Option[FiniteDuration] = None
