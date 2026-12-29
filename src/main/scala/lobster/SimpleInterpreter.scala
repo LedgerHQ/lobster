@@ -126,10 +126,10 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       uri         = Uri.unsafeFromString(remote.uri)
       uriWithPath = if remote.path.isEmpty then uri else uri.addPath(remote.path)
 
-      authedClient = BasicCredentials.fromString(remote.authToken) match
-        case Some(token) =>
-          Client.apply[IO](req => client.run(req.putHeaders(Authorization(token))))
-        case None => client
+      auth <- authorization(remote.name, remote.authToken)
+      authedClient = auth match
+        case Some(header) => Client.apply[IO](req => client.run(req.putHeaders(header)))
+        case None         => client
 
       check <- Eff.fromResourceIO(compileHealthCheck(authedClient, remote, remote.healthDesc))
       http  <- Eff.fromResourceIO(
@@ -150,10 +150,9 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
   private def buildWsEndpoint(remote: RemoteDesc.WsEndpoint, exposeMetadata: Boolean): Eff[Remote] =
     for
       wsClient <- Eff.fromResourceIO(LobsterWsClient.of(ignoreInvalidCert = remote.ignoreInvalidCert))
+      auth     <- authorization(remote.name, remote.authToken)
       uri     = Uri.unsafeFromString(remote.uri)
-      headers = BasicCredentials.fromString(remote.authToken) match
-        case Some(token) => Headers(Authorization(token))
-        case None        => Headers.empty
+      headers = auth.fold(Headers.empty)(Headers(_))
       check <- Eff.fromResourceIO(compileWsHealthCheck(wsClient, uri, headers, remote.healthDesc))
       ws = WsRemote(
         wsClient,
@@ -299,6 +298,10 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
     desc match
       case ref: RemoteDesc.Ref    => deref(ref)
       case desc: RemoteDesc.Value => inner(desc)
+
+  // A config file is already checked at parse time; this also covers a `RemoteDesc` built in code.
+  private def authorization(name: String, authToken: String): Eff[Option[Authorization]] =
+    Eff.fromIO(IO.fromEither(BackendAuth.header(authToken).leftMap(err => IllegalArgumentException(s"$name: $err"))))
 
   def runAndInstrument(
       name: String,

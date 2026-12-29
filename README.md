@@ -236,6 +236,25 @@ backend = { type = "HttpEndpoint", name = "backend", uri = "${BACKEND_URI}" }
 LOG_LEVEL=INFO BACKEND_URI=http://backend:8545 java -jar target/lobster-uber.jar config.toml
 ```
 
+### Backend Authentication
+
+An `HttpEndpoint` or a `WsEndpoint` sends `authToken` in the `Authorization` header of each backend request, health check, and WebSocket handshake.
+
+| `authToken`        | Header sent                     |
+| ------------------ | ------------------------------- |
+| `"Bearer <token>"` | `Authorization: Bearer <token>` |
+| `"Basic <base64>"` | `Authorization: Basic <base64>` |
+| empty or absent    | no header                       |
+
+`<base64>` is the base64 of `user:password`. Keep secrets out of the file with an environment variable:
+
+```toml
+[remote.backends]
+api = { type = "HttpEndpoint", name = "api", uri = "https://api.example.com/rpc", authToken = "Bearer ${API_TOKEN}" }
+```
+
+Lobster fails to start if `authToken` is not `<scheme> <credentials>` (for example a bare base64 value, or `Bearer ${API_TOKEN}` with an empty `API_TOKEN`) or contains control characters. Lobster does not forward the `Authorization` header of the client.
+
 ## 🌐 API Reference
 
 ### HTTP and WebSocket Endpoints

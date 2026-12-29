@@ -144,9 +144,15 @@ given Codec[RemoteDesc.HttpEndpoint] =
   Codec
     .derived[RemoteDesc.HttpEndpoint]
     .emap: endpoint =>
-      if endpoint.retries >= 0 then Right(endpoint)
-      else Left(s"retries must be non-negative, got ${endpoint.retries}")
-given Codec[RemoteDesc.WsEndpoint] = Codec.derived
+      if endpoint.retries < 0 then Left(s"retries must be non-negative, got ${endpoint.retries}")
+      else validAuthToken(endpoint.name, endpoint.authToken).as(endpoint)
+given Codec[RemoteDesc.WsEndpoint] =
+  Codec
+    .derived[RemoteDesc.WsEndpoint]
+    .emap(endpoint => validAuthToken(endpoint.name, endpoint.authToken).as(endpoint))
+
+private def validAuthToken(name: String, authToken: String): Either[String, Unit] =
+  BackendAuth.header(authToken).void.left.map(err => s"$name: $err")
 private case class PeakEwmaStrategyConfig(
     decay: FiniteDuration = 10.seconds,
     nonErrorHttpStatusCodes: List[Int] = Nil,
