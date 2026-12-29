@@ -138,24 +138,6 @@ given Codec[RoutingMode] =
 given Codec[Map[RpcMethod, RpcMethod]] =
   Codec.summon[Map[String, String]].map(_.map((k, v) => RpcMethod(k) -> RpcMethod(v)))
 
-given Codec[AuthSchemeDesc] =
-  Codec.stringCodec.emap:
-    case "Basic"  => Right(AuthSchemeDesc.Basic)
-    case "Bearer" => Right(AuthSchemeDesc.Bearer)
-    case str      => Left(s"Expected 'Basic' or 'Bearer' for authScheme, got: $str")
-
-// @why: a Bearer token is sent verbatim in a header; an empty token (unset env value) or one with
-// whitespace would make every backend call fail with 401, so it fails at startup instead.
-private def validateAuth(name: String, scheme: AuthSchemeDesc, token: String): Either[String, Unit] =
-  scheme match
-    case AuthSchemeDesc.Basic                   => Right(())
-    case AuthSchemeDesc.Bearer if token.isEmpty => Left(s"$name: authToken is required with authScheme 'Bearer'")
-    case AuthSchemeDesc.Bearer if token.exists(_.isWhitespace) =>
-      Left(s"$name: Bearer authToken must not contain whitespace")
-    case AuthSchemeDesc.Bearer if token.exists(_.isControl) =>
-      Left(s"$name: Bearer authToken must not contain control characters")
-    case AuthSchemeDesc.Bearer => Right(())
-
 given Codec[CacheDesc]               = Codec.derived
 given Codec[RemoteDesc.Ref]          = Codec.derived
 given Codec[RemoteDesc.HttpEndpoint] =
@@ -163,11 +145,14 @@ given Codec[RemoteDesc.HttpEndpoint] =
     .derived[RemoteDesc.HttpEndpoint]
     .emap: endpoint =>
       if endpoint.retries < 0 then Left(s"retries must be non-negative, got ${endpoint.retries}")
-      else validateAuth(endpoint.name, endpoint.authScheme, endpoint.authToken).as(endpoint)
+      else validAuthToken(endpoint.name, endpoint.authToken).as(endpoint)
 given Codec[RemoteDesc.WsEndpoint] =
   Codec
     .derived[RemoteDesc.WsEndpoint]
-    .emap(endpoint => validateAuth(endpoint.name, endpoint.authScheme, endpoint.authToken).as(endpoint))
+    .emap(endpoint => validAuthToken(endpoint.name, endpoint.authToken).as(endpoint))
+
+private def validAuthToken(name: String, authToken: String): Either[String, Unit] =
+  BackendAuth.header(authToken).void.left.map(err => s"$name: $err")
 private case class PeakEwmaStrategyConfig(
     decay: FiniteDuration = 10.seconds,
     nonErrorHttpStatusCodes: List[Int] = Nil,

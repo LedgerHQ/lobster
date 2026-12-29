@@ -16,7 +16,6 @@ package config
 #Telemetry:        "Yes" | "No" | "LoadTest"
 #ParserMode:       "Strict" | "Lenient"
 #Version:          "V1" | "V2"
-#AuthScheme:       "Basic" | "Bearer"
 #RoutingMode:      "Exact" | "Regexp"
 #SwitchHealthMode: "AnyHealthy" | "AllHealthy" | "AlwaysEnabled"
 #MethodFilterMode: "Allow" | "Deny"

@@ -238,21 +238,23 @@ LOG_LEVEL=INFO BACKEND_URI=http://backend:8545 java -jar target/lobster-uber.jar
 
 ### Backend Authentication
 
-An `HttpEndpoint` or a `WsEndpoint` sends `authToken` in the `Authorization` header of each backend request (on the handshake for WebSocket). `authScheme` sets the format:
+An `HttpEndpoint` or a `WsEndpoint` sends `authToken` in the `Authorization` header of each backend request, health check, and WebSocket handshake.
 
-| `authScheme`      | `authToken`                      | Header sent                    |
-| ----------------- | -------------------------------- | ------------------------------ |
-| `Basic` (default) | base64 of `user:password`        | `Authorization: Basic <token>` |
-| `Bearer`          | opaque token (API key, JWT, ...) | `Authorization: Bearer <token>`|
+| `authToken`                 | Header sent                          |
+| --------------------------- | ------------------------------------ |
+| `"Bearer <token>"`          | `Authorization: Bearer <token>`      |
+| `"Basic <base64>"`          | `Authorization: Basic <base64>`      |
+| `"<base64>"` (legacy)       | `Authorization: Basic <base64>`      |
+| empty or absent             | no header                            |
 
-Keep the token out of the file with an environment variable:
+`<base64>` is the base64 of `user:password`. Keep secrets out of the file with an environment variable:
 
 ```toml
 [remote.backends]
-api = { type = "HttpEndpoint", name = "api", uri = "https://api.example.com/rpc", authScheme = "Bearer", authToken = "${API_TOKEN}" }
+api = { type = "HttpEndpoint", name = "api", uri = "https://api.example.com/rpc", authToken = "Bearer ${API_TOKEN}" }
 ```
 
-With `authScheme = "Bearer"`, Lobster fails to start if `authToken` is empty or contains whitespace. Lobster does not forward the `Authorization` header of the client.
+Lobster fails to start if `authToken` has a scheme but no credentials (for example `API_TOKEN` is empty) or contains control characters. Lobster does not forward the `Authorization` header of the client.
 
 ## 🌐 API Reference
 
@@ -313,8 +315,8 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 
 #### Remote Types
 
-- **HttpEndpoint**: `{ type = "HttpEndpoint", name = "...", uri = "...", [path = "..."], [authToken = "..."], [authScheme = "Basic"|"Bearer"], [version = "V1"|"V2"], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
-- **WsEndpoint**: `{ type = "WsEndpoint", name = "...", uri = "...", [authToken = "..."], [authScheme = "Basic"|"Bearer"], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
+- **HttpEndpoint**: `{ type = "HttpEndpoint", name = "...", uri = "...", [path = "..."], [authToken = "..."], [version = "V1"|"V2"], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
+- **WsEndpoint**: `{ type = "WsEndpoint", name = "...", uri = "...", [authToken = "..."], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
 - **LoadBalancer**: `{ type = "LoadBalancer", remotes = [{ remote = "...", weight = N }] }`
 - **Switch**: `{ type = "Switch", remotes = [{ name = "method", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"], [routing = "Exact"|"Regexp"] }`
 - **QueryParamSwitch**: `{ type = "QueryParamSwitch", key = "...", remotes = [{ value = "...", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"] }`

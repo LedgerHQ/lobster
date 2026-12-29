@@ -12,7 +12,6 @@ import io.circe.syntax.*
 import lobster.*
 import lobster.cache.ResponseCache
 import lobster.circe.given
-import lobster.desc.AuthSchemeDesc
 import lobster.desc.BackpressureStrategyDesc
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
@@ -127,7 +126,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       uri         = Uri.unsafeFromString(remote.uri)
       uriWithPath = if remote.path.isEmpty then uri else uri.addPath(remote.path)
 
-      authedClient = SimpleInterpreter.authorization(remote.authScheme, remote.authToken) match
+      authedClient = authorization(remote.authToken) match
         case Some(header) => Client.apply[IO](req => client.run(req.putHeaders(header)))
         case None         => client
 
@@ -151,7 +150,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
     for
       wsClient <- Eff.fromResourceIO(LobsterWsClient.of(ignoreInvalidCert = remote.ignoreInvalidCert))
       uri     = Uri.unsafeFromString(remote.uri)
-      headers = SimpleInterpreter.authorization(remote.authScheme, remote.authToken).fold(Headers.empty)(Headers(_))
+      headers = authorization(remote.authToken).fold(Headers.empty)(Headers(_))
       check <- Eff.fromResourceIO(compileWsHealthCheck(wsClient, uri, headers, remote.healthDesc))
       ws = WsRemote(
         wsClient,
@@ -298,6 +297,10 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       case ref: RemoteDesc.Ref    => deref(ref)
       case desc: RemoteDesc.Value => inner(desc)
 
+  // A config file is checked at parse time; a `RemoteDesc` built in code without that check sends no header.
+  private def authorization(authToken: String): Option[Authorization] =
+    BackendAuth.header(authToken).toOption.flatten
+
   def runAndInstrument(
       name: String,
       root: RemoteDesc,
@@ -308,17 +311,3 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
       Eff.fromResourceIO(Instrumented.init(meter, name, Layer.Frontend, remote))
     }
 }
-
-object SimpleInterpreter:
-
-  /**
-   * The `Authorization` header an endpoint sends to its backend, or `None` without `authToken`.
-   *
-   * A `Basic` token that is not valid base64 gives `None`, as before `authScheme` existed.
-   */
-  def authorization(scheme: AuthSchemeDesc, token: String): Option[Authorization] =
-    if token.isEmpty then None
-    else
-      scheme match
-        case AuthSchemeDesc.Basic  => BasicCredentials.fromString(token).map(Authorization(_))
-        case AuthSchemeDesc.Bearer => Some(Authorization(Credentials.Token(AuthScheme.Bearer, token)))

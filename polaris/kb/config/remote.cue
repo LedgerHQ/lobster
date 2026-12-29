@@ -16,7 +16,6 @@ package config
 	uri:                #HttpUri
 	path?:              string
 	authToken?:         string
-	authScheme?:        #AuthScheme
 	healthDesc?:        #HealthCheck
 	version?:           #Version
 	ignoreInvalidCert?: bool
@@ -29,7 +28,6 @@ package config
 	name:               string
 	uri:                #WsUri
 	authToken?:         string
-	authScheme?:        #AuthScheme
 	healthDesc?:        #HealthCheck
 	ignoreInvalidCert?: bool
 	timeout?:           #Duration
