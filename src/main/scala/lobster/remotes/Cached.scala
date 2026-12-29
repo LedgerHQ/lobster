@@ -77,30 +77,22 @@ class Cached private (
 
   override def apply(req: RPCRequest): ResponseStream =
     val lookups = req.body.values.toList.map(wr => wr -> keyFor(wr, req.metadata))
-    ResponseStream.eval(readCache(lookups.map(_._2))) { entries =>
+    readCache(lookups.map(_._2)).respond { entries =>
       val (hits, misses) = lookups.partitionMap((wr, key) => entries.get(key).map(wr -> _).toLeft(wr))
 
-      val recordHits = ResponseStream.exec(
-        instruments.recordCacheOutcome(hits.map((wr, _) => wr), CacheOutcome.Hit, nameAttribute)
-      )
-
-      val hitStream = ResponseStream.concat(hits.map { (wr, entry) =>
-        ResponseStream.stored(wr.id, entry.bytes, entry.bounds, entry.metadata)
-      })
-
-      val responses = NonEmptyList.fromList(misses) match
-        case None           => hitStream
-        case Some(missList) =>
-          if req.transport == Transport.Http then hitStream ++ handleHttpMisses(req, missList)
-          else
-            val missBody =
-              if missList.tail.isEmpty then RequestBody.single(missList.head)
-              else RequestBody.multiple(missList)
-            hitStream ++
-              ResponseStream.exec(instruments.recordCacheOutcome(misses, CacheOutcome.Miss, nameAttribute)) ++
-              writeThrough(req.withBody(missBody))
-
-      recordHits ++ responses
+      val cached = instruments.recordCacheOutcome(hits.map(_._1), CacheOutcome.Hit, nameAttribute).thenRespond {
+        ResponseStream.concat(hits.map { (wr, entry) =>
+          ResponseStream.stored(wr.id, entry.bytes, entry.bounds, entry.metadata)
+        })
+      }
+      cached ++ NonEmptyList.fromList(misses).fold(ResponseStream.empty) { batch =>
+        if req.transport == Transport.Http then handleHttpMisses(req, batch)
+        else
+          val body = if batch.tail.isEmpty then RequestBody.single(batch.head) else RequestBody.multiple(batch)
+          instruments
+            .recordCacheOutcome(misses, CacheOutcome.Miss, nameAttribute)
+            .thenRespond(writeThrough(req.withBody(body)))
+      }
     }
 
   private def handleHttpMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): ResponseStream =
@@ -109,9 +101,7 @@ class Cached private (
     // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
     if !hasUniqueIds(items) then
       val batchReq = if missList.size == req.body.values.size then req else req.withBody(RequestBody.multiple(missList))
-      ResponseStream.exec(instruments.recordCacheOutcome(items, CacheOutcome.Miss, nameAttribute)) ++ writeThrough(
-        batchReq
-      )
+      instruments.recordCacheOutcome(items, CacheOutcome.Miss, nameAttribute).thenRespond(writeThrough(batchReq))
     else
       def reqFor(wrs: NonEmptyList[WireRequest]): RPCRequest =
         if wrs.tail.isEmpty then
@@ -123,54 +113,53 @@ class Cached private (
       def save(id: RequestID, bytes: Array[Byte], ctx: IDContext.Found, meta: Option[Chunk[Byte]]) =
         storeIfEnabled(keyById(id), bytes, ctx, meta)
 
-      ResponseStream.resource(
-        singleflight.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
-          readCache(jobs.toList.map(job => keyById(job.id)))
-            .flatMap(entries =>
-              jobs.traverse { job =>
-                entries.get(keyById(job.id)) match
-                  case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
-                    (instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Hit, nameAttribute) *>
-                      job.complete(entry.bytes, entry.bounds, entry.metadata)).as(None)
-                  case _ =>
-                    instruments
-                      .recordCacheOutcome(byId(job.id).method, CacheOutcome.Miss, nameAttribute)
-                      .as(Some(job))
-              }
-            )
-            .flatMap { maybeTargets =>
-              NonEmptyList.fromList(maybeTargets.toList.flatten) match
-                case None          => IO.unit
-                case Some(targets) =>
-                  IO.defer(
-                    ResponseFlights
-                      .route(
-                        targets,
-                        inner(reqFor(targets.map(t => byId(t.id)))),
-                        cache.maxBytes,
-                        shouldStore,
-                        save
-                      )
-                  )
+      val flights = singleflight.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
+        readCache(jobs.toList.map(job => keyById(job.id)))
+          .flatMap(entries =>
+            jobs.traverse { job =>
+              entries.get(keyById(job.id)) match
+                case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
+                  (instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Hit, nameAttribute) *>
+                    job.complete(entry.bytes, entry.bounds, entry.metadata)).as(None)
+                case _ =>
+                  instruments
+                    .recordCacheOutcome(byId(job.id).method, CacheOutcome.Miss, nameAttribute)
+                    .as(Some(job))
             }
-        }
-      ) { results =>
+          )
+          .flatMap { maybeTargets =>
+            NonEmptyList.fromList(maybeTargets.toList.flatten) match
+              case None          => IO.unit
+              case Some(targets) =>
+                IO.defer(
+                  ResponseFlights
+                    .route(
+                      targets,
+                      inner(reqFor(targets.map(t => byId(t.id)))),
+                      cache.maxBytes,
+                      shouldStore,
+                      save
+                    )
+                )
+          }
+      }
+      flights.respond { results =>
         ResponseStream.merge(items.zip(results).map {
           case (_, Result.Fill(stream))   => stream
           case (w, Result.Joined(stream)) =>
-            ResponseStream
-              .exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute)) ++ stream
+            instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute).thenRespond(stream)
           case (w, Result.Bypass) =>
             val key = keyById(w.id)
-            ResponseStream.eval(readCache(List(key))) { entries =>
+            readCache(List(key)).respond { entries =>
               entries.get(key) match
                 case Some(entry) =>
-                  ResponseStream
-                    .exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute)) ++
+                  instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute).thenRespond {
                     ResponseStream.stored(w.id, entry.bytes, entry.bounds, entry.metadata)
+                  }
                 case None =>
-                  ResponseStream.exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute)) ++
+                  instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute).thenRespond {
                     writeThrough(reqFor(NonEmptyList.one(w)))
+                  }
             }
         })
       }

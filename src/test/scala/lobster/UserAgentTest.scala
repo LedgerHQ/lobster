@@ -76,7 +76,7 @@ class UserAgentTest extends CatsEffectSuite {
       seen <- IO.ref(Option.empty[UserAgent])
       capture = new Remote:
         def apply(req: RPCRequest): ResponseStream =
-          ResponseStream.exec(seen.set(Some(req.userAgent))) ++ RemoteMock(1, healthy = true)(req)
+          seen.set(Some(req.userAgent)).thenRespond(RemoteMock(1, healthy = true)(req))
         def healthCheck: Check = Check.always
       routes  = LobsterServer.branch(Frontend(capture, None), ParserMode.Strict, userAgents = configured)
       request = Request[IO](Method.POST, uri"/")

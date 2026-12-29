@@ -27,7 +27,7 @@ class Backpressure(
 
   override def apply(req: RPCRequest): ResponseStream =
     val cost = req.body.values.size.toLong
-    ResponseStream.eval(strategy.acquire(cost)) {
+    strategy.acquire(cost).respond {
       case Admission.Admitted =>
         guarded(req)
       case Admission.Rejected(rl) =>
@@ -36,10 +36,9 @@ class Backpressure(
           "resetAt"    -> Json.fromLong(rl.resetAt.getEpochSecond),
           "retryAfter" -> Json.fromLong(rl.retryAfter.toSeconds)
         )
-        ResponseStream.exec(instruments.recordRejected(req.body.parsed)) ++
-          ResponseStream.errors(
-            req.body.toList.map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data)))
-          )
+        instruments.recordRejected(req.body.parsed).thenRespond {
+          ResponseStream.errors(req.body.toList.map(_.id), JrpcErrors.rateLimitExhausted(data))
+        }
     }
 
   override def healthCheck: Check = guarded.healthCheck

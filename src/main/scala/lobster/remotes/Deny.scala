@@ -16,9 +16,9 @@ object Deny extends Remote:
   override def apply(req: RPCRequest): ResponseStream = refuse(req.body.toList)
 
   def refuse(wires: List[WireRequest]): ResponseStream =
-    ResponseStream.errors(wires.map { wire =>
+    ResponseStream.concat(wires.map { wire =>
       val error = JrpcErrors.methodNotFound(s"Method not found: ${wire.method.value}")
-      ResponseFrame.policyErrorResponse(wire.id, error)
+      ResponseStream.errors(List(wire.id), error, ErrorSource.Policy)
     })
 
   override def healthCheck: Check = Check.always

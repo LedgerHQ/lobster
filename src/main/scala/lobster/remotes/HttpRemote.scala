@@ -44,9 +44,7 @@ class HttpRemote(
       answered: Set[RequestID]
   ): ResponseStream =
     val error = JrpcErrors.internalError(message, data.some)
-    ResponseStream.errors(
-      req.body.toList.filterNot(r => answered(r.id)).map(r => ResponseFrame.errorResponse(r.id, error, source))
-    )
+    ResponseStream.errors(req.body.toList.map(_.id).filterNot(answered), error, source)
 
   // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
   // every exit incl. cancellation — unlike manual allocation, whose release was lost on a
@@ -98,8 +96,8 @@ class HttpRemote(
     }
 
   def call(req: HttpRequest, retries: Int): ResponseStream =
-    ResponseStream
-      .resource(acquire(req, retries)) { response =>
+    acquire(req, retries)
+      .respond { response =>
         val decoded = ResponseStream.decode(response.body, version, originMetaBytes)
         if response.status.isSuccess then decoded
         else
@@ -147,7 +145,7 @@ class HttpRemote(
                 ErrorSource.Lobster(fatal.toString)
               )(answered)
             )
-        ResponseStream.exec(log) ++ failed
+        log.thenRespond(failed)
       }
 
   override def apply(req: RPCRequest): ResponseStream =

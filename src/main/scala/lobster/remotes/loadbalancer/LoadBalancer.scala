@@ -18,7 +18,7 @@ class LoadBalancer(strategy: LoadBalancerStrategy) extends Remote:
   override val healthCheck: Check = Check.anyOf(strategy.remotes.map(_.healthCheck))
 
   override def apply(req: RPCRequest): ResponseStream =
-    ResponseStream.eval(strategy.select):
+    strategy.select.respond:
       case Some(dispatch) => dispatch(req)
       case None           => Remote.unavailable(req.body.parsed)
 

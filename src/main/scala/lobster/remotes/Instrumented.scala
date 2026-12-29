@@ -6,6 +6,7 @@ package lobster
 package remotes
 
 import cats.effect.*
+import cats.syntax.apply.*
 import lobster.response.ResponseStream.Completion
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
@@ -47,7 +48,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
     (req, id) => instruments.requestCount.inc(attrs + methodAttribute(req, id))
 
   def apply(req: RPCRequest): ResponseStream =
-    ResponseStream.exec(recordIncoming(req)) ++ ResponseStream.resource(recordBatch) { _ =>
+    (Resource.eval(recordIncoming(req)) *> recordBatch).respond { _ =>
       downstream(req).observeCompleted {
         case Completion.Success(ctx: IDContext.Found, bytes) => recordSuccess(req, ctx.value, bytes)
         case Completion.Success(IDContext.Absent, _)         => IO.unit

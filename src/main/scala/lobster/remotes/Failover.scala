@@ -47,12 +47,10 @@ class Failover(
 
   // The secondary is the last resort, so its health never prevents trying it.
   override def apply(req: RPCRequest): ResponseStream =
-    ResponseStream.eval(primary.healthCheck.get):
-      case false => secondary(req)
-      case true  =>
-        primary(req).recoverErrors(req, shouldFailover) { body =>
-          ResponseStream.exec(info(errorLog(body.values.size))) ++ secondary(req.withBody(body))
-        }
+    def attemptPrimary = primary(req).recoverErrors(req, shouldFailover) { body =>
+      info(errorLog(body.values.size)).thenRespond(secondary(req.withBody(body)))
+    }
+    primary.healthCheck.get.ifResponse(attemptPrimary, secondary(req))
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,

@@ -11,6 +11,7 @@ import cats.effect.std.Random
 import cats.effect.std.Supervisor
 import fs2.concurrent.SignallingRef
 import lobster.Check.*
+import lobster.response.ResponseStream.RequestOutcome
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
@@ -43,10 +44,10 @@ class OutlierDetection private (
     child.healthCheck && stateRef.map(_.isHealthy)
 
   override def apply(req: RPCRequest): ResponseStream =
-    child(req).observeRequest(isFailure)(
-      (_, failed) => recordOutcome(failed),
-      recordOutcome(true)
-    )
+    child(req).observeRequest(isFailure) {
+      case RequestOutcome.Canceled => IO.unit
+      case outcome                 => recordOutcome(outcome == RequestOutcome.Failed)
+    }
 
   private def recordOutcome(failed: Boolean): IO[Unit] =
     stateRef.get.flatMap:

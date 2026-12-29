@@ -206,7 +206,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       calls <- Ref.of[IO, List[List[RequestID]]](Nil)
       countingSecondary = new Remote:
         override def apply(req: RPCRequest): ResponseStream =
-          ResponseStream.exec(calls.update(_ :+ req.body.toList.map(_.id))) ++ secondaryRemote(req)
+          calls.update(_ :+ req.body.toList.map(_.id)).thenRespond(secondaryRemote(req))
         override val healthCheck: Check = Check(true)
       contiguousErrorPrimary = new Remote:
         override def apply(req: RPCRequest): ResponseStream = TestStream:
@@ -243,7 +243,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       seenShapes <- Ref.of[IO, List[Shape]](Nil)
       capturingSecondary = new Remote:
         override def apply(req: RPCRequest): ResponseStream =
-          ResponseStream.exec(seenShapes.update(_ :+ req.body.shape)) ++ secondaryRemote(req)
+          seenShapes.update(_ :+ req.body.shape).thenRespond(secondaryRemote(req))
         override val healthCheck: Check = Check(true)
       remote = RemoteClient(Failover(primary = ErrorRemoteMock(1, healthy = true), secondary = capturingSecondary))
       res    <- remote.process(someRequest)
@@ -300,7 +300,7 @@ class FailoverTest extends munit.CatsEffectSuite {
     val retry   = ResponseFrame.lobsterErrorResponse(someJrpcRequest.id, jrpcError(Json.Null).get)
     val unknown = retry.copy(id = IDContext.Absent)
     val primary = new Remote:
-      def apply(req: RPCRequest): ResponseStream = ResponseStream.errors(List(unknown, retry))
+      def apply(req: RPCRequest): ResponseStream = TestStream(Stream(unknown, retry))
       def healthCheck: Check                     = Check.always
     Failover(primary, secondaryRemote)(someRequest).compile.toList.map { frames =>
       assertEquals(frames.head, unknown)

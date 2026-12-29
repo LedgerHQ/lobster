@@ -10,12 +10,10 @@ import lobster.Check.*
 class Fallback(primary: Remote, secondary: Remote) extends Remote:
 
   override def apply(req: RPCRequest): ResponseStream =
-    ResponseStream.eval(primary.healthCheck.get):
-      case true  => primary(req)
-      case false =>
-        ResponseStream.eval(secondary.healthCheck.get):
-          case true  => secondary(req)
-          case false => Remote.unavailable(req.body.parsed)
+    primary.healthCheck.get.ifResponse(
+      primary(req),
+      secondary.healthCheck.get.ifResponse(secondary(req), Remote.unavailable(req.body.parsed))
+    )
 
   override val healthCheck: Check =
     primary.healthCheck || secondary.healthCheck

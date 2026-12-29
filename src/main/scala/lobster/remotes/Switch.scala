@@ -134,7 +134,7 @@ class RegexpMethodSwitch(
 object Switch:
   def onRemoteNotFound(batch: RequestBody): ResponseStream =
     val error = JrpcErrors.internalError("switch predicate did not found an available remote")
-    ResponseStream.errors(batch.toList.map(req => ResponseFrame.lobsterErrorResponse(req.id, error)))
+    ResponseStream.errors(batch.toList.map(_.id), error)
 
   def queryParam(
       key: String,

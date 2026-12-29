@@ -6,13 +6,16 @@ package lobster.response
 
 import ResponseStream.Collected
 import ResponseStream.Completion
+import ResponseStream.RequestOutcome
 import cats.effect.IO
+import cats.effect.Resource
 import fs2.Pull
 import fs2.Stream
 import lobster.ErrorContext
 import lobster.IDContext
 import lobster.RequestID
 import lobster.ResponseFrame
+import scala.concurrent.duration.FiniteDuration
 
 private[response] object Observe:
   def completions(input: Stream[IO, ResponseFrame]): Stream[IO, Framing.Batch[Completion]] =
@@ -50,21 +53,37 @@ private[response] object Observe:
     }
 
   def request(
-      input: Stream[IO, ResponseFrame],
+      input: => Stream[IO, ResponseFrame],
       isFailure: ErrorContext => Boolean,
-      done: (Option[Long], Boolean) => IO[Unit],
-      failed: IO[Unit]
+      start: IO[Unit],
+      finish: RequestOutcome => IO[Unit]
   ): Stream[IO, ResponseFrame] =
-    def loop(s: Stream[IO, ResponseFrame], first: Option[Long], bad: Boolean): Pull[IO, ResponseFrame, Unit] =
-      s.pull.uncons.flatMap:
-        case None                                 => Pull.eval(done(first, bad))
-        case Some((chunk, tail)) if chunk.isEmpty => loop(tail, first, bad)
-        case Some((chunk, tail))                  =>
-          val next = bad || chunk.exists {
-            case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
-            case _                                     => false
-          }
-          first match
-            case Some(_) => Pull.output(chunk) >> loop(tail, first, next)
-            case None => Pull.eval(IO.monotonic).flatMap(t => Pull.output(chunk) >> loop(tail, Some(t.toNanos), next))
-    loop(input, None, false).handleErrorWith(e => Pull.eval(failed) >> Pull.raiseError[IO](e)).stream
+    import RequestOutcome.*
+    import Framing.Phase
+    // Only a clean end between objects can promote the default failure to a success.
+    val lease = Resource.makeCase(start *> IO.ref[RequestOutcome](Failed)) { (outcome, exit) =>
+      exit match
+        case Resource.ExitCase.Canceled   => finish(Canceled)
+        case Resource.ExitCase.Errored(_) => finish(Failed)
+        case Resource.ExitCase.Succeeded  => outcome.get.flatMap(finish)
+    }
+    Stream.resource(lease).flatMap { outcome =>
+      Stream.eval(IO.monotonic).flatMap { began =>
+        def loop(s: Stream[IO, ResponseFrame], phase: Phase, first: Option[FiniteDuration])
+            : Pull[IO, ResponseFrame, Unit] =
+          s.pull.uncons.flatMap:
+            case None if phase != Phase.Idle => Pull.done
+            case None => Pull.eval(first.fold(IO.monotonic)(IO.pure).flatMap(t => outcome.set(Succeeded(t - began))))
+            case Some((chunk, tail)) =>
+              val failed = chunk.exists {
+                case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
+                case _                                     => false
+              }
+              Framing.advance(chunk, phase) match
+                case Some(next) if !failed =>
+                  if first.isDefined || chunk.isEmpty then Pull.output(chunk) >> loop(tail, next, first)
+                  else Pull.eval(IO.monotonic).flatMap(t => Pull.output(chunk) >> loop(tail, next, Some(t)))
+                case _ => Pull.output(chunk) >> tail.pull.echo
+        loop(input, Phase.Idle, None).stream
+      }
+    }

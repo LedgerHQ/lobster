@@ -14,8 +14,7 @@ class MethodFilterTest extends munit.CatsEffectSuite {
   // A node that answers every request, and keeps the methods it receives.
   private def node(received: Ref[IO, List[String]]): Remote = new Remote:
     def apply(req: RPCRequest): ResponseStream =
-      ResponseStream.exec(received.update(_ ++ req.body.toList.map(_.method.value))) ++
-        Fixtures.RemoteMock(1, healthy = true)(req)
+      received.update(_ ++ req.body.toList.map(_.method.value)).thenRespond(Fixtures.RemoteMock(1, healthy = true)(req))
     def healthCheck: Check = Check.always
 
   private def body(methods: String*): RequestBody =

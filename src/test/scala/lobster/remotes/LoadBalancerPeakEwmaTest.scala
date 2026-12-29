@@ -11,6 +11,7 @@ import cats.effect.Ref
 import cats.effect.Resource
 import fs2.Chunk
 import fs2.Stream
+import lobster.response.ResponseStream.RequestOutcome
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.client.Client
@@ -78,13 +79,13 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       _ <- peer.acquire *> peer.acquire
       // Fiber B finishes later at t = 10s with a 500ms spike
       _ <- peer.release(
-        PeakEwma.ReleaseOutcome.Succeeded(500.millis.toNanos.toDouble),
+        RequestOutcome.Succeeded(500.millis),
         nowNanos = 10.seconds.toNanos,
         decayNanos = decayNs
       )
       // Preempted Fiber A finishes with an older timestamp t = 2s and a fast 5ms latency
       _ <- peer.release(
-        PeakEwma.ReleaseOutcome.Succeeded(5.millis.toNanos.toDouble),
+        RequestOutcome.Succeeded(5.millis),
         nowNanos = 2.seconds.toNanos,
         decayNanos = decayNs
       )
@@ -106,7 +107,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       peer = new PeakEwma.ObservedPeer(dummy, stateRef)
       _ <- peer.acquire
       _ <- peer.release(
-        PeakEwma.ReleaseOutcome.Succeeded(spikeNs),
+        RequestOutcome.Succeeded(500.millis),
         nowNanos = 10.seconds.toNanos,
         decayNanos = decayNs
       )
@@ -318,9 +319,9 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       ref <- Ref.of[IO, PeakEwma.PeerState](PeakEwma.PeerState(0L, 0.0, 0L, observed = false))
       peer = new PeakEwma.ObservedPeer(remote, ref)
       t0   = -10_000_000_000L
-      _   <- peer.acquire
-      _   <- peer.release(PeakEwma.ReleaseOutcome.Succeeded(5_000_000.0), nowNanos = t0, decayNanos = 1_000_000_000.0)
-      st1 <- ref.get
+      _       <- peer.acquire
+      _       <- peer.release(RequestOutcome.Succeeded(5.millis), nowNanos = t0, decayNanos = 1_000_000_000.0)
+      st1     <- ref.get
       costAt0 <- peer.cost(nowNanos = t0, decayNanos = 1_000_000_000.0)
       costAt1 <- peer.cost(nowNanos = t0 + 1_000_000_000L, decayNanos = 1_000_000_000.0)
     yield

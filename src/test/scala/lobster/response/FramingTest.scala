@@ -6,6 +6,7 @@ package lobster.response
 
 import cats.effect.Deferred
 import cats.effect.IO
+import cats.effect.Resource
 import cats.effect.std.Semaphore
 import cats.effect.std.Supervisor
 import cats.syntax.all.*
@@ -18,6 +19,9 @@ import lobster.ResponseFrame
 import lobster.Shape
 
 class FramingTest extends munit.CatsEffectSuite:
+  import ResponseStream.RequestOutcome
+  import ResponseStream.respond
+  import ResponseStream.thenRespond
   private val id     = RequestID.Num(1)
   private val bytes  = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
   private val end    = Fixtures.bodyEnd(bytes, id)
@@ -55,6 +59,49 @@ class FramingTest extends munit.CatsEffectSuite:
     List(List(prefix), List(prefix, head, end)).traverse_ { frames =>
       val wire = TestStream(Stream.emits(frames).flatMap(f => Stream.emit(f))).encode(Shape.Multiple)
       wire.compile.drain.attempt.map(r => assert(r.isLeft))
+    }
+  }
+
+  test("a standalone terminal response cannot complete the previous stream's unfinished object") {
+    val cut   = TestStream(Stream.emit(prefix))
+    val whole = TestStream(Stream.emit(end))
+    List(cut ++ whole, ResponseStream.concat(List(cut, whole))).traverse_ { s =>
+      for
+        writes <- IO.ref(0)
+        result <- s.tapSuccessful(1024)(_ => writes.update(_ + 1)).drain.attempt
+        count  <- writes.get
+      yield
+        assertEquals(count, 0)
+        assert(result.isLeft)
+    }
+  }
+
+  test("composed effects and leases run lazily, in order, once per consumption") {
+    for
+      log <- IO.ref(List.empty[String])
+      record = (s: String) => log.update(_ :+ s)
+      lease  = Resource.make(record("acquire"))(_ => record("release"))
+      s = record("before").thenRespond(lease.respond(_ => record("use").respond(_ => TestStream(Stream.emit(end)))))
+      before <- log.get
+      _      <- (s ++ s).drain
+      after  <- log.get
+    yield
+      assertEquals(before, Nil)
+      assertEquals(after, List.fill(2)(List("before", "acquire", "use", "release")).flatten)
+  }
+
+  test("request observers report one failure for a truncated or interrupted response at any chunk boundary") {
+    List(List(prefix), List(prefix, head, end)).traverse_ { frames =>
+      (0 to frames.size).toList.traverse_ { at =>
+        val s = TestStream(Stream.emits(frames.take(at)) ++ Stream.emits(frames.drop(at)))
+        for
+          outcomes <- IO.ref(List.empty[RequestOutcome])
+          seen     <- s.observeRequest(_ => false)(o => outcomes.update(o :: _)).collectSuccessful(1024)
+          result   <- outcomes.get
+        yield
+          assertEquals(result, List(RequestOutcome.Failed))
+          assertEquals(seen.get(id).map(_.bytes.toList), Option.when(frames.contains(end))(bytes.toList))
+      }
     }
   }
 

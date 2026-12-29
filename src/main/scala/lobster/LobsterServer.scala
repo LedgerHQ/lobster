@@ -197,22 +197,20 @@ object LobsterServer {
       error: Throwable
   ): ResponseStream =
     val pending = body.toList.map(_.id).filterNot(answered)
-    ResponseStream.exec(
-      warn(
-        withUserAgent(userAgent)(
-          s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri (${pending.size} ids not answered)"
-        ),
-        error
-      )
-    ) ++ ResponseStream.eval(IO.delay {
-      Json.obj(
+    val log     = warn(
+      withUserAgent(userAgent)(
+        s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri (${pending.size} ids not answered)"
+      ),
+      error
+    )
+    log.thenRespond {
+      val details = Json.obj(
         "fingerprint" -> Json.fromString(body.fingerprint),
         "message"     -> Json.fromString(Option(error.getMessage).getOrElse(error.getClass.getSimpleName)),
         "stack"       -> Json.fromValues(error.getStackTrace.take(10).map(t => Json.fromString(t.toString)))
       )
-    }) { details =>
       val failure = JrpcErrors.internalError(error.getClass.getName, Some(details))
-      ResponseStream.errors(pending.map(ResponseFrame.lobsterErrorResponse(_, failure)))
+      ResponseStream.errors(pending, failure)
     }
 
   private val jsonBytesEncoder = EntityEncoder

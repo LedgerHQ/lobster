@@ -11,6 +11,11 @@ class ResponseStreamAccessTest extends munit.FunSuite:
     assert(typeChecks("(r: lobster.Remote, req: lobster.RPCRequest) => r(req).collectSuccessful(1024L)"))
     assert(!typeChecks("(r: lobster.Remote, req: lobster.RPCRequest) => r(req).mapAccumulate(0)((n, f) => (n+1, f))"))
     assert(!typeChecks("(s: lobster.ResponseStream) => s.pull.uncons"))
+    assert(!typeChecks("(s: lobster.ResponseStream) => s.flatMap(_ => s)"))
+    assert(!typeChecks("(s: lobster.ResponseStream) => s.evalMap(f => cats.effect.IO.pure(f))"))
+    assert(!typeChecks("(f: lobster.ResponseFrame.ErrorBodyEnd) => lobster.ResponseStream.errors(List(f))"))
+    assert(!typeChecks("import lobster.*; cats.effect.IO.unit.respond(_ => fs2.Stream.empty)"))
+    assert(typeChecks("import lobster.*; cats.effect.IO.unit.respond(_ => ResponseStream.empty)"))
     assert(
       !typeChecks(
         "(s: lobster.ResponseStream) => s.through(identity[fs2.Stream[cats.effect.IO, lobster.ResponseFrame]])"
