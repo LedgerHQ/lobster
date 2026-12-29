@@ -23,9 +23,17 @@ class ResponseStreamAccessTest extends munit.FunSuite:
     )
     assert(!typeChecks("(s: lobster.ResponseStream) => lobster.response.ResponseStream.raw(s)"))
     assert(!typeChecks("lobster.response.ResponseStream.Phase.Idle"))
-    assert(!typeChecks("lobster.response.ResponseStream.perObject[Int, Int](fs2.Stream.empty, 0)((n, _) => (n, None))"))
+    assert(
+      !typeChecks("import lobster.*; ResponseStream.perObject[Int, Int](ResponseStream.empty, 0)((n, _) => (n, None))")
+    )
     assert(!typeChecks("lobster.response.ResponseStream.wrap(fs2.Stream.empty)"))
     assert(!typeChecks("summon[lobster.ResponseStream <:< fs2.Stream[cats.effect.IO, lobster.ResponseFrame]]"))
+  }
+
+  test("cache targets expose IDs without granting access to frame channels") {
+    assert(typeChecks("(t: lobster.response.FlightRouter.Target) => t.id"))
+    assert(!typeChecks("(t: lobster.response.FlightRouter.Target) => t.writer"))
+    assert(!typeChecks("lobster.response.FlightRouter.Event"))
   }
 
   test("remotes can replay a collected response without access to frames or the ID rewrite pipe") {

@@ -14,8 +14,8 @@ import fs2.Chunk
 import lobster.cache.ResponseCache
 import lobster.cache.ResponseCache.Key
 import lobster.core.Singleflight
-import lobster.response.ResponseFlights
-import lobster.response.ResponseFlights.Result
+import lobster.core.Singleflight.Result
+import lobster.response.FlightRouter
 import org.typelevel.otel4s.Attribute
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
@@ -24,7 +24,7 @@ import scala.concurrent.duration.FiniteDuration
  * Wraps an inner [[Remote]], serving recent successful responses from Caffeine and coalescing
  * concurrent identical HTTP misses via [[Singleflight]]:
  *   - Cache hits are served directly from the cache with caller `id` spliced (zero JSON re-parsing).
- *   - On concurrent HTTP misses, [[ResponseFlights]] shares one upstream response and rewrites
+ *   - On concurrent HTTP misses, [[FlightRouter]] shares one upstream response and rewrites
  *     the ID for each subscriber.
  *   - Setting `ttl <= 0` skips the storage and acts as pure in-flight request deduplication.
  */
@@ -34,7 +34,7 @@ class Cached private (
     ttl: FiniteDuration,
     name: String,
     instruments: Instruments,
-    singleflight: ResponseFlights[Key]
+    router: FlightRouter[Key]
 ) extends Remote:
 
   import Cached.*
@@ -113,7 +113,7 @@ class Cached private (
       def save(id: RequestID, bytes: Array[Byte], ctx: IDContext.Found, meta: Option[Chunk[Byte]]) =
         storeIfEnabled(keyById(id), bytes, ctx, meta)
 
-      val flights = singleflight.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
+      val flights = router.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
         readCache(jobs.toList.map(job => keyById(job.id)))
           .flatMap(entries =>
             jobs.traverse { job =>
@@ -132,7 +132,7 @@ class Cached private (
               case None          => IO.unit
               case Some(targets) =>
                 IO.defer(
-                  ResponseFlights
+                  FlightRouter
                     .route(
                       targets,
                       inner(reqFor(targets.map(t => byId(t.id)))),
@@ -145,8 +145,8 @@ class Cached private (
       }
       flights.respond { results =>
         ResponseStream.merge(items.zip(results).map {
-          case (_, Result.Fill(stream))   => stream
-          case (w, Result.Joined(stream)) =>
+          case (_, Result.Fill(stream))      => stream
+          case (w, Result.Joined(_, stream)) =>
             instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute).thenRespond(stream)
           case (w, Result.Bypass) =>
             val key = keyById(w.id)
@@ -180,6 +180,6 @@ object Cached:
       name: String,
       instruments: Instruments = Instruments.noop
   ): Resource[IO, Cached] =
-    ResponseFlights
+    FlightRouter
       .resource[Key]
       .map(sf => new Cached(inner, cache, ttl, name, instruments, sf))

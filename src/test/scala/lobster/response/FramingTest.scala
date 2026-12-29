@@ -111,7 +111,7 @@ class FramingTest extends munit.CatsEffectSuite:
         sem     <- Semaphore[IO](1)
         started <- Deferred[IO, Unit]
         input = Stream.emit(head) ++ Stream.exec(started.complete(()).void *> IO.never)
-        fiber  <- supervisor.supervise(input.through(synchronize(sem)).compile.drain)
+        fiber  <- supervisor.supervise(input.through(ResponseStream.synchronize(sem)).compile.drain)
         _      <- started.get
         during <- sem.available
         _      <- fiber.cancel

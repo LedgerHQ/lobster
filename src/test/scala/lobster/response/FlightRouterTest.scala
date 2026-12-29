@@ -431,7 +431,13 @@ class FlightRouterTest extends CatsEffectSuite:
       storedRef <- Ref.of[IO, List[(RequestID, Array[Byte])]](Nil)
       store: StoreFn = (id, bytes, _, _) => storedRef.update(_ :+ (id -> bytes))
       upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1), headerWithoutId, bodyEndFragment(2)))
-      _      <- FlightRouter.route(NonEmptyList.of(t1, t2), upstream, maxBytes = 4096L, shouldStore = true, store)
+      _ <- FlightRouter.route(
+        NonEmptyList.of(t1, t2),
+        TestStream(upstream),
+        maxBytes = 4096L,
+        shouldStore = true,
+        store
+      )
       e1     <- l1.get
       e2     <- l2.get
       stored <- storedRef.get
@@ -453,7 +459,7 @@ class FlightRouterTest extends CatsEffectSuite:
       (t1, l1) <- recordingTarget(1, subs)
       store: StoreFn = (_, _, _, _) => IO.raiseError(new RuntimeException("store boom"))
       upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1)))
-      _  <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = true, store)
+      _  <- FlightRouter.route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = true, store)
       e1 <- l1.get
     yield
       assertEquals(e1.last, WriterEvent.Completed)
@@ -467,11 +473,13 @@ class FlightRouterTest extends CatsEffectSuite:
       sent     <- Deferred[IO, Unit]
       upstream       = Stream.emit(headerWithId(1)) ++ Stream.eval(sent.complete(()) *> IO.never)
       store: StoreFn = (_, _, _, _) => IO.unit
-      fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = false, store).start
-      _   <- sent.get
-      _   <- subs.set(0)
-      _   <- fib.joinWithNever.timeout(2.seconds)
-      e1  <- l1.get
+      fib <- FlightRouter
+        .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = false, store)
+        .start
+      _  <- sent.get
+      _  <- subs.set(0)
+      _  <- fib.joinWithNever.timeout(2.seconds)
+      e1 <- l1.get
     yield assertEquals(e1.last, WriterEvent.Aborted)
   }
 
@@ -482,8 +490,10 @@ class FlightRouterTest extends CatsEffectSuite:
       (t1, l1) <- recordingTarget(1, subs)
       upstream       = Stream.emit(headerWithId(1)) ++ Stream.raiseError[IO](boom)
       store: StoreFn = (_, _, _, _) => IO.unit
-      res <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = false, store).attempt
-      e1  <- l1.get
+      res <- FlightRouter
+        .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = false, store)
+        .attempt
+      e1 <- l1.get
     yield
       assertEquals(res, Left(boom))
       assertEquals(e1.last, WriterEvent.Failed(boom))
@@ -496,10 +506,12 @@ class FlightRouterTest extends CatsEffectSuite:
       sent     <- Deferred[IO, Unit]
       upstream       = Stream.emit(headerWithId(1)) ++ Stream.eval(sent.complete(()) *> IO.never)
       store: StoreFn = (_, _, _, _) => IO.unit
-      fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = false, store).start
-      _   <- sent.get
-      _   <- fib.cancel.timeout(2.seconds)
-      e1  <- l1.get
+      fib <- FlightRouter
+        .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = false, store)
+        .start
+      _  <- sent.get
+      _  <- fib.cancel.timeout(2.seconds)
+      e1 <- l1.get
     yield assertEquals(e1.last, WriterEvent.Aborted)
   }
 
@@ -510,10 +522,12 @@ class FlightRouterTest extends CatsEffectSuite:
       inStore  <- Deferred[IO, Unit]
       store: StoreFn = (_, _, _, _) => inStore.complete(()) *> IO.never
       upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1)))
-      fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = true, store).start
-      _   <- inStore.get
-      _   <- fib.cancel.timeout(2.seconds)
-      e1  <- l1.get
+      fib <- FlightRouter
+        .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = true, store)
+        .start
+      _  <- inStore.get
+      _  <- fib.cancel.timeout(2.seconds)
+      e1 <- l1.get
     yield assertEquals(e1.last, WriterEvent.Aborted)
   }
 
@@ -772,7 +786,7 @@ class FlightRouterTest extends CatsEffectSuite:
       fib <- FlightRouter
         .route(
           NonEmptyList.of(w1, w2),
-          upstream,
+          TestStream(upstream),
           maxBytes = 1024L,
           shouldStore = false,
           store = (_, _, _, _) => IO.unit

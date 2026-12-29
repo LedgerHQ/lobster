@@ -33,6 +33,27 @@ private enum StreamState:
   case Body
   case ErrorBody(error: ErrorContext)
 
+private val v2Prefix = Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8"))
+
+// Replacing the opening brace shifts every ID offset in the object by the same amount.
+private[response] def patchV1(frame: ResponseFrame): ResponseFrame =
+  def prepend(bytes: Chunk[Byte])       = if bytes.isEmpty then bytes else v2Prefix ++ bytes.drop(1)
+  def shift(id: IDContext.Found)        = id.copy(from = id.from + v2Prefix.size - 1, to = id.to + v2Prefix.size - 1)
+  def shiftId(id: IDContext): IDContext = id match
+    case f: IDContext.Found => shift(f)
+    case other              => other
+  def shiftFinal(id: IDContext.Final): IDContext.Final = id match
+    case f: IDContext.Found => shift(f)
+    case IDContext.Absent   => IDContext.Absent
+  def upstream(err: ErrorContext) = err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult
+  frame match
+    case ResponseFrame.Header(chunk, id)                            => ResponseFrame.Header(prepend(chunk), shiftId(id))
+    case ResponseFrame.Body(chunk, id)                              => ResponseFrame.Body(chunk, shiftId(id))
+    case e @ ResponseFrame.ErrorHeader(chunk, err) if upstream(err) => e.copy(chunk = prepend(chunk))
+    case end: ResponseFrame.BodyEnd                                 => end.copy(id = shiftFinal(end.id))
+    case end @ ResponseFrame.ErrorBodyEnd(_, _, err) if upstream(err) => end.copy(id = shiftFinal(end.id))
+    case other                                                        => other
+
 /**
  * Reads the top-level members of a JSON-RPC response: `id` (with its byte range), `result` and `error`.
  */

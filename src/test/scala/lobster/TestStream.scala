@@ -12,7 +12,7 @@ package response {
   object TestStream:
     def apply(frames: Stream[IO, ResponseFrame]): ResponseStream            = ResponseStream.wrap(frames)
     def inspect(s: ResponseStream): Stream[IO, ResponseFrame]               = ResponseStream.raw(s)
-    def sync(sem: cats.effect.std.Semaphore[IO])                            = synchronize(sem)
+    def sync(sem: cats.effect.std.Semaphore[IO])                            = ResponseStream.synchronize(sem)
     def decode                                                              = lobster.response.streams.decode
     def encode(shape: Shape)                                                = lobster.response.streams.encode(shape)
     def rewriteId[F[_]: fs2.RaiseThrowable](from: RequestID, to: RequestID) =

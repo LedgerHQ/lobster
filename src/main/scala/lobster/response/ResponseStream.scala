@@ -18,10 +18,14 @@ import lobster.ErrorContext
 import lobster.ErrorSource
 import lobster.IDContext
 import lobster.JrpcError
+import lobster.RequestBody
 import lobster.RequestID
 import lobster.ResponseFrame
+import lobster.RPCRequest
 import lobster.Shape
 import lobster.Version
+import lobster.WireRequest
+import lobster.response.streams.groupAdjacentWhen
 import scala.concurrent.duration.FiniteDuration
 
 /**
@@ -67,7 +71,7 @@ object ResponseStream:
 
   def decode(bytes: Stream[IO, Byte], version: Version, metadata: Option[Chunk[Byte]]): ResponseStream =
     val decoded = bytes.through(streams.decode)
-    val patched = if version == Version.V1 then decoded.map(ProtocolV1.patch) else decoded
+    val patched = if version == Version.V1 then decoded.map(streams.patchV1) else decoded
     metadata.fold(patched) { meta =>
       patched.map {
         case end: ResponseFrame.BodyEnd => end.copy(metadata = Some(meta))
@@ -85,7 +89,7 @@ object ResponseStream:
     Stream.chunk(ResponseFrame.withId(bytes, bounds, id, metadata))
 
   // A terminal frame can be a whole response. Never let it close another producer's prefix.
-  private[response] def checked(s: Stream[IO, ResponseFrame]): Stream[IO, ResponseFrame] =
+  private def checked(s: Value): Value =
     s.through(validate[IO](Shape.Multiple))
 
   def concat(all: List[ResponseStream]): ResponseStream = Stream.emits(all).flatMap(checked)
@@ -97,6 +101,31 @@ object ResponseStream:
       Semaphore[IO](1).respond { sem =>
         Stream.emits(many).map(_.through(synchronize(sem))).parJoinUnbounded
       }
+
+  // Keep the permit until the last frame, even if an object spans several chunks.
+  private[response] def synchronize(sem: Semaphore[IO]): Pipe[IO, ResponseFrame, ResponseFrame] = stream =>
+    Stream.eval(IO.ref(false)).flatMap { held =>
+      val acquire = IO.uncancelable(poll => poll(sem.acquire) *> held.set(true))
+      val release = IO.uncancelable(_ => held.getAndSet(false).flatMap(wasHeld => IO.whenA(wasHeld)(sem.release)))
+      def process(chunk: Chunk[ResponseFrame], idx: Int, phase: Phase): Pull[IO, ResponseFrame, Phase] =
+        if idx == chunk.size then Pull.pure(phase)
+        else
+          val frame = chunk(idx)
+          val next  = phase.step(frame)
+          if next == Phase.Invalid then Pull.raiseError[IO](invalid)
+          else
+            val before = if phase == Phase.Idle then Pull.eval(acquire) else Pull.done
+            val after  = if next == Phase.Idle then Pull.eval(release) else Pull.done
+            before >> Pull.output1(frame) >> after >> process(chunk, idx + 1, next)
+      def go(s: Value, phase: Phase): Pull[IO, ResponseFrame, Unit] =
+        s.pull.uncons.flatMap:
+          case None if phase != Phase.Idle => Pull.raiseError[IO](truncated)
+          case None                        => Pull.done
+          case Some((chunk, rest)) if phase == Phase.Idle && phase.advance(chunk) == Phase.Idle =>
+            Pull.eval(acquire) >> Pull.output(chunk) >> Pull.eval(release) >> go(rest, Phase.Idle)
+          case Some((chunk, rest)) => process(chunk, 0, phase).flatMap(next => go(rest, next))
+      go(stream, Phase.Idle).stream.onFinalize(release)
+    }
 
   extension (self: Value)
     def ++(next: => ResponseStream): ResponseStream = checked(self) ++ next
@@ -133,22 +162,77 @@ object ResponseStream:
       self.through(streams.recoverBetweenObjects(f))
 
     def observeCompleted(f: Completion => IO[Unit]): ResponseStream =
-      tapEvents(Observe.completions(self))(f)
+      val batches = perObject[Long, Completion](self, 0L) { (size, frame) =>
+        val total = size + frame.byteSize
+        val event = frame match
+          case end: ResponseFrame.BodyEnd      => Some(Completion.Success(end.id, total))
+          case end: ResponseFrame.ErrorBodyEnd => Some(Completion.Failure(end.id, end.error))
+          case _                               => None
+        (total, event)
+      }
+      tapEvents(batches)(f)
 
     def collectSuccessful(limit: Long): IO[Map[RequestID, Collected]] =
-      Observe
-        .successful(self, limit)
+      successful(limit)
         .flatMap(b => Stream.emits(b.events))
         .map(c => c.id.value -> c)
         .compile
         .to(Map)
 
     def tapSuccessful(limit: Long)(f: Collected => IO[Unit]): ResponseStream =
-      tapEvents(Observe.successful(self, limit))(f)
+      tapEvents(successful(limit))(f)
 
-    def recoverErrors(req: lobster.RPCRequest, eligible: ErrorContext => Boolean)(
-        retry: lobster.RequestBody => ResponseStream
-    ): ResponseStream = Retry(self, req, eligible, body => checked(retry(body)))
+    private def successful(limit: Long): Stream[IO, Batch[Collected]] =
+      // None releases the buffer and suppresses the rest of this object.
+      perObject[Option[Buffer], Collected](self, Some(Buffer(0L, None, Vector.empty))) { (state, frame) =>
+        val next = state.flatMap { base =>
+          val size = base.size + frame.byteSize
+          val id   = frame match
+            case ResponseFrame.Header(_, c: IDContext.Found)     => Some(c.value)
+            case ResponseFrame.Body(_, c: IDContext.Found)       => Some(c.value)
+            case ResponseFrame.BodyEnd(_, c: IDContext.Found, _) => Some(c.value)
+            case _                                               => None
+          val consistent = base.id.forall(prev => id.forall(_ == prev))
+          Option.when(!frame.isError && consistent && size <= limit && size <= Int.MaxValue)(
+            Buffer(size, id.orElse(base.id), base.frames :+ frame)
+          )
+        }
+        val hit = frame match
+          case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, meta) =>
+            next.filter(b => ctx.isValidFor(b.size.toInt)).map(b => new Collected(b.frames, ctx, meta))
+          case _ => None
+        (next, hit)
+      }
+
+    def recoverErrors(req: RPCRequest, eligible: ErrorContext => Boolean)(
+        retry: RequestBody => ResponseStream
+    ): ResponseStream =
+      type Decision = Either[Chunk[ResponseFrame], WireRequest]
+      // Hold at most one candidate error until its ID arrives. Never retry after forwarding a byte.
+      val decisions = perObject[Option[Vector[ResponseFrame]], Decision](checked(self), Some(Vector.empty)) {
+        (held, frame) =>
+          (held, frame) match
+            case (Some(_), ResponseFrame.ErrorHeader(_, err)) if eligible(err) => (Some(Vector(frame)), None)
+            case (Some(prefix), _: ResponseFrame.ErrorBody)                    => (Some(prefix :+ frame), None)
+            case (Some(prefix), ResponseFrame.ErrorBodyEnd(_, id, err))        =>
+              val wire = id match
+                case c: IDContext.Found if eligible(err) => req.byID.get(c.value)
+                case _                                   => None
+              (None, Some(wire.toRight(Chunk.from(prefix :+ frame))))
+            case _ => (None, Some(Left(Chunk.singleton(frame))))
+      }.flatMap(batch => Stream.emits(batch.events))
+
+      decisions.groupAdjacentWhen(_.isRight).chunks.flatMap { chunk =>
+        if chunk.forall(_.isLeft) then Stream.chunk(chunk.collect { case Left(Left(fs)) => fs }.flatMap(identity))
+        else
+          Stream.chunk(chunk).flatMap {
+            case Left(Left(frames)) => Stream.chunk(frames)
+            case Left(Right(wire))  => checked(retry(RequestBody.single(wire)))
+            case Right(group)       =>
+              val calls = group.collect { case Right(wire) => wire }
+              checked(retry(if calls.size == 1 then RequestBody.single(calls(0)) else RequestBody.fromChunk(calls)))
+          }
+      }
 
   extension (self: => Value)
     /**
@@ -156,7 +240,33 @@ object ResponseStream:
      */
     def observeRequest(isFailure: ErrorContext => Boolean, start: IO[Unit] = IO.unit)(
         finish: RequestOutcome => IO[Unit]
-    ): ResponseStream = Observe.request(self, isFailure, start, finish)
+    ): ResponseStream =
+      import RequestOutcome.*
+      // Only a clean end between objects can promote the default failure to a success.
+      val lease = Resource.makeCase(start *> IO.ref[RequestOutcome](Failed)) { (outcome, exit) =>
+        exit match
+          case Resource.ExitCase.Canceled   => finish(Canceled)
+          case Resource.ExitCase.Errored(_) => finish(Failed)
+          case Resource.ExitCase.Succeeded  => outcome.get.flatMap(finish)
+      }
+      lease.respond { outcome =>
+        IO.monotonic.respond { began =>
+          def loop(s: Value, phase: Phase, first: Option[FiniteDuration]): Pull[IO, ResponseFrame, Unit] =
+            s.pull.uncons.flatMap:
+              case None if phase != Phase.Idle => Pull.done
+              case None => Pull.eval(first.fold(IO.monotonic)(IO.pure).flatMap(t => outcome.set(Succeeded(t - began))))
+              case Some((chunk, tail)) =>
+                val failed = chunk.exists {
+                  case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
+                  case _                                     => false
+                }
+                val next = phase.advance(chunk)
+                if failed || next == Phase.Invalid then Pull.output(chunk) >> tail.pull.echo
+                else if first.isDefined || chunk.isEmpty then Pull.output(chunk) >> loop(tail, next, first)
+                else Pull.eval(IO.monotonic).flatMap(t => Pull.output(chunk) >> loop(tail, next, Some(t)))
+          loop(self, Phase.Idle, None).stream
+        }
+      }
 
   private def tapEvents[A](batches: Stream[IO, Batch[A]])(f: A => IO[Unit]): ResponseStream =
     batches.evalTap(_.events.traverse_(f)).flatMap(b => Stream.chunk(b.chunk))
@@ -199,11 +309,12 @@ object ResponseStream:
             case next          => Pull.output(chunk) >> loop(tail, next, shape == Shape.Single && next == Phase.Idle)
     in => loop(in, Phase.Idle, finished = false).stream
 
-  private[response] final case class Batch[A](chunk: Chunk[ResponseFrame], events: List[A])
+  private final case class Buffer(size: Long, id: Option[RequestID], frames: Vector[ResponseFrame])
+  private final case class Batch[A](chunk: Chunk[ResponseFrame], events: List[A])
   private final case class Cursor[A](phase: Phase, state: A)
 
   // Observers can discard a broken prefix on a new header. Writers cannot retract bytes already sent.
-  private[response] def perObject[A, B](input: Stream[IO, ResponseFrame], initial: A)(
+  private def perObject[A, B](input: Value, initial: A)(
       consume: (A, ResponseFrame) => (A, Option[B])
   ): Stream[IO, Batch[B]] =
     val idle = Cursor(Phase.Idle, initial)
