@@ -8,10 +8,9 @@ package remotes
 import cats.effect.Clock
 import cats.effect.IO
 import cats.effect.Ref
+import cats.effect.Resource
 import cats.effect.std.Random
 import cats.syntax.all.*
-import fs2.Pull
-import fs2.Stream
 import scala.concurrent.duration.*
 
 /**
@@ -36,7 +35,7 @@ class PeakEwma private (
 
   private[remotes] def peerStates: IO[Vector[PeakEwma.PeerState]] = peers.traverse(_.state)
 
-  override def select: IO[Option[RPCRequest => Stream[IO, ResponseFrame]]] =
+  override def select: IO[Option[RPCRequest => ResponseStream]] =
     healthyPeers.flatMap:
       case Vector()    => None.pure
       case Vector(one) => Some(dispatch(one)).pure
@@ -62,13 +61,14 @@ class PeakEwma private (
 
   private val nowNanos: IO[Long] = Clock[IO].monotonic.map(_.toNanos)
 
-  private def dispatch(peer: PeakEwma.ObservedPeer)(req: RPCRequest): Stream[IO, ResponseFrame] =
-    Stream
-      .eval(Ref.of[IO, Option[PeakEwma.ReleaseOutcome]](None))
-      .flatMap: outcomeRef =>
-        Stream
-          .bracketCase(nowNanos.flatTap(_ => peer.acquire))((_, exitCase) => releasePeer(peer, outcomeRef, exitCase))
-          .flatMap(startNs => observeStream(peer.remote(req), startNs, outcomeRef))
+  private def dispatch(peer: PeakEwma.ObservedPeer)(req: RPCRequest): ResponseStream =
+    ResponseStream.eval(Ref.of[IO, Option[PeakEwma.ReleaseOutcome]](None)) { outcomeRef =>
+      val lease =
+        Resource.makeCase(nowNanos.flatTap(_ => peer.acquire))((_, exitCase) => releasePeer(peer, outcomeRef, exitCase))
+      ResponseStream.resource(lease) { startNs =>
+        peer.remote(req).observeRequest(isFailure)((first, failed) => recordResult(startNs, first, failed, outcomeRef))
+      }
+    }
 
   private def releasePeer(
       peer: PeakEwma.ObservedPeer,
@@ -84,25 +84,6 @@ class PeakEwma private (
       _ <- peer.release(outcome, endNs, decayNanos)
     yield ()
 
-  private def observeStream(
-      stream: Stream[IO, ResponseFrame],
-      startNs: Long,
-      outcomeRef: Ref[IO, Option[PeakEwma.ReleaseOutcome]]
-  ): Stream[IO, ResponseFrame] =
-    def loop(s: Stream[IO, ResponseFrame], firstByteNs: Option[Long], failed: Boolean): Pull[IO, ResponseFrame, Unit] =
-      s.pull.uncons.flatMap:
-        case None =>
-          Pull.eval(recordResult(startNs, firstByteNs, failed, outcomeRef))
-        case Some((chunk, tail)) if chunk.isEmpty =>
-          loop(tail, firstByteNs, failed)
-        case Some((chunk, tail)) =>
-          val nextFailed = failed || chunk.exists(isFailureFrame)
-          firstByteNs match
-            case None    => Pull.eval(nowNanos).flatMap(t => Pull.output(chunk) >> loop(tail, Some(t), nextFailed))
-            case Some(_) => Pull.output(chunk) >> loop(tail, firstByteNs, nextFailed)
-
-    loop(stream, firstByteNs = None, failed = false).stream
-
   private def recordResult(
       startNs: Long,
       firstByteNs: Option[Long],
@@ -116,10 +97,6 @@ class PeakEwma private (
         .flatMap: endNs =>
           val ttfb = math.max(1.0, (endNs - startNs).toDouble)
           outcomeRef.set(Some(PeakEwma.ReleaseOutcome.Succeeded(ttfb)))
-
-  private def isFailureFrame(frame: ResponseFrame): Boolean = frame match
-    case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
-    case _                                     => false
 
 object PeakEwma:
 

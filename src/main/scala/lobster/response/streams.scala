@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 package lobster
+package response
 package streams
 
 import cats.effect.IO
@@ -62,7 +63,7 @@ private[lobster] def responseMember(
 /**
  * fs2 [[Pipe]] that incrementally scans a raw byte stream and emits [[ResponseFrame]]s.
  */
-def decode: Pipe[IO, Byte, ResponseFrame] =
+private[response] def decode: Pipe[IO, Byte, ResponseFrame] =
 
   def isHeaderPassed(acc: Acc): Boolean = acc.resultState == ResultState.NonNull
 
@@ -286,30 +287,29 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
  * of invalid JSON (a node that reboots in the middle of a response). Between objects, `recover`
  * gets the error and the ids already answered, and can answer the other ids.
  */
-def recoverBetweenObjects(
+private[response] def recoverBetweenObjects(
     recover: (Throwable, Set[RequestID]) => Stream[IO, ResponseFrame]
 ): Pipe[IO, ResponseFrame, ResponseFrame] =
-  def step(inObject: Boolean, answered: Set[RequestID], frame: ResponseFrame): (Boolean, Set[RequestID]) =
-    frame match
-      case _: ResponseFrame.Header | _: ResponseFrame.ErrorHeader => (true, answered)
-      case _: ResponseFrame.Body | _: ResponseFrame.ErrorBody     => (inObject, answered)
-      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)      => (false, answered + ctx.value)
-      case ResponseFrame.BodyEnd(_, IDContext.Absent, _)          => (false, answered)
-      case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => (false, answered + ctx.value)
-      case ResponseFrame.ErrorBodyEnd(_, IDContext.Absent, _)     => (false, answered)
-
-  def go(s: Stream[IO, ResponseFrame], inObject: Boolean, answered: Set[RequestID]): Pull[IO, ResponseFrame, Unit] =
+  import Framing.Phase
+  def go(s: Stream[IO, ResponseFrame], phase: Phase, answered: Set[RequestID]): Pull[IO, ResponseFrame, Unit] =
     s.pull.uncons.attempt.flatMap {
       case Right(Some((frames, rest))) =>
-        val (nextInObject, nextAnswered) =
-          frames.foldLeft((inObject, answered))((state, frame) => step(state._1, state._2, frame))
-        Pull.output(frames) >> go(rest, nextInObject, nextAnswered)
-      case Right(None)         => Pull.done
-      case Left(e) if inObject => Pull.raiseError[IO](e)
-      case Left(e)             => recover(e, answered).pull.echo
+        Framing.advance(frames, phase) match
+          case None       => Pull.raiseError[IO](Framing.invalid)
+          case Some(next) =>
+            val ids = frames.foldLeft(answered) {
+              case (acc, ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _))      => acc + ctx.value
+              case (acc, ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _)) => acc + ctx.value
+              case (acc, _)                                                      => acc
+            }
+            Pull.output(frames) >> go(rest, next, ids)
+      case Right(None) if phase != Phase.Idle => Pull.raiseError[IO](Framing.truncated)
+      case Right(None)                        => Pull.done
+      case Left(e) if phase != Phase.Idle     => Pull.raiseError[IO](e)
+      case Left(e)                            => recover(e, answered).pull.echo
     }
 
-  frames => go(frames, inObject = false, Set.empty).stream
+  frames => go(frames, Phase.Idle, Set.empty).stream
 
 private val open         = Chunk.array("[".getBytes("UTF-8"))
 private val comma        = Chunk.array(",".getBytes("UTF-8"))
@@ -338,7 +338,7 @@ private def wireBytes(frame: ResponseFrame): Chunk[Byte] = frame match
  * before the first one or after the last. Object boundaries are [[ResponseFrame.BodyEnd]] and
  * [[ResponseFrame.ErrorBodyEnd]]; a comma is emitted before any frame that follows one of those.
  */
-def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
+private[response] def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
 
   def concatReversed(parts: List[Chunk[Byte]]): Chunk[Byte] = parts match
     case Nil         => Chunk.empty

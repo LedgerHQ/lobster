@@ -6,9 +6,7 @@ package lobster
 import cats.data.NonEmptyList
 import cats.effect.Deferred
 import cats.effect.IO
-import fs2.Stream
 import io.circe.*
-import org.http4s.Status
 import scribe.message.Message
 import scribe.output.LogOutput
 import scribe.output.TextOutput
@@ -122,11 +120,6 @@ final case class RPCRequest(
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
   def withBody(body: RequestBody): RPCRequest = copy(body = WireBody.Built(body))
-
-final case class HttpResponse(
-    status: Status,
-    body: Stream[IO, ResponseFrame]
-)
 
 /**
  * A log entry with a human-readable message and additional structured fields

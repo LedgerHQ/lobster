@@ -6,7 +6,6 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import fs2.Stream
 import io.circe.Json
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.Counter
@@ -26,9 +25,9 @@ class Backpressure(
     instruments: BackpressureInstruments = BackpressureInstruments.noop
 ) extends Remote:
 
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+  override def apply(req: RPCRequest): ResponseStream =
     val cost = req.body.values.size.toLong
-    Stream.eval(strategy.acquire(cost)).flatMap {
+    ResponseStream.eval(strategy.acquire(cost)) {
       case Admission.Admitted =>
         guarded(req)
       case Admission.Rejected(rl) =>
@@ -37,10 +36,10 @@ class Backpressure(
           "resetAt"    -> Json.fromLong(rl.resetAt.getEpochSecond),
           "retryAfter" -> Json.fromLong(rl.retryAfter.toSeconds)
         )
-        Stream.exec(instruments.recordRejected(req.body.parsed)) ++
-          Stream
-            .emits(req.body.toList)
-            .map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data)))
+        ResponseStream.exec(instruments.recordRejected(req.body.parsed)) ++
+          ResponseStream.errors(
+            req.body.toList.map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcErrors.rateLimitExhausted(data)))
+          )
     }
 
   override def healthCheck: Check = guarded.healthCheck

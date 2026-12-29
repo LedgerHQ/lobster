@@ -65,7 +65,7 @@ class CutResponseTest extends munit.CatsEffectSuite {
 
   // Answers the first request id, then fails before the next object.
   private object FailsAfterFirst extends Remote:
-    def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    def apply(req: RPCRequest): ResponseStream = TestStream:
       val first = req.body.values.head.id
       Stream(
         ResponseFrame.Header(Chunk.empty, IDContext.Pending),
@@ -75,8 +75,8 @@ class CutResponseTest extends munit.CatsEffectSuite {
     def healthCheck: Check = Check.always
 
   private object FailsAtOnce extends Remote:
-    def apply(req: RPCRequest): Stream[IO, ResponseFrame] = Stream.raiseError[IO](Exception("remote failure"))
-    def healthCheck: Check                                = Check.always
+    def apply(req: RPCRequest): ResponseStream = TestStream(Stream.raiseError[IO](Exception("remote failure")))
+    def healthCheck: Check                     = Check.always
 
   private def items(result: Either[Throwable, String]): Map[Int, Json] =
     val parsed = result.toOption.flatMap(io.circe.parser.parse(_).flatMap(_.as[List[Json]]).toOption)

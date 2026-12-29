@@ -9,16 +9,13 @@ import _root_.scribe.cats.io.*
 import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Resource
-import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import fs2.Chunk
-import fs2.Pipe
-import fs2.Stream
-import lobster.cache.FlightRouter
 import lobster.cache.ResponseCache
-import lobster.core.ReplayTopic
+import lobster.cache.ResponseCache.Key
 import lobster.core.Singleflight
-import lobster.core.Singleflight.Result
+import lobster.response.ResponseFlights
+import lobster.response.ResponseFlights.Result
 import org.typelevel.otel4s.Attribute
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
@@ -26,10 +23,10 @@ import scala.concurrent.duration.FiniteDuration
 /**
  * Wraps an inner [[Remote]], serving recent successful responses from Caffeine and coalescing
  * concurrent identical HTTP misses via [[Singleflight]]:
- *   - Cache hits are served directly from Caffeine with caller `id` spliced (zero JSON re-parsing).
- *   - On concurrent HTTP misses, one supervised upstream producer streams frames into a shared
- *     [[Singleflight]] flight while every caller reads uniformly through [[ResponseFrame.rewriteId]].
- *   - Setting `ttl <= 0` skips Caffeine storage and acts as pure in-flight request deduplication.
+ *   - Cache hits are served directly from the cache with caller `id` spliced (zero JSON re-parsing).
+ *   - On concurrent HTTP misses, [[ResponseFlights]] shares one upstream response and rewrites
+ *     the ID for each subscriber.
+ *   - Setting `ttl <= 0` skips the storage and acts as pure in-flight request deduplication.
  */
 class Cached private (
     inner: Remote,
@@ -37,7 +34,7 @@ class Cached private (
     ttl: FiniteDuration,
     name: String,
     instruments: Instruments,
-    singleflight: Singleflight[ResponseCache.Key, RequestID, ResponseFrame]
+    singleflight: ResponseFlights[Key]
 ) extends Remote:
 
   import Cached.*
@@ -45,7 +42,7 @@ class Cached private (
   private val nameAttribute        = Attribute("remote.name", name)
   private val shouldStore: Boolean = ttl > Duration.Zero
 
-  private def readCache(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]] =
+  private def readCache(keys: List[Key]): IO[Map[Key, ResponseCache.Entry]] =
     if shouldStore then
       cache
         .getAll(keys)
@@ -55,161 +52,127 @@ class Cached private (
         )
     else IO.pure(Map.empty)
 
-  private def keyFor(wr: WireRequest, metadata: Map[String, String]): ResponseCache.Key =
-    ResponseCache.Key(name, wr.method.value, wr.params, metadata)
+  private def keyFor(wr: WireRequest, metadata: Map[String, String]): Key =
+    Key(name, wr.method.value, wr.params, metadata)
 
   private def storeIfEnabled(
-      key: ResponseCache.Key,
+      key: Key,
       bytes: Array[Byte],
-      wr: WireRequest,
       ctx: IDContext.Found,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
-    if shouldStore && ctx.isValidFor(bytes.length) then cache.put(key, bytes, wr.id, (ctx.from, ctx.to), ttl, metadata)
+    if shouldStore && ctx.isValidFor(bytes.length) then
+      cache.put(key, bytes, ctx.value, (ctx.from, ctx.to), ttl, metadata)
     else IO.unit
 
-  private def writeThrough(req: RPCRequest): Stream[IO, ResponseFrame] =
-    val missByID = req.body.values.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
-    inner(req).through(intercept(missByID, req.metadata))
-
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    val lookups = req.body.values.toList.map(wr => wr -> keyFor(wr, req.metadata))
-    Stream
-      .eval(readCache(lookups.map((_, key) => key)))
-      .flatMap { entries =>
-        val (hits, misses) = lookups.partitionMap((wr, key) => entries.get(key).map(wr -> _).toLeft(wr))
-
-        val recordHits = Stream.exec(
-          instruments.recordCacheOutcome(hits.map((wr, _) => wr), CacheOutcome.Hit, nameAttribute)
-        )
-
-        val hitStream =
-          Stream.emits(
-            hits.flatMap((wr, entry) => ResponseFrame.withId(entry.bytes, entry.bounds, wr.id, entry.metadata).toList)
-          )
-
-        val responses = NonEmptyList.fromList(misses) match
-          case None           => hitStream
-          case Some(missList) =>
-            if req.transport == Transport.Http then hitStream ++ handleHttpMisses(req, missList)
-            else
-              val missBody =
-                if missList.tail.isEmpty then RequestBody.single(missList.head)
-                else RequestBody.multiple(missList)
-              hitStream ++
-                Stream.exec(instruments.recordCacheOutcome(misses, CacheOutcome.Miss, nameAttribute)) ++
-                writeThrough(req.withBody(missBody))
-
-        recordHits ++ responses
+  private def writeThrough(req: RPCRequest): ResponseStream =
+    if !shouldStore then inner(req)
+    else
+      val missByID = req.body.values.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
+      inner(req).tapSuccessful(cache.maxBytes) { hit =>
+        missByID.get(hit.id.value).traverse_ { wr =>
+          storeIfEnabled(keyFor(wr, req.metadata), hit.bytes, hit.id, hit.metadata).attempt.void
+        }
       }
 
-  private def handleHttpMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): Stream[IO, ResponseFrame] =
+  override def apply(req: RPCRequest): ResponseStream =
+    val lookups = req.body.values.toList.map(wr => wr -> keyFor(wr, req.metadata))
+    ResponseStream.eval(readCache(lookups.map(_._2))) { entries =>
+      val (hits, misses) = lookups.partitionMap((wr, key) => entries.get(key).map(wr -> _).toLeft(wr))
+
+      val recordHits = ResponseStream.exec(
+        instruments.recordCacheOutcome(hits.map((wr, _) => wr), CacheOutcome.Hit, nameAttribute)
+      )
+
+      val hitStream = ResponseStream.concat(hits.map { (wr, entry) =>
+        ResponseStream.stored(wr.id, entry.bytes, entry.bounds, entry.metadata)
+      })
+
+      val responses = NonEmptyList.fromList(misses) match
+        case None           => hitStream
+        case Some(missList) =>
+          if req.transport == Transport.Http then hitStream ++ handleHttpMisses(req, missList)
+          else
+            val missBody =
+              if missList.tail.isEmpty then RequestBody.single(missList.head)
+              else RequestBody.multiple(missList)
+            hitStream ++
+              ResponseStream.exec(instruments.recordCacheOutcome(misses, CacheOutcome.Miss, nameAttribute)) ++
+              writeThrough(req.withBody(missBody))
+
+      recordHits ++ responses
+    }
+
+  private def handleHttpMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): ResponseStream =
     val items = missList.toList
     // Duplicate JSON-RPC IDs within the same batch make response-to-request correlation ambiguous;
     // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
-    if items.tail.nonEmpty && items.map(_.id).distinct.size != items.size then
+    if !hasUniqueIds(items) then
       val batchReq = if missList.size == req.body.values.size then req else req.withBody(RequestBody.multiple(missList))
-      Stream.exec(instruments.recordCacheOutcome(items, CacheOutcome.Miss, nameAttribute)) ++ writeThrough(batchReq)
+      ResponseStream.exec(instruments.recordCacheOutcome(items, CacheOutcome.Miss, nameAttribute)) ++ writeThrough(
+        batchReq
+      )
     else
       def reqFor(wrs: NonEmptyList[WireRequest]): RPCRequest =
         if wrs.tail.isEmpty then
           if req.body.shape == Shape.Single then req else req.withBody(RequestBody.single(wrs.head))
         else req.withBody(RequestBody.multiple(wrs))
 
-      val byId                        = items.map(wr => wr.id -> wr).toMap
-      val keyById                     = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
-      val store: FlightRouter.StoreFn = (id, bytes, ctx, meta) =>
-        storeIfEnabled(keyById(id), bytes, byId(id), ctx, meta)
+      val byId    = items.map(wr => wr.id -> wr).toMap
+      val keyById = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
+      def save(id: RequestID, bytes: Array[Byte], ctx: IDContext.Found, meta: Option[Chunk[Byte]]) =
+        storeIfEnabled(keyById(id), bytes, ctx, meta)
 
-      Stream
-        .resource(
-          singleflight.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
-            readCache(jobs.toList.map(_.key))
-              .flatMap(entries =>
-                jobs.traverse { job =>
-                  entries.get(job.key) match
-                    case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
-                      val frames = ResponseFrame.withId(entry.bytes, entry.bounds, job.meta, entry.metadata).toList
-                      (instruments.recordCacheOutcome(byId(job.meta).method, CacheOutcome.Hit, nameAttribute) *>
-                        frames.traverse_(job.writer.publish) *> job.writer.complete).as(None)
-                    case _ =>
-                      instruments
-                        .recordCacheOutcome(byId(job.meta).method, CacheOutcome.Miss, nameAttribute)
-                        .as(Some(FlightRouter.Target(job.meta, job.writer)))
-                }
-              )
-              .flatMap { maybeTargets =>
-                NonEmptyList.fromList(maybeTargets.toList.flatten) match
-                  case None          => IO.unit
-                  case Some(targets) =>
-                    IO.defer(
-                      FlightRouter
-                        .route(targets, inner(reqFor(targets.map(t => byId(t.id)))), cache.maxBytes, shouldStore, store)
-                    )
+      ResponseStream.resource(
+        singleflight.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
+          readCache(jobs.toList.map(job => keyById(job.id)))
+            .flatMap(entries =>
+              jobs.traverse { job =>
+                entries.get(keyById(job.id)) match
+                  case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
+                    (instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Hit, nameAttribute) *>
+                      job.complete(entry.bytes, entry.bounds, entry.metadata)).as(None)
+                  case _ =>
+                    instruments
+                      .recordCacheOutcome(byId(job.id).method, CacheOutcome.Miss, nameAttribute)
+                      .as(Some(job))
               }
-              .handleErrorWith(err => jobs.traverse_(_.writer.fail(err).attempt.void))
-          }
-        )
-        .flatMap { results =>
-          val itemStreams: List[Stream[IO, ResponseFrame]] = items.zip(results).map {
-            case (_, Result.Fill(stream))               => stream
-            case (w, Result.Joined(expectedId, stream)) => joinedStream(w, expectedId, stream)
-            case (w, Result.Bypass)                     =>
-              val key = keyById(w.id)
-              Stream.eval(readCache(List(key))).flatMap { entries =>
-                entries.get(key) match
-                  case Some(entry) => coalescedHitStream(w, entry)
-                  case None        =>
-                    Stream.exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute)) ++
-                      writeThrough(reqFor(NonEmptyList.one(w)))
-              }
-          }
-
-          itemStreams match
-            case Nil      => Stream.empty
-            case s :: Nil => s
-            case many     =>
-              Stream.eval(Semaphore[IO](1)).flatMap { sem =>
-                Stream.emits(many.map(_.through(rpcObjectSyncPipe(sem)))).parJoinUnbounded
-              }
+            )
+            .flatMap { maybeTargets =>
+              NonEmptyList.fromList(maybeTargets.toList.flatten) match
+                case None          => IO.unit
+                case Some(targets) =>
+                  IO.defer(
+                    ResponseFlights
+                      .route(
+                        targets,
+                        inner(reqFor(targets.map(t => byId(t.id)))),
+                        cache.maxBytes,
+                        shouldStore,
+                        save
+                      )
+                  )
+            }
         }
-
-  private def joinedStream(
-      wr: WireRequest,
-      expectedId: RequestID,
-      stream: Stream[IO, ResponseFrame]
-  ): Stream[IO, ResponseFrame] =
-    Stream.exec(instruments.recordCacheOutcome(wr.method, CacheOutcome.Coalesced, nameAttribute)) ++
-      stream.through(ResponseFrame.rewriteId(expectedId, wr.id))
-
-  private def coalescedHitStream(wr: WireRequest, entry: ResponseCache.Entry): Stream[IO, ResponseFrame] =
-    Stream.exec(instruments.recordCacheOutcome(wr.method, CacheOutcome.Coalesced, nameAttribute)) ++
-      Stream.chunk(ResponseFrame.withId(entry.bytes, entry.bounds, wr.id, entry.metadata))
-
-  /**
-   * Accumulate frame bytes per response object up to `cache.maxBytes`; on BodyEnd, store the flat
-   * chunk in the cache keyed by the corresponding miss request.
-   */
-  private def intercept(
-      missByID: Map[RequestID, WireRequest],
-      metadata: Map[String, String]
-  ): Pipe[IO, ResponseFrame, ResponseFrame] =
-    if !shouldStore then identity
-    else
-      val maxBytes = cache.maxBytes
-      _.mapAccumulate(InterceptAcc.Empty) { (acc, frame) =>
-        stepIntercept(acc, frame, maxBytes)
-      }.evalMap { case (_, (frame, toStore)) =>
-        toStore
-          .traverse_ { case (bytes, end) =>
-            end.id match
-              case ctx: IDContext.Found =>
-                missByID.get(ctx.value).traverse_ { wr =>
-                  storeIfEnabled(keyFor(wr, metadata), bytes, wr, ctx, end.metadata).attempt.void
-                }
-              case IDContext.Absent => IO.unit
-          }
-          .as(frame)
+      ) { results =>
+        ResponseStream.merge(items.zip(results).map {
+          case (_, Result.Fill(stream))   => stream
+          case (w, Result.Joined(stream)) =>
+            ResponseStream
+              .exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute)) ++ stream
+          case (w, Result.Bypass) =>
+            val key = keyById(w.id)
+            ResponseStream.eval(readCache(List(key))) { entries =>
+              entries.get(key) match
+                case Some(entry) =>
+                  ResponseStream
+                    .exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute)) ++
+                    ResponseStream.stored(w.id, entry.bytes, entry.bounds, entry.metadata)
+                case None =>
+                  ResponseStream.exec(instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute)) ++
+                    writeThrough(reqFor(NonEmptyList.one(w)))
+            }
+        })
       }
 
   override def healthCheck: Check = inner.healthCheck
@@ -218,30 +181,8 @@ class Cached private (
 
 object Cached:
 
-  private final case class InterceptAcc(acc: Chunk[Byte], tooLarge: Boolean)
-  private object InterceptAcc:
-    val Empty: InterceptAcc = InterceptAcc(Chunk.empty, tooLarge = false)
-
-  private def stepIntercept(
-      st: InterceptAcc,
-      frame: ResponseFrame,
-      maxBytes: Long
-  ): (InterceptAcc, (ResponseFrame, Option[(Array[Byte], ResponseFrame.BodyEnd)])) =
-    frame match
-      case h: ResponseFrame.Header =>
-        if h.chunk.size.toLong > maxBytes then (InterceptAcc(Chunk.empty, true), (frame, None))
-        else (InterceptAcc(h.chunk, false), (frame, None))
-      case b: ResponseFrame.Body =>
-        if st.tooLarge || st.acc.size.toLong + b.chunk.size > maxBytes then
-          (InterceptAcc(Chunk.empty, true), (frame, None))
-        else (InterceptAcc(st.acc ++ b.chunk, false), (frame, None))
-      case e: ResponseFrame.BodyEnd =>
-        val toStore =
-          if st.tooLarge || st.acc.size.toLong + e.chunk.size > maxBytes then None
-          else Some(((st.acc ++ e.chunk).toArray, e))
-        (InterceptAcc.Empty, (frame, toStore))
-      case _ =>
-        (InterceptAcc.Empty, (frame, None))
+  private def hasUniqueIds(calls: List[WireRequest]): Boolean =
+    calls.sizeIs == 1 || calls.map(_.id).distinct.sizeCompare(calls) == 0
 
   def resource(
       inner: Remote,
@@ -250,6 +191,6 @@ object Cached:
       name: String,
       instruments: Instruments = Instruments.noop
   ): Resource[IO, Cached] =
-    Singleflight
-      .resource[ResponseCache.Key, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame])
+    ResponseFlights
+      .resource[Key]
       .map(sf => new Cached(inner, cache, ttl, name, instruments, sf))

@@ -5,7 +5,6 @@
 package lobster.polaris
 
 import cats.effect.IO
-import fs2.Stream
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.nio.file.Files
@@ -73,8 +72,8 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
   )
 
   private def stubRemote(healthy: Boolean): Remote = new Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = Stream.empty
-    override def healthCheck: Check                                = if healthy then Check.always else Check.never
+    override def apply(req: RPCRequest): ResponseStream = ResponseStream.empty
+    override def healthCheck: Check                     = if healthy then Check.always else Check.never
 
   private def simplifyType(raw: String): String =
     val cleaned = raw

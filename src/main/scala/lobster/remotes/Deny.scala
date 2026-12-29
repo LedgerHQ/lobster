@@ -5,9 +5,6 @@
 package lobster
 package remotes
 
-import cats.effect.IO
-import fs2.Stream
-
 /**
  * Answers every request with `-32601 Method not found`, without a call to a node.
  *
@@ -16,12 +13,12 @@ import fs2.Stream
  */
 object Deny extends Remote:
 
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = refuse(req.body.toList)
+  override def apply(req: RPCRequest): ResponseStream = refuse(req.body.toList)
 
-  def refuse(wires: List[WireRequest]): Stream[IO, ResponseFrame] =
-    Stream.emits(wires).map { wire =>
+  def refuse(wires: List[WireRequest]): ResponseStream =
+    ResponseStream.errors(wires.map { wire =>
       val error = JrpcErrors.methodNotFound(s"Method not found: ${wire.method.value}")
       ResponseFrame.policyErrorResponse(wire.id, error)
-    }
+    })
 
   override def healthCheck: Check = Check.always

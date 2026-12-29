@@ -146,7 +146,7 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     for
       sem <- Semaphore[IO](1)
       broken = Stream.emit(ResponseFrame.Header(Chunk.array("{".getBytes("UTF-8")), IDContext.Pending))
-      res   <- broken.through(rpcObjectSyncPipe(sem)).compile.drain.attempt
+      res   <- broken.through(lobster.TestStream.sync(sem)).compile.drain.attempt
       avail <- sem.available
     yield
       assert(res.isLeft)

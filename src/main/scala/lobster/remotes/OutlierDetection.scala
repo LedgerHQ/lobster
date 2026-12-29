@@ -9,8 +9,6 @@ import cats.effect.IO
 import cats.effect.ResourceIO
 import cats.effect.std.Random
 import cats.effect.std.Supervisor
-import fs2.Pull
-import fs2.Stream
 import fs2.concurrent.SignallingRef
 import lobster.Check.*
 import org.typelevel.otel4s.Attribute
@@ -44,16 +42,11 @@ class OutlierDetection private (
   override val healthCheck: Check =
     child.healthCheck && stateRef.map(_.isHealthy)
 
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    observe(child(req), failed = false)
-      .flatMap(failed => Pull.eval(recordOutcome(failed)))
-      .handleErrorWith(e => Pull.eval(recordOutcome(failed = true)) >> Pull.raiseError[IO](e))
-      .stream
-
-  private def observe(s: Stream[IO, ResponseFrame], failed: Boolean): Pull[IO, ResponseFrame, Boolean] =
-    s.pull.uncons.flatMap:
-      case None                => Pull.pure(failed)
-      case Some((chunk, tail)) => Pull.output(chunk) >> observe(tail, failed || chunk.exists(isFailureFrame))
+  override def apply(req: RPCRequest): ResponseStream =
+    child(req).observeRequest(isFailure)(
+      (_, failed) => recordOutcome(failed),
+      recordOutcome(true)
+    )
 
   private def recordOutcome(failed: Boolean): IO[Unit] =
     stateRef.get.flatMap:
@@ -83,10 +76,6 @@ class OutlierDetection private (
       .flatMap:
         case true  => info(s"[${instruments.name}] outlier ejection expired: re-admitting remote").attempt.void
         case false => IO.unit
-
-  private def isFailureFrame(frame: ResponseFrame): Boolean = frame match
-    case ResponseFrame.ErrorBodyEnd(_, _, err) => isFailure(err)
-    case _                                     => false
 
   override def dependencies: Map[String, Remote] = Map("guards" -> child)
 

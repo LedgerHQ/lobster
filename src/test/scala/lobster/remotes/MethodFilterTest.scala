@@ -8,14 +8,13 @@ package remotes
 import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Ref
-import fs2.Stream
 
 class MethodFilterTest extends munit.CatsEffectSuite {
 
   // A node that answers every request, and keeps the methods it receives.
   private def node(received: Ref[IO, List[String]]): Remote = new Remote:
-    def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-      Stream.exec(received.update(_ ++ req.body.toList.map(_.method.value))) ++
+    def apply(req: RPCRequest): ResponseStream =
+      ResponseStream.exec(received.update(_ ++ req.body.toList.map(_.method.value))) ++
         Fixtures.RemoteMock(1, healthy = true)(req)
     def healthCheck: Check = Check.always
 

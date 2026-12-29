@@ -4,7 +4,6 @@
 
 package lobster
 
-import cats.effect.IO
 import io.circe.Encoder
 import io.circe.Json
 import io.circe.syntax.*
@@ -13,13 +12,6 @@ import scala.collection.immutable.HashSet
 
 case class CompletedResponse(status: Status, body: HashSet[Json])
 object CompletedResponse:
-
-  def fromHttpResponse(response: HttpResponse): IO[CompletedResponse] =
-    response.body
-      .through(ResponseFrameTestSupport.toJson)
-      .compile
-      .to(HashSet)
-      .map(CompletedResponse(response.status, _))
 
   def simpleMockWithID[A: Encoder](id: RequestID, body: A): CompletedResponse =
     val idJson = id match

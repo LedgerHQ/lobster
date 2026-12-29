@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 package lobster
-package cache
+package response
 
 import cats.data.NonEmptyList
 import cats.effect.IO
@@ -23,7 +23,7 @@ import lobster.core.Singleflight.FlightWriter
  * Every stream event ([[Event.Frame]], [[Event.Eof]], [[Event.UpstreamError]]) is handled
  * exhaustively by [[transition]]; interruption/cancellation cleanup is guaranteed by [[route]].
  */
-private[lobster] object FlightRouter:
+private[response] object FlightRouter:
 
   val DefaultMaxBufferBytes: Long = 16L * 1024 * 1024
 
@@ -248,33 +248,24 @@ private[lobster] object FlightRouter:
       val actions = (Action.Evict(t) :: frames.map(Action.Publish(t, _)).toList) :+ Action.Complete(t)
       (st.copy(phase = Idle, remaining = st.remaining - t.id), actions)
 
-    (st.phase, frame) match
-      // --- Starting frames from Streaming*: fail poisoned target first, then start new object ---
-      case (StreamingResult(t, _), h: ResponseFrame.Header) =>
-        val (afterFail, failActs) = failStreaming(t, "upstream started new object before BodyEnd")
-        val (next, startActs)     = startHeader(afterFail, h)
-        (next, failActs ++ startActs)
-      case (StreamingError(t), h: ResponseFrame.Header) =>
-        val (afterFail, failActs) = failStreaming(t, "upstream started new object before ErrorBodyEnd")
-        val (next, startActs)     = startHeader(afterFail, h)
-        (next, failActs ++ startActs)
-      case (StreamingResult(t, _), eh: ResponseFrame.ErrorHeader) =>
-        val (afterFail, failActs) = failStreaming(t, "upstream started new error object before BodyEnd")
-        val (next, startActs)     = startErrorHeader(afterFail, eh)
-        (next, failActs ++ startActs)
-      case (StreamingError(t), eh: ResponseFrame.ErrorHeader) =>
-        val (afterFail, failActs) = failStreaming(t, "upstream started new error object before ErrorBodyEnd")
-        val (next, startActs)     = startErrorHeader(afterFail, eh)
-        (next, failActs ++ startActs)
+    val phase = st.phase match
+      case StreamingResult(_, _) | BufferingResult(_, _) => Framing.Phase.Result
+      case StreamingError(_) | BufferingError(_, _)      => Framing.Phase.Error
+      case Idle | Oversized | Skipping                   => Framing.Phase.Idle
+    val edge                                                                   = Framing.step(phase, frame)
+    def begin(start: RouterState.Active => (RouterState.Active, List[Action])) =
+      val (base, aborted) = st.phase match
+        case StreamingResult(t, _) if edge.interrupts(phase) =>
+          failStreaming(t, "upstream started new object before BodyEnd")
+        case StreamingError(t) if edge.interrupts(phase) =>
+          failStreaming(t, "upstream started new object before ErrorBodyEnd")
+        case _ => (st, Nil)
+      val (next, actions) = start(base)
+      (next, aborted ++ actions)
 
-      // --- Starting frames from non-streaming phases ---
-      case (Idle | BufferingResult(_, _) | BufferingError(_, _) | Oversized | Skipping, h: ResponseFrame.Header) =>
-        startHeader(st, h)
-      case (
-            Idle | BufferingResult(_, _) | BufferingError(_, _) | Oversized | Skipping,
-            eh: ResponseFrame.ErrorHeader
-          ) =>
-        startErrorHeader(st, eh)
+    (st.phase, frame) match
+      case (_, h: ResponseFrame.Header)      => begin(startHeader(_, h))
+      case (_, h: ResponseFrame.ErrorHeader) => begin(startErrorHeader(_, h))
 
       // --- Idle ---
       case (Idle, _: ResponseFrame.Body | _: ResponseFrame.ErrorBody) =>

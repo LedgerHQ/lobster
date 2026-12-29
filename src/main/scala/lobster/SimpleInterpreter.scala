@@ -18,7 +18,6 @@ import lobster.desc.HealthCheckDesc
 import lobster.desc.LoadBalancerStrategyDesc
 import lobster.desc.RemoteDesc
 import lobster.remotes.*
-import lobster.streams.decode
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
@@ -53,14 +52,7 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
         client
           .run(base)
           .use { response =>
-            val jrpcOK = response.body
-              .through(decode)
-              .collect:
-                case _: ResponseFrame.BodyEnd      => true
-                case _: ResponseFrame.ErrorBodyEnd => false
-              .compile
-              .last
-              .map(_.getOrElse(false))
+            val jrpcOK = ResponseStream.decode(response.body, Version.V2, None).lastSuccessful
 
             if response.status == Status.Ok
             then jrpcOK

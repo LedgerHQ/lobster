@@ -11,7 +11,7 @@ import scala.collection.immutable.HashSet
 case class RemoteClient(remote: Remote):
 
   def process(req: RPCRequest): IO[CompletedResponse] =
-    remote(req)
+    remote(req).testFrames
       .through(ResponseFrameTestSupport.toJson)
       .compile
       .to(HashSet)

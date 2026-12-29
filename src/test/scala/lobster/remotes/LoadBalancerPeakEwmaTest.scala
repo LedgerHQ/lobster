@@ -30,8 +30,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
 
   private def timedRemote(tag: String, delay: FiniteDuration, hits: Ref[IO, Int], check: Check = Check.always): Remote =
     new Remote:
-      override val healthCheck: Check                                = check
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override val healthCheck: Check                     = check
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.eval(hits.update(_ + 1) *> IO.sleep(delay).as(okFrame(tag)))
 
   test("LoadBalancer.peakEwma steers traffic toward faster peer and excludes unhealthy peers") {
@@ -70,8 +70,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
   test("ObservedPeer.release keeps updatedAtNanos monotonic when an older timestamp arrives out of order") {
     val decayNs = 10.seconds.toNanos.toDouble
     val dummy   = new Remote:
-      override val healthCheck: Check                                = Check.always
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = Stream.empty
+      override val healthCheck: Check                     = Check.always
+      override def apply(req: RPCRequest): ResponseStream = ResponseStream.empty
     for
       stateRef <- Ref.of[IO, PeakEwma.PeerState](PeakEwma.PeerState(0L, 0.0, 0L, observed = false))
       peer = new PeakEwma.ObservedPeer(dummy, stateRef)
@@ -99,8 +99,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     val decayNs = 10.seconds.toNanos.toDouble
     val spikeNs = 500.millis.toNanos.toDouble
     val dummy   = new Remote:
-      override val healthCheck: Check                                = Check.always
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = Stream.empty
+      override val healthCheck: Check                     = Check.always
+      override def apply(req: RPCRequest): ResponseStream = ResponseStream.empty
     for
       stateRef <- Ref.of[IO, PeakEwma.PeerState](PeakEwma.PeerState(0L, 0.0, 0L, observed = false))
       peer = new PeakEwma.ObservedPeer(dummy, stateRef)
@@ -129,8 +129,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     for
       failSlow <- Ref.of[IO, Boolean](false)
       slow = new Remote:
-        override val healthCheck: Check                                = Check.always
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override val healthCheck: Check                     = Check.always
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval:
             failSlow.get.flatMap:
               case true  => IO.pure(rateLimitFrame)
@@ -286,8 +286,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       brokenCount  <- Ref.of[IO, Int](0)
       healthy = timedRemote("healthy", 5.millis, healthyCount)
       broken  = new Remote:
-        override val healthCheck: Check                                = Check.always
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override val healthCheck: Check                     = Check.always
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(
             brokenCount
               .update(_ + 1)
@@ -333,8 +333,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     for
       started <- cats.effect.Deferred[IO, Unit]
       slow = new Remote:
-        override val healthCheck: Check                                = Check.always
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override val healthCheck: Check                     = Check.always
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(started.complete(()) *> IO.never[ResponseFrame])
       strategy <- PeakEwma.make(List(slow), decay = 10.seconds)
       lb = LoadBalancer(strategy)
@@ -356,8 +356,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       flakyFail   <- Ref.of[IO, Boolean](false)
       healthy = timedRemote("healthy", 5.millis, healthyHits)
       flaky   = new Remote:
-        override val healthCheck: Check                                = Check.always
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override val healthCheck: Check                     = Check.always
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(
             flakyHits.update(_ + 1) *> flakyFail.get.map:
               case true =>
@@ -390,8 +390,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       peer2Healthy <- fs2.concurrent.SignallingRef[IO, Boolean](false)
       peer2Hits    <- Ref.of[IO, Int](0)
       peer1 = new Remote:
-        override val healthCheck: Check                                = Check.always
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override val healthCheck: Check                     = Check.always
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(peer1Started.complete(()) *> peer1Release.get.as(okFrame("p1")))
       peer2 = timedRemote("p2", 0.millis, peer2Hits, check = peer2Healthy)
       strategy <- PeakEwma.make(List(peer1, peer2), decay = 10.seconds)
@@ -453,8 +453,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
 
   test("PeakEwma measures TTFB so slow downstream consumption does not inflate peer latency") {
     val fastUpstream = new Remote:
-      override val healthCheck: Check                                = Check.always
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override val healthCheck: Check                     = Check.always
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.emit(
           ResponseFrame.Header(
             Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")),
@@ -468,7 +468,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       lb = LoadBalancer(strategy)
       // Simulate a slow downstream consumer pausing 150ms per frame (~300ms total)
       t0    <- cats.effect.Clock[IO].monotonic
-      _     <- lb(sampleReq).evalTap(_ => IO.sleep(150.millis)).compile.drain
+      _     <- lb(sampleReq).testFrames.evalTap(_ => IO.sleep(150.millis)).compile.drain
       t1    <- cats.effect.Clock[IO].monotonic
       state <- strategy.peerStates.map(_.head)
     yield

@@ -34,7 +34,7 @@ trait RemoteContractSuite extends CatsEffectSuite:
   protected def wrapRemote(inner: Remote): Resource[IO, Remote]
 
   private def okRemote(reverseBatch: Boolean = false): Remote = new Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       val items = if reverseBatch then req.body.toList.reverse else req.body.toList
       Stream.emits(items.map { wr =>
         val idStr = wr.id match
@@ -56,7 +56,7 @@ trait RemoteContractSuite extends CatsEffectSuite:
       started <- Deferred[IO, Unit]
       release <- Deferred[IO, Unit]
       blockingInner = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           val hdrBytes = """{"jsonrpc":"2.0","id":1,"result":""".getBytes(UTF_8)
           val hdr      = ResponseFrame.Header(Chunk.array(hdrBytes), Fixtures.idContextOf(hdrBytes, RequestID.Num(1)))
           Stream.emit(hdr) ++ Stream.exec(started.complete(()) *> release.get)
@@ -77,7 +77,7 @@ trait RemoteContractSuite extends CatsEffectSuite:
   test(s"[$contractName] contract: mid-stream upstream error propagates without hanging") {
     val boom         = new IOException("upstream reset")
     val failingInner = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         val hdrBytes = """{"jsonrpc":"2.0","id":1,"result":""".getBytes(UTF_8)
         val hdr      = ResponseFrame.Header(Chunk.array(hdrBytes), Fixtures.idContextOf(hdrBytes, RequestID.Num(1)))
         Stream.emit(hdr) ++ Stream.raiseError[IO](boom)
@@ -93,12 +93,12 @@ trait RemoteContractSuite extends CatsEffectSuite:
   test(s"[$contractName] contract: single and out-of-order batch preserve valid JSON for all IDs") {
     wrapRemote(okRemote(reverseBatch = true)).use { remote =>
       for
-        sJsons <- remote(singleReq(method = "eth_blockNumber", id = 7))
+        sJsons <- remote(singleReq(method = "eth_blockNumber", id = 7)).testFrames
           .through(ResponseFrameTestSupport.toJson[IO])
           .compile
           .toList
           .timeout(2.seconds)
-        bJsons <- remote(batchReq(NonEmptyList.of(1, 2, 3), method = "eth_chainId"))
+        bJsons <- remote(batchReq(NonEmptyList.of(1, 2, 3), method = "eth_chainId")).testFrames
           .through(ResponseFrameTestSupport.toJson[IO])
           .compile
           .toList

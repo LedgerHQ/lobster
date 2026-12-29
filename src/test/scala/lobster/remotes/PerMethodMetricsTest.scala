@@ -99,7 +99,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
   test("BodyEnd without id resets the accumulator without recording bytes or requestCount") {
     val req    = batchOf(List("unknown_id_method", "eth_blockNumber"))
     val remote = new Remote:
-      override def apply(r: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(r: RPCRequest): ResponseStream = TestStream:
         val unnamed =
           ResponseFrame.BodyEnd(fs2.Chunk.array("""{"jsonrpc":"2.0","result":1}""".getBytes("UTF-8")), IDContext.Absent)
         val ok = Fixtures.bodyEnd(jsonRespBytes(RequestID.Num(2), 1), RequestID.Num(2))
@@ -129,7 +129,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
     val split     = fullBytes.length / 2
     val ctx       = Fixtures.idContextOf(fullBytes, RequestID.Num(1))
     val chunked   = new Remote:
-      override def apply(r: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(r: RPCRequest): ResponseStream = TestStream:
         Stream.chunk(
           fs2.Chunk.singleton(ResponseFrame.Header(fs2.Chunk.array(fullBytes.take(split)), IDContext.Pending))
         ) ++
@@ -146,7 +146,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
             Layer.Frontend,
             instruments,
             new Remote:
-              override def apply(r: RPCRequest): Stream[IO, ResponseFrame] =
+              override def apply(r: RPCRequest): ResponseStream = TestStream:
                 Stream.raiseError[IO](new IllegalStateException("boom"))
               override def healthCheck: Check = Check.always
           )
@@ -291,7 +291,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         _       <- ResponseCache.of(cacheDesc).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = new Remote:
-              override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+              override def apply(req: RPCRequest): ResponseStream = TestStream:
                 Stream.exec(started.complete(()).void *> release.get) ++
                   Stream.emits(req.body.toList.map { r =>
                     val bytes = jsonRespBytes(r.id, 42)
@@ -352,7 +352,7 @@ object PerMethodMetricsTest:
    * Errors on the first call of the batch and answers the second one.
    */
   object ErrorThenOkRemote extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       val calls = req.body.toList
       val error = ResponseFrame.lobsterErrorResponse(calls.head.id, JrpcErrors.internalError("boom"))
       val ok    = Fixtures.bodyEnd(jsonRespBytes(calls(1).id, 1), calls(1).id)

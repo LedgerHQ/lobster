@@ -6,7 +6,6 @@ package lobster
 package remotes
 
 import cats.effect.*
-import cats.effect.std.Semaphore
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Stream
@@ -20,7 +19,6 @@ import lobster.scanner.NonBlockingJsonScanner
 import lobster.scanner.NonBlockingJsonScanner.Acc
 import lobster.scanner.NonBlockingJsonScanner.CutResult
 import lobster.scanner.NonBlockingJsonScanner.ResultState
-import lobster.streams.decode
 import org.http4s.client.websocket.WSClient
 import org.http4s.client.websocket.WSConnection
 import org.http4s.client.websocket.WSFrame
@@ -62,7 +60,7 @@ private[lobster] object WsInbound:
       to: Int
   ): Acc =
     if key == "method" then acc.copy(method = true)
-    else streams.responseMember(acc, key, valueType, valueReader, from, to)
+    else lobster.response.streams.responseMember(acc, key, valueType, valueReader, from, to)
 
   // A response needs its id and its outcome, because `method` can come after the id.
   private def kind(acc: Acc): Option[WsInbound] =
@@ -158,18 +156,15 @@ final private class WsUpstream(
 ):
   private val printer = Printer.noSpaces
 
-  private def withOrigin(frame: ResponseFrame): ResponseFrame = frame match
-    case end: ResponseFrame.BodyEnd => end.copy(metadata = origin)
-    case other                      => other
-
-  def call(written: Option[Deferred[IO, Unit]])(wire: WireRequest): Stream[IO, ResponseFrame] =
-    def failed(error: JrpcError) = Stream.emit(ResponseFrame.transportErrorResponse(wire.id, error, error.message))
+  def call(written: Option[Deferred[IO, Unit]])(wire: WireRequest): ResponseStream =
+    def failed(error: JrpcError) =
+      ResponseStream.errors(List(ResponseFrame.transportErrorResponse(wire.id, error, error.message)))
 
     // The node gets an id of this socket, never reused: a late response, after a timeout, cannot
     // reach a later request, and two requests of the client can have the same id.
     val inbox = (Deferred[IO, Either[JrpcError, Unit]], Channel.synchronous[IO, Chunk[Byte]])
       .mapN(Inbox(wire.id, _, _, written))
-    Stream.eval((inbox, nextId.getAndUpdate(_ + 1).map(RequestID.Num(_))).tupled).flatMap { (inbox, upstreamId) =>
+    ResponseStream.eval((inbox, nextId.getAndUpdate(_ + 1).map(RequestID.Num(_))).tupled) { (inbox, upstreamId) =>
       val register = pending.modify {
         case None       => (None, Some(WsRemote.closedError))
         case Some(byId) => (Some(byId + (upstreamId -> inbox)), None)
@@ -181,14 +176,13 @@ final private class WsUpstream(
       // A closed channel makes the reader drop the rest of the message instead of waiting.
       val release = pending.update(_.map(_ - upstreamId)) *> inbox.channel.close.void
 
-      Stream.eval(register).flatMap {
+      ResponseStream.eval(register) {
         case Some(error) => failed(error)
         case None        =>
-          Stream
-            .eval(started)
-            .flatMap {
+          ResponseStream
+            .eval(started) {
               case Left(error) => failed(error)
-              case Right(())   => inbox.channel.stream.flatMap(Stream.chunk).through(decode).map(withOrigin)
+              case Right(())   => ResponseStream.decode(inbox.channel.stream.flatMap(Stream.chunk), Version.V2, origin)
             }
             .onFinalize(release)
       }
@@ -342,49 +336,46 @@ final class WsRemote(
 
   override def healthCheck: Check = check
 
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+  override def apply(req: RPCRequest): ResponseStream =
     req.transport match
       case Transport.Ws(session, written) =>
         val downstream = WsUpstream.Client(
           session.sendNotification,
           session.output.close(WsCloseCode.ServiceRestart, "upstream connection closed")
         )
-        Stream.eval(session.resource(key, connect(downstream)).attempt).flatMap(calls(req.body.toList, Some(written)))
+        ResponseStream.eval(session.resource(key, connect(downstream)).attempt)(calls(req.body.toList, Some(written)))
 
       case Transport.Http =>
         val (subscriptions, plain) = req.body.toList.partition(_.method.value.toLowerCase.endsWith("subscribe"))
-        val rejected               = Stream.emits(subscriptions).map { wire =>
+        val rejected               = ResponseStream.errors(subscriptions.map { wire =>
           ResponseFrame.lobsterErrorResponse(
             wire.id,
             JrpcErrors.invalidRequest(s"${wire.method.value} requires a WebSocket connection")
           )
-        }
+        })
         val answered =
-          if plain.isEmpty then Stream.empty
-          else Stream.resource(connect(WsUpstream.none).attempt).flatMap(calls(plain, None))
+          if plain.isEmpty then ResponseStream.empty
+          else ResponseStream.resource(connect(WsUpstream.none).attempt)(calls(plain, None))
         rejected ++ answered
 
   private def calls(wires: List[WireRequest], written: Option[Deferred[IO, Unit]])(
       upstream: Either[Throwable, WsUpstream]
-  ): Stream[IO, ResponseFrame] =
+  ): ResponseStream =
     upstream match
       case Right(up) if wires.sizeIs == 1 => up.call(written)(wires.head)
       // An HTTP batch: the calls run at the same time, but each response object stays whole.
-      case Right(up) =>
-        Stream.eval(Semaphore[IO](1)).flatMap { sem =>
-          Stream.emits(wires).map(wire => up.call(written)(wire).through(rpcObjectSyncPipe(sem))).parJoin(wires.size)
-        }
-      case Left(e) =>
-        Stream.exec(warn(s"[$name] WS upstream connection failed: ${e.getMessage}")) ++
-          Stream
-            .emits(wires)
-            .map(wire =>
+      case Right(up) => ResponseStream.merge(wires.map(up.call(written)))
+      case Left(e)   =>
+        ResponseStream.exec(warn(s"[$name] WS upstream connection failed: ${e.getMessage}")) ++
+          ResponseStream.errors(
+            wires.map(wire =>
               ResponseFrame.transportErrorResponse(
                 wire.id,
                 WsRemote.unavailableError(e),
                 Option(e.getMessage).getOrElse(e.getClass.getSimpleName)
               )
             )
+          )
 
   private def connect(downstream: WsUpstream.Client): Resource[IO, WsUpstream] =
     for

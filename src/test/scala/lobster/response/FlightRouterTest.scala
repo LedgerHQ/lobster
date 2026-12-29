@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster.cache
+package lobster.response
 
 import cats.data.NonEmptyList
 import cats.effect.Deferred
@@ -15,8 +15,8 @@ import io.circe.parser.parse
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import lobster.*
-import lobster.cache.FlightRouter.*
 import lobster.core.Singleflight.FlightWriter
+import lobster.response.FlightRouter.*
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
 import scala.util.Random

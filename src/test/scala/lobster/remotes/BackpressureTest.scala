@@ -35,7 +35,7 @@ class BackpressureTest extends munit.CatsEffectSuite {
     override def acquire(cost: Long): IO[Admission] = IO.pure(admission)
 
   private val explodingRemote: Remote = new Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO(fail("guarded remote must not be called when the strategy rejects")))
     override def healthCheck: Check = Check.always
 

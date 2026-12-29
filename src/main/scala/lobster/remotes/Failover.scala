@@ -5,11 +5,7 @@
 package lobster
 package remotes
 
-import cats.effect.IO
-import fs2.Chunk
-import fs2.Stream
 import lobster.Check.*
-import lobster.streams.groupAdjacentWhen
 import scribe.cats.io.*
 
 object Failover:
@@ -50,43 +46,13 @@ class Failover(
     s"JRPC Failover: $size errors found, dispatching to secondary remote"
 
   // The secondary is the last resort, so its health never prevents trying it.
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    Stream
-      .eval(primary.healthCheck.get)
-      .flatMap:
-        case true  => failoverErrors(primary(req), req, secondary)
-        case false => secondary(req)
-
-  private def failoverErrors(
-      body: Stream[IO, ResponseFrame],
-      req: RPCRequest,
-      fallback: Remote
-  ): Stream[IO, ResponseFrame] =
-    body
-      .groupAdjacentWhen:
-        case ResponseFrame.ErrorHeader(_, err)     => shouldFailover(err)
-        case ResponseFrame.ErrorBody(_, err)       => shouldFailover(err)
-        case ResponseFrame.ErrorBodyEnd(_, _, err) => shouldFailover(err)
-        case _                                     => false
-      .chunks
-      .flatMap: chunk =>
-        if chunk.forall(_.isLeft) then Stream.chunk(chunk.collect { case Left(frame) => frame })
-        else
-          Stream
-            .chunk(chunk)
-            .flatMap:
-              case Left(frame)     => Stream.emit(frame)
-              case Right(errChunk) =>
-                val retries = errChunk.flatMap {
-                  case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => Chunk.from(req.byID.get(ctx.value))
-                  case _                                                      => Chunk.empty
-                }
-                if retries.isEmpty then Stream.chunk(errChunk)
-                else
-                  val failoverBody =
-                    if retries.size == 1 then RequestBody.single(retries(0))
-                    else RequestBody.fromChunk(retries)
-                  Stream.exec(info(errorLog(retries.size))) ++ fallback(req.withBody(failoverBody))
+  override def apply(req: RPCRequest): ResponseStream =
+    ResponseStream.eval(primary.healthCheck.get):
+      case false => secondary(req)
+      case true  =>
+        primary(req).recoverErrors(req, shouldFailover) { body =>
+          ResponseStream.exec(info(errorLog(body.values.size))) ++ secondary(req.withBody(body))
+        }
 
   override def dependencies: Map[String, Remote] = Map(
     "Primary 1️⃣"   -> primary,

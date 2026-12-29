@@ -22,6 +22,16 @@ context-specific — read the relevant one on demand when you touch matching fil
 5. **When the user pushes back** — STOP, re-read the requirement, ask if needed. Never repeat the rejected approach with minor variations.
 6. **Ask before big changes** — rewriting a file or switching approaches requires user approval. Small incremental fixes don't.
 
+### Response streams
+
+`Remote.apply` returns an opaque `ResponseStream`. This rule applies to every remote, including `Failover`.
+
+- Use `observeCompleted` for metrics and `merge` for concurrent responses.
+- Use `collectSuccessful` or `tapSuccessful` with a byte limit for cache operations.
+- Keep frame iteration and object boundaries inside `lobster.response`. Use `Framing.step` for transitions.
+- If an operation is missing, add it to `ResponseStream`. Test interrupted responses and different chunk boundaries.
+- Never expose raw frames through a conversion, a generic pipe, or a callback. Keep `TestStream` in test sources.
+
 ### Goal-Driven Execution
 
 Transform vague tasks into verifiable goals:

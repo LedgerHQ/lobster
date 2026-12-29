@@ -192,7 +192,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       body    = ResponseFrame.Body(Chunk.array("123".getBytes("UTF-8")), IDContext.Pending)
       end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), IDContext.Absent)
       primary = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.emits(List(header, body)) ++ Stream.eval(gate.get).drain ++ Stream.emit(end)
         override val healthCheck: Check = Check(true)
       failover = Failover(primary = primary, secondary = secondaryRemote)
@@ -205,11 +205,11 @@ class FailoverTest extends munit.CatsEffectSuite {
     for
       calls <- Ref.of[IO, List[List[RequestID]]](Nil)
       countingSecondary = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-          Stream.exec(calls.update(_ :+ req.body.toList.map(_.id))) ++ secondaryRemote(req)
+        override def apply(req: RPCRequest): ResponseStream =
+          ResponseStream.exec(calls.update(_ :+ req.body.toList.map(_.id))) ++ secondaryRemote(req)
         override val healthCheck: Check = Check(true)
       contiguousErrorPrimary = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.emits(req.body.toList.flatMap { r =>
             r.id match
               case RequestID.Num(2) | RequestID.Num(3) =>
@@ -242,8 +242,8 @@ class FailoverTest extends munit.CatsEffectSuite {
     for
       seenShapes <- Ref.of[IO, List[Shape]](Nil)
       capturingSecondary = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-          Stream.exec(seenShapes.update(_ :+ req.body.shape)) ++ secondaryRemote(req)
+        override def apply(req: RPCRequest): ResponseStream =
+          ResponseStream.exec(seenShapes.update(_ :+ req.body.shape)) ++ secondaryRemote(req)
         override val healthCheck: Check = Check(true)
       remote = RemoteClient(Failover(primary = ErrorRemoteMock(1, healthy = true), secondary = capturingSecondary))
       res    <- remote.process(someRequest)
@@ -258,7 +258,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","id":1,"result":1""".getBytes("UTF-8")), IDContext.Pending)
     val end     = ResponseFrame.BodyEnd(Chunk.array("}".getBytes("UTF-8")), IDContext.Absent)
     val primary = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.chunk(Chunk(header, end))
       override val healthCheck: Check = Check(true)
     val failover = Failover(primary = primary, secondary = secondaryRemote)
@@ -275,7 +275,7 @@ class FailoverTest extends munit.CatsEffectSuite {
     )
     val errEnd  = ResponseFrame.ErrorBodyEnd(Chunk.array("}".getBytes("UTF-8")), IDContext.Absent, errCtx)
     val primary = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.chunk(Chunk(errHead, errEnd))
       override val healthCheck: Check = Check(true)
     val failover = Failover(primary = primary, secondary = secondaryRemote)
@@ -284,9 +284,34 @@ class FailoverTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("a streamed error cannot switch to retry after its header has been forwarded") {
+    val end     = ResponseFrame.lobsterErrorResponse(someJrpcRequest.id, jrpcError(Json.Null).get)
+    val head    = ResponseFrame.ErrorHeader(end.chunk.take(1), end.error.copy(code = Some(32015)))
+    val tail    = end.copy(chunk = end.chunk.drop(1))
+    val primary = new Remote:
+      def apply(req: RPCRequest): ResponseStream = TestStream(Stream.emit(head) ++ Stream.emit(tail))
+      def healthCheck: Check                     = Check.always
+    Failover(primary, secondaryRemote, nonFailoverErrorCodes = Set(32015))(someRequest).compile.toList.map { frames =>
+      assertEquals(frames, List(head, tail))
+    }
+  }
+
+  test("an unmappable error next to a retryable one survives failover") {
+    val retry   = ResponseFrame.lobsterErrorResponse(someJrpcRequest.id, jrpcError(Json.Null).get)
+    val unknown = retry.copy(id = IDContext.Absent)
+    val primary = new Remote:
+      def apply(req: RPCRequest): ResponseStream = ResponseStream.errors(List(unknown, retry))
+      def healthCheck: Check                     = Check.always
+    Failover(primary, secondaryRemote)(someRequest).compile.toList.map { frames =>
+      assertEquals(frames.head, unknown)
+      assertEquals(frames.size, 2)
+      assert(!frames.last.isError)
+    }
+  }
+
   test("failoverOnEmptyResult controls whether ErrorSource.EmptyResult triggers failover") {
     val emptyPrimary = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.emit(
           ResponseFrame.ErrorBodyEnd(
             Chunk.array("""{"jsonrpc":"2.0","id":1,"result":null}""".getBytes("UTF-8")),
@@ -297,7 +322,7 @@ class FailoverTest extends munit.CatsEffectSuite {
       override val healthCheck: Check = Check(true)
 
     val okSecondary = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.emit(
           ResponseFrame.BodyEnd(
             Chunk.array("""{"jsonrpc":"2.0","id":1,"result":"from-secondary"}""".getBytes("UTF-8")),
@@ -352,7 +377,7 @@ object FailoverTest:
 
   case class ErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream(ResponseFrame.lobsterErrorResponse(RequestID.Num(i), jrpcError(Json.Null).get))
 
     override val healthCheck: Check = Check(healthy)
@@ -363,13 +388,13 @@ object FailoverTest:
 
   case class CodedErrorRemoteMock(code: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / "coded", Query.empty)
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream(nodeErrorResponse(RequestID.Num(1), JrpcError(code, "fake", None)))
 
     override val healthCheck: Check = Check(healthy)
 
   case class EmptyResultRemoteMock(healthy: Boolean) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream(
         ResponseFrame.ErrorBodyEnd(
           Chunk.array("""{"jsonrpc":"2.0","id":1,"result":null}""".getBytes("UTF-8")),
@@ -383,7 +408,7 @@ object FailoverTest:
   // id 1 succeeds, id 2 fails with a non-failover code, id 3 fails with another code.
   case class MixedErrorRemoteMock(healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / "mixed", Query.empty)
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.emits(req.body.toList.flatMap { r =>
         r.id match
           case RequestID.Num(2) => List(nodeErrorResponse(r.id, JrpcError(32015, "fake", None)))
@@ -396,7 +421,7 @@ object FailoverTest:
   case class SemiErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       val responses = req.body.toList.flatMap { req =>
         req.id match
           case RequestID.Num(id) if id % 2 == 0 =>
@@ -410,7 +435,7 @@ object FailoverTest:
   case class EmptyResultErrorRemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri: Uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO.delay(println(s"$this got request with body: ${req.body}"))).flatMap { _ =>
         val responses = req.body.toList.flatMap { req =>
           req.id match
