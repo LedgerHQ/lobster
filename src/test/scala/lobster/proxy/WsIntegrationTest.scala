@@ -712,7 +712,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     yield (client, lobsterPort.value)
 
   test("WS backend with Basic auth — Lobster forwards credentials and request succeeds") {
-    authStack("ZXRobm9kZTpzM2NyM3Q=").use { (client, lobsterPort) =>
+    authStack("Basic ZXRobm9kZTpzM2NyM3Q=").use { (client, lobsterPort) =>
       client.connectHighLevel(WSRequest(Uri.unsafeFromString(s"ws://localhost:$lobsterPort/ws"))).use { conn =>
         call(conn, rpc(1, "eth_blockNumber")).map { json =>
           assertEquals(resultOf(json), Some("0xauth-ok".asJson), json)

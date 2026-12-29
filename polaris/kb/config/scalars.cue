@@ -12,6 +12,9 @@ package config
 #WsUri:   =~"^wss?://"
 #HttpUri: =~"^https?://"
 
+// The `Authorization` header value: `<scheme> <credentials>`, for example `Bearer ${API_TOKEN}`.
+#AuthToken: "" | =~"^[^ ]+ +[^ ]"
+
 #LogLevel:         "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL"
 #Telemetry:        "Yes" | "No" | "LoadTest"
 #ParserMode:       "Strict" | "Lenient"

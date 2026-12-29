@@ -25,15 +25,9 @@ class BackendAuthTest extends munit.FunSuite {
     )
   }
 
-  test("a bare base64 token keeps the legacy Basic format") {
-    assertEquals(
-      BackendAuth.header("ZXRobm9kZTpzM2NyM3Q="),
-      Right(Some(Authorization(BasicCredentials("ethnode", "s3cr3t"))))
-    )
-  }
-
-  test("a bare token that is not base64 sends no header, as before") {
-    assertEquals(BackendAuth.header("user:password"), Right(None))
+  test("a value without a scheme is rejected") {
+    assert(BackendAuth.header("ZXRobm9kZTpzM2NyM3Q=").isLeft)
+    assert(BackendAuth.header("user:password").isLeft)
   }
 
   test("an empty authToken sends no header") {

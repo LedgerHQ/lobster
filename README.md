@@ -240,12 +240,11 @@ LOG_LEVEL=INFO BACKEND_URI=http://backend:8545 java -jar target/lobster-uber.jar
 
 An `HttpEndpoint` or a `WsEndpoint` sends `authToken` in the `Authorization` header of each backend request, health check, and WebSocket handshake.
 
-| `authToken`                 | Header sent                          |
-| --------------------------- | ------------------------------------ |
-| `"Bearer <token>"`          | `Authorization: Bearer <token>`      |
-| `"Basic <base64>"`          | `Authorization: Basic <base64>`      |
-| `"<base64>"` (legacy)       | `Authorization: Basic <base64>`      |
-| empty or absent             | no header                            |
+| `authToken`        | Header sent                     |
+| ------------------ | ------------------------------- |
+| `"Bearer <token>"` | `Authorization: Bearer <token>` |
+| `"Basic <base64>"` | `Authorization: Basic <base64>` |
+| empty or absent    | no header                       |
 
 `<base64>` is the base64 of `user:password`. Keep secrets out of the file with an environment variable:
 
@@ -254,7 +253,7 @@ An `HttpEndpoint` or a `WsEndpoint` sends `authToken` in the `Authorization` hea
 api = { type = "HttpEndpoint", name = "api", uri = "https://api.example.com/rpc", authToken = "Bearer ${API_TOKEN}" }
 ```
 
-Lobster fails to start if `authToken` has a scheme but no credentials (for example `API_TOKEN` is empty) or contains control characters. Lobster does not forward the `Authorization` header of the client.
+Lobster fails to start if `authToken` is not `<scheme> <credentials>` (for example a bare base64 value, or `Bearer ${API_TOKEN}` with an empty `API_TOKEN`) or contains control characters. Lobster does not forward the `Authorization` header of the client.
 
 ## 🌐 API Reference
 

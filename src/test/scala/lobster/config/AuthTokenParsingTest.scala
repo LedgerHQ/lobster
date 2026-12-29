@@ -41,12 +41,20 @@ class AuthTokenParsingTest extends munit.FunSuite:
     )
   }
 
-  test("a legacy bare base64 authToken still parses") {
+  test("'Basic ${VAR}' takes the base64 credentials from the environment") {
+    val obtained = backend(
+      """{ type = "HttpEndpoint", name = "n", uri = "http://node:8545", authToken = "Basic ${RPC_BASIC_AUTH}" }""",
+      Map("RPC_BASIC_AUTH" -> "dXNlcjpwYXNz")
+    )
+    assert(obtained.isRight, s"expected a valid config, got: $obtained")
+  }
+
+  test("an authToken without a scheme is rejected") {
     val obtained = backend(
       """{ type = "HttpEndpoint", name = "n", uri = "http://node:8545", authToken = "${RPC_BASIC_AUTH}" }""",
       Map("RPC_BASIC_AUTH" -> "dXNlcjpwYXNz")
     )
-    assert(obtained.isRight, s"expected a valid config, got: $obtained")
+    assert(obtained.isLeft, s"expected an error, got: $obtained")
   }
 
   test("'Bearer ${VAR}' with an empty variable is rejected") {

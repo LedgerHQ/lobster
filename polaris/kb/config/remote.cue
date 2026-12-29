@@ -15,7 +15,7 @@ package config
 	name:               string
 	uri:                #HttpUri
 	path?:              string
-	authToken?:         string
+	authToken?:         #AuthToken
 	healthDesc?:        #HealthCheck
 	version?:           #Version
 	ignoreInvalidCert?: bool
@@ -27,7 +27,7 @@ package config
 	type:               "WsEndpoint"
 	name:               string
 	uri:                #WsUri
-	authToken?:         string
+	authToken?:         #AuthToken
 	healthDesc?:        #HealthCheck
 	ignoreInvalidCert?: bool
 	timeout?:           #Duration

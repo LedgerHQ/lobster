@@ -77,8 +77,9 @@ class BearerAuthIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("an HttpEndpoint with a bare authToken does not send a Bearer token") {
-    val endpoint = (port: Int) => RemoteDesc.HttpEndpoint("node", s"http://localhost:$port", authToken = expectedToken)
+  test("an HttpEndpoint with another token is rejected by the backend") {
+    val endpoint =
+      (port: Int) => RemoteDesc.HttpEndpoint("node", s"http://localhost:$port", authToken = "Bearer wrong-token")
     stack(endpoint).use { (client, port) =>
       call(client, port).map(json =>
         assert(json.hcursor.downField("error").succeeded, s"expected an error, got: $json")
