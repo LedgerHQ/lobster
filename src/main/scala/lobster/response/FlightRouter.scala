@@ -59,8 +59,9 @@ object FlightRouter:
       .map(new FlightRouter(_, bufferLimit))
 
   final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame]):
-    def complete(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]]): IO[Unit] =
-      ResponseFrame.withId(bytes, bounds, id, metadata).toList.traverse_(writer.publish) *> writer.complete
+    def complete(hit: ResponseStream.Collected): IO[Unit] =
+      IO.raiseUnless(hit.id.value == id)(ResponseStream.invalid) *>
+        hit.frames.traverse_(writer.publish) *> writer.complete
 
   /**
    * Per-target byte/cache tracking while streaming a non-error result object.

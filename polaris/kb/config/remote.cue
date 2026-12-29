@@ -148,6 +148,21 @@ package config
 	remote: #Remote
 	ttl:    #Duration
 	name:   string
+	store:  #Remote
+}
+
+// Keeps the responses of the #Cache remotes that have it as `store`, in the memory of the process.
+#Memory: {
+	type:     "Memory"
+	maxBytes: int & >0
+}
+
+#StoreStrategy: #Memory
+
+#Store: {
+	type:     "Store"
+	name:     string
+	strategy: #StoreStrategy
 }
 
 // Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side
@@ -221,5 +236,6 @@ package config
 		#Cache |
 		#Backpressure |
 		#OutlierDetection |
+		#Store |
 		#Deny |
 		#MethodFilter

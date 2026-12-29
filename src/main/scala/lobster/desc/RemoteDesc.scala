@@ -25,6 +25,7 @@ sealed trait RemoteDesc:
    */
   def children: List[RemoteDesc] = this match
     case _: RemoteDesc.Ref | _: RemoteDesc.HttpEndpoint | _: RemoteDesc.WsEndpoint | _: RemoteDesc.Deny => Nil
+    case _: RemoteDesc.Store                                                                            => Nil
     case RemoteDesc.LoadBalancer(_, s: LoadBalancerStrategyDesc.WeightedRoundRobin) => s.remotes.map(_.remote)
     case RemoteDesc.LoadBalancer(_, s: LoadBalancerStrategyDesc.PeakEwma)           => s.remotes
     case d: RemoteDesc.FallBack                                                     => List(d.primary, d.fallback)
@@ -34,7 +35,7 @@ sealed trait RemoteDesc:
     case d: RemoteDesc.ParamSwitch      => d.default :: d.remotes.map(_.remote)
     case d: RemoteDesc.Rewrite          => List(d.remote)
     case d: RemoteDesc.Instrumented     => List(d.remote)
-    case d: RemoteDesc.Cache            => List(d.remote)
+    case d: RemoteDesc.Cache            => List(d.remote, d.store)
     case d: RemoteDesc.Backpressure     => List(d.remote)
     case d: RemoteDesc.OutlierDetection => List(d.remote)
     case d: RemoteDesc.MethodFilter     => List(d.remote)
@@ -107,9 +108,10 @@ object RemoteDesc:
       healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled
   ) extends Value
 
-  case class Rewrite(name: String, remote: RemoteDesc, mapping: Map[RpcMethod, RpcMethod]) extends Value
-  case class Instrumented(remote: RemoteDesc, name: String)                                extends Value
-  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String)                  extends Value
+  case class Rewrite(name: String, remote: RemoteDesc, mapping: Map[RpcMethod, RpcMethod])   extends Value
+  case class Instrumented(remote: RemoteDesc, name: String)                                  extends Value
+  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String, store: RemoteDesc) extends Value
+  case class Store(name: String, strategy: StoreStrategyDesc)                                extends Value
 
   case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String) extends Value
 

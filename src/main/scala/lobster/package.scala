@@ -7,6 +7,8 @@ import cats.data.NonEmptyList
 import cats.effect.Deferred
 import cats.effect.IO
 import io.circe.*
+import lobster.remotes.Store
+import scala.concurrent.duration.Deadline
 import scribe.message.Message
 import scribe.output.LogOutput
 import scribe.output.TextOutput
@@ -115,11 +117,17 @@ enum Transport:
   case Http
   case Ws(session: WsSession, written: Deferred[IO, Unit])
 
+// Marks the calls that a `Cache` sends to its store. With `keep`, the store keeps this response of the only call of
+// the request, and answers nothing unless it fails. Without `keep`, it answers the calls that it has a response for.
+final case class StoreCall(cacheName: String, keep: Option[StoredResponse] = None)
+final case class StoredResponse(entry: Store.Entry, expiry: Deadline)
+
 final case class RPCRequest(
     body: WireBody,
     metadata: Map[String, String] = Map.empty,
     userAgent: UserAgent = UserAgent.Unknown,
-    transport: Transport = Transport.Http
+    transport: Transport = Transport.Http,
+    store: Option[StoreCall] = None
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 

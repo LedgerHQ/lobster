@@ -46,7 +46,9 @@ class OutlierDetection private (
   override def apply(req: RPCRequest): ResponseStream =
     child(req).observeRequest(isFailure) {
       case RequestOutcome.Canceled => IO.unit
-      case outcome                 => recordOutcome(outcome == RequestOutcome.Failed)
+      case RequestOutcome.Failed   => recordOutcome(true)
+      // Successful store writes must not mask failed reads.
+      case RequestOutcome.Succeeded(_) => IO.whenA(req.store.flatMap(_.keep).isEmpty)(recordOutcome(false))
     }
 
   private def recordOutcome(failed: Boolean): IO[Unit] =

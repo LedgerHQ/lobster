@@ -39,13 +39,7 @@ configSchemaCatalog: {
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "ttl", scalaType: "FiniteDuration", required: true},
 				{name: "name", scalaType: "String", required: true},
-			]
-		}
-		"#CacheBudget": {
-			cueDef:     "#CacheBudget"
-			scalaClass: "CacheDesc"
-			fields: [
-				{name: "maxBytes", scalaType: "Long", required: true},
+				{name: "store", scalaType: "RemoteDesc", required: true},
 			]
 		}
 		"#CheckHttp": {
@@ -161,11 +155,18 @@ configSchemaCatalog: {
 				{name: "telemetryServiceName", scalaType: "Option<String>", required: false},
 				{name: "parsing", scalaType: "ParserMode", required: false},
 				{name: "tempFfPreserveRequestIdType", scalaType: "Boolean", required: false},
-				{name: "cache", scalaType: "CacheDesc", required: false},
 				{name: "maxIncomingBatchSize", scalaType: "Int", required: false},
 				{name: "maxResponseBufferBytes", scalaType: "Long", required: false},
 				{name: "userAgents", scalaType: "List<UserAgentDesc>", required: false},
 				{name: "sampler", scalaType: "Option<SamplerDesc>", required: false},
+			]
+		}
+		"#Memory": {
+			cueDef:        "#Memory"
+			scalaClass:    "StoreStrategyDesc.Memory"
+			discriminator: "Memory"
+			fields: [
+				{name: "maxBytes", scalaType: "Long", required: true},
 			]
 		}
 		"#MethodFilter": {
@@ -286,6 +287,15 @@ configSchemaCatalog: {
 				{name: "maxDuration", scalaType: "FiniteDuration", required: false},
 			]
 		}
+		"#Store": {
+			cueDef:        "#Store"
+			scalaClass:    "RemoteDesc.Store"
+			discriminator: "Store"
+			fields: [
+				{name: "name", scalaType: "String", required: true},
+				{name: "strategy", scalaType: "StoreStrategyDesc", required: true},
+			]
+		}
 		"#Switch": {
 			cueDef:        "#Switch"
 			scalaClass:    "RemoteDesc.Switch"
@@ -383,6 +393,7 @@ configSchemaCatalog: {
 		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
-		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
+		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Store", "Switch", "WsEndpoint"]
+		StoreStrategy:        ["Memory"]
 	}
 }

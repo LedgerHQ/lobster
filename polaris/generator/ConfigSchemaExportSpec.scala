@@ -114,7 +114,6 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#Topology", classOf[TopologyDesc], None),
       ("#Frontend", classOf[FrontendDesc], None),
       ("#RpcErrorLog", classOf[FrontendRpcErrorLogDesc], None),
-      ("#CacheBudget", classOf[CacheDesc], None),
       ("#UserAgent", classOf[UserAgentDesc], None),
       ("#SamplerConfig", classOf[SamplerDesc], None),
       ("#WireRequest", classOf[WireRequest], None),
@@ -141,6 +140,8 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#Cache", classOf[RemoteDesc.Cache], Some("Cache")),
       ("#Backpressure", classOf[RemoteDesc.Backpressure], Some("Backpressure")),
       ("#OutlierDetection", classOf[RemoteDesc.OutlierDetection], Some("OutlierDetection")),
+      ("#Store", classOf[RemoteDesc.Store], Some("Store")),
+      ("#Memory", classOf[StoreStrategyDesc.Memory], Some("Memory")),
       ("#Deny", classOf[RemoteDesc.Deny], Some("Deny")),
       ("#MethodFilter", classOf[RemoteDesc.MethodFilter], Some("MethodFilter")),
       ("#RefreshConfig", classOf[RefreshConfig], None),
@@ -195,6 +196,10 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       .sorted,
     "LoadBalancerStrategy" -> extractedStructs
       .filter(_.scalaClass.startsWith("LoadBalancerStrategyDesc."))
+      .flatMap(_.discriminator)
+      .sorted,
+    "StoreStrategy" -> extractedStructs
+      .filter(_.scalaClass.startsWith("StoreStrategyDesc."))
       .flatMap(_.discriminator)
       .sorted,
     "BackpressureStrategy" -> extractedStructs
@@ -297,7 +302,12 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ).!!
     parseJson(out).getOrElse(throw new IllegalStateException(s"cue export produced invalid JSON: $out"))
 
-  test("exporter covers every Scala RemoteDesc and BackpressureStrategyDesc subtype") {
+  test("exporter covers every remote and strategy subtype") {
+    val stores = extractedStructs
+      .filter(_.scalaClass.startsWith("StoreStrategyDesc."))
+      .map(_.scalaClass.stripPrefix("StoreStrategyDesc."))
+      .toSet
+    assertEquals(stores, sealedSubtypeNames[StoreStrategyDesc].toSet)
     val coveredRemoteValues = extractedStructs
       .filter(_.scalaClass.startsWith("RemoteDesc."))
       .map(_.scalaClass.stripPrefix("RemoteDesc."))

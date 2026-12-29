@@ -9,8 +9,6 @@ import cats.effect.IO
 import cats.effect.Ref
 import fs2.Chunk
 import fs2.Stream
-import lobster.cache.ResponseCache
-import lobster.desc.CacheDesc
 import lobster.desc.RemoteDesc
 import munit.CatsEffectSuite
 import org.http4s.*
@@ -317,7 +315,7 @@ class OutlierDetectionTest extends CatsEffectSuite:
 
     for
       metrics <- MetricsProbe.collect: meter =>
-        new SimpleInterpreter(meter, ResponseCache.make(CacheDesc(1024L)))
+        new SimpleInterpreter(meter)
           .run(guard, Map.empty)
           .runA(Map(node -> upstream))
           .use: remote =>

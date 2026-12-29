@@ -1,0 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Ledger SAS
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package lobster.desc
+
+sealed trait StoreStrategyDesc
+
+object StoreStrategyDesc:
+  case class Memory(maxBytes: Long) extends StoreStrategyDesc

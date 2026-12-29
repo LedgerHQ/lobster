@@ -104,7 +104,7 @@ class FailoverIntegrationTest extends munit.CatsEffectSuite {
     for {
       _       <- Fixtures.serve(primaryRoutes, primaryPort)
       _       <- Fixtures.serve(secondaryRoutes, secondaryPort)
-      remotes <- MultiInterpreter(Meter.noop[IO], desc.cache, desc.maxResponseBufferBytes).runA(desc.remote)
+      remotes <- MultiInterpreter(Meter.noop[IO], desc.maxResponseBufferBytes).runA(desc.remote)
       _       <- (
         LobsterServer
           .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, Meter.noop[IO])

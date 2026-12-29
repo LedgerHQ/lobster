@@ -190,7 +190,12 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
                 "never_call"
               ) :+ SwitchBranch(
                 RpcMethod("big_cached"),
-                RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")
+                RemoteDesc.Cache(
+                  RemoteDesc.Ref("ws"),
+                  1.minute,
+                  "ws-cache",
+                  RemoteDesc.Store("ws-memory", StoreStrategyDesc.Memory(16L * 1024 * 1024))
+                )
               ) :+ SwitchBranch(RpcMethod("eth_gasPrice"), RemoteDesc.Ref("http")),
               default = default
             )
@@ -202,7 +207,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       stats   <- (IO.ref(0), IO.ref(0)).mapN(UpstreamStats.apply).toResource
       _       <- serveWs(wsUpstream(stats), wsPort)
       _       <- Fixtures.serve(httpUpstream, httpPort)
-      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 16L * 1024 * 1024), bufferLimit).runA(topology)
+      remotes <- MultiInterpreter(Meter.noop[IO], bufferLimit).runA(topology)
       _       <- LobsterServer.multiEntrypoint(
         host"0.0.0.0",
         lobsterPort,

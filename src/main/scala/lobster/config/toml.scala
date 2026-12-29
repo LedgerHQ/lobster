@@ -140,7 +140,6 @@ given Codec[RoutingMode] =
 given Codec[Map[RpcMethod, RpcMethod]] =
   Codec.summon[Map[String, String]].map(_.map((k, v) => RpcMethod(k) -> RpcMethod(v)))
 
-given Codec[CacheDesc]               = Codec.derived
 given Codec[RemoteDesc.Ref]          = Codec.derived
 given Codec[RemoteDesc.HttpEndpoint] =
   Codec
@@ -253,7 +252,23 @@ given Codec[RemoteDesc.ParamSwitch]      =
       lobster.remotes.ParamSwitch.parsePath(ps.path).as(ps)
 given Codec[RemoteDesc.Rewrite]      = Codec.derived
 given Codec[RemoteDesc.Instrumented] = Codec.derived
-given Codec[RemoteDesc.Cache]        = Codec.derived
+
+// An older configuration has no `store` and stops here, so the message says what to write.
+given Codec[RemoteDesc.Cache] =
+  val derived = Codec.derived[RemoteDesc.Cache]
+  Codec: (value, defaults, index) =>
+    value match
+      case Tbl(fields) if !fields.contains("store") =>
+        val name = fields.get("name").collect { case Str(name) => s" '$name'" }.getOrElse("")
+        Left(
+          Nil -> s"""Cache$name needs a store, for example { type = "Store", name = "memory", strategy = { type = "Memory", maxBytes = 67108864 } }"""
+        )
+      case _ => derived(value, defaults, index)
+
+given Codec[StoreStrategyDesc.Memory] =
+  Codec
+    .derived[StoreStrategyDesc.Memory]
+    .emap(memory => Either.cond(memory.maxBytes >= 1, memory, "Memory needs maxBytes >= 1"))
 
 given Codec[RefreshConfig] =
   val derived = Codec.derived[RefreshConfig]
@@ -266,7 +281,14 @@ given Codec[BackpressureStrategyDesc]             =
   Codec.discriminated("type"):
     case "TokenBucket" => Codec.summon[BackpressureStrategyDesc.TokenBucket].widen
 
-given Codec[RemoteDesc.Backpressure]     = Codec.derived
+given Codec[RemoteDesc.Backpressure] = Codec.derived
+
+given Codec[StoreStrategyDesc] =
+  Codec.discriminated("type"):
+    case "Memory" => Codec.summon[StoreStrategyDesc.Memory].widen
+
+given Codec[RemoteDesc.Store] = Codec.derived
+
 given Codec[RemoteDesc.OutlierDetection] =
   Codec
     .derived[RemoteDesc.OutlierDetection]
@@ -295,6 +317,7 @@ given remoteDescCodec: Codec[RemoteDesc] =
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
     case "Backpressure"     => Codec.summon[RemoteDesc.Backpressure].widen
     case "OutlierDetection" => Codec.summon[RemoteDesc.OutlierDetection].widen
+    case "Store"            => Codec.summon[RemoteDesc.Store].widen
     case "Deny"             => Codec.summon[RemoteDesc.Deny].widen
     case "MethodFilter"     => Codec.summon[RemoteDesc.MethodFilter].widen
 
@@ -305,7 +328,8 @@ given remoteDescCodec: Codec[RemoteDesc] =
 
 given Codec[FrontendRpcErrorLogDesc] = Codec.derived
 given Codec[FrontendDesc]            = Codec.derived
-given Codec[TopologyDesc]            =
+
+given Codec[TopologyDesc] =
   Codec
     .derived[TopologyDesc]
     .emap: topology =>
@@ -372,10 +396,20 @@ given Codec[SamplerDesc] =
       else Right(desc)
 
 given Codec[LobsterDesc] =
-  val derived = Codec.derived[LobsterDesc]
-  derived.emap: desc =>
-    if desc.maxIncomingBatchSize > 0 then Right(desc)
-    else Left(s"maxIncomingBatchSize must be strictly positive, got ${desc.maxIncomingBatchSize}")
+  val derived = Codec
+    .derived[LobsterDesc]
+    .emap: desc =>
+      if desc.maxIncomingBatchSize > 0 then Right(desc)
+      else Left(s"maxIncomingBatchSize must be strictly positive, got ${desc.maxIncomingBatchSize}")
+  Codec: (value, defaults, index) =>
+    value match
+      case Tbl(fields) if fields.contains("cache") =>
+        Left(
+          List(
+            "cache"
+          ) -> "[cache] is no longer supported: set maxBytes in the Memory strategy of a Store and reference it from each Cache"
+        )
+      case _ => derived(value, defaults, index)
 
 enum ConfigError:
   case TomlParseError(error: Parse.Error)

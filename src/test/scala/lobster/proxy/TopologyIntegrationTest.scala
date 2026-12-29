@@ -42,6 +42,7 @@ import scala.concurrent.duration.*
  * fast/slow/mixed bursts, large multi-chunk EVM & Solana streams, and failing/cutting backends.
  */
 class TopologyIntegrationTest extends munit.CatsEffectSuite:
+  private val memory = RemoteDesc.Store("memory", StoreStrategyDesc.Memory(64L * 1024 * 1024))
 
   override val munitIOTimeout: Duration = 2.minutes
 
@@ -64,7 +65,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
   ): Resource[IO, (Client[IO], Uri)] =
     for
       _       <- backends.traverse_((p, r) => startBackend(p, r))
-      remotes <- MultiInterpreter(meter, desc.cache).runA(desc.remote)
+      remotes <- MultiInterpreter(meter).runA(desc.remote)
       _       <- LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, meter)
       client  <- EmberClientBuilder.default[IO].withMaxTotal(200).withMaxPerKey(_ => 200).build
     yield (client, Uri.unsafeFromString(s"http://localhost:${desc.port.value}/"))
@@ -134,7 +135,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -189,7 +190,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -274,7 +275,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
             "secondary" -> RemoteDesc.HttpEndpoint("secondary", s"http://localhost:$secondaryPort"),
             "archive"   -> RemoteDesc.HttpEndpoint("archive", s"http://localhost:$archivePort"),
             "failover"  -> RemoteDesc.Failover("failover", RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary")),
-            "cached"    -> RemoteDesc.Cache(RemoteDesc.Ref("failover"), 30.seconds, "cached"),
+            "cached"    -> RemoteDesc.Cache(RemoteDesc.Ref("failover"), 30.seconds, "cached", memory),
             "router"    -> RemoteDesc.Switch(
               name = "router",
               remotes = List(
@@ -400,7 +401,12 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
               ),
               default = RemoteDesc.Ref("lb")
             ),
-            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("qswitch"), 0.seconds, "coal")
+            "coal" -> RemoteDesc.Cache(
+              RemoteDesc.Ref("qswitch"),
+              0.seconds,
+              "coal",
+              memory
+            )
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -462,7 +468,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "btc"  -> RemoteDesc.HttpEndpoint("btc", s"http://localhost:$btcPort", version = Version.V1),
-            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("btc"), 0.seconds, "coal"),
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("btc"), 0.seconds, "coal", memory),
             "bp"   -> RemoteDesc.Backpressure(
               RemoteDesc.Ref("coal"),
               BackpressureStrategyDesc.TokenBucket(capacity = 50, refresh = RefreshConfig(1.second)),
@@ -533,7 +539,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -604,7 +610,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort", timeout = Some(1.second)),
-            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )
@@ -678,7 +684,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         remote = TopologyDesc(
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
-            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal")
+            "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)
           ),
           frontends = Map("/" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("coal")))
         )

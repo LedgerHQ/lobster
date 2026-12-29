@@ -14,8 +14,7 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.Fixtures.*
 import lobster.MetricsProbe.Point
-import lobster.cache.ResponseCache
-import lobster.desc.CacheDesc
+import lobster.desc.StoreStrategyDesc
 import lobster.remotes.PerMethodMetricsTest.*
 import scala.concurrent.duration.*
 
@@ -63,6 +62,30 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         }
       }
       .map(metrics => assertEquals(MetricsProbe.histogramPoints(metrics, "lobster_remote_response_bytes"), Nil))
+  }
+
+  test("a miss is an error for a backend, but not for a store") {
+    val miss = new Remote:
+      def apply(req: RPCRequest): ResponseStream =
+        ResponseStream.concat(req.body.toList.map(call => Store.miss(call.id)))
+      override val healthCheck: Check = Check.always
+
+    MetricsProbe
+      .collect { meter =>
+        Instruments.init(meter).flatMap { instruments =>
+          IO.both(
+            Instrumented("node", Layer.Backend, instruments, miss)(someRequest).compile.drain,
+            Instrumented("db", Layer.Store, instruments, miss)(someRequest).compile.drain
+          )
+        }
+      }
+      .map { metrics =>
+        val points = MetricsProbe.counterPoints(metrics, "lobster_remote_request_number")
+        assertEquals(
+          points.map(point => attr(point, "layer") -> attr(point, "success")).toSet,
+          Set("backend" -> "false", "store" -> "true")
+        )
+      }
   }
 
   test("a response object split across frames counts all its bytes") {
@@ -211,13 +234,13 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
   // ---- 4. per-method cache hit and miss ------------------------------------
 
   test("cache hits and misses are counted per method") {
-    val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
+    val cacheDesc = StoreStrategyDesc.Memory(maxBytes = 64L * 1024L)
     val warm      = batchOf(List("method_a", "method_b"))
     val mixed     = batchOf(List("method_a", "method_b", "method_c"))
 
     MetricsProbe
       .collect { meter =>
-        ResponseCache.of(cacheDesc).use { cache =>
+        Memory.resource(cacheDesc).map(Store(_)).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
             Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
@@ -246,12 +269,12 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
   }
 
   test("a cache hit is counted once, not twice") {
-    val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
+    val cacheDesc = StoreStrategyDesc.Memory(maxBytes = 64L * 1024L)
     val req       = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("method_a", id = 1))))
 
     MetricsProbe
       .collect { meter =>
-        ResponseCache.of(cacheDesc).use { cache =>
+        Memory.resource(cacheDesc).map(Store(_)).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
             Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
@@ -271,7 +294,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
   }
 
   test("a singleflight follower is counted once as coalesced, not as a miss") {
-    val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
+    val cacheDesc = StoreStrategyDesc.Memory(maxBytes = 64L * 1024L)
     val r1        = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("method_a", id = 1))))
     val r2        = RPCRequest(WireBody.Built(RequestBody.single(mkJrpcRequest("method_a", id = 2))))
 
@@ -288,7 +311,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         meter   <- testkit.meterProvider.get("test")
         started <- cats.effect.Deferred[IO, Unit]
         release <- cats.effect.Deferred[IO, Unit]
-        _       <- ResponseCache.of(cacheDesc).use { cache =>
+        _       <- Memory.resource(cacheDesc).map(Store(_)).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = new Remote:
               override def apply(req: RPCRequest): ResponseStream = TestStream:

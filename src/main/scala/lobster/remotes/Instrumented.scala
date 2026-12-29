@@ -14,11 +14,12 @@ import org.typelevel.otel4s.metrics.Meter
 import scribe.cats.io.*
 
 enum Layer:
-  case Frontend, Backend
+  case Frontend, Backend, Store
 
   def value: String = this match
     case Frontend => "frontend"
     case Backend  => "backend"
+    case Store    => "store"
 
 case class Instrumented(name: String, layer: Layer, instruments: Instruments, downstream: Remote) extends Remote {
   private def methodAttribute(req: RPCRequest, id: RequestID): Attribute[String] =
@@ -40,7 +41,7 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
           val methodAttr = methodAttribute(req, id)
           instruments.requestCount.inc(success + methodAttr) *>
             instruments.responseBytes.record(bytes, base + methodAttr)
-      case Layer.Backend =>
+      case Layer.Backend | Layer.Store =>
         (req, id, _) => instruments.requestCount.inc(success + methodAttribute(req, id))
 
   private val recordError: (RPCRequest, RequestID) => IO[Unit] =
@@ -52,8 +53,11 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
       downstream(req).observeCompleted {
         case Completion.Success(ctx: IDContext.Found, bytes) => recordSuccess(req, ctx.value, bytes)
         case Completion.Success(IDContext.Absent, _)         => IO.unit
-        case Completion.Failure(ctx: IDContext.Found, _)     => recordError(req, ctx.value)
-        case Completion.Failure(IDContext.Absent, _)         => recordError(req, RequestID.Num(0))
+        case Completion.Failure(ctx: IDContext.Found, ErrorContext(ErrorSource.EmptyResult, _, _))
+            if layer == Layer.Store =>
+          recordSuccess(req, ctx.value, 0L)
+        case Completion.Failure(ctx: IDContext.Found, _) => recordError(req, ctx.value)
+        case Completion.Failure(IDContext.Absent, _)     => recordError(req, RequestID.Num(0))
       }
     }
 
