@@ -7,6 +7,6 @@ language: {
 }
 deps: {
 	"ledger.com/polaris@v0": {
-		v: "v0.16.5"
+		v: "v0.17.10"
 	}
 }

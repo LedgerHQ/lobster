@@ -22,8 +22,7 @@ import (
 	}
 
 	page: pportal.#DocPage & {
-		slug:        "developer"
-		title:       "Developer Guide"
+		title:       "Developer"
 		description: "Modules, build commands, and how to add a remote."
 		footer:      Intro.footer
 		blocks: [

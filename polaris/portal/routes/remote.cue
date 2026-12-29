@@ -26,8 +26,8 @@ import (
 	let ExampleLinks = [for p in R.exampleConfigs {"- \((components.#SrcLink & {#src: p}).out)"}]
 
 	page: pportal.#DocPage & {
-		slug:        R.slug
-		title:       R.tomlType
+		// The page URL is the slug of its title: "http-endpoint" gives "Http Endpoint".
+		title:       strings.ToTitle(strings.Replace(R.slug, "-", " ", -1))
 		description: G.summary
 		footer:      "Guide reviewed \(G.reviewedAt). Sources: \(strings.Join([for p in G.about {"`\(p)`"}], ", ")). Field list and health semantics extracted by `LobsterKbExportSpec`."
 		blocks: [

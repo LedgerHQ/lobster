@@ -24,8 +24,7 @@ import (
 	let D = server.serverCatalog.defaults
 
 	page: pportal.#DocPage & {
-		slug:        "configuration"
-		title:       "Configuration & Operations"
+		title:       "Configuration"
 		description: "Server defaults, admin probes, error codes, and OpenTelemetry metrics."
 		footer:      Intro.footer
 		blocks: [
