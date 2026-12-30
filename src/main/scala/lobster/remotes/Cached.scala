@@ -184,5 +184,5 @@ object Cached:
       bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Resource[IO, Cached] =
     FlightRouter
-      .resource[Key]
+      .resource[Key](bufferLimit)
       .map(sf => new Cached(inner, cache, ttl, name, instruments, bufferLimit, sf))

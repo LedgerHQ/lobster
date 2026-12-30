@@ -15,7 +15,9 @@ import io.circe.parser.parse
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import lobster.*
+import lobster.core.Singleflight
 import lobster.core.Singleflight.FlightWriter
+import lobster.core.Singleflight.Result
 import lobster.response.FlightRouter.*
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
@@ -121,6 +123,43 @@ class FlightRouterTest extends CatsEffectSuite:
     case Action.Complete(t) => Some(t)
     case Action.Fail(t, _)  => Some(t)
     case _                  => None
+
+  test("an oversized streamed error fails only the ID rewriter before the final frame arrives") {
+    val leader = Singleflight.Request("key", RequestID.Num(1))
+    val other  = Singleflight.Request("key", RequestID.Num(2))
+    val frames = List(errorHeader, errorBody, errorBodyEndFragment(Some(1), afterBody = true))
+
+    def check(maxBytes: Long, pauseAfter: Int): IO[Unit] =
+      val limit          = ResponseBufferLimit.fromBytes(maxBytes).fold(fail(_), identity)
+      val (prefix, tail) = frames.splitAt(pauseAfter)
+      FlightRouter.resource[String](limit).use { router =>
+        Deferred[IO, Unit].flatMap { release =>
+          val input = Stream.emits(prefix) ++ Stream.exec(release.get) ++ Stream.emits(tail)
+          router
+            .run(List(leader, leader, other)) { targets =>
+              FlightRouter.route(targets, TestStream(input), 4096L, false, (_, _, _, _) => IO.unit, limit.bytes)
+            }
+            .use {
+              case List(Result.Fill(original), Result.Joined(_, unchanged), Result.Joined(_, rewritten)) =>
+                for
+                  failure <- rewritten.drain.attempt.timeout(3.seconds)
+                  _       <- release.complete(())
+                  first   <- TestStream.inspect(original).compile.toList
+                  same    <- TestStream.inspect(unchanged).compile.toList
+                yield
+                  assert(failure.left.exists {
+                    case e: IOException => e.getMessage.contains(s"maxResponseBufferBytes=$maxBytes")
+                    case _              => false
+                  })
+                  assertEquals(first, frames)
+                  assertEquals(same, frames)
+              case _ => fail("expected one producer and two attached callers")
+            }
+        }
+      }
+
+    check(errorHeader.byteSize - 1L, pauseAfter = 1) *> check(errorHeader.byteSize, pauseAfter = 2)
+  }
 
   test("Header with known mismatched id must NOT hijack soleTarget") {
     val t1   = targetFor(1)

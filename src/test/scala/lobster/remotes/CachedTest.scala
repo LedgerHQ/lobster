@@ -1583,6 +1583,32 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("a coalesced HTTP error uses the configured response buffer limit for ID rewriting") {
+    val error = ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(-32000, "boom", None))
+    val inner = new Remote:
+      def healthCheck: Check                     = Check.always
+      def apply(req: RPCRequest): ResponseStream = TestStream(
+        Stream(
+          ResponseFrame.ErrorHeader(error.chunk.take(1), error.error),
+          ResponseFrame.ErrorBody(error.chunk.drop(1).dropRight(1), error.error),
+          error.copy(chunk = error.chunk.takeRight(1))
+        )
+      )
+
+    val calls   = NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2))
+    val request = httpRequestOf(RequestBody.multiple(calls))
+    ResponseCache.of(cacheDesc).use { cache =>
+      def run(bytes: Long) =
+        val limit = ResponseBufferLimit.fromBytes(bytes).fold(fail(_), identity)
+        Cached.resource(inner, cache, ttl, "test", bufferLimit = limit).use(_(request).drain)
+
+      for
+        _    <- run(error.byteSize)
+        over <- run(error.byteSize - 1L).attempt
+      yield assert(over.left.exists(_.getMessage.contains("maxResponseBufferBytes")), over.toString)
+    }
+  }
+
   test("single request multi-frame RPC error delivers error with each caller's ID, not cached") {
     import cats.effect.Deferred
     import cats.effect.Ref

@@ -184,14 +184,19 @@ package response {
    *     `BodyEnd`/`ErrorBodyEnd`), flushing back to O(1) streaming if a subsequent frame reports
    *     [[IDContext.Absent]].
    *   - [[IDContext.Found]]: splices via [[spliceId]] and streams any remaining tail zero-copy.
+   *   - Error frames only expose their ID at the end. Limit the bytes held by each rewriter.
    */
   private[response] def rewriteId[F[_]: RaiseThrowable](
       expectedId: RequestID,
-      targetId: RequestID
+      targetId: RequestID,
+      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Pipe[F, ResponseFrame, ResponseFrame] =
     val checked = ResponseStream.validate[F](Shape.Single)
     if targetId == expectedId then checked
     else
+      def oversizedError: Pull[F, ResponseFrame, Unit] =
+        Pull.raiseError[F](new IOException(s"rewriting error ID exceeded maxResponseBufferBytes=${bufferLimit.bytes}"))
+
       def streamTail(s: Stream[F, ResponseFrame], ctx: IDContext.Found): Pull[F, ResponseFrame, Unit] =
         s.pull.uncons1.flatMap:
           case Some((ResponseFrame.Body(b, _), rest)) =>
@@ -287,6 +292,8 @@ package response {
           headerEmitted: Boolean
       ): Pull[F, ResponseFrame, Unit] =
         s.pull.uncons1.flatMap:
+          case Some((f, _)) if f.isError && f.byteSize > bufferLimit.bytes => oversizedError
+
           case Some(
                 (f @ (ResponseFrame.Header(_, IDContext.Absent) | ResponseFrame.Body(_, IDContext.Absent)), rest)
               ) =>
@@ -318,6 +325,8 @@ package response {
           headerEmitted: Boolean
       ): Pull[F, ResponseFrame, Unit] =
         s.pull.uncons1.flatMap:
+          case Some((f, _)) if f.isError && bufferedBytes + f.byteSize > bufferLimit.bytes => oversizedError
+
           case Some((b @ ResponseFrame.Body(chunk, IDContext.Absent), rest)) =>
             val nextHeaderEmitted = headerEmitted || acc.headOption.exists(_.isInstanceOf[ResponseFrame.Header])
             Stream.emits(acc :+ b).pull.echo >>

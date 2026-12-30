@@ -22,7 +22,10 @@ import lobster.core.Singleflight.Result
 /**
  * Each subscriber receives an opaque response with its own request ID.
  */
-final class FlightRouter[K] private (flights: Singleflight[K, RequestID, ResponseFrame]):
+final class FlightRouter[K] private (
+    flights: Singleflight[K, RequestID, ResponseFrame],
+    bufferLimit: ResponseBufferLimit
+):
   def run(requests: List[Singleflight.Request[K, RequestID]])(
       produce: NonEmptyList[FlightRouter.Target] => IO[Unit]
   ): Resource[IO, List[Result[RequestID, ResponseStream]]] =
@@ -35,7 +38,7 @@ final class FlightRouter[K] private (flights: Singleflight[K, RequestID, Respons
         results.zip(requests).map {
           case (Result.Fill(s), _)               => Result.Fill(ResponseStream.wrap(s))
           case (Result.Joined(expected, s), req) =>
-            Result.Joined(expected, ResponseStream.wrap(s.through(rewriteId[IO](expected, req.meta))))
+            Result.Joined(expected, ResponseStream.wrap(s.through(rewriteId[IO](expected, req.meta, bufferLimit))))
           case (Result.Bypass, _) => Result.Bypass
         }
       }
@@ -50,8 +53,10 @@ final class FlightRouter[K] private (flights: Singleflight[K, RequestID, Respons
  */
 object FlightRouter:
 
-  def resource[K]: Resource[IO, FlightRouter[K]] =
-    Singleflight.resource[K, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame]).map(new FlightRouter(_))
+  def resource[K](bufferLimit: ResponseBufferLimit): Resource[IO, FlightRouter[K]] =
+    Singleflight
+      .resource[K, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame])
+      .map(new FlightRouter(_, bufferLimit))
 
   final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame]):
     def complete(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]]): IO[Unit] =
