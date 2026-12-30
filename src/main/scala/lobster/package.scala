@@ -7,6 +7,8 @@ import cats.data.NonEmptyList
 import cats.effect.Deferred
 import cats.effect.IO
 import io.circe.*
+import java.nio.charset.StandardCharsets.UTF_8
+import lobster.response.ResponseStream.Collected
 import scribe.message.Message
 import scribe.output.LogOutput
 import scribe.output.TextOutput
@@ -89,16 +91,40 @@ object RequestBody:
     val values = NonEmptyList.fromListUnsafe(chunk.toList)
     RequestBody(Shape.Multiple, values)
 
-enum WireBody:
-  case Raw(parsed: RequestBody, bytes: scodec.bits.ByteVector)
-  case Built(parsed: RequestBody)
+enum WireBody(val parsed: RequestBody):
+  case Raw(body: RequestBody, bytes: scodec.bits.ByteVector) extends WireBody(body)
+  case Built(body: RequestBody)                              extends WireBody(body)
+  case Attached(call: WireRequest, response: Collected)      extends WireBody(RequestBody.single(call))
 
-  def parsed: RequestBody
   def shape: Shape                                 = parsed.shape
   def values: NonEmptyList[WireRequest]            = parsed.values
   def fingerprint: String                          = parsed.fingerprint
   def toList: List[WireRequest]                    = parsed.toList
-  def map(f: RequestBody => RequestBody): WireBody = WireBody.Built(f(parsed))
+  def map(f: RequestBody => RequestBody): WireBody =
+    val next = f(parsed)
+    this match
+      case Attached(call, response) if next.shape == Shape.Single && next.values.head.id == call.id =>
+        Attached(next.values.head, response)
+      case _ => Built(next)
+
+  def forParam(field: String): RequestBody = field match
+    case "result" | "metadata" => materialized
+    case _                     => parsed
+
+  // A payload predicate followed by a network send must only decode the response once.
+  lazy val materialized: RequestBody = this match
+    case Attached(call, response) =>
+      val result =
+        io.circe.jawn.parseByteArray(response.bytes).flatMap(_.hcursor.get[Json]("result")).fold(throw _, identity)
+      val fields = call.params.flatMap(_.asObject).getOrElse(JsonObject.empty).add("result", result)
+      val params = response.metadata.fold(fields) { chunk =>
+        val suffix = new String(chunk.toArray, UTF_8).stripPrefix(",")
+        val extra  =
+          io.circe.parser.parse(s"{$suffix}").flatMap(_.hcursor.get[Json]("__metadata")).fold(throw _, identity)
+        fields.add("metadata", extra)
+      }
+      RequestBody.single(call.copy(params = Some(Json.fromJsonObject(params))))
+    case _ => parsed
 
 final case class HttpRequest(
     uri: String,
@@ -123,7 +149,7 @@ final case class RPCRequest(
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
-  def withBody(body: RequestBody): RPCRequest = copy(body = WireBody.Built(body))
+  def withBody(body: RequestBody): RPCRequest = copy(body = this.body.map(_ => body))
 
 object RPCRequest:
   // A call's identity is independent of the caller's JSON-RPC id.

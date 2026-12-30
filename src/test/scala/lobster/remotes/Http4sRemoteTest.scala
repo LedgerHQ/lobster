@@ -214,6 +214,37 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
       )
   }
 
+  test("a store behind an HTTP endpoint receives a complete JSON-RPC write after routing by result") {
+    import io.circe.Json
+    import scala.concurrent.duration.*
+    val bytes = """{"jsonrpc":"2.0","id":1,"result":{"label":"é"}}""".getBytes("UTF-8")
+    val meta  = fs2.Chunk.array(""", "__metadata": {"origin":"node"}""".getBytes("UTF-8"))
+    val node  = new Remote:
+      override val healthCheck: Check            = Check.always
+      def apply(req: RPCRequest): ResponseStream =
+        ResponseStream.decode(Stream.chunk(fs2.Chunk.array(bytes)), Version.V2, Some(meta))
+    for
+      seen <- IO.ref(List.empty[String])
+      client = org.http4s.client.Client[IO] { req =>
+        Resource
+          .eval(req.bodyText.compile.string.flatMap(body => seen.update(body :: _)))
+          .as(Http4sResponse[IO](Status.Ok).withEntity("""{"jsonrpc":"2.0","id":1,"result":true}"""))
+      }
+      http  = HttpRemote(client, Uri.unsafeFromString("http://localhost:1"), Check.always, Version.V2, "test")
+      store = Switch
+        .param("$.result.label", Map("é" -> http), Deny, SwitchHealthMode.AlwaysEnabled)
+        .fold(fail(_), identity)
+      _ <- Cached.resource(node, store, 1.minute, "cache").use { cache =>
+        cache(CachedTest.httpRequestOf(Fixtures.mkJrpcRequest("a", 1, Some(Json.arr())))).drain
+      }
+      writes <- seen.get
+    yield
+      assertEquals(writes.size, 1)
+      val expected =
+        """{"jsonrpc":"2.0","id":1,"method":"store.put","params":{"method":"a","params":[],"ttlMs":60000,"result":{"label":"é"},"metadata":{"origin":"node"}}}"""
+      assertEquals(io.circe.parser.parse(writes.head), io.circe.parser.parse(expected))
+  }
+
   test("default retries is 2 (3 total attempts on failure)") {
     val request = RPCRequest(
       body = WireBody.Built(RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None)))

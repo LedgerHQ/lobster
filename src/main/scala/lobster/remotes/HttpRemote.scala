@@ -55,7 +55,7 @@ class HttpRemote(
   private def acquire(req: HttpRequest, retries: Int): Resource[IO, Response[IO]] =
     val request = req.body match
       case WireBody.Raw(_, bytes) => base.withEntity(bytes)(using rawJsonEncoder)
-      case WireBody.Built(parsed) => base.withEntity(parsed.asJson)
+      case body                   => base.withEntity(body.materialized.asJson)
     val nameAttr   = Attribute("remote.name", name)
     val methodAttr = Attribute(
       "method",

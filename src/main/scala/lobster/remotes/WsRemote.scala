@@ -350,11 +350,12 @@ final class WsRemote(
           session.sendNotification,
           session.output.close(WsCloseCode.ServiceRestart, "upstream connection closed")
         )
-        session.resource(key, connect(downstream)).attempt.respond(calls(req.body.toList, Some(written)))
+        session.resource(key, connect(downstream)).attempt.respond(calls(req.body.materialized.toList, Some(written)))
 
       case Transport.Http =>
-        val (subscriptions, plain) = req.body.toList.partition(_.method.value.toLowerCase.endsWith("subscribe"))
-        val rejected               = ResponseStream.concat(subscriptions.map { wire =>
+        val (subscriptions, plain) =
+          req.body.materialized.toList.partition(_.method.value.toLowerCase.endsWith("subscribe"))
+        val rejected = ResponseStream.concat(subscriptions.map { wire =>
           ResponseStream.errors(
             List(wire.id),
             JrpcErrors.invalidRequest(s"${wire.method.value} requires a WebSocket connection")

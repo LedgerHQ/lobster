@@ -138,6 +138,32 @@ class PostgresqlTest extends munit.CatsEffectSuite:
     }
   }
 
+  test("Cache stores a fragmented response verbatim in PostgreSQL and replays it with another ID") {
+    val bytes = """{"jsonrpc":"2.0", "result": {"label":"é", "value": 1.00}, "id":7}""".getBytes(UTF_8)
+    val meta  = Chunk.array(""", "__metadata": {"origin":"node"}""".getBytes(UTF_8))
+    val node  = new Remote:
+      override val healthCheck: Check            = Check.always
+      def apply(req: RPCRequest): ResponseStream =
+        ResponseStream.decode(fs2.Stream.emits(bytes.toList).chunkN(3).unchunks, Version.V2, Some(meta))
+    val resources = for
+      pg    <- fresh
+      db    <- open(pg)
+      cache <- Cached.resource(node, Store(db), 1.minute, "cache")
+    yield (db, cache)
+    resources.use { (db, cache) =>
+      def call(id: Int) = CachedTest.httpRequestOf(Fixtures.mkJrpcRequest(key.method, id))
+      for
+        _      <- cache(call(7)).drain
+        saved  <- hit(db, key)
+        replay <- RemoteClient(cache).process(call(123))
+      yield
+        assertEquals(saved.bytes.toList, bytes.toList)
+        assertEquals(saved.metadata, Some(meta))
+        assertEquals(replay.body.head.hcursor.get[Int]("id"), Right(123))
+        assertEquals(replay.body.head.hcursor.downField("result").get[String]("label"), Right("é"))
+    }
+  }
+
   test("the network and store name isolate entries even when they contain colons") {
     fresh.use { pg =>
       val other   = pg.copy(network = "evm:1:archive")

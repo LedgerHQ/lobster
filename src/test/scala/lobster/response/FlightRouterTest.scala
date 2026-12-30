@@ -136,7 +136,7 @@ class FlightRouterTest extends CatsEffectSuite:
         val input = Stream.emits(prefix) ++ Stream.exec(release.get) ++ Stream.emits(tail)
         router
           .run(List(leader, leader, other)) { targets =>
-            FlightRouter.route(targets, TestStream(input), 4096L, false, (_, _, _, _) => IO.unit, limit.bytes)
+            FlightRouter.route(targets, TestStream(input), 4096L, false, _ => IO.unit, limit.bytes)
           }
           .use {
             case List(Result.Fill(original), Result.Joined(_, unchanged), Result.Joined(_, rewritten)) =>
@@ -511,7 +511,7 @@ class FlightRouterTest extends CatsEffectSuite:
           ResponseStream.decode(input, Version.V2, None),
           32L,
           false,
-          (_, _, _, _) => IO.unit,
+          _ => IO.unit,
           maxBufferBytes = 32L
         )
         events <- log.get
@@ -530,7 +530,7 @@ class FlightRouterTest extends CatsEffectSuite:
         subs        <- SignallingRef[IO].of(1)
         (target, _) <- recordingTarget(1, subs)
         stored      <- Deferred[IO, Array[Byte]]
-        store: StoreFn = (_, payload, _, _) => stored.complete(payload).void
+        store: StoreFn = response => stored.complete(response.bytes).void
         _ <- FlightRouter.route(NonEmptyList.one(target), response, bytes.length.toLong, shouldStore = true, store)
         payload <- stored.tryGet.map(_.getOrElse(fail("expected a stored response")))
       yield
@@ -545,7 +545,7 @@ class FlightRouterTest extends CatsEffectSuite:
       (t1, l1)  <- recordingTarget(1, subs)
       (t2, l2)  <- recordingTarget(2, subs)
       storedRef <- Ref.of[IO, List[(RequestID, Array[Byte])]](Nil)
-      store: StoreFn = (id, bytes, _, _) => storedRef.update(_ :+ (id -> bytes))
+      store: StoreFn = response => storedRef.update(_ :+ (response.id.value -> response.bytes))
       upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1), headerWithoutId, bodyEndFragment(2)))
       _ <- FlightRouter.route(
         NonEmptyList.of(t1, t2),
@@ -573,7 +573,7 @@ class FlightRouterTest extends CatsEffectSuite:
     for
       subs     <- SignallingRef[IO].of(1)
       (t1, l1) <- recordingTarget(1, subs)
-      store: StoreFn = (_, _, _, _) => IO.raiseError(new RuntimeException("store boom"))
+      store: StoreFn = _ => IO.raiseError(new RuntimeException("store boom"))
       upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1)))
       _  <- FlightRouter.route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = true, store)
       e1 <- l1.get
@@ -588,7 +588,7 @@ class FlightRouterTest extends CatsEffectSuite:
       (t1, l1) <- recordingTarget(1, subs)
       sent     <- Deferred[IO, Unit]
       upstream       = Stream.emit(headerWithId(1)) ++ Stream.eval(sent.complete(()) *> IO.never)
-      store: StoreFn = (_, _, _, _) => IO.unit
+      store: StoreFn = _ => IO.unit
       fib <- FlightRouter
         .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = false, store)
         .start
@@ -605,7 +605,7 @@ class FlightRouterTest extends CatsEffectSuite:
       subs     <- SignallingRef[IO].of(1)
       (t1, l1) <- recordingTarget(1, subs)
       upstream       = Stream.emit(headerWithId(1)) ++ Stream.raiseError[IO](boom)
-      store: StoreFn = (_, _, _, _) => IO.unit
+      store: StoreFn = _ => IO.unit
       res <- FlightRouter
         .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = false, store)
         .attempt
@@ -621,7 +621,7 @@ class FlightRouterTest extends CatsEffectSuite:
       (t1, l1) <- recordingTarget(1, subs)
       sent     <- Deferred[IO, Unit]
       upstream       = Stream.emit(headerWithId(1)) ++ Stream.eval(sent.complete(()) *> IO.never)
-      store: StoreFn = (_, _, _, _) => IO.unit
+      store: StoreFn = _ => IO.unit
       fib <- FlightRouter
         .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = false, store)
         .start
@@ -636,7 +636,7 @@ class FlightRouterTest extends CatsEffectSuite:
       subs     <- SignallingRef[IO].of(1)
       (t1, l1) <- recordingTarget(1, subs)
       inStore  <- Deferred[IO, Unit]
-      store: StoreFn = (_, _, _, _) => inStore.complete(()) *> IO.never
+      store: StoreFn = _ => inStore.complete(()) *> IO.never
       upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1)))
       fib <- FlightRouter
         .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = true, store)
@@ -905,7 +905,7 @@ class FlightRouterTest extends CatsEffectSuite:
           TestStream(upstream),
           maxBytes = 1024L,
           shouldStore = false,
-          store = (_, _, _, _) => IO.unit
+          store = _ => IO.unit
         )
         .start
       _ <- gate.get.timeout(2.seconds)

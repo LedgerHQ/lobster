@@ -10,10 +10,8 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Resource
 import cats.syntax.all.*
-import fs2.Chunk
 import io.circe.Json
 import io.circe.JsonObject
-import java.nio.charset.StandardCharsets.UTF_8
 import lobster.RPCRequest.Key
 import lobster.core.Singleflight
 import lobster.core.Singleflight.Result
@@ -64,49 +62,33 @@ class Cached private (
         warn(s"[cache $name] read failed, going upstream: ${err.getClass.getSimpleName}").as(Map.empty)
       )
 
-  private def storeIfEnabled(
-      key: Key,
-      bytes: Array[Byte],
-      ctx: IDContext.Found,
-      metadata: Option[Chunk[Byte]]
-  ): IO[Unit] =
-    if !shouldStore || !ctx.isValidFor(bytes.length) then IO.unit
-    else
-      store.healthCheck.get.flatMap { healthy =>
-        if !healthy then IO.unit
-        else
-          val result = io.circe.jawn.parseByteArray(bytes).toOption.flatMap(_.asObject).flatMap(_("result"))
-          result.filterNot(_.isNull).traverse_ { value =>
-            val fields = JsonObject(
-              "method" -> Json.fromString(key.method),
-              "ttlMs"  -> Json.fromLong(ttl.toMillis),
-              "result" -> value
-            )
-            val keyed = key.params.fold(fields)(params => fields.add("params", params))
-            val extra = metadata.flatMap { chunk =>
-              val suffix = new String(chunk.toArray, UTF_8).stripPrefix(",")
-              io.circe.parser.parse(s"{$suffix}").toOption.flatMap(_.asObject).flatMap(_("__metadata"))
-            }
-            val params = extra.fold(keyed)(meta => keyed.add("metadata", meta))
-            val call   = WireRequest(ctx.value, RpcMethod("store.put"), Some(Json.fromJsonObject(params)))
-            store(RPCRequest(WireBody.Built(RequestBody.single(call)), key.metadata)).drain
-          }
-      }
+  private def save(key: Key, response: Collected): IO[Unit] =
+    store.healthCheck.get.flatMap { healthy =>
+      if !healthy then IO.unit
+      else
+        val fields = JsonObject("method" -> Json.fromString(key.method), "ttlMs" -> Json.fromLong(ttl.toMillis))
+        val params = key.params.fold(fields)(params => fields.add("params", params))
+        val call   = WireRequest(response.id.value, RpcMethod("store.put"), Some(Json.fromJsonObject(params)))
+        store(RPCRequest(WireBody.Attached(call, response), key.metadata)).drain
+    }
 
   private def writeThrough(req: RPCRequest): ResponseStream =
     if !shouldStore then inner(req)
     else
       inner(req).tapSuccessful(bufferLimit.bytes) { hit =>
         req.body.parsed.uniqueByID.get(hit.id.value).traverse_ { wr =>
-          storeIfEnabled(Key.from(wr, req.metadata), hit.bytes, hit.id, hit.metadata).attempt.void
+          save(Key.from(wr, req.metadata), hit).attempt.void
         }
       }
 
   // Identical HTTP requests share the store lookup as well as the upstream call.
-  override def apply(req: RPCRequest): ResponseStream =
-    if req.transport == Transport.Http && hasUniqueIds(req.body.toList) then
+  override def apply(req: RPCRequest): ResponseStream = req.body match
+    // An attached response is already complete. Never coalesce two writes under the same key.
+    case _: WireBody.Attached =>
+      if shouldStore then store.healthCheck.get.ifResponse(store(req), inner(req)) else inner(req)
+    case _ if req.transport == Transport.Http && hasUniqueIds(req.body.toList) =>
       handleHttpMisses(req, req.body.values, lookup = true)
-    else readThenForward(req)
+    case _ => readThenForward(req)
 
   private def readThenForward(req: RPCRequest): ResponseStream =
     // Duplicate caller IDs cannot correlate out-of-order replies. Use distinct IDs just for this lookup.
@@ -151,8 +133,6 @@ class Cached private (
 
       val byId    = items.map(wr => wr.id -> wr).toMap
       val keyById = items.map(wr => wr.id -> Key.from(wr, req.metadata)).toMap
-      def save(id: RequestID, bytes: Array[Byte], ctx: IDContext.Found, meta: Option[Chunk[Byte]]) =
-        storeIfEnabled(keyById(id), bytes, ctx, meta)
 
       // Only one subscription per key can make progress while this batch writes an object.
       val leaders    = items.distinctBy(wr => keyById(wr.id))
@@ -180,7 +160,7 @@ class Cached private (
               inner(reqFor(targets.map(t => byId(t.id)))),
               bufferLimit.bytes,
               shouldStore,
-              save,
+              hit => save(keyById(hit.id.value), hit),
               maxBufferBytes = bufferLimit.bytes
             )
           }

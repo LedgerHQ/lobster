@@ -53,7 +53,7 @@ object ResponseStream:
     /**
      * Read-only: the array can be shared with replay and the original response.
      */
-    def bytes: Array[Byte] = cacheBytes(frames)
+    lazy val bytes: Array[Byte] = frameBytes(frames).compact.values
     def replay(target: RequestID, bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default): ResponseStream =
       Stream.emits(frames).through(rewriteId[IO](id.value, target, bufferLimit))
 
@@ -423,7 +423,3 @@ object ResponseStream:
 
   private[response] def frameBytes(frames: Vector[ResponseFrame]): Chunk[Byte] =
     frames.foldLeft(Chunk.empty[Byte])((acc, frame) => appendBytes(acc, frame.bytes))
-
-  // Only a whole array can be retained without pinning unrelated objects from a batch.
-  private[response] def cacheBytes(frames: Vector[ResponseFrame]): Array[Byte] =
-    frameBytes(frames).compact.values

@@ -7,6 +7,7 @@ package remotes
 
 import fs2.Chunk
 import io.circe.Json
+import io.circe.JsonObject
 import io.circe.Printer
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.duration.*
@@ -28,22 +29,21 @@ final class Store(val strategy: StoreStrategy) extends Remote:
             found.get(key).filter(_.valid).fold(miss(id))(_.replay(id))
           })
       }
-    lookup ++ ResponseStream.concat(writes.map(call => ResponseStream.defer(put(call, req.metadata))))
+    lookup ++ ResponseStream.concat(writes.map(call => ResponseStream.defer(put(call, req))))
 
-  private def put(call: WireRequest, query: Map[String, String]): ResponseStream =
+  private def put(call: WireRequest, req: RPCRequest): ResponseStream =
     val write = for
       fields <- call.params.flatMap(_.asObject)
       method <- fields("method").flatMap(_.asString) if method.nonEmpty && method != "store.put"
-      result <- fields("result") if !result.isNull
       millis <- fields("ttlMs").flatMap(_.asNumber).flatMap(_.toLong)
       if millis > 0 && millis <= Long.MaxValue / 1000000L
-      if fields("metadata").forall(_.isObject)
+      entry <- req.body match
+        case WireBody.Attached(_, response) =>
+          Some(Entry(response.bytes, (response.id.from, response.id.to), response.metadata))
+        case _ => Entry.fromJson(fields)
     yield
-      val metadata = fields("metadata").map { meta =>
-        Chunk.array(s""", "__metadata": ${metadataPrinter.print(meta)}""".getBytes(UTF_8))
-      }
-      val key = Key.from(method, fields("params"), query)
-      strategy.put(key, StoredResponse(Entry.result(result, metadata), millis.millis.fromNow))
+      val key = Key.from(method, fields("params"), req.metadata)
+      strategy.put(key, StoredResponse(entry, millis.millis.fromNow))
     write match
       case None      => ResponseStream.errors(List(call.id), JrpcErrors.invalidParams("Invalid store.put parameters"))
       case Some(run) =>
@@ -74,6 +74,16 @@ object Store:
     def replay(id: RequestID): ResponseStream = ResponseStream.withId(id, bytes, bounds, metadata)
 
   object Entry:
+    private[Store] def fromJson(fields: JsonObject): Option[Entry] =
+      for
+        value <- fields("result") if !value.isNull
+        if fields("metadata").forall(_.isObject)
+      yield
+        val metadata = fields("metadata").map { meta =>
+          Chunk.array(s""", "__metadata": ${metadataPrinter.print(meta)}""".getBytes(UTF_8))
+        }
+        result(value, metadata)
+
     private val prefix                                            = """{"jsonrpc":"2.0","""
     private val placeholder                                       = """"id":0"""
     def result(value: Json, metadata: Option[Chunk[Byte]]): Entry =

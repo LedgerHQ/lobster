@@ -57,7 +57,11 @@ class ParamSwitch(
     ParamSwitch.extractValue(wr.params, segments).flatMap(dispatch.get).getOrElse(default)
 
   def apply(req: RPCRequest): ResponseStream =
-    if req.body.values.tail.isEmpty then resolve(req.body.values.head)(req)
+    if req.body.values.tail.isEmpty then
+      val body = segments.headOption match
+        case Some(ParamSwitch.PathSegment.Field(name)) => req.body.forParam(name)
+        case _                                         => req.body.parsed
+      resolve(body.values.head)(req)
     else dispatchBatch(req)(resolve)
 
   override def healthCheck: Check = check
