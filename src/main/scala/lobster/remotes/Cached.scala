@@ -102,7 +102,7 @@ class Cached private (
       val (hits, misses) = lookups.toList.partitionMap { (wr, lookup) =>
         entries
           .get(lookup.id)
-          .map(hit => wr -> hit.replay(wr.id))
+          .map(hit => wr -> hit.replay(wr.id, bufferLimit))
           .toLeft(wr)
       }
 

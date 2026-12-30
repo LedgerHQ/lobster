@@ -107,6 +107,36 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("WebSocket replay uses the configured limit for an ID-last store hit above 64 MiB") {
+    // Reuse the same whitespace chunk to exercise the byte count without allocating a 64 MiB payload.
+    val padding = ResponseFrame.Body(Chunk.array(Array.fill(1024 * 1024)(' '.toByte)), IDContext.Pending)
+    val header  = ResponseFrame.Header(Chunk.array("""{"result":42,""".getBytes("UTF-8")), IDContext.Pending)
+    val offset  = header.byteSize + 64 * padding.byteSize
+    val end     = ResponseFrame.BodyEnd(
+      Chunk.array(""""id":0}""".getBytes("UTF-8")),
+      IDContext(RequestID.Num(0), offset, offset + 6)
+    )
+    val store = new Remote:
+      def healthCheck: Check                     = Check.always
+      def apply(req: RPCRequest): ResponseStream = TestStream:
+        Stream.emit(header) ++ Stream.emits(List.fill(64)(padding)) ++ Stream.emit(end)
+    val calls = AtomicInteger(0)
+    val size  = offset + end.byteSize
+    val cache = Cached.resource(CountingMock(calls, 0), store, ttl, "lookup", bufferLimit = limit(size))
+    (WsSession.make(), cache).tupled.use { (session, cached) =>
+      for
+        written <- IO.deferred[Unit]
+        req = httpRequestOf(mkJrpcRequest("eth_blockNumber", 9)).copy(transport = Transport.Ws(session, written))
+        replies <- cached(req).completions.compile.toList
+      yield
+        assertEquals(calls.get(), 0)
+        assertEquals(
+          replies,
+          List(ResponseStream.Completion.Success(IDContext(RequestID.Num(9), offset, offset + 6), size.toLong))
+        )
+    }
+  }
+
   test("error responses are not cached") {
     withCached(ErrorMock(_)) { (client, counter) =>
       val req = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
