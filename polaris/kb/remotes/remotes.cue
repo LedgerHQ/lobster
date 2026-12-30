@@ -236,6 +236,7 @@ remoteGuides: {
 			Each caller receives its own JSON-RPC `id`.
 			With `ttl = "0s"`, `Cache` skips store reads and writes but still combines concurrent HTTP requests.
 			`Cache` records `lobster_remote_cache_hit_number` with `outcome` (`hit`, `coalesced`, or `miss`).
+			`lobster_remote_cache_skipped_number` counts operations that `Cache` skips because of zero TTL or an unhealthy store.
 			"""
 		whenToUse: "Put `Cache` in front of read methods and outside `Backpressure` so hits and coalesced misses do not spend tokens."
 		minimalToml: """
@@ -260,6 +261,8 @@ remoteGuides: {
 			Caches that reference the same memory store share entries and the `maxBytes` budget. `Memory` can evict entries before they expire.
 			With `Postgresql`, instances share responses through the same table, `network`, and `Store` name. Use a different `network` for each chain.
 			If the table is unavailable or a read times out, `Cache` sends requests upstream. Writes run in the background.
+			`lobster_store_operation_number` and `lobster_store_operation_duration` report each lookup or write by method, operation, outcome, and reason.
+			PostgreSQL records the write result after execution. `lobster_store_postgresql_pending_bytes` tracks the budget for queued and active writes.
 			See `config/shared-cache.cue` and the README for setup.
 			"""
 		whenToUse: "Use `Memory` for local responses. Use `Postgresql` to share responses across Lobster instances."

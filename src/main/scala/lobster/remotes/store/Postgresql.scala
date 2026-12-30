@@ -13,6 +13,7 @@ import cats.effect.std.Semaphore
 import cats.effect.std.Supervisor
 import cats.syntax.all.*
 import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
 import fs2.Chunk
 import io.circe.Json
 import io.circe.Printer
@@ -23,6 +24,7 @@ import java.util.HexFormat
 import lobster.desc.StoreStrategyDesc
 import lobster.remotes.Store.Entry
 import lobster.remotes.Store.Key
+import lobster.remotes.StoreInstruments.Result
 import org.postgresql.core.Utils.escapeIdentifier
 import org.typelevel.doobie.FC
 import org.typelevel.doobie.Fragment
@@ -31,6 +33,10 @@ import org.typelevel.doobie.hikari.HikariTransactor
 import org.typelevel.doobie.implicits.*
 import org.typelevel.doobie.postgres.implicits.*
 import org.typelevel.doobie.util.transactor.Strategy
+import org.typelevel.otel4s.Attribute
+import org.typelevel.otel4s.Attributes
+import org.typelevel.otel4s.metrics.Counter
+import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
 /**
@@ -44,54 +50,72 @@ final class Postgresql private (
     supervisor: Supervisor[IO],
     budget: Semaphore[IO],
     writers: Semaphore[IO],
-    lastWarning: Ref[IO, Option[FiniteDuration]]
+    lastWarning: Ref[IO, Option[FiniteDuration]],
+    metrics: StoreInstruments,
+    deletedRows: Counter[IO, Long]
 ) extends StoreStrategy:
   import Postgresql.*
 
   def getAll(keys: List[Key]): IO[Map[Key, Entry]] =
     if keys.isEmpty then IO.pure(Map.empty)
     else
-      healthCheck.get.ifM(
-        IO.defer {
-          val indexed = keys.distinct.map(k => rowKey(desc.network, name, k) -> k)
-          val lookup  = indexed.toMap
-          table.select(indexed.map(_._1)).map(_.map((id, entry) => lookup(id) -> entry))
-        }.timeoutAndForget(desc.readTimeout)
-          .adaptError { case error => new RuntimeException(describe(error)) },
-        IO.raiseError(new IllegalStateException("PostgreSQL store unavailable"))
-      )
+      IO.defer {
+        val distinct = keys.distinct
+        metrics
+          .read(distinct) {
+            healthCheck.get.ifM(
+              IO.defer {
+                val indexed = distinct.map(k => rowKey(desc.network, name, k) -> k)
+                val lookup  = indexed.toMap
+                table.select(indexed.map(_._1)).map(_.map((id, entry) => lookup(id) -> entry))
+              }.timeoutAndForget(desc.readTimeout),
+              IO.raiseError(new Store.Unavailable("PostgreSQL store unavailable"))
+            )
+          }
+          .adaptError {
+            case unavailable: Store.Unavailable => unavailable
+            case error                          => new RuntimeException(describe(error))
+          }
+      }
 
   def put(key: Key, response: StoredResponse): IO[Unit] =
-    healthCheck.get.ifM(
-      IO.defer {
-        if response.expiry.isOverdue() then IO.unit
-        else submit(rowKey(desc.network, name, key), response, desc.writeTimeout.fromNow)
-      },
-      IO.unit
-    )
+    metrics.startWrite(key.method, response.entry.bytes.length).flatMap { write =>
+      healthCheck.get.ifM(
+        IO.defer {
+          if response.expiry.isOverdue() then write(IO.pure(Result.Expired))
+          else submit(rowKey(desc.network, name, key), response, desc.writeTimeout.fromNow, write)
+        },
+        write(IO.pure(Result.Unhealthy))
+      )
+    }
 
   // Only the compact key crosses the async boundary. Reserve bytes before the supervisor retains the entry.
-  private def submit(id: String, response: StoredResponse, deadline: Deadline): IO[Unit] =
+  private def submit(id: String, response: StoredResponse, deadline: Deadline, measure: metrics.Write): IO[Unit] =
     val entry  = response.entry
     val weight = (entry.bytes.length.toLong + entry.metadata.fold(0)(_.size) + 2L * id.length).max(MinWriteBytes)
     val write  = IO.defer {
       val remaining = deadline.timeLeft
-      if remaining <= Duration.Zero then IO.unit
+      if remaining <= Duration.Zero then IO.pure(Result.Timeout)
       else writers.permit.use(_ => table.upsert(id, response, deadline)).timeout(remaining)
     }
     IO.uncancelable { _ =>
       budget.tryAcquireN(weight).flatMap {
-        case false => IO.unit
+        case false => measure(IO.pure(Result.Capacity))
         case true  =>
           val release = budget.releaseN(weight)
           // timeout waits for cancellation: JDBC can still hold the bytes and connection during cancellation.
-          supervisor.supervise(write.handleErrorWith(warnSometimes).guarantee(release)).void.onError { case _ =>
-            release
+          supervisor.supervise(measure(write).handleErrorWith(warnSometimes).guarantee(release)).void.onError {
+            case _ =>
+              release
           }
       }
     }
 
-  private[remotes] def cleanUp: IO[Unit] = table.deleteExpired.timeout(30.seconds)
+  private[remotes] def cleanUp: IO[Unit] =
+    def loop: IO[Unit] = table.deleteExpired.flatMap { deleted =>
+      deletedRows.add(deleted.toLong, metrics.attributes) *> (if deleted == CleanupBatch then loop else IO.unit)
+    }
+    loop.timeout(30.seconds)
 
   private def warnSometimes(error: Throwable): IO[Unit] =
     IO.monotonic
@@ -113,22 +137,71 @@ object Postgresql:
   def resource(
       name: String,
       desc: StoreStrategyDesc.Postgresql,
-      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
+      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default,
+      meter: Meter[IO] = Meter.noop[IO]
   ): Resource[IO, Postgresql] =
+    val tags = Attributes(
+      Attribute("remote.name", name),
+      Attribute("strategy", "postgresql"),
+      Attribute("network", desc.network)
+    )
     for
-      config <- Resource.eval(IO.delay(poolConfig(name, desc)))
-      pool   <- HikariTransactor.fromHikariConfig[IO](config)
+      config  <- Resource.eval(IO.delay(poolConfig(name, desc)))
+      pool    <- HikariTransactor.fromHikariConfig[IO](config)
+      metrics <- Resource.eval(StoreInstruments.init(meter, tags))
+      deleted <- Resource.eval(
+        meter
+          .counter[Long]("lobster_store_postgresql_deleted_rows")
+          .withDescription("Expired rows removed by PostgreSQL cleanup across all namespaces in the table")
+          .withUnit("{row}")
+          .create
+      )
       // All operations use one statement in autocommit mode.
       table = Table(desc.table, Transactor.strategy.set(pool, Strategy.void), bufferLimit)
       check      <- Check.periodic(5.seconds)(report(name, "health check", table.check.timeout(ProbeTimeout)))
       budget     <- Resource.eval(Semaphore[IO](WriteBudget))
+      _          <- observePool(meter, tags, pool.kernel, budget)
       writers    <- Resource.eval(Semaphore[IO]((desc.maxConns / 2).max(1).toLong))
       warning    <- Resource.eval(IO.ref(Option.empty[FiniteDuration]))
       supervisor <- Supervisor[IO]
-      store   = Postgresql(name, desc, table, check, supervisor, budget, writers, warning)
+      store   = Postgresql(name, desc, table, check, supervisor, budget, writers, warning, metrics, deleted)
       cleanup = check.get.ifM(report(name, "cleanup", store.cleanUp).void, IO.unit)
       _ <- Resource.eval(supervisor.supervise((IO.sleep(5.minutes) *> cleanup).foreverM))
     yield store
+
+  private def observePool(
+      meter: Meter[IO],
+      tags: Attributes,
+      pool: HikariDataSource,
+      budget: Semaphore[IO]
+  ): Resource[IO, Unit] =
+    for
+      _ <- meter
+        .observableGauge[Long]("lobster_store_postgresql_connections")
+        .withDescription("PostgreSQL connections by state: active, idle or maximum")
+        .withUnit("{connection}")
+        .createWithCallback { obs =>
+          IO.delay(Option(pool.getHikariPoolMXBean))
+            .flatMap(_.traverse_ { bean =>
+              obs.record(bean.getActiveConnections.toLong, tags + Attribute("state", "active")) *>
+                obs.record(bean.getIdleConnections.toLong, tags + Attribute("state", "idle")) *>
+                obs.record(pool.getMaximumPoolSize.toLong, tags + Attribute("state", "maximum"))
+            })
+        }
+      _ <- meter
+        .observableGauge[Long]("lobster_store_postgresql_waiters")
+        .withDescription("Threads waiting for a PostgreSQL connection")
+        .withUnit("{thread}")
+        .createWithCallback(obs =>
+          IO.delay(Option(pool.getHikariPoolMXBean))
+            .flatMap(_.traverse_(bean => obs.record(bean.getThreadsAwaitingConnection.toLong, tags)))
+        )
+      _ <- meter
+        .observableGauge[Long]("lobster_store_postgresql_pending_bytes")
+        .withDescription("Bytes reserved for queued and active PostgreSQL writes")
+        .withUnit("By")
+        .createWithCallback(obs => budget.available.flatMap(n => obs.record(WriteBudget - n, tags)))
+    yield ()
 
   private def poolConfig(name: String, desc: StoreStrategyDesc.Postgresql): HikariConfig =
     val source = desc.connectionUri.dataSource
@@ -192,25 +265,26 @@ object Postgresql:
         .toMap
         .transact(database)
 
-    def upsert(id: String, response: StoredResponse, deadline: Deadline): IO[Unit] =
+    def upsert(id: String, response: StoredResponse, deadline: Deadline): IO[Result] =
       val Entry(bytes, (from, to), metadata) = response.entry
       // Measure after connection acquisition. Anchor expiry before any table or row lock wait.
       FC.delay(response.expiry.timeLeft)
-        .flatMap { ttl =>
-          val extra = metadata.map(_.toArray)
-          sql"""INSERT INTO $table (key, value, id_from, id_to, metadata, expires_at)
+        .flatMap {
+          case ttl if ttl <= Duration.Zero  => FC.pure(Result.Expired)
+          case _ if !deadline.hasTimeLeft() => FC.pure(Result.Timeout)
+          case ttl                          =>
+            val extra = metadata.map(_.toArray)
+            sql"""INSERT INTO $table (key, value, id_from, id_to, metadata, expires_at)
               VALUES ($id, $bytes, $from, $to, $extra, statement_timestamp() + make_interval(secs => ${ttl.toMicros / 1e6}))
               ON CONFLICT (key) DO UPDATE SET
                 value = EXCLUDED.value, id_from = EXCLUDED.id_from, id_to = EXCLUDED.id_to,
                 metadata = EXCLUDED.metadata, expires_at = EXCLUDED.expires_at
               WHERE EXCLUDED.expires_at > clock_timestamp()""".update.run
-            .whenA(ttl > Duration.Zero && deadline.hasTimeLeft())
+              .map(rows => if rows == 0 then Result.Expired else Result.Stored)
         }
         .transact(database)
 
-    def deleteExpired: IO[Unit] =
+    def deleteExpired: IO[Int] =
       sql"""DELETE FROM $table WHERE ctid = ANY(ARRAY(
               SELECT ctid FROM $table WHERE expires_at <= now() ORDER BY expires_at LIMIT $CleanupBatch FOR UPDATE SKIP LOCKED
-            ))""".update.run.transact(database).flatMap { deleted =>
-        if deleted == CleanupBatch then deleteExpired else IO.unit
-      }
+            ))""".update.run.transact(database)

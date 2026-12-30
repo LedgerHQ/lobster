@@ -537,7 +537,7 @@ The tool replaces `${ENV_VAR}` placeholders with a dummy value before validation
 
 ### Metrics
 
-Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also add a `layer` attribute (`frontend` or `backend`). Server instruments (`lobster_incoming_*` and `lobster_ws_*`) carry `user_agent.name` instead.
+Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also add a `layer` attribute (`frontend`, `backend`, or `store`). Server instruments (`lobster_incoming_*` and `lobster_ws_*`) carry `user_agent.name` instead.
 
 | Metric | Type | Extra attributes | Meaning |
 |--------|------|------------------|---------|
@@ -549,6 +549,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 | `lobster_incoming_batch_rejected_number` | counter | `method`, `user_agent.name` | JSON-RPC calls in batches over `maxIncomingBatchSize` |
 | `lobster_remote_response_bytes` | histogram | `method` | Distribution of JSON-RPC response sizes in bytes (`frontend` layer only; 7 compact buckets up to 8 MiB) |
 | `lobster_remote_cache_hit_number` | counter | `method`, `outcome` | `Cache` lookups, split by `outcome` (`hit`, `coalesced`, `miss`) |
+| `lobster_remote_cache_skipped_number` | counter | `method`, `operation`, `reason` | `Cache` skips the lookup for zero TTL (`disabled`) or skips a lookup or write for an `unhealthy` store |
 | `lobster_backpressure_tokens_available` | gauge | — | Tokens left in a `Backpressure` bucket |
 | `lobster_backpressure_rejected_number` | counter | `method` | JSON-RPC calls rejected by `Backpressure` |
 | `lobster_remote_http_ttfb` | histogram | — | Time to first byte from the remote |
@@ -562,6 +563,31 @@ Each metric counts one thing only. Per-method traffic is a sum of disjoint parts
 - `lobster_remote_request_number` counts calls that a remote answered.
 - `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from the store), `coalesced` (shared an in-flight request), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
 - `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
+
+#### Store metrics
+
+`lobster_store_*` metrics identify the store by `remote.name` and `strategy` (`memory` or `postgresql`). PostgreSQL also adds `network`.
+These metrics include direct reads from frontends and `JrpcFailover`. The cache counters describe the calls that reach `Cache`.
+
+| Metric | Type | Meaning |
+|--------|------|---------|
+| `lobster_store_operation_number` | counter | One `get` per distinct key in a batch or one `set` per finished write attempt |
+| `lobster_store_operation_duration` | histogram | Seconds per operation, including queue and connection wait. Each key in a batch has the same duration. |
+| `lobster_store_written_bytes` | counter | Response bytes from successful writes by `method`, excluding metadata |
+| `lobster_store_memory_bytes` | gauge | Current weight against `maxBytes` |
+| `lobster_store_postgresql_connections` | gauge | Connections by `state`: `active`, `idle`, or `maximum` |
+| `lobster_store_postgresql_waiters` | gauge | Threads that wait for a connection |
+| `lobster_store_postgresql_pending_bytes` | gauge | Bytes reserved for queued and active writes, up to 64 MiB |
+| `lobster_store_postgresql_deleted_rows` | counter | Expired rows that this store removed across all namespaces in the table |
+
+Filter the operation counter and duration by `method`, `operation` (`get` or `set`), `outcome`, and optional `reason`:
+
+- `get`: `hit` or `miss`. A miss means the strategy omitted the key (`not_returned`) or the stored ID bounds were `invalid`. Read limits can omit keys.
+- `set`: `success` after the store accepts the entry. PostgreSQL reports success only after the SQL statement writes a row.
+- `skipped`: the store was `unhealthy`, the entry `expired`, or the write exceeded `capacity`.
+- `error`: `timeout`, `sql`, or `other`. A canceled operation reports `canceled`.
+
+For the store hit ratio, divide `get` hits by `get` hits plus misses. The generic `layer=store` request counter treats misses as successful lookups.
 
 ### Caller Identification
 

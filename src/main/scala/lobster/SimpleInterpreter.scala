@@ -162,8 +162,8 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
 
   private def buildStore(desc: RemoteDesc.Store): Eff[Remote] =
     val strategy: ResourceIO[StoreStrategy] = desc.strategy match
-      case d: StoreStrategyDesc.Memory     => Memory.resource(d)
-      case d: StoreStrategyDesc.Postgresql => Postgresql.resource(desc.name, d, bufferLimit)
+      case d: StoreStrategyDesc.Memory     => Memory.resource(d, name = desc.name, meter = meter)
+      case d: StoreStrategyDesc.Postgresql => Postgresql.resource(desc.name, d, bufferLimit, meter)
     Eff.fromResourceIO(strategy.flatMap(s => Instrumented.init(meter, desc.name, Layer.Store, Store(s))))
 
   def run(desc: RemoteDesc, context: Map[String, RemoteDesc], exposeMetadata: Boolean = false): Eff[Remote] =

@@ -25,13 +25,15 @@ final class Store(val strategy: StoreStrategy) extends Remote:
         strategy.getAll(calls.map(_._2).distinct).respond { found =>
           ResponseStream.concat(calls.map { (call, k) =>
             found.get(k) match
-              case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
+              case Some(entry) if entry.valid =>
                 ResponseStream.withId(call.id, entry.bytes, entry.bounds, entry.metadata)
               case _ => miss(call.id)
           })
         }
 
 object Store:
+  private[remotes] final class Unavailable(message: String) extends IllegalStateException(message)
+
   private[lobster] def miss(id: RequestID): ResponseStream =
     ResponseStream.errors(List(id), JrpcErrors.internalError("No stored response"), ErrorSource.EmptyResult)
 
@@ -44,4 +46,5 @@ object Store:
   object Key:
     def from(call: WireRequest, metadata: Map[String, String]): Key = Key(call.method.value, call.params, metadata)
 
-  final case class Entry(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]] = None)
+  final case class Entry(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]] = None):
+    def valid: Boolean = IDContext.validBounds(bounds._1, bounds._2, bytes.length)

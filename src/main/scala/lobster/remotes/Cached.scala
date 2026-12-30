@@ -47,14 +47,22 @@ class Cached private (
       calls: NonEmptyList[WireRequest],
       metadata: Map[String, String]
   ): IO[Map[RequestID, Collected]] =
-    if !shouldStore then IO.pure(Map.empty)
+    def skip(reason: String): IO[Map[RequestID, Collected]] =
+      Instruments
+        .addByMethod(
+          instruments.cacheSkipped,
+          calls.toList,
+          List(nameAttribute, Attribute("operation", "get"), Attribute("reason", reason))
+        )
+        .as(Map.empty)
+    if !shouldStore then skip("disabled")
     else
       IO.defer {
         val body    = if calls.tail.isEmpty then RequestBody.single(calls.head) else RequestBody.multiple(calls)
         val request = RPCRequest(WireBody.Built(body), metadata, store = Some(StoreCall.Read))
         store.healthCheck.get.ifM(
           store(request).collectSuccessful(bufferLimit.bytes).map(hit => hit.id.value -> hit).compile.to(Map),
-          IO.pure(Map.empty)
+          skip("unhealthy")
         )
       }.handleErrorWith(err =>
         warn(s"[cache $name] read failed, going upstream: ${err.getClass.getSimpleName}").as(Map.empty)
@@ -71,7 +79,15 @@ class Cached private (
         val response = StoredResponse(Store.Entry(bytes, (ctx.from, ctx.to), metadata), ttl.fromNow)
         val body     = RequestBody.single(WireRequest(ctx.value, RpcMethod(key.method), key.params))
         val request  = RPCRequest(WireBody.Built(body), key.metadata, store = Some(StoreCall.Write(response)))
-        store.healthCheck.get.ifM(store(request).drain, IO.unit)
+        store.healthCheck.get.ifM(
+          store(request).drain,
+          instruments.cacheSkipped.inc(
+            nameAttribute,
+            Attribute("method", key.method),
+            Attribute("operation", "set"),
+            Attribute("reason", "unhealthy")
+          )
+        )
       }
     else IO.unit
 

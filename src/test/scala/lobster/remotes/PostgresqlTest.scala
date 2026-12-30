@@ -18,6 +18,7 @@ import lobster.desc.PostgresUri
 import lobster.desc.StoreStrategyDesc
 import lobster.remotes.Store.Entry
 import lobster.remotes.Store.Key
+import org.typelevel.otel4s.sdk.testkit.metrics.MetricsTestkit
 import scala.concurrent.duration.*
 import scala.util.Using
 
@@ -72,6 +73,59 @@ class PostgresqlTest extends munit.CatsEffectSuite:
     IO.defer(store.put(k, StoredResponse(value, ttl.fromNow)))
 
   private def hit(store: StoreStrategy, k: Key): IO[Entry] = eventually(store.getAll(List(k)))(_.contains(k)).map(_(k))
+
+  test("store metrics follow the queued write through SQL completion, timeout and failure") {
+    MetricsTestkit.inMemory[IO]().use { kit =>
+      val measured = for
+        meter <- Resource.eval(kit.meterProvider.get("test"))
+        pg    <- fresh
+        store <- Postgresql.resource("db", pg.copy(maxConns = 1, writeTimeout = 1.second), meter = meter)
+        _     <- Resource.eval(eventually(store.healthCheck.get)(identity))
+      yield (pg, store)
+      measured.use { (pg, store) =>
+        def metrics = kit.collectMetrics.map(_.toList)
+        def writes  = metrics.map(ms =>
+          MetricsProbe.counterPoints(ms, "lobster_store_operation_number").filter(_.attributes("operation") == "set")
+        )
+        for
+          _ <- lock(pg.table).use { _ =>
+            for
+              _       <- put(store, key)
+              _       <- eventually(waiting(pg.table))(identity)
+              blocked <- metrics
+              _    = assertEquals(MetricsProbe.counterPoints(blocked, "lobster_store_operation_number"), Nil)
+              pool = MetricsProbe.gaugePoints(blocked, "lobster_store_postgresql_connections")
+              _    = assertEquals(pool.find(_.attributes("state") == "active").map(_.value), Some(1L))
+              _    = assert(
+                MetricsProbe.gaugePoints(blocked, "lobster_store_postgresql_pending_bytes").exists(_.value > 0)
+              )
+              _ <- eventually(writes)(_.exists(_.attributes.get("reason").contains("timeout")))
+            yield ()
+          }
+          _ <- put(store, key)
+          _ <- eventually(writes)(_.exists(_.attributes("outcome") == "success"))
+          _ <- store.getAll(List(key, key.copy(method = "missing")))
+          _ <- connection
+            .use(c => run(c, s"""ALTER TABLE "${pg.table}" ADD CONSTRAINT reject_all CHECK (false) NOT VALID"""))
+          _       <- put(store, key)
+          results <- eventually(writes)(_.exists(_.attributes.get("reason").contains("sql")))
+          ms      <- metrics
+        yield
+          assertEquals(results.map(_.value).sum, 3L)
+          assert(results.forall(p => p.attributes("network") == "evm:1" && p.attributes("strategy") == "postgresql"))
+          assertEquals(
+            MetricsProbe.counterPoints(ms, "lobster_store_written_bytes").map(_.value),
+            List(entry.bytes.length.toLong)
+          )
+          val ops = MetricsProbe.counterPoints(ms, "lobster_store_operation_number")
+          assertEquals(
+            ops.filter(_.attributes("operation") == "get").map(_.attributes("outcome")).toSet,
+            Set("hit", "miss")
+          )
+          assertEquals(MetricsProbe.histogramPoints(ms, "lobster_store_operation_duration").toSet, ops.toSet)
+      }
+    }
+  }
 
   test("two stores share the response, ID bounds and metadata through a quoted table") {
     val pg = config("order")
@@ -250,27 +304,39 @@ class PostgresqlTest extends munit.CatsEffectSuite:
 
   test("a blocked write reserves space before another write can enter the queue") {
     fresh.use { pg =>
-      open(pg.copy(maxConns = 1, writeTimeout = 10.seconds, readTimeout = 10.seconds)).use { store =>
-        val large  = entry.copy(bytes = new Array[Byte](33 * 1024 * 1024))
-        val second = key.copy(method = "second")
-        val marker = key.copy(method = "marker")
-        for
-          _ <- lock(pg.table).use { _ =>
-            for
-              _ <- put(store, key, large)
-              _ <- eventually(waiting(pg.table))(identity)
-              _ <- put(store, second, large)
-              _ <- put(store, marker)
-            yield ()
-          }
-          _      <- hit(store, marker)
-          missed <- store.getAll(List(second))
-          _      <- put(store, second, large)
-          found  <- hit(store, second)
-        yield
-          assertEquals(missed.size, 0)
-          assertEquals(found.bytes.length, large.bytes.length)
-      }
+      MetricsProbe
+        .collect { meter =>
+          Postgresql
+            .resource("db", pg.copy(maxConns = 1, writeTimeout = 10.seconds, readTimeout = 10.seconds), meter = meter)
+            .evalTap(s => eventually(s.healthCheck.get)(identity))
+            .use { store =>
+              val large  = entry.copy(bytes = new Array[Byte](33 * 1024 * 1024))
+              val second = key.copy(method = "second")
+              val marker = key.copy(method = "marker")
+              for
+                _ <- lock(pg.table).use { _ =>
+                  for
+                    _ <- put(store, key, large)
+                    _ <- eventually(waiting(pg.table))(identity)
+                    _ <- put(store, second, large)
+                    _ <- put(store, marker)
+                  yield ()
+                }
+                _      <- hit(store, marker)
+                missed <- store.getAll(List(second))
+                _      <- put(store, second, large)
+                found  <- hit(store, second)
+              yield
+                assertEquals(missed.size, 0)
+                assertEquals(found.bytes.length, large.bytes.length)
+            }
+        }
+        .map { ms =>
+          val dropped = MetricsProbe
+            .counterPoints(ms, "lobster_store_operation_number")
+            .filter(_.attributes.get("reason").contains("capacity"))
+          assertEquals(dropped.map(p => p.attributes("method") -> p.value), List("second" -> 1L))
+        }
     }
   }
 
@@ -293,41 +359,64 @@ class PostgresqlTest extends munit.CatsEffectSuite:
 
   test("a database error only exposes the error type and SQLSTATE") {
     fresh.use { pg =>
-      open(pg).use { store =>
-        for
-          _      <- connection.use(c => run(c, s"""DROP TABLE "${pg.table}""""))
-          result <- store.getAll(List(key)).attempt
-        yield assert(result.left.exists(e => e.getMessage == "PSQLException (SQLSTATE 42P01)" && e.getCause == null))
-      }
+      MetricsProbe
+        .collect { meter =>
+          Postgresql.resource("db", pg, meter = meter).evalTap(s => eventually(s.healthCheck.get)(identity)).use {
+            store =>
+              for
+                _      <- connection.use(c => run(c, s"""DROP TABLE "${pg.table}""""))
+                result <- store.getAll(List(key)).attempt
+              yield assert(
+                result.left.exists(e => e.getMessage == "PSQLException (SQLSTATE 42P01)" && e.getCause == null)
+              )
+          }
+        }
+        .map { ms =>
+          val points = MetricsProbe.counterPoints(ms, "lobster_store_operation_number")
+          assertEquals(
+            points.map(p => (p.attributes("operation"), p.attributes("outcome"), p.attributes("reason"))),
+            List(("get", "error", "sql"))
+          )
+        }
     }
   }
 
   test("cleanup removes multiple batches of expired rows and preserves live responses") {
     fresh.use { pg =>
-      open(pg).use { store =>
-        for
-          _ <- put(store, key)
-          _ <- hit(store, key)
-          _ <- connection.use(c =>
-            run(
-              c,
-              s"""INSERT INTO "${pg.table}" (key, value, id_from, id_to, expires_at)
+      MetricsProbe
+        .collect { meter =>
+          Postgresql.resource("db", pg, meter = meter).evalTap(s => eventually(s.healthCheck.get)(identity)).use {
+            store =>
+              for
+                _ <- put(store, key)
+                _ <- hit(store, key)
+                _ <- connection.use(c =>
+                  run(
+                    c,
+                    s"""INSERT INTO "${pg.table}" (key, value, id_from, id_to, expires_at)
           SELECT i::text, 'expired'::bytea, 1, 7, now() FROM generate_series(1, 10001) AS i"""
-            )
+                  )
+                )
+                _    <- store.cleanUp
+                rows <- connection.use(c =>
+                  IO.blocking(Using.resource(c.createStatement()) { s =>
+                    val result = s.executeQuery(s"""SELECT count(*) FROM "${pg.table}"""")
+                    result.next()
+                    result.getInt(1)
+                  })
+                )
+                found <- store.getAll(List(key))
+              yield
+                assertEquals(rows, 1)
+                assertEquals(found.keySet, Set(key))
+          }
+        }
+        .map { ms =>
+          assertEquals(
+            MetricsProbe.counterPoints(ms, "lobster_store_postgresql_deleted_rows").map(_.value),
+            List(10001L)
           )
-          _    <- store.cleanUp
-          rows <- connection.use(c =>
-            IO.blocking(Using.resource(c.createStatement()) { s =>
-              val result = s.executeQuery(s"""SELECT count(*) FROM "${pg.table}"""")
-              result.next()
-              result.getInt(1)
-            })
-          )
-          found <- store.getAll(List(key))
-        yield
-          assertEquals(rows, 1)
-          assertEquals(found.keySet, Set(key))
-      }
+        }
     }
   }
 
