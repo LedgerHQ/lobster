@@ -58,12 +58,11 @@ final class Postgresql private (
     if keys.isEmpty then IO.pure(Map.empty)
     else
       IO.defer {
-        val distinct = keys.distinct
         metrics
-          .read(distinct) {
+          .read(keys) {
             healthCheck.get.ifM(
               IO.defer {
-                val indexed = distinct.map(k => rowKey(desc.network, name, k) -> k)
+                val indexed = keys.map(k => rowKey(desc.network, name, k) -> k)
                 val lookup  = indexed.toMap
                 table.select(indexed.map(_._1)).map(_.map((id, entry) => lookup(id) -> entry))
               }.timeoutAndForget(desc.readTimeout),
@@ -205,6 +204,8 @@ object Postgresql:
   private final case class ServerClock(serverTime: Instant, received: Deadline):
     def at(expiry: Deadline): Instant = serverTime.plusNanos((expiry - received).toNanos)
 
+  private final case class Row(key: String, bytes: Array[Byte], from: Int, to: Int, metadata: Option[Array[Byte]])
+
   private final class Table(
       name: String,
       database: Transactor[IO],
@@ -230,8 +231,8 @@ object Postgresql:
                FROM $table AS kept JOIN unnest(${ids.toArray}) WITH ORDINALITY AS wanted(k, n) ON key = k
                WHERE expires_at > clock_timestamp() AND octet_length(value) <= ${bufferLimit.bytes}
              ) AS found WHERE (position = 1 AND total <= $WriteBudget) OR total <= $MaxReadBytes"""
-        .query[(String, Array[Byte], Int, Int, Option[Array[Byte]])]
-        .map((id, bytes, from, to, metadata) => id -> Entry(bytes, (from, to), metadata.map(Chunk.array(_))))
+        .query[Row]
+        .map(row => row.key -> Entry(row.bytes, (row.from, row.to), row.metadata.map(Chunk.array(_))))
         .toMap
         .transact(database)
 

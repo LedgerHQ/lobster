@@ -162,11 +162,17 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
       Json.obj("method" -> "eth_call".asJson, "params" -> args, "result" -> "0x42".asJson, "ttlMs" -> 60000.asJson)
     withLobster(desc, Nil).use { (client, uri) =>
       for
-        ack   <- postJson(client, uri, rpcCall("writer".asJson, "store.put", put))
-        batch <- postJson(client, uri, Json.arr(rpcCall(2.asJson, "store.put"), rpcCall(3.asJson, "eth_call", args)))
+        ack     <- postJson(client, uri, rpcCall("writer".asJson, "store.put", put))
+        invalid <- postJson(client, uri, rpcCall(4.asJson, "store.put", put.mapObject(_.add("result", Json.Null))))
+        noArgs  <- postJson(client, uri, rpcCall(5.asJson, "store.put", put.mapObject(_.add("params", Json.Null))))
+        hit     <- postJson(client, uri, rpcCall(6.asJson, "eth_call", Json.Null))
+        batch   <- postJson(client, uri, Json.arr(rpcCall(2.asJson, "store.put"), rpcCall(3.asJson, "eth_call", args)))
       yield
         assertEquals(ack.hcursor.get[String]("id"), Right("writer"))
         assertEquals(ack.hcursor.get[Boolean]("result"), Right(true))
+        assertEquals(invalid.hcursor.downField("error").get[Int]("code"), Right(-32602))
+        assertEquals(noArgs.hcursor.get[Boolean]("result"), Right(true))
+        assertEquals(hit.hcursor.get[String]("result"), Right("0x42"))
         val replies = batch.asArray.get.map(r => r.hcursor.get[Int]("id").toOption.get -> r.hcursor).toMap
         assertEquals(replies(2).downField("error").get[Int]("code"), Right(-32602))
         assertEquals(replies(3).get[String]("result"), Right("0x42"))

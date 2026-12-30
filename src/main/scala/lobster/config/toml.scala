@@ -255,7 +255,9 @@ given Codec[RemoteDesc.Instrumented] = Codec.derived
 
 // An older configuration has no `store` and stops here, so the message says what to write.
 given Codec[RemoteDesc.Cache] =
-  val derived = Codec.derived[RemoteDesc.Cache]
+  val derived = Codec.derived[RemoteDesc.Cache].emap { cache =>
+    RemoteDesc.Cache.validateTtl(cache.ttl).as(cache)
+  }
   Codec: (value, defaults, index) =>
     value match
       case Tbl(fields) if !fields.contains("store") =>

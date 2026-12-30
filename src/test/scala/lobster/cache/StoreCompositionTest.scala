@@ -100,6 +100,75 @@ class StoreCompositionTest extends CatsEffectSuite {
     }
   }
 
+  test("Cache rejects a positive TTL that would produce ttlMs = 0") {
+    Cached.resource(Deny, Deny, 500.micros, "invalid").use(_ => IO.unit).attempt.map { result =>
+      assert(result.left.exists(_.isInstanceOf[IllegalArgumentException]))
+    }
+  }
+
+  test("absent and null params share a key but an empty argument list stays distinct") {
+    val call                      = Fixtures.mkJrpcRequest("a")
+    def key(params: Option[Json]) = RPCRequest.Key.from(call.copy(params = params), Map.empty)
+    assertEquals(key(Some(Json.Null)), key(None))
+    assertNotEquals(key(Some(Json.arr())), key(None))
+  }
+
+  test("a null result written through Cache cannot suppress failover") {
+    val end  = Fixtures.bodyEnd("""{"id":1,"result":null}""".getBytes("UTF-8"), RequestID.Num(1))
+    val node = new Remote:
+      override val healthCheck: Check            = Check.always
+      def apply(req: RPCRequest): ResponseStream = TestStream(Stream.emit(end))
+    val store    = Store(Memory.make(StoreStrategyDesc.Memory(1024)))
+    val fallback = CountingPerRequestMock(AtomicInteger(0))
+    cached(store, node).use { writer =>
+      for
+        _      <- writer.process(batch(1 -> "a"))
+        answer <- RemoteClient(Failover(store, fallback)).process(batch(2 -> "a"))
+      yield assertEquals(answer.body.toSet, answers(2 -> "a"))
+    }
+  }
+
+  test("Cache and a direct store.put through a Switch store the same result and metadata") {
+    val bytes = """{"jsonrpc":"2.0", "result": {"value": 42}, "id":1, "extra":true}""".getBytes("UTF-8")
+    val meta  = Chunk.array(""", "__metadata": {"origin":"node"}""".getBytes("UTF-8"))
+    val node  = new Remote:
+      override val healthCheck: Check            = Check.always
+      def apply(req: RPCRequest): ResponseStream =
+        TestStream(Stream.emit(Fixtures.bodyEnd(bytes, RequestID.Num(1)).copy(metadata = Some(meta))))
+    def routed    = route("a", Store(Memory.make(StoreStrategyDesc.Memory(1024))), Deny)
+    val fromCache = routed
+    val direct    = routed
+    val params    = Json.obj(
+      "method"   -> Json.fromString("a"),
+      "ttlMs"    -> Json.fromInt(60000),
+      "result"   -> Json.obj("value" -> Json.fromInt(42)),
+      "metadata" -> Json.obj("origin" -> Json.fromString("node"))
+    )
+    val put = CachedTest.httpRequestOf(Fixtures.mkJrpcRequest("store.put", 2, Some(params)))
+    def replay(store: Remote): IO[String] =
+      store(CachedTest.httpRequestOf(Fixtures.mkJrpcRequest("a", 42)))
+        .encode(Shape.Single)
+        .compile
+        .toList
+        .map(chunks => new String(Chunk.concat(chunks).toArray, "UTF-8"))
+    cached(fromCache, node).use { client =>
+      for
+        _           <- client.process(batch(1 -> "a"))
+        _           <- direct(put).drain
+        cachedReply <- replay(fromCache)
+        directReply <- replay(direct)
+      yield
+        assertEquals(cachedReply, directReply)
+        val expected = Json.obj(
+          "jsonrpc"    -> Json.fromString("2.0"),
+          "id"         -> Json.fromInt(42),
+          "result"     -> Json.obj("value" -> Json.fromInt(42)),
+          "__metadata" -> Json.obj("origin" -> Json.fromString("node"))
+        )
+        assertEquals(io.circe.parser.parse(cachedReply), Right(expected))
+    }
+  }
+
   test("a hit preserves the frames of the store without copying the payload") {
     val request = batch(42 -> "a")
     val end     = Fixtures.bodyEnd("""{"id":42,"result":1}""".getBytes("UTF-8"), RequestID.Num(42))
@@ -245,6 +314,24 @@ class StoreCompositionTest extends CatsEffectSuite {
         yield
           assert(healthy)
           assert(!after, "a failed write must still eject the store")
+      }
+    }
+  }
+
+  test("on a shared route a successful write resets the consecutive failure count") {
+    val params = Json.obj("method" -> Json.fromString("a"), "ttlMs" -> Json.fromInt(60000), "result" -> Json.True)
+    val write  = CachedTest.httpRequestOf(WireRequest(RequestID.Num(1), RpcMethod("store.put"), Some(params)))
+    fakeStore().flatMap { store =>
+      OutlierDetection.make(store, consecutiveFailures = 2).use { guarded =>
+        def failure = store.failing.set(true) *> guarded(batch(1 -> "a")).drain
+        for
+          _       <- failure *> store.failing.set(false) *> guarded(write).drain *> failure
+          healthy <- guarded.healthCheck.get
+          _       <- failure
+          after   <- guarded.healthCheck.get
+        yield
+          assert(healthy)
+          assert(!after)
       }
     }
   }

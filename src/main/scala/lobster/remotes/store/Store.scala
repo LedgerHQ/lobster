@@ -34,7 +34,7 @@ final class Store(val strategy: StoreStrategy) extends Remote:
     val write = for
       fields <- call.params.flatMap(_.asObject)
       method <- fields("method").flatMap(_.asString) if method.nonEmpty && method != "store.put"
-      result <- fields("result")
+      result <- fields("result") if !result.isNull
       millis <- fields("ttlMs").flatMap(_.asNumber).flatMap(_.toLong)
       if millis > 0 && millis <= Long.MaxValue / 1000000L
       if fields("metadata").forall(_.isObject)
@@ -42,7 +42,7 @@ final class Store(val strategy: StoreStrategy) extends Remote:
       val metadata = fields("metadata").map { meta =>
         Chunk.array(s""", "__metadata": ${metadataPrinter.print(meta)}""".getBytes(UTF_8))
       }
-      val key = Key(method, fields("params"), query)
+      val key = Key.from(method, fields("params"), query)
       strategy.put(key, StoredResponse(Entry.result(result, metadata), millis.millis.fromNow))
     write match
       case None      => ResponseStream.errors(List(call.id), JrpcErrors.invalidParams("Invalid store.put parameters"))
@@ -62,7 +62,9 @@ object Store:
     val error = JrpcErrors.internalError("Store unavailable")
     ResponseStream.errors(ids, error, ErrorSource.Transport(error.message))
 
-  private[remotes] final class Unavailable(message: String) extends IllegalStateException(message)
+  private[remotes] final class Unavailable(message: String)
+      extends IllegalStateException(message)
+      with scala.util.control.NoStackTrace
 
   private def miss(id: RequestID): ResponseStream =
     ResponseStream.errors(List(id), JrpcErrors.internalError("No stored response"), ErrorSource.EmptyResult)

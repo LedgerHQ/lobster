@@ -14,5 +14,6 @@ final case class StoredResponse(entry: Store.Entry, expiry: Deadline)
 
 trait StoreStrategy:
   def healthCheck: Check
+  // Store supplies distinct keys in first-occurrence order for the batch read budget.
   def getAll(keys: List[Key]): IO[Map[Key, Entry]]
   def put(key: Key, response: StoredResponse): IO[Unit]

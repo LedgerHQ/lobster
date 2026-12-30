@@ -113,6 +113,10 @@ object RemoteDesc:
   case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String, store: RemoteDesc) extends Value
   case class Store(name: String, strategy: StoreStrategyDesc)                                extends Value
 
+  object Cache:
+    def validateTtl(ttl: FiniteDuration): Either[String, Unit] =
+      Either.cond(ttl == Duration.Zero || ttl >= 1.millis, (), "Cache ttl must be zero or at least 1ms")
+
   case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String) extends Value
 
   case class OutlierDetection(

@@ -130,7 +130,10 @@ object RPCRequest:
   final case class Key(method: String, params: Option[Json], metadata: Map[String, String] = Map.empty)
 
   object Key:
-    def from(call: WireRequest, metadata: Map[String, String]): Key = Key(call.method.value, call.params, metadata)
+    def from(call: WireRequest, metadata: Map[String, String]): Key = from(call.method.value, call.params, metadata)
+
+    def from(method: String, params: Option[Json], metadata: Map[String, String]): Key =
+      Key(method, params.filterNot(_.isNull), metadata)
 
 /**
  * A log entry with a human-readable message and additional structured fields

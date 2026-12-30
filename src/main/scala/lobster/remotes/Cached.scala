@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import lobster.RPCRequest.Key
 import lobster.core.Singleflight
 import lobster.core.Singleflight.Result
+import lobster.desc.RemoteDesc
 import lobster.response.FlightRouter
 import lobster.response.ResponseStream.Collected
 import org.typelevel.otel4s.Attribute
@@ -29,7 +30,7 @@ import scala.concurrent.duration.FiniteDuration
  *   - Cache hits are served directly from the cache with caller `id` spliced (zero JSON re-parsing).
  *   - On concurrent HTTP misses, [[FlightRouter]] shares one upstream response and rewrites
  *     the ID for each subscriber.
- *   - Setting `ttl <= 0` skips the storage and acts as pure in-flight request deduplication.
+ *   - Setting `ttl = 0` skips storage and only deduplicates in-flight requests.
  */
 class Cached private (
     inner: Remote,
@@ -75,7 +76,7 @@ class Cached private (
         if !healthy then IO.unit
         else
           val result = io.circe.jawn.parseByteArray(bytes).toOption.flatMap(_.asObject).flatMap(_("result"))
-          result.traverse_ { value =>
+          result.filterNot(_.isNull).traverse_ { value =>
             val fields = JsonObject(
               "method" -> Json.fromString(key.method),
               "ttlMs"  -> Json.fromLong(ttl.toMillis),
@@ -139,7 +140,7 @@ class Cached private (
     val items = missList.toList
     // Duplicate JSON-RPC IDs within the same batch make response-to-request correlation ambiguous;
     // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
-    if !hasUniqueIds(items) then
+    if !lookup && !hasUniqueIds(items) then
       val batchReq = if missList.size == req.body.values.size then req else req.withBody(RequestBody.multiple(missList))
       instruments.recordCacheOutcome(items, CacheOutcome.Miss, nameAttribute).thenRespond(writeThrough(batchReq))
     else
@@ -227,6 +228,7 @@ object Cached:
       instruments: Instruments = Instruments.noop,
       bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Resource[IO, Cached] =
-    FlightRouter
-      .resource[Key](bufferLimit)
-      .map(router => new Cached(inner, store, ttl, name, instruments, bufferLimit, router))
+    for
+      _      <- Resource.eval(IO.fromEither(RemoteDesc.Cache.validateTtl(ttl).leftMap(new IllegalArgumentException(_))))
+      router <- FlightRouter.resource[Key](bufferLimit)
+    yield new Cached(inner, store, ttl, name, instruments, bufferLimit, router)

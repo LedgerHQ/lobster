@@ -411,6 +411,7 @@ The `Memory` strategy can evict entries before their TTL expires to stay within 
 
 Within one `Cache`, identical concurrent HTTP requests share one store lookup and at most one upstream call.
 WebSocket requests do not share in-flight calls.
+The cache TTL must be zero or at least 1 ms.
 With `ttl = "0s"`, `Cache` still requires `store` but skips all store reads and writes.
 
 ##### Read and write through JSON-RPC
@@ -437,6 +438,8 @@ To send misses upstream without saving the replies, use `JrpcFailover` with the 
 ```
 
 `ttlMs` is a positive integer in milliseconds. Use the same method, parameters and URL query parameters for the write and the lookup.
+The store uses the same key for `params: null` and an omitted `params` field. An empty array uses a different key.
+`store.put` rejects `result: null` with error `-32602`. This lets `JrpcFailover` retry an empty result on the fallback node.
 `store.put` returns `true` to acknowledge the request. PostgreSQL writes run asynchronously. The acknowledgment does not guarantee that the entry is available.
 Invalid parameters return `-32602`.
 

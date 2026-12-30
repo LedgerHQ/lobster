@@ -38,6 +38,13 @@ class PostgresConfigTest extends munit.FunSuite:
     fields.keys.foreach { k => assert(parse(config(fields - k)).left.exists(_.toString.contains(k)), k) }
   }
 
+  test("Cache accepts zero or at least one millisecond of TTL") {
+    def withTtl(ttl: String) = parse(config().replace("60s", ttl))
+    assert(withTtl("0s").isRight)
+    assert(withTtl("1ms").isRight)
+    assert(withTtl("500 microseconds").left.exists(_.toString.contains("ttl")))
+  }
+
   test("reject invalid identifiers, budgets and deadlines") {
     List(
       "network"      -> "''",
