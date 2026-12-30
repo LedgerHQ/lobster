@@ -6,6 +6,7 @@ package lobster.desc
 
 import com.comcast.ip4s.*
 import lobster.ParserMode
+import lobster.ResponseBufferLimit
 import lobster.Telemetry
 
 final case class LobsterDesc(
@@ -21,6 +22,7 @@ final case class LobsterDesc(
     tempFfPreserveRequestIdType: Boolean = true,
     cache: CacheDesc = CacheDesc(maxBytes = 64L * 1024L * 1024L), // 64 MiB default
     maxIncomingBatchSize: Int = 1000,
+    maxResponseBufferBytes: ResponseBufferLimit = ResponseBufferLimit.default,
     userAgents: List[UserAgentDesc] = Nil,
     sampler: Option[SamplerDesc] = None
 )

@@ -9,15 +9,16 @@ package server
 
 serverCatalog: {
 	defaults: {
-		host:                 "0.0.0.0"
-		port:                 8082
-		adminHost:            "0.0.0.0"
-		adminPort:            18082
-		log:                  "INFO"
-		telemetry:            "Yes"
-		parsing:              "Strict"
-		cacheMaxBytes:        67108864
-		maxIncomingBatchSize: 1000
+		host:                   "0.0.0.0"
+		port:                   8082
+		adminHost:              "0.0.0.0"
+		adminPort:              18082
+		log:                    "INFO"
+		telemetry:              "Yes"
+		parsing:                "Strict"
+		cacheMaxBytes:          67108864
+		maxIncomingBatchSize:   1000
+		maxResponseBufferBytes: 67108864
 	}
 	errorCodes: [
 		{name: "ParseError", code: -32700, origin: "jsonrpc-2.0"},

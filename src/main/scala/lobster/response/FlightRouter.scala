@@ -53,8 +53,6 @@ object FlightRouter:
   def resource[K]: Resource[IO, FlightRouter[K]] =
     Singleflight.resource[K, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame]).map(new FlightRouter(_))
 
-  private[response] val DefaultMaxBufferBytes: Long = 16L * 1024 * 1024
-
   final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame]):
     def complete(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]]): IO[Unit] =
       ResponseFrame.withId(bytes, bounds, id, metadata).toList.traverse_(writer.publish) *> writer.complete
@@ -166,7 +164,7 @@ object FlightRouter:
       event: Event,
       maxBytes: Long,
       shouldStore: Boolean,
-      maxBufferBytes: Long = DefaultMaxBufferBytes
+      maxBufferBytes: Long = ResponseBufferLimit.default.bytes
   ): (RouterState, List[Action]) =
     state match
       case RouterState.Closed         => (RouterState.Closed, Nil)
@@ -452,7 +450,7 @@ object FlightRouter:
       targets: Map[RequestID, Target],
       maxBytes: Long,
       shouldStore: Boolean,
-      maxBufferBytes: Long = DefaultMaxBufferBytes
+      maxBufferBytes: Long = ResponseBufferLimit.default.bytes
   ): Pipe[IO, ResponseFrame, List[Action]] =
     in =>
       def go(stream: Stream[IO, ResponseFrame], state: RouterState): Pull[IO, List[Action], Unit] =
@@ -479,7 +477,7 @@ object FlightRouter:
       maxBytes: Long,
       shouldStore: Boolean,
       store: StoreFn,
-      maxBufferBytes: Long = DefaultMaxBufferBytes
+      maxBufferBytes: Long = ResponseBufferLimit.default.bytes
   ): IO[Unit] =
     val targetsById = targets.toList.map(t => t.id -> t).toMap
     val allIdle     =

@@ -26,14 +26,18 @@ final case class ResolvedFrontends(
 ):
   def admin: Map[Uri.Path, Frontend] = http ++ ws
 
-class MultiInterpreter(meter: Meter[IO], cacheDesc: CacheDesc) {
+class MultiInterpreter(
+    meter: Meter[IO],
+    cacheDesc: CacheDesc,
+    bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
+) {
 
   def run(desc: TopologyDesc): Eff[ResolvedFrontends] =
     Eff.fromResourceIO(ResponseCache.of(cacheDesc)).flatMap { sharedCache =>
       desc.frontends.toList
         .traverse: (name, frontend) =>
           val pattern = frontend.logRpcError.map(l => new Regex(l.method))
-          SimpleInterpreter(meter, sharedCache)
+          SimpleInterpreter(meter, sharedCache, bufferLimit)
             .runAndInstrument(name, frontend.remote, desc.backends, frontend.exposeMetadata)
             .map(remote => frontend -> Frontend(remote, pattern))
         .map { built =>

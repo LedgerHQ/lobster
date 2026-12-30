@@ -28,7 +28,11 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 import scribe.cats.io.*
 
-class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
+class SimpleInterpreter(
+    meter: Meter[IO],
+    cache: ResponseCache,
+    bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
+) {
 
   def compileHealthCheckAction(
       client: Client[IO],
@@ -195,7 +199,9 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
       case remote: RemoteDesc.Failover =>
         (next(remote.primary), next(remote.fallback))
-          .mapN(Failover(_, _, remote.mode, remote.nonFailoverErrorCodes.toSet, remote.failoverOnEmptyResult))
+          .mapN(
+            Failover(_, _, remote.mode, remote.nonFailoverErrorCodes.toSet, remote.failoverOnEmptyResult, bufferLimit)
+          )
 
       case remote: RemoteDesc.Switch =>
         val branches = remote.remotes.traverse { branch =>
@@ -246,7 +252,9 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
         next(remote.remote).flatMap { child =>
           for
             instruments <- Eff.fromIO(Instruments.init(meter))
-            cached      <- Eff.fromResourceIO(Cached.resource(child, cache, remote.ttl, remote.name, instruments))
+            cached      <- Eff.fromResourceIO(
+              Cached.resource(child, cache, remote.ttl, remote.name, instruments, bufferLimit)
+            )
           yield cached
         }
 

@@ -19,6 +19,7 @@ serverChecks: {
 	"S1d: default maxIncomingBatchSize is 1000": serverCatalog.defaults.maxIncomingBatchSize == 1000
 	"S1e: default cache budget is 64 MiB":       serverCatalog.defaults.cacheMaxBytes == 67108864
 	"S1f: default parser mode is Strict":        serverCatalog.defaults.parsing == "Strict"
+	"S1g: default response buffer is 64 MiB":    serverCatalog.defaults.maxResponseBufferBytes == 67108864
 
 	// @invariant: S2, standard JSON-RPC 2.0 and Lobster error codes are defined in JrpcErrors.
 	let ErrorCodes = [for e in serverCatalog.errorCodes {e.code}]

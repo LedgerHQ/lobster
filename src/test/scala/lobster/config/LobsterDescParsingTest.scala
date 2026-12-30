@@ -37,6 +37,17 @@ class LobsterDescParsingTest extends munit.FunSuite {
     assert(parse(config(Some(0))).isLeft, "maxIncomingBatchSize <= 0 must be rejected")
   }
 
+  test("maxResponseBufferBytes defaults to 64 MiB and accepts a per-object limit") {
+    assertEquals(parse(config(None)).map(_.maxResponseBufferBytes.bytes), Right(64L * 1024 * 1024))
+    assertEquals(parse(config(None, "maxResponseBufferBytes = 1")).map(_.maxResponseBufferBytes.bytes), Right(1L))
+  }
+
+  test("maxResponseBufferBytes must fit a non-empty byte array") {
+    List(-1L, 0L, Int.MaxValue.toLong + 1).foreach { n =>
+      assert(parse(config(None, s"maxResponseBufferBytes = $n")).isLeft)
+    }
+  }
+
   test("userAgents is empty when omitted, and read in order when set") {
     assertEquals(parse(config(None)).map(_.userAgents), Right(Nil))
     val agents =

@@ -68,6 +68,7 @@ package config
 	tempFfPreserveRequestIdType?: bool
 	cache?:                       #CacheBudget
 	maxIncomingBatchSize?:        int & >0
+	maxResponseBufferBytes?:      int32 & >0
 	userAgents?:                  [...#UserAgent]
 	sampler?:                     #SamplerConfig
 }

@@ -257,6 +257,41 @@ class FailoverTest extends munit.CatsEffectSuite {
       assertEquals(frames.take(2), List.fill(2)(ResponseFrame.lobsterErrorResponse(RequestID.Num(1), err)))
   }
 
+  test("an eligible error larger than 16 MiB still fails over by default") {
+    val error   = ResponseFrame.lobsterErrorResponse(someJrpcRequest.id, jrpcError(Json.Null).get)
+    val header  = ResponseFrame.ErrorHeader(error.chunk.dropRight(1), error.error)
+    val padding = ResponseFrame.ErrorBody(Chunk.array(Array.fill[Byte](1024 * 1024)(' '.toByte)), error.error)
+    val end     = error.copy(chunk = error.chunk.takeRight(1))
+    val primary = new Remote:
+      def apply(req: RPCRequest): ResponseStream = TestStream(
+        Stream.emit(header) ++ Stream.emits(List.fill(16)(padding)) ++ Stream.emit(end)
+      )
+      def healthCheck: Check = Check.always
+    Failover(primary, secondaryRemote)(someRequest).completions.compile.toList.map { completed =>
+      assertEquals(completed.size, 1)
+      assert(completed.head.isInstanceOf[ResponseStream.Completion.Success])
+    }
+  }
+
+  test("failover retries at the byte limit and forwards every frame one byte over it") {
+    val error   = ResponseFrame.lobsterErrorResponse(someJrpcRequest.id, jrpcError(Json.Null).get)
+    val header  = ResponseFrame.ErrorHeader(error.chunk.dropRight(1), error.error)
+    val end     = error.copy(chunk = error.chunk.takeRight(1))
+    val primary = new Remote:
+      def apply(req: RPCRequest): ResponseStream = TestStream(Stream.emit(header) ++ Stream.emit(end))
+      def healthCheck: Check                     = Check.always
+    def run(bytes: Long) =
+      val limit = ResponseBufferLimit.fromBytes(bytes).fold(fail(_), identity)
+      Failover(primary, secondaryRemote, bufferLimit = limit)(someRequest).testFrames.compile.toList
+    for
+      exact    <- run(error.byteSize)
+      over     <- run(error.byteSize - 1)
+      expected <- secondaryRemote(someRequest).testFrames.compile.toList
+    yield
+      assertEquals(exact, expected)
+      assertEquals(over, List(header, end))
+  }
+
   test("single-request failover preserves Shape.Single on secondary") {
     for
       seenShapes <- Ref.of[IO, List[Shape]](Nil)

@@ -34,6 +34,7 @@ class Cached private (
     ttl: FiniteDuration,
     name: String,
     instruments: Instruments,
+    bufferLimit: ResponseBufferLimit,
     router: FlightRouter[Key]
 ) extends Remote:
 
@@ -41,6 +42,7 @@ class Cached private (
 
   private val nameAttribute        = Attribute("remote.name", name)
   private val shouldStore: Boolean = ttl > Duration.Zero
+  private val maxEntryBytes        = cache.maxBytes.min(bufferLimit.bytes)
 
   private def readCache(keys: List[Key]): IO[Map[Key, ResponseCache.Entry]] =
     if shouldStore then
@@ -68,7 +70,7 @@ class Cached private (
   private def writeThrough(req: RPCRequest): ResponseStream =
     if !shouldStore then inner(req)
     else
-      inner(req).tapSuccessful(cache.maxBytes) { hit =>
+      inner(req).tapSuccessful(maxEntryBytes) { hit =>
         req.body.parsed.uniqueByID.get(hit.id.value).traverse_ { wr =>
           storeIfEnabled(keyFor(wr, req.metadata), hit.bytes, hit.id, hit.metadata).attempt.void
         }
@@ -135,9 +137,10 @@ class Cached private (
                     .route(
                       targets,
                       inner(reqFor(targets.map(t => byId(t.id)))),
-                      cache.maxBytes,
+                      maxEntryBytes,
                       shouldStore,
-                      save
+                      save,
+                      maxBufferBytes = bufferLimit.bytes
                     )
                 )
           }
@@ -177,8 +180,9 @@ object Cached:
       cache: ResponseCache,
       ttl: FiniteDuration,
       name: String,
-      instruments: Instruments = Instruments.noop
+      instruments: Instruments = Instruments.noop,
+      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Resource[IO, Cached] =
     FlightRouter
       .resource[Key]
-      .map(sf => new Cached(inner, cache, ttl, name, instruments, sf))
+      .map(sf => new Cached(inner, cache, ttl, name, instruments, bufferLimit, sf))

@@ -660,15 +660,16 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
   ): Json =
     Json.obj(
       "defaults" -> Json.obj(
-        "host"                 -> Json.fromString(defaults.host.toString),
-        "port"                 -> Json.fromInt(defaults.port.value),
-        "adminHost"            -> Json.fromString(defaults.adminHost.toString),
-        "adminPort"            -> Json.fromInt(defaults.adminPort.value),
-        "log"                  -> Json.fromString(defaults.log.name.toUpperCase),
-        "telemetry"            -> Json.fromString(defaults.telemetry.toString),
-        "parsing"              -> Json.fromString(defaults.parsing.toString),
-        "cacheMaxBytes"        -> Json.fromLong(defaults.cache.maxBytes),
-        "maxIncomingBatchSize" -> Json.fromInt(defaults.maxIncomingBatchSize)
+        "host"                   -> Json.fromString(defaults.host.toString),
+        "port"                   -> Json.fromInt(defaults.port.value),
+        "adminHost"              -> Json.fromString(defaults.adminHost.toString),
+        "adminPort"              -> Json.fromInt(defaults.adminPort.value),
+        "log"                    -> Json.fromString(defaults.log.name.toUpperCase),
+        "telemetry"              -> Json.fromString(defaults.telemetry.toString),
+        "parsing"                -> Json.fromString(defaults.parsing.toString),
+        "cacheMaxBytes"          -> Json.fromLong(defaults.cache.maxBytes),
+        "maxIncomingBatchSize"   -> Json.fromInt(defaults.maxIncomingBatchSize),
+        "maxResponseBufferBytes" -> Json.fromLong(defaults.maxResponseBufferBytes.bytes)
       ),
       "errorCodes" -> Json.fromValues(
         errors.map(e =>
@@ -770,6 +771,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |\t\tparsing:              ${q(defaults.parsing.toString)}
        |\t\tcacheMaxBytes:        ${defaults.cache.maxBytes}
        |\t\tmaxIncomingBatchSize: ${defaults.maxIncomingBatchSize}
+       |\t\tmaxResponseBufferBytes: ${defaults.maxResponseBufferBytes.bytes}
        |\t}
        |\terrorCodes: [
        |$errorsBlock

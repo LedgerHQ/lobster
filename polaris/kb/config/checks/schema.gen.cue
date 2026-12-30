@@ -124,6 +124,7 @@ configSchemaCatalog: {
 				{name: "tempFfPreserveRequestIdType", scalaType: "Boolean", required: false},
 				{name: "cache", scalaType: "CacheDesc", required: false},
 				{name: "maxIncomingBatchSize", scalaType: "Int", required: false},
+				{name: "maxResponseBufferBytes", scalaType: "Long", required: false},
 				{name: "userAgents", scalaType: "List<UserAgentDesc>", required: false},
 				{name: "sampler", scalaType: "Option<SamplerDesc>", required: false},
 			]

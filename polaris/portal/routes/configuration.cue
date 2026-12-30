@@ -49,6 +49,7 @@ import (
 								["`parsing`", "`\(D.parsing)`", "Request parser mode (`Strict` or `Lenient`)."],
 								["`cache.maxBytes`", "`\(D.cacheMaxBytes)` (64 MiB)", "Global byte budget for response caches."],
 								["`maxIncomingBatchSize`", "`\(D.maxIncomingBatchSize)`", "Maximum calls per incoming JSON-RPC batch."],
+								["`maxResponseBufferBytes`", "`\(D.maxResponseBufferBytes)`", "Maximum bytes to buffer per JSON-RPC response for failover, caching and batch routing."],
 							]
 						}
 					}]

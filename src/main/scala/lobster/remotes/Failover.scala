@@ -9,27 +9,26 @@ import lobster.Check.*
 import scribe.cats.io.*
 
 object Failover:
-  // Above this limit, stream the original error to the caller instead of holding it for a retry.
-  private val MaxErrorBytes = 16L * 1024 * 1024
-
   def apply(
       primary: Remote,
       secondary: Remote,
       mode: FailoverHealthMode = FailoverHealthMode.All,
       nonFailoverErrorCodes: Set[Int] = Set.empty,
-      failoverOnEmptyResult: Boolean = true
+      failoverOnEmptyResult: Boolean = true,
+      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Failover =
     val hc = mode match
       case FailoverHealthMode.All => primary.healthCheck && secondary.healthCheck
       case FailoverHealthMode.Any => primary.healthCheck || secondary.healthCheck
-    new Failover(primary, secondary, hc, nonFailoverErrorCodes, failoverOnEmptyResult)
+    new Failover(primary, secondary, hc, nonFailoverErrorCodes, failoverOnEmptyResult, bufferLimit)
 
 class Failover(
     primary: Remote,
     secondary: Remote,
     override val healthCheck: Check,
     nonFailoverErrorCodes: Set[Int] = Set.empty,
-    failoverOnEmptyResult: Boolean = true
+    failoverOnEmptyResult: Boolean = true,
+    bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
 ) extends Remote:
 
   // An error whose JSON-RPC code is configured as non-failover is returned as-is.
@@ -50,7 +49,7 @@ class Failover(
 
   // The secondary is the last resort, so its health never prevents trying it.
   override def apply(req: RPCRequest): ResponseStream =
-    def attemptPrimary = primary(req).replaceAdjacentErrors(shouldFailover, Failover.MaxErrorBytes) {
+    def attemptPrimary = primary(req).replaceAdjacentErrors(shouldFailover, bufferLimit.bytes) {
       case (ctx: IDContext.Found, _) => req.body.parsed.uniqueByID.get(ctx.value)
       case _                         => None
     } { calls =>

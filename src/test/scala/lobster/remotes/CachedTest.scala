@@ -62,6 +62,24 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("the response buffer limit can be smaller than the cache budget without truncating HTTP responses") {
+    ResponseCache.of(cacheDesc).use { cache =>
+      val calls = AtomicInteger(0)
+      val limit = ResponseBufferLimit.fromBytes(1).fold(fail(_), identity)
+      val req   = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      Cached.resource(CountingMock(calls, result = 42), cache, ttl, "test", bufferLimit = limit).use { cached =>
+        val client = RemoteClient(cached)
+        for
+          first  <- client.process(req)
+          second <- client.process(req)
+        yield
+          assertEquals(first, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
+          assertEquals(second, first)
+          assertEquals(calls.get(), 2)
+      }
+    }
+  }
+
   test("error responses are not cached") {
     withCached(ErrorMock(_)) { (client, counter) =>
       val req = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
