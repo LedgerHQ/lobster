@@ -350,13 +350,13 @@ private[response] def recoverBetweenObjects(request: RequestBody)(
           case Phase.Invalid => Pull.raiseError[IO](ResponseStream.invalid)
           case next          =>
             val ids = frames.foldLeft(answered) {
-              case (acc, ResponseFrame.BodyEnd(_, ctx, _))      => ctx :: acc
-              case (acc, ResponseFrame.ErrorBodyEnd(_, ctx, _)) => ctx :: acc
-              case (acc, _)                                     => acc
+              case (acc, ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)) => ctx :: acc
+              case (acc, ResponseFrame.ErrorBodyEnd(_, ctx, _))             => ctx :: acc
+              case (acc, _)                                                 => acc
             }
             Pull.output(frames) >> go(rest, next, ids)
       case Right(None) if phase != Phase.Idle => Pull.raiseError[IO](ResponseStream.truncated)
-      // A null-ID reply can report a batch-wide error. Preserve it without guessing its target.
+      // Only a null-ID error can stand in for the whole batch.
       case Right(None) if answered.contains(IDContext.Absent) => Pull.done
       case Right(None)                                        =>
         pending(answered) match

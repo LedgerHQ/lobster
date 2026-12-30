@@ -73,6 +73,8 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
     val cases   = List(
       """{"id":1,"result":44}"""                                        -> List(two.id),
       """{"id":99,"result":44}"""                                       -> List(two.id),
+      """{"id":null,"result":44}"""                                     -> List(two.id),
+      """{"result":44}"""                                               -> List(two.id),
       """{"id":2,"result":44}"""                                        -> Nil,
       """{"id":null,"error":{"code":-32700,"message":"parse error"}}""" -> Nil
     )
