@@ -8,7 +8,6 @@ package remotes
 import cats.effect.IO
 import cats.effect.Ref
 import cats.syntax.all.*
-import fs2.Stream
 import scala.annotation.tailrec
 
 /**
@@ -18,7 +17,7 @@ class WeightedRoundRobin private (expanded: List[Remote], index: Ref[IO, Int]) e
 
   override val remotes: Iterable[Remote] = expanded
 
-  override def select: IO[Option[RPCRequest => Stream[IO, ResponseFrame]]] =
+  override def select: IO[Option[RPCRequest => ResponseStream]] =
     healthyRemotes.flatMap:
       case Nil     => None.pure
       case healthy => index.updateAndGet(i => (i + 1) % healthy.size).map(i => healthy.get(i).map(r => r.apply))

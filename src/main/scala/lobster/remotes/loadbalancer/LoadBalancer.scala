@@ -6,7 +6,6 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import fs2.Stream
 import scala.concurrent.duration.*
 
 /**
@@ -18,12 +17,10 @@ class LoadBalancer(strategy: LoadBalancerStrategy) extends Remote:
 
   override val healthCheck: Check = Check.anyOf(strategy.remotes.map(_.healthCheck))
 
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    Stream
-      .eval(strategy.select)
-      .flatMap:
-        case Some(dispatch) => dispatch(req)
-        case None           => Remote.unavailable(req.body.parsed)
+  override def apply(req: RPCRequest): ResponseStream =
+    strategy.select.respond:
+      case Some(dispatch) => dispatch(req)
+      case None           => Remote.unavailable(req.body.parsed)
 
   override def dependencies: Map[String, Remote] = strategy.dependencies
 

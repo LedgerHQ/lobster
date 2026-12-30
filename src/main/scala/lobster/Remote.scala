@@ -4,15 +4,17 @@
 
 package lobster
 
-import cats.effect.IO
-import fs2.Stream
+export lobster.response.ResponseStream
+export lobster.response.ResponseStream.ifResponse
+export lobster.response.ResponseStream.respond
+export lobster.response.ResponseStream.thenRespond
 
 trait Remote:
-  def apply(req: RPCRequest): Stream[IO, ResponseFrame]
+  def apply(req: RPCRequest): ResponseStream
   def healthCheck: Check
   def dependencies: Map[String, Remote] = Map.empty
 
 object Remote:
-  def unavailable(body: RequestBody): Stream[IO, ResponseFrame] =
+  def unavailable(body: RequestBody): ResponseStream =
     val error = JrpcErrors.internalError("No remote available")
-    Stream.emits(body.toList).map(req => ResponseFrame.lobsterErrorResponse(req.id, error))
+    ResponseStream.errors(body.toList.map(_.id), error)

@@ -8,6 +8,7 @@ import cats.effect.Deferred
 import cats.effect.IO
 import fs2.Chunk
 import fs2.Stream
+import lobster.response.streams.*
 
 class GroupAdjacentWhenTest extends munit.CatsEffectSuite:
 

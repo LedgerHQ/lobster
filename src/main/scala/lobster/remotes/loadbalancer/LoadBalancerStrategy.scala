@@ -6,7 +6,6 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import fs2.Stream
 
 /**
  * Pluggable peer selection policy backing a [[LoadBalancer]] remote.
@@ -29,4 +28,4 @@ trait LoadBalancerStrategy:
    * Select a healthy peer for the next request, returning its dispatch function, or `None` if no
    * peer is currently healthy.
    */
-  def select: IO[Option[RPCRequest => Stream[IO, ResponseFrame]]]
+  def select: IO[Option[RPCRequest => ResponseStream]]

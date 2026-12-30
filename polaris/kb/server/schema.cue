@@ -10,15 +10,16 @@ package server
 import lobster "ledger.com/lobster/polaris/kb/config"
 
 #ServerDefaults: {
-	host!:                 string & !=""
-	port!:                 int & >0 & <=65535
-	adminHost!:            string & !=""
-	adminPort!:            int & >0 & <=65535
-	log!:                  lobster.#LogLevel
-	telemetry!:            lobster.#Telemetry
-	parsing!:              lobster.#ParserMode
-	cacheMaxBytes!:        int & >0
-	maxIncomingBatchSize!: int & >0
+	host!:                   string & !=""
+	port!:                   int & >0 & <=65535
+	adminHost!:              string & !=""
+	adminPort!:              int & >0 & <=65535
+	log!:                    lobster.#LogLevel
+	telemetry!:              lobster.#Telemetry
+	parsing!:                lobster.#ParserMode
+	cacheMaxBytes!:          int & >0
+	maxIncomingBatchSize!:   int & >0
+	maxResponseBufferBytes!: int32 & >0
 }
 
 #ErrorCodeFact: {

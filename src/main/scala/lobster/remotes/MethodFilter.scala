@@ -6,8 +6,6 @@ package lobster
 package remotes
 
 import cats.data.NonEmptyList
-import cats.effect.IO
-import fs2.Stream
 import scala.util.matching.Regex
 
 /**
@@ -24,11 +22,11 @@ final class MethodFilter private (remote: Remote, mode: MethodFilterMode, patter
       case MethodFilterMode.Allow => matched
       case MethodFilterMode.Deny  => !matched
 
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+  override def apply(req: RPCRequest): ResponseStream =
     val (passed, refused) = req.body.toList.partition(wire => passes(wire.method))
     // The refusals go first: each one is a whole object, so the objects of `remote` stay whole.
     Deny.refuse(refused) ++ (NonEmptyList.fromList(passed) match
-      case None                              => Stream.empty
+      case None                              => ResponseStream.empty
       case Some(_) if refused.isEmpty        => remote(req)
       case Some(wires) if wires.tail.isEmpty => remote(req.withBody(RequestBody.single(wires.head)))
       case Some(wires)                       => remote(req.withBody(RequestBody.multiple(wires))))

@@ -11,13 +11,9 @@ import cats.effect.Resource
 import cats.effect.syntax.all.*
 import cats.syntax.all.*
 import fs2.Chunk
-import fs2.Pipe
-import fs2.Pull
-import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
-import lobster.streams.decode
 import org.http4s.*
 import org.http4s.circe.*
 import org.http4s.client.Client
@@ -35,65 +31,19 @@ class HttpRemote(
     name: String,
     exposeMetadata: Boolean = false,
     httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long],
-    retries: Int = HttpRemote.defaultRetries
+    retries: Int = HttpRemote.defaultRetries,
+    bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
 ) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
-
-  private val jsonRpcV1Prefix: Chunk[Byte] = Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8"))
-  private val jsonRpcV1Shift: Int          = jsonRpcV1Prefix.size - 1
-
-  private def patchJsonRpcV1Prefix(chunk: Chunk[Byte]): Chunk[Byte] =
-    if chunk.isEmpty then chunk else jsonRpcV1Prefix ++ chunk.drop(1)
-
-  private def shiftFound(ctx: IDContext.Found): IDContext.Found =
-    ctx.copy(from = ctx.from + jsonRpcV1Shift, to = ctx.to + jsonRpcV1Shift)
-
-  private def shiftFinal(id: IDContext.Final): IDContext.Final = id match
-    case f: IDContext.Found => shiftFound(f)
-    case IDContext.Absent   => IDContext.Absent
-
-  private def shiftId(id: IDContext): IDContext = id match
-    case f: IDContext.Found => shiftFound(f)
-    case other              => other
 
   private val originMetaBytes: Option[Chunk[Byte]] =
     Option.when(exposeMetadata)(
       Chunk.array(s""", "__metadata": {"__lobster_origin": "$name"}""".getBytes("UTF-8"))
     )
 
-  private val injectOriginMetadata: Pipe[IO, ResponseFrame, ResponseFrame] =
-    originMetaBytes match
-      case None       => identity
-      case Some(meta) =>
-        _.map:
-          case bodyEnd: ResponseFrame.BodyEnd => bodyEnd.copy(metadata = Some(meta))
-          case frame                          => frame
-
-  private def applyJsonRPCVersionPatch: Pipe[IO, ResponseFrame, ResponseFrame] =
-    version match
-      case Version.V1 =>
-        _.map:
-          case ResponseFrame.Header(chunk, id) =>
-            ResponseFrame.Header(patchJsonRpcV1Prefix(chunk), shiftId(id))
-          case ResponseFrame.Body(chunk, id) =>
-            ResponseFrame.Body(chunk, shiftId(id))
-          case e @ ResponseFrame.ErrorHeader(chunk, err)
-              if err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult =>
-            e.copy(chunk = patchJsonRpcV1Prefix(chunk))
-          case end: ResponseFrame.BodyEnd =>
-            end.copy(id = shiftFinal(end.id))
-          case end @ ResponseFrame.ErrorBodyEnd(_, _, err)
-              if err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult =>
-            end.copy(id = shiftFinal(end.id))
-          case frame => frame
-      case Version.V2 => identity
-
-  private def makeError(status: Status, req: HttpRequest, message: String, data: Json, source: ErrorSource) =
+  private def makeError(pending: List[RequestID], message: String, data: Json, source: ErrorSource): ResponseStream =
     val error = JrpcErrors.internalError(message, data.some)
-    HttpResponse(
-      status,
-      Stream.emits(req.body.toList).map(r => ResponseFrame.errorResponse(r.id, error, source))
-    )
+    ResponseStream.errors(pending, error, source)
 
   // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
   // every exit incl. cancellation — unlike manual allocation, whose release was lost on a
@@ -144,42 +94,30 @@ class HttpRemote(
       )
     }
 
-  def call(req: HttpRequest, retries: Int): Stream[IO, ResponseFrame] =
-    Stream
-      .resource(acquire(req, retries))
-      .flatMap { response =>
-        val decoded = response.body.through(decode).through(applyJsonRPCVersionPatch).through(injectOriginMetadata)
+  def call(req: HttpRequest, retries: Int): ResponseStream =
+    acquire(req, retries)
+      .respond { response =>
+        val decoded = ResponseStream.decode(response.body, version, originMetaBytes, bufferLimit)
         if response.status.isSuccess then decoded
         else
           val httpSource = ErrorSource.UpstreamHttp(response.status.code, response.status.reason)
           // Retag decoded JSON-RPC errors on non-2xx responses with UpstreamHttp so downstream
           // routing/outlier-detection sees the HTTP failure status (while preserving the JSON-RPC
           // error code on ErrorContext for `jrpcErrorCodes` matching).
-          val taggedDecoded = decoded.map:
-            case f: ResponseFrame.ErrorHeader  => f.copy(error = f.error.copy(source = httpSource))
-            case f: ResponseFrame.ErrorBody    => f.copy(error = f.error.copy(source = httpSource))
-            case f: ResponseFrame.ErrorBodyEnd => f.copy(error = f.error.copy(source = httpSource))
-            case other                         => other
-          val fallback = makeError(
-            response.status,
-            req,
-            s"Upstream returned ${response.status.code}",
-            Json.fromString(response.status.reason),
-            httpSource
-          ).body
           // Same rule as below: only the ids not answered yet, and an error inside an object goes on.
-          taggedDecoded
-            .through(streams.recoverBetweenObjects((_, answered) => fallback.filter(isPending(answered))))
-            .pull
-            .uncons
-            .flatMap {
-              case Some((chunk, tail)) => Pull.output(chunk) >> tail.pull.echo
-              case None                => fallback.pull.echo
+          decoded
+            .withErrorSource(httpSource)
+            .recoverBetweenObjects(req.body.parsed) { (_, pending) =>
+              makeError(
+                pending,
+                s"Upstream returned ${response.status.code}",
+                Json.fromString(response.status.reason),
+                httpSource
+              )
             }
-            .stream
       }
       // Only the ids not answered yet get an error. An error inside a response object goes on.
-      .through(streams.recoverBetweenObjects { (e, answered) =>
+      .recoverBetweenObjects(req.body.parsed) { (e, pending) =>
         val (log, failed) = e match
           case NonFatal(e) =>
             (
@@ -190,8 +128,7 @@ class HttpRemote(
                 )
               ),
               makeError(
-                Status.InternalServerError,
-                req,
+                pending,
                 "Lobster upstream call failed",
                 e.toString.asJson,
                 ErrorSource.Transport(e.toString)
@@ -201,21 +138,16 @@ class HttpRemote(
             (
               error(s"[remote $uri] Unrecoverable error", fatal),
               makeError(
-                Status.InternalServerError,
-                req,
+                pending,
                 "Lobster internal error",
                 fatal.toString.asJson,
                 ErrorSource.Lobster(fatal.toString)
               )
             )
-        Stream.exec(log) ++ failed.body.filter(isPending(answered))
-      })
+        log.thenRespond(failed)
+      }
 
-  private def isPending(answered: Set[RequestID])(frame: ResponseFrame): Boolean = frame match
-    case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => !answered.contains(ctx.value)
-    case _                                                      => true
-
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+  override def apply(req: RPCRequest): ResponseStream =
     val httpReq = HttpRequest(uri.renderString, req.body, req.metadata, req.userAgent)
     call(httpReq, retries)
 
@@ -234,7 +166,8 @@ object HttpRemote:
       meter: Meter[IO],
       name: String,
       exposeMetadata: Boolean = false,
-      retries: Int = defaultRetries
+      retries: Int = defaultRetries,
+      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Resource[IO, HttpRemote] =
     Resource
       .eval(
@@ -246,4 +179,4 @@ object HttpRemote:
           .withUnit("ms")
           .create
       )
-      .map(ttfb => new HttpRemote(client, uri, check, version, name, exposeMetadata, ttfb, retries))
+      .map(ttfb => new HttpRemote(client, uri, check, version, name, exposeMetadata, ttfb, retries, bufferLimit))

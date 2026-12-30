@@ -61,6 +61,8 @@ extension (dummy: Codec.type)
 
 given Codec[RpcMethod] = Codec.stringCodec.map(RpcMethod.apply)
 
+given Codec[ResponseBufferLimit] = Codec.summon[Long].emap(ResponseBufferLimit.fromBytes)
+
 given Codec[WireRequest] = Codec: (value, _, index) =>
   value match
     case table: Tbl =>

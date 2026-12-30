@@ -4,12 +4,10 @@
 
 package lobster.remotes
 
-import cats.effect.IO
-import fs2.Stream
 import lobster.*
 
 class Rewrite(parent: Remote, mapping: Map[RpcMethod, RpcMethod]) extends Remote {
-  override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+  override def apply(req: RPCRequest): ResponseStream =
     if req.body.values.exists(r => mapping.contains(r.method)) then
       val rewritten =
         req.body.map(b => b.copy(values = b.values.map(r => r.copy(method = mapping.getOrElse(r.method, r.method)))))

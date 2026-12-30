@@ -6,13 +6,11 @@ package lobster
 package remotes
 
 import cats.effect.*
-import cats.syntax.all.*
-import fs2.Pull
-import fs2.Stream
+import cats.syntax.apply.*
+import lobster.response.ResponseStream.Completion
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.metrics.Meter
-import scala.annotation.tailrec
 import scribe.cats.io.*
 
 enum Layer:
@@ -49,62 +47,15 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
     val attrs = Attributes(Attribute("remote.name", name), Attribute("layer", layer.value), Instrumented.successFalse)
     (req, id) => instruments.requestCount.inc(attrs + methodAttribute(req, id))
 
-  private val trackFrames: (RPCRequest, Stream[IO, ResponseFrame]) => Stream[IO, ResponseFrame] =
-    layer match
-      case Layer.Frontend =>
-        (req, stream) =>
-          def go(s: Stream[IO, ResponseFrame], pendingBytes: Long): Pull[IO, ResponseFrame, Unit] =
-            s.pull.uncons.flatMap:
-              case None                => Pull.done
-              case Some((chunk, tail)) =>
-                val len = chunk.size
-                @tailrec
-                def loop(idx: Int, pending: Long, actions: List[IO[Unit]]): Pull[IO, ResponseFrame, Unit] =
-                  if idx == len then Instrumented.evalActions(actions, Pull.output(chunk) >> go(tail, pending))
-                  else
-                    val frame = chunk(idx)
-                    val next  = pending + frame.byteSize
-                    frame match
-                      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) =>
-                        loop(idx + 1, 0L, recordSuccess(req, ctx.value, next) :: actions)
-                      case ResponseFrame.BodyEnd(_, IDContext.Absent, _) =>
-                        loop(idx + 1, 0L, actions)
-                      case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) =>
-                        loop(idx + 1, 0L, recordError(req, ctx.value) :: actions)
-                      case ResponseFrame.ErrorBodyEnd(_, IDContext.Absent, _) =>
-                        loop(idx + 1, 0L, recordError(req, RequestID.Num(0)) :: actions)
-                      case _ =>
-                        loop(idx + 1, next, actions)
-                loop(0, pendingBytes, Nil)
-          go(stream, 0L).stream
-
-      case Layer.Backend =>
-        (req, stream) =>
-          def go(s: Stream[IO, ResponseFrame]): Pull[IO, ResponseFrame, Unit] =
-            s.pull.uncons.flatMap:
-              case None                => Pull.done
-              case Some((chunk, tail)) =>
-                val len = chunk.size
-                @tailrec
-                def loop(idx: Int, actions: List[IO[Unit]]): Pull[IO, ResponseFrame, Unit] =
-                  if idx == len then Instrumented.evalActions(actions, Pull.output(chunk) >> go(tail))
-                  else
-                    chunk(idx) match
-                      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) =>
-                        loop(idx + 1, recordSuccess(req, ctx.value, 0L) :: actions)
-                      case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) =>
-                        loop(idx + 1, recordError(req, ctx.value) :: actions)
-                      case ResponseFrame.ErrorBodyEnd(_, IDContext.Absent, _) =>
-                        loop(idx + 1, recordError(req, RequestID.Num(0)) :: actions)
-                      case _ =>
-                        loop(idx + 1, actions)
-                loop(0, Nil)
-          go(stream).stream
-
-  def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-    Stream.eval(recordIncoming(req)) >>
-      Stream.resource(recordBatch) >>
-      trackFrames(req, downstream(req))
+  def apply(req: RPCRequest): ResponseStream =
+    (Resource.eval(recordIncoming(req)) *> recordBatch).respond { _ =>
+      downstream(req).observeCompleted {
+        case Completion.Success(ctx: IDContext.Found, bytes) => recordSuccess(req, ctx.value, bytes)
+        case Completion.Success(IDContext.Absent, _)         => IO.unit
+        case Completion.Failure(ctx: IDContext.Found, _)     => recordError(req, ctx.value)
+        case Completion.Failure(IDContext.Absent, _)         => recordError(req, RequestID.Num(0))
+      }
+    }
 
   override def healthCheck: Check = downstream.healthCheck
 
@@ -114,15 +65,6 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
 object Instrumented {
   private val successTrue  = Attribute("success", true)
   private val successFalse = Attribute("success", false)
-
-  private def evalActions(
-      actions: List[IO[Unit]],
-      emit: Pull[IO, ResponseFrame, Unit]
-  ): Pull[IO, ResponseFrame, Unit] =
-    actions match
-      case Nil         => emit
-      case only :: Nil => Pull.eval(only) >> emit
-      case many        => Pull.eval(many.reverse.sequence_) >> emit
 
   def init(meter: Meter[IO], name: String, layer: Layer, remote: Remote): Resource[IO, Remote] =
     for

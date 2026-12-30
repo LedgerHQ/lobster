@@ -50,8 +50,8 @@ class AdaptiveRoutingLoadTest extends CatsEffectSuite:
       delay   <- Ref.of[IO, FiniteDuration](initialDelay)
       failing <- Ref.of[IO, Boolean](false)
       remote = new Remote:
-        override val healthCheck: Check                                = Check.always
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override val healthCheck: Check                     = Check.always
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval:
             for
               _    <- hits.update(_ + 1)

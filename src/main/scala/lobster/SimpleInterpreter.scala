@@ -18,7 +18,6 @@ import lobster.desc.HealthCheckDesc
 import lobster.desc.LoadBalancerStrategyDesc
 import lobster.desc.RemoteDesc
 import lobster.remotes.*
-import lobster.streams.decode
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
@@ -29,7 +28,11 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 import scribe.cats.io.*
 
-class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
+class SimpleInterpreter(
+    meter: Meter[IO],
+    cache: ResponseCache,
+    bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
+) {
 
   def compileHealthCheckAction(
       client: Client[IO],
@@ -53,17 +56,11 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
         client
           .run(base)
           .use { response =>
-            val jrpcOK = response.body
-              .through(decode)
-              .collect:
-                case _: ResponseFrame.BodyEnd      => true
-                case _: ResponseFrame.ErrorBodyEnd => false
-              .compile
-              .last
-              .map(_.getOrElse(false))
-
-            if response.status == Status.Ok
-            then jrpcOK
+            if response.status == Status.Ok then
+              ResponseStream.decode(response.body, Version.V2, None, bufferLimit).completions.compile.last.map {
+                case Some(ResponseStream.Completion.Success(_, _)) => true
+                case _                                             => false
+              }
             else false.pure
           }
           .handleErrorWith(err =>
@@ -141,7 +138,8 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
           meter,
           remote.name,
           exposeMetadata,
-          remote.retries
+          remote.retries,
+          bufferLimit
         )
       )
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, http))
@@ -160,7 +158,8 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
         check,
         remote.name,
         remote.timeout.getOrElse(WsRemote.defaultTimeout),
-        exposeMetadata
+        exposeMetadata,
+        bufferLimit
       )
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, ws))
     yield instr
@@ -202,7 +201,9 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
 
       case remote: RemoteDesc.Failover =>
         (next(remote.primary), next(remote.fallback))
-          .mapN(Failover(_, _, remote.mode, remote.nonFailoverErrorCodes.toSet, remote.failoverOnEmptyResult))
+          .mapN(
+            Failover(_, _, remote.mode, remote.nonFailoverErrorCodes.toSet, remote.failoverOnEmptyResult, bufferLimit)
+          )
 
       case remote: RemoteDesc.Switch =>
         val branches = remote.remotes.traverse { branch =>
@@ -253,7 +254,9 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
         next(remote.remote).flatMap { child =>
           for
             instruments <- Eff.fromIO(Instruments.init(meter))
-            cached      <- Eff.fromResourceIO(Cached.resource(child, cache, remote.ttl, remote.name, instruments))
+            cached      <- Eff.fromResourceIO(
+              Cached.resource(child, cache, remote.ttl, remote.name, instruments, bufferLimit)
+            )
           yield cached
         }
 

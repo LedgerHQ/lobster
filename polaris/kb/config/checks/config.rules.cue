@@ -23,6 +23,13 @@ _cueConfigDefs: {
 	"#CacheBudget":        cfg.#CacheBudget
 	"#UserAgent":          cfg.#UserAgent
 	"#SamplerConfig":      cfg.#SamplerConfig
+	"#WireRequest":        cfg.#WireRequest
+	"#AlwaysEnabled":      cfg.#AlwaysEnabled
+	"#AlwaysDisabled":     cfg.#AlwaysDisabled
+	"#Periodic":           cfg.#Periodic
+	"#CheckHttp":          cfg.#CheckHttp
+	"#CheckJrpc":          cfg.#CheckJrpc
+	"#CheckJrpcWs":        cfg.#CheckJrpcWs
 	"#WeightedRemote":     cfg.#WeightedRemote
 	"#SwitchBranch":       cfg.#SwitchBranch
 	"#QueryParamBranch":   cfg.#QueryParamBranch
@@ -130,4 +137,10 @@ configChecks: {
 	// @invariant: C4, #LobsterConfig requires only `remote`; all other root keys have Scala defaults.
 	let RootRequired = [for f in configSchemaCatalog.structs["#LobsterConfig"].fields if f.required {f.name}]
 	"C4: #LobsterConfig requires only remote": len(RootRequired) == 1 && list.Contains(RootRequired, "remote")
+
+	// @invariant: C5, every tagged variant has a field projection, even when only `type` is present.
+	for union, tags in configSchemaCatalog.unions
+	for tag in tags {
+		"C5 \(union).\(tag): variant has a config struct": configSchemaCatalog.structs["#\(tag)"].discriminator == tag
+	}
 }

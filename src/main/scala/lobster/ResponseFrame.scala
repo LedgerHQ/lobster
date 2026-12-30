@@ -137,7 +137,12 @@ object ResponseFrame:
 
   def spliceId(chunk: Chunk[Byte], from: Int, to: Int, id: RequestID): (Chunk[Byte], IDContext.Found) =
     val newId   = idTokenBytes(id)
-    val patched = chunk.take(from) ++ Chunk.array(newId) ++ chunk.drop(to)
+    val patched = chunk match
+      case Chunk.ArraySlice(bytes, offset, size)
+          if to - from == newId.length && IDContext.validBounds(from, to, size) &&
+            java.util.Arrays.equals(bytes, offset + from, offset + to, newId, 0, newId.length) =>
+        chunk
+      case _ => chunk.take(from) ++ Chunk.array(newId) ++ chunk.drop(to)
     (patched, IDContext.Found(id, from, from + newId.length))
 
   /**
@@ -153,22 +158,52 @@ object ResponseFrame:
     val (patched, ctx) = spliceId(Chunk.array(bytes), bounds._1, bounds._2, id)
     Chunk(ResponseFrame.Header(Chunk.empty, IDContext.Absent), ResponseFrame.BodyEnd(patched, ctx, metadata))
 
+  def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
+    val idJson = id match
+      case RequestID.Num(v) => Json.fromInt(v)
+      case RequestID.Txt(v) => Json.fromString(v)
+    val json                   = Json.obj("jsonrpc" -> Json.fromString("2.0"), "id" -> idJson, "error" -> error.asJson)
+    val raw                    = json.noSpaces.getBytes("UTF-8")
+    val idToken                = idTokenBytes(id)
+    val idFrom                 = """{"jsonrpc":"2.0",""".length
+    val idTo                   = idFrom + idToken.length
+    val idCtx: IDContext.Final =
+      if idTo <= raw.length && java.util.Arrays.equals(raw, idFrom, idTo, idToken, 0, idToken.length) then
+        IDContext(id, idFrom, idTo)
+      else IDContext.Absent
+    ResponseFrame.ErrorBodyEnd(
+      Chunk.array(raw),
+      idCtx,
+      ErrorContext(source, Some(error.code), Some(error.message))
+    )
+
+package response {
+  import lobster.ResponseFrame.spliceId
+
   /**
    * Rewrites a single JSON-RPC object's `"id"` from `expectedId` to `targetId` driven uniformly by
    * [[IDContext]]:
-   *   - `targetId == expectedId`: zero-overhead identity.
+   *   - `targetId == expectedId`: validate framing and forward the original chunks.
    *   - [[IDContext.Absent]]: streams frames zero-copy in O(1) memory.
    *   - [[IDContext.Pending]] (and error frames): buffers until [[IDContext.Found]] (or
    *     `BodyEnd`/`ErrorBodyEnd`), flushing back to O(1) streaming if a subsequent frame reports
    *     [[IDContext.Absent]].
    *   - [[IDContext.Found]]: splices via [[spliceId]] and streams any remaining tail zero-copy.
+   *   - The byte limit covers pending ID prefixes and errors, whose ID is available only at the end.
    */
-  def rewriteId[F[_]: RaiseThrowable](
+  private[response] def rewriteId[F[_]: RaiseThrowable](
       expectedId: RequestID,
-      targetId: RequestID
+      targetId: RequestID,
+      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Pipe[F, ResponseFrame, ResponseFrame] =
-    if targetId == expectedId then identity
+    val checked = ResponseStream.validate[F](Shape.Single)
+    if targetId == expectedId then checked
     else
+      def oversized: Pull[F, ResponseFrame, Unit] =
+        Pull.raiseError[F](
+          new IOException(s"rewriting response ID exceeded maxResponseBufferBytes=${bufferLimit.bytes}")
+        )
+
       def streamTail(s: Stream[F, ResponseFrame], ctx: IDContext.Found): Pull[F, ResponseFrame, Unit] =
         s.pull.uncons1.flatMap:
           case Some((ResponseFrame.Body(b, _), rest)) =>
@@ -195,7 +230,7 @@ object ResponseFrame:
               val localToL   = ctx.to.toLong - baseOffset
               if localFromL >= 0L && localFromL <= localToL && localToL <= bufferedBytes then
                 val (patched, localNewCtx) =
-                  spliceId(Chunk.concat(frames.map(_.bytes)), localFromL.toInt, localToL.toInt, targetId)
+                  spliceId(ResponseStream.frameBytes(frames), localFromL.toInt, localToL.toInt, targetId)
                 val globalNewCtx: IDContext.Found =
                   IDContext(targetId, ctx.from, ctx.from + (localNewCtx.to - localNewCtx.from))
                 Some((patched, globalNewCtx))
@@ -279,6 +314,8 @@ object ResponseFrame:
           case Some((end: ResponseFrame.BodyEnd, rest)) =>
             finishBodyEnd(Vector(end), end, streamedBytes, end.byteSize.toLong, headerEmitted, rest)
 
+          case Some((f, _)) if f.byteSize > bufferLimit.bytes => oversized
+
           case Some((errEnd: ResponseFrame.ErrorBodyEnd, rest)) =>
             finishErrorBodyEnd(Vector(errEnd), errEnd, streamedBytes, errEnd.byteSize.toLong, rest)
 
@@ -300,6 +337,8 @@ object ResponseFrame:
             Stream.emits(acc :+ b).pull.echo >>
               streaming(rest, baseOffset + bufferedBytes + chunk.size.toLong, nextHeaderEmitted)
 
+          case Some((f, _)) if bufferedBytes + f.byteSize > bufferLimit.bytes => oversized
+
           case Some((b @ ResponseFrame.Body(chunk, ctx: IDContext.Found), rest)) =>
             finishFound(acc :+ b, ctx, baseOffset, bufferedBytes + chunk.size.toLong, headerEmitted, rest)
 
@@ -314,23 +353,5 @@ object ResponseFrame:
 
           case None => Pull.done
 
-      in => streaming(in, 0L, headerEmitted = false).stream
-
-  def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
-    val idJson = id match
-      case RequestID.Num(v) => Json.fromInt(v)
-      case RequestID.Txt(v) => Json.fromString(v)
-    val json                   = Json.obj("jsonrpc" -> Json.fromString("2.0"), "id" -> idJson, "error" -> error.asJson)
-    val raw                    = json.noSpaces.getBytes("UTF-8")
-    val idToken                = idTokenBytes(id)
-    val idFrom                 = """{"jsonrpc":"2.0",""".length
-    val idTo                   = idFrom + idToken.length
-    val idCtx: IDContext.Final =
-      if idTo <= raw.length && java.util.Arrays.equals(raw, idFrom, idTo, idToken, 0, idToken.length) then
-        IDContext(id, idFrom, idTo)
-      else IDContext.Absent
-    ResponseFrame.ErrorBodyEnd(
-      Chunk.array(raw),
-      idCtx,
-      ErrorContext(source, Some(error.code), Some(error.message))
-    )
+      in => streaming(checked(in), 0L, headerEmitted = false).stream
+}

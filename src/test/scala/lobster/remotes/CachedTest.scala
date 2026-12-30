@@ -62,6 +62,24 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("the response buffer limit can be smaller than the cache budget without truncating HTTP responses") {
+    ResponseCache.of(cacheDesc).use { cache =>
+      val calls = AtomicInteger(0)
+      val limit = ResponseBufferLimit.fromBytes(1).fold(fail(_), identity)
+      val req   = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      Cached.resource(CountingMock(calls, result = 42), cache, ttl, "test", bufferLimit = limit).use { cached =>
+        val client = RemoteClient(cached)
+        for
+          first  <- client.process(req)
+          second <- client.process(req)
+        yield
+          assertEquals(first, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
+          assertEquals(second, first)
+          assertEquals(calls.get(), 2)
+      }
+    }
+  }
+
   test("error responses are not cached") {
     withCached(ErrorMock(_)) { (client, counter) =>
       val req = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
@@ -415,7 +433,7 @@ class CachedTest extends munit.CatsEffectSuite {
     ResponseCache.of(cacheDesc).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
             val r     = req.body.values.head
             val bytes = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":42}""".getBytes("UTF-8")
@@ -431,7 +449,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
         def run(req: RPCRequest): IO[String] =
           cached(req)
-            .through(streams.encode(Shape.Single))
+            .encode(Shape.Single)
             .compile
             .toList
             .map(chunks => new String(fs2.Chunk.concat(chunks).toArray, "UTF-8"))
@@ -453,7 +471,7 @@ class CachedTest extends munit.CatsEffectSuite {
       val counter = AtomicInteger(0)
       val bigBody = "x" * 120
       val inner   = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
             Stream.emits(req.body.toList).flatMap { r =>
               if r.method.value == "big" then
@@ -495,7 +513,7 @@ class CachedTest extends munit.CatsEffectSuite {
     ResponseCache.of(cacheDesc).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
             val r     = req.body.values.head
             val env   = req.metadata.getOrElse("env", "default")
@@ -588,7 +606,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
         payload = "b" * 2048
         inner   = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val wr   = req.body.values.head
             val json = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
             Stream.eval(calls.update(_ + 1) *> started.complete(()) *> release.get) >>
@@ -656,7 +674,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
         payload = "w" * 2048
         inner   = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val wr    = req.body.values.head
             val json  = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
             val bytes = json.getBytes(UTF_8)
@@ -709,7 +727,7 @@ class CachedTest extends munit.CatsEffectSuite {
         release    <- Deferred[IO, Unit]
         leaderDone <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val wr   = req.body.values.head
             val json = s"""{"jsonrpc":"2.0","id":${wr.id.show},"result":"$payload"}"""
             Stream.eval(started.complete(()) *> release.get) >>
@@ -727,7 +745,7 @@ class CachedTest extends munit.CatsEffectSuite {
               .start
             _ <- started.get
             // Slow follower stalls on frame 0 until the leader has completely finished.
-            fFollower <- cached(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).zipWithIndex
+            fFollower <- cached(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).testFrames.zipWithIndex
               .evalMap { case (frame, idx) => if idx == 0 then leaderDone.get.as(frame) else IO.pure(frame) }
               .through(streams.encode(Shape.Single))
               .compile
@@ -773,7 +791,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
         payload = "c" * 2048
         inner   = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val wr    = req.body.values.head
             val json  = s"""{"jsonrpc":"2.0","result":"$payload","id":${wr.id.show}}"""
             val bytes = json.getBytes(UTF_8)
@@ -827,7 +845,7 @@ class CachedTest extends munit.CatsEffectSuite {
         started <- Deferred[IO, Unit]
         release <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
               val gate  = if n == 1 then Stream.exec(started.complete(()) *> release.get) else Stream.empty
@@ -869,7 +887,7 @@ class CachedTest extends munit.CatsEffectSuite {
         headerSent     <- Deferred[IO, Unit]
         followerJoined <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { _ =>
               val idVal = r.id match
@@ -897,8 +915,8 @@ class CachedTest extends munit.CatsEffectSuite {
             fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).start
             _         <- headerSent.get
             fFollower <- RemoteClient(new Remote:
-              override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-                cached(req).evalTap {
+              override def apply(req: RPCRequest): ResponseStream = TestStream:
+                cached(req).testFrames.evalTap {
                   case _: ResponseFrame.Header => followerJoined.complete(()).void
                   case _                       => IO.unit
                 }
@@ -936,7 +954,7 @@ class CachedTest extends munit.CatsEffectSuite {
         bodyEmitted    <- Deferred[IO, Unit]
         releaseBodyEnd <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { _ =>
               val idVal = r.id match
@@ -991,7 +1009,7 @@ class CachedTest extends munit.CatsEffectSuite {
         followerJoined <- Deferred[IO, Unit]
         chunksCount = 40 // Well above LeaderChannelCapacity = 16
         inner       = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { _ =>
               val idVal = r.id match
@@ -1017,7 +1035,7 @@ class CachedTest extends munit.CatsEffectSuite {
           val client = RemoteClient(cached)
           for
             // Leader pulls Header, then pauses long enough for producer to fill leaderChan (16) and block on send, then cancels!
-            fLeader <- cached(httpRequestOf(mkJrpcRequest("getBlock", id = 1)))
+            fLeader <- cached(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).testFrames
               .evalTap {
                 case _: ResponseFrame.Header => gotHeader.complete(()).void *> IO.sleep(80.millis)
                 case _                       => IO.unit
@@ -1057,7 +1075,7 @@ class CachedTest extends munit.CatsEffectSuite {
         started <- Deferred[IO, Unit]
         release <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
               val bytes = jsonResp(r.id, n.asJson).noSpaces.getBytes("UTF-8")
@@ -1105,7 +1123,7 @@ class CachedTest extends munit.CatsEffectSuite {
         started       <- Deferred[IO, Unit]
         release       <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             Stream.eval(upstreamItems.update(_ + req.body.values.size)).flatMap { _ =>
               Stream.exec(started.complete(()).void *> release.get) ++
                 Stream.emits(req.body.toList.map { r =>
@@ -1163,6 +1181,39 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("an oversized intra-batch replay preserves the leader and fails only the duplicate without retrying") {
+    val first     = mkJrpcRequest("getBlock", id = 1)
+    val duplicate = mkJrpcRequest("getBlock", id = 2)
+    val request   = httpRequestOf(RequestBody.multiple(NonEmptyList.of(first, duplicate)))
+    val prefix    = """{"id":1,"result":""""
+    val result    = "x" * 128
+    val limit     = ResponseBufferLimit.fromBytes(32).fold(fail(_), identity)
+    ResponseCache.of(cacheDesc).use { cache =>
+      for
+        sent <- IO.ref(List.empty[RequestID])
+        inner = new Remote:
+          def healthCheck: Check                     = Check.always
+          def apply(req: RPCRequest): ResponseStream =
+            val parts = List(prefix, result, """"}""")
+            val bytes = Stream.emits(parts).flatMap(s => Stream.chunk(Chunk.array(s.getBytes("UTF-8"))))
+            sent.update(_ ++ req.body.toList.map(_.id)).thenRespond(ResponseStream.decode(bytes, Version.V2, None))
+        replies <- Cached.resource(inner, cache, ttl, "test", bufferLimit = limit).use { cached =>
+          cached(request).completions.compile.toList
+        }
+        upstream <- sent.get
+      yield
+        assertEquals(upstream, List(first.id))
+        assertEquals(
+          replies.collect { case ResponseStream.Completion.Success(ctx: IDContext.Found, _) => ctx.value },
+          List(first.id)
+        )
+        assertEquals(
+          replies.collect { case ResponseStream.Completion.Failure(ctx: IDContext.Found, _) => ctx.value },
+          List(duplicate.id)
+        )
+    }
+  }
+
   test("intra-batch duplicate with multi-chunk ID-first response does not deadlock on output permit") {
     import cats.effect.Deferred
 
@@ -1170,7 +1221,7 @@ class CachedTest extends munit.CatsEffectSuite {
       for
         headerEmitted <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r     = req.body.values.head
             val idVal = r.id match
               case RequestID.Num(v) => v.toString
@@ -1218,7 +1269,7 @@ class CachedTest extends munit.CatsEffectSuite {
         followerGotHdr <- Deferred[IO, Unit]
         batchCanceled  <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             Stream.emits(req.body.toList).flatMap { r =>
               val idVal = r.id match
                 case RequestID.Num(v) => v.toString
@@ -1245,7 +1296,7 @@ class CachedTest extends munit.CatsEffectSuite {
             NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 2))
           )
           for
-            fBatch <- cached(httpRequestOf(batch))
+            fBatch <- cached(httpRequestOf(batch)).testFrames
               .evalTap {
                 case _: ResponseFrame.Header => followerGotHdr.get
                 case _                       => IO.unit
@@ -1256,8 +1307,8 @@ class CachedTest extends munit.CatsEffectSuite {
               .start
             _         <- headerSent.get
             fFollower <- RemoteClient(new Remote:
-              override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
-                cached(req).evalTap {
+              override def apply(req: RPCRequest): ResponseStream = TestStream:
+                cached(req).testFrames.evalTap {
                   case _: ResponseFrame.Header => followerGotHdr.complete(()).void
                   case _                       => IO.unit
                 }
@@ -1364,7 +1415,7 @@ class CachedTest extends munit.CatsEffectSuite {
         started  <- Deferred[IO, Unit]
         canceled <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             Stream.exec(started.complete(()).void *> IO.never.onCancel(canceled.complete(()).void))
           override def healthCheck: Check = Check.always
 
@@ -1391,7 +1442,7 @@ class CachedTest extends munit.CatsEffectSuite {
         release  <- Deferred[IO, Unit]
         canceled <- Ref.of[IO, Boolean](false)
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.exec(
               calls.update(_ + 1) *> started.complete(()).void *> release.get.onCancel(canceled.set(true))
@@ -1520,7 +1571,7 @@ class CachedTest extends munit.CatsEffectSuite {
           def cleanUp: IO[Unit] = baseCache.cleanUp
 
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             Stream.eval(upstreamCalls.update(_ + 1)).flatMap(_ => Stream.empty)
           override def healthCheck: Check = Check.always
 
@@ -1547,7 +1598,7 @@ class CachedTest extends munit.CatsEffectSuite {
   test("upstream stream terminating mid-object without BodyEnd raises IOException for initiator") {
     ResponseCache.of(cacheDesc).use { cache =>
       val inner = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           val prefix = """{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")
           val hCtx   = Fixtures.idContextOf(prefix, RequestID.Num(1))
           Stream(
@@ -1565,6 +1616,43 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("a coalesced HTTP error replays at the limit and isolates an oversized duplicate") {
+    val error = ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(-32000, "boom", None))
+    val inner = new Remote:
+      def healthCheck: Check                     = Check.always
+      def apply(req: RPCRequest): ResponseStream = TestStream(
+        Stream(
+          ResponseFrame.ErrorHeader(error.chunk.take(1), error.error),
+          ResponseFrame.ErrorBody(error.chunk.drop(1).dropRight(1), error.error),
+          error.copy(chunk = error.chunk.takeRight(1))
+        )
+      )
+
+    val calls   = NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2))
+    val request = httpRequestOf(RequestBody.multiple(calls))
+    ResponseCache.of(cacheDesc).use { cache =>
+      def run(bytes: Long) =
+        val limit = ResponseBufferLimit.fromBytes(bytes).fold(fail(_), identity)
+        Cached.resource(inner, cache, ttl, "test", bufferLimit = limit).use { cached =>
+          cached(request).completions
+            .collect { case ResponseStream.Completion.Failure(ctx: IDContext.Found, err) =>
+              ctx.value -> err
+            }
+            .compile
+            .toList
+        }
+
+      for
+        exact <- run(error.byteSize)
+        over  <- run(error.byteSize - 1L)
+      yield
+        assertEquals(exact, calls.toList.map(_.id -> error.error))
+        assertEquals(over.map(_._1), calls.toList.map(_.id))
+        assertEquals(over.head._2, error.error)
+        assert(over.last._2.message.exists(_.contains("maxResponseBufferBytes")))
+    }
+  }
+
   test("single request multi-frame RPC error delivers error with each caller's ID, not cached") {
     import cats.effect.Deferred
     import cats.effect.Ref
@@ -1576,7 +1664,7 @@ class CachedTest extends munit.CatsEffectSuite {
         release <- Deferred[IO, Unit]
         errCtx = ErrorContext(ErrorSource.Node, Some(-32000), Some("boom"))
         inner  = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
               if n == 1 then
@@ -1636,7 +1724,7 @@ class CachedTest extends munit.CatsEffectSuite {
         hdrEmitted <- Deferred[IO, Unit]
         folGotHdr  <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap {
               case 1 => Stream.raiseError[IO](boom)
@@ -1659,7 +1747,7 @@ class CachedTest extends munit.CatsEffectSuite {
             // 2. Mid-stream after ID-first Header with active follower
             fLeader <- cached(httpRequestOf(mkJrpcRequest("m2", id = 10))).compile.toList.attempt.start
             _       <- hdrEmitted.get
-            fFol    <- cached(httpRequestOf(mkJrpcRequest("m2", id = 11)))
+            fFol    <- cached(httpRequestOf(mkJrpcRequest("m2", id = 11))).testFrames
               .evalTap {
                 case _: ResponseFrame.Header => folGotHdr.complete(()).void
                 case _                       => IO.unit
@@ -1681,7 +1769,7 @@ class CachedTest extends munit.CatsEffectSuite {
   test("intra-batch duplicate cache keys with multi-chunk ID-last response does not deadlock") {
     ResponseCache.of(cacheDesc).use { cache =>
       val inner = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           val r      = req.body.values.head
           val header = """{"jsonrpc":"2.0","result":"""".getBytes("UTF-8")
           val body   = ("z" * 64).getBytes("UTF-8")
@@ -1725,7 +1813,7 @@ class CachedTest extends munit.CatsEffectSuite {
         started       <- Deferred[IO, Unit]
         release       <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             Stream.eval(upstreamItems.update(_ + req.body.values.size)).flatMap { _ =>
               Stream.exec(started.complete(()).void *> release.get) ++
                 Stream.emits(req.body.toList).flatMap { r =>
@@ -1804,7 +1892,7 @@ class CachedTest extends munit.CatsEffectSuite {
         started  <- Deferred[IO, Unit]
         canceled <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             Stream.exec(started.complete(()).void *> IO.never.onCancel(canceled.complete(()).void))
           override def healthCheck: Check = Check.always
 
@@ -1836,7 +1924,7 @@ class CachedTest extends munit.CatsEffectSuite {
         errCtx     = ErrorContext(ErrorSource.Node, Some(-32001), Some("fallback-err"))
         bigPayload = "p" * 120
         inner      = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap {
               case 1 =>
                 // First single request for "mBig" overflows on Header (remains in-flight until releaseFirst)
@@ -1933,7 +2021,7 @@ class CachedTest extends munit.CatsEffectSuite {
       val errCtx = ErrorContext(ErrorSource.Node, Some(-32000), Some("huge error"))
       val bigMsg = "e" * 120
       val inner  = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.emits(req.body.toList).flatMap { r =>
             if r.method.value == "bigErr" then
               val e0    = s"""{"jsonrpc":"2.0","error":{"code":-32000,"message":""""
@@ -1976,7 +2064,7 @@ class CachedTest extends munit.CatsEffectSuite {
         release  <- Deferred[IO, Unit]
         canceled <- Ref.of[IO, Boolean](false)
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             Stream.exec(started.complete(()).void *> release.get.onCancel(canceled.set(true))) ++
               Stream.emits(req.body.toList.map { r =>
                 Fixtures.bodyEnd(jsonResp(r.id, Json.fromString(r.method.value)).noSpaces.getBytes("UTF-8"), r.id)
@@ -2020,7 +2108,7 @@ class CachedTest extends munit.CatsEffectSuite {
         release <- Deferred[IO, Unit]
         bigPayload = "q" * 100
         inner      = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
               if r.method.value == "bigHeader" then
@@ -2082,7 +2170,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
     ResponseCache.of(smallDesc).use { cache =>
       val inner = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.emits(req.body.toList).flatMap { r =>
             if r.method.value == "raceBig" then
               val h    = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"""".getBytes("UTF-8")
@@ -2146,7 +2234,7 @@ class CachedTest extends munit.CatsEffectSuite {
         bodySent <- Deferred[IO, Unit]
         release  <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r    = req.body.values.head
             val f0   = """{"jsonrpc":"2.0","result":"split3","i""".getBytes("UTF-8")
             val f1   = """d":""".getBytes("UTF-8")
@@ -2197,7 +2285,7 @@ class CachedTest extends munit.CatsEffectSuite {
         started <- Deferred[IO, Unit]
         release <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
               if n == 1 then
@@ -2250,7 +2338,7 @@ class CachedTest extends munit.CatsEffectSuite {
         started <- Deferred[IO, Unit]
         release <- Deferred[IO, Unit]
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
               if n == 1 then Stream.exec(started.complete(()).void *> release.get) ++ Stream.raiseError[IO](boom)
@@ -2280,7 +2368,7 @@ class CachedTest extends munit.CatsEffectSuite {
   test("batch upstream stream terminating mid-object without BodyEnd raises IOException") {
     ResponseCache.of(cacheDesc).use { cache =>
       val inner = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           val r1     = req.body.values.head
           val prefix = s"""{"jsonrpc":"2.0","id":${r1.id.show},"result":"""".getBytes("UTF-8")
           val hCtx   = Fixtures.idContextOf(prefix, r1.id)
@@ -2311,7 +2399,7 @@ class CachedTest extends munit.CatsEffectSuite {
       for
         calls <- Ref.of[IO, Int](0)
         inner = new Remote:
-          override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+          override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r    = req.body.values.head
             val h    = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":"""".getBytes("UTF-8")
             val b    = bigPayload.getBytes("UTF-8")
@@ -2368,7 +2456,7 @@ class CachedTest extends munit.CatsEffectSuite {
       val seenShape = new java.util.concurrent.atomic.AtomicReference[Shape]()
       val calls     = AtomicInteger(0)
       val inner     = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(IO.delay {
             seenShape.set(req.body.shape)
             calls.incrementAndGet()
@@ -2402,7 +2490,7 @@ class CachedTest extends munit.CatsEffectSuite {
     val calls   = AtomicInteger(0)
     val seenLen = AtomicInteger(0)
     val inner   = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.eval(IO.delay {
           calls.incrementAndGet()
           seenLen.set(req.body.values.size)
@@ -2444,7 +2532,7 @@ class CachedTest extends munit.CatsEffectSuite {
     val wsCalls   = AtomicInteger(0)
     val mkInner   = (c: AtomicInteger) =>
       new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(IO.delay(c.incrementAndGet())) >> Stream.emits(req.body.toList.map { r =>
             val bytes = """{"jsonrpc":"2.0","id":1,"result":"0x1"}""".getBytes("UTF-8")
             Fixtures.bodyEnd(bytes, r.id)
@@ -2476,7 +2564,7 @@ class CachedTest extends munit.CatsEffectSuite {
   test("HTTP batch with duplicate IDs and a cached item only forwards misses to upstream") {
     val upstreamSizes = scala.collection.mutable.ListBuffer.empty[Int]
     val inner         = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.eval(IO.delay(upstreamSizes += req.body.values.size)) >> Stream.emits(req.body.toList.map { r =>
           val idNum = r.id match
             case RequestID.Num(n) => n
@@ -2510,7 +2598,7 @@ class CachedTest extends munit.CatsEffectSuite {
   test("HTTP partial batch with 1 remaining miss sends Shape.Single and concurrent WS misses bypass singleflight") {
     val httpShapes = scala.collection.mutable.ListBuffer.empty[Shape]
     val httpInner  = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.eval(IO.delay(httpShapes += req.body.shape)) >> Stream.emits(req.body.toList.map { r =>
           val idNum = r.id match
             case RequestID.Num(n) => n
@@ -2543,7 +2631,7 @@ class CachedTest extends munit.CatsEffectSuite {
       gate2 <- IO.deferred[Unit]
       rel   <- IO.deferred[Unit]
       wsInner = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.eval(IO.delay(wsCalls.incrementAndGet())).flatMap { n =>
             val signal = if n == 1 then gate1.complete(()).void else gate2.complete(()).void
             Stream.exec(signal *> rel.get) ++ Stream.emits(req.body.toList.map { r =>
@@ -2570,8 +2658,8 @@ class CachedTest extends munit.CatsEffectSuite {
   test("synchronous exception constructing inner(req) propagates original error to callers instead of abort") {
     val boom  = new IllegalStateException("inner construction failed")
     val inner = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = throw boom
-      override def healthCheck: Check                                = Check.always
+      override def apply(req: RPCRequest): ResponseStream = throw boom
+      override def healthCheck: Check                     = Check.always
 
     val req   = RPCRequest(WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("eth_blockNumber", 1))))
     val cache = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
@@ -2595,7 +2683,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
     val calls = new AtomicInteger(0)
     val inner = new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+      override def apply(req: RPCRequest): ResponseStream = TestStream:
         Stream.eval(IO.delay(calls.incrementAndGet())).flatMap { _ =>
           Stream.emits(List(header1, header2, end2))
         }
@@ -2670,7 +2758,7 @@ object CachedTest:
    * Mock that always replies with the same `result`, counting how many times it was called.
    */
   case class CountingMock[A: io.circe.Encoder](counter: AtomicInteger, result: A) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map { r =>
           val bytes = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
@@ -2684,7 +2772,7 @@ object CachedTest:
    * Mock whose result is the request method name; counts each forwarded WireRequest.
    */
   case class CountingPerRequestMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       val frames = req.body.toList.map { r =>
         counter.incrementAndGet()
         val bytes = jsonResp(r.id, Json.fromString(r.method.value)).noSpaces.getBytes("UTF-8")
@@ -2694,7 +2782,7 @@ object CachedTest:
     override def healthCheck: Check = Check.always
 
   case class ErrorMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcError(1, "fake", None)))
         Stream.emits(frames)
@@ -2706,7 +2794,7 @@ object CachedTest:
    * The id field may land in any of the three chunks depending on response length.
    */
   case class MultiFrameMock(counter: AtomicInteger, result: Int) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.flatMap { r =>
           val full  = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
@@ -2726,7 +2814,7 @@ object CachedTest:
    * Mock that puts all bytes (including the id field) in the Header chunk; BodyEnd chunk is empty.
    */
   case class HeaderOnlyIdMock(counter: AtomicInteger, result: Int) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.flatMap { r =>
           val full = jsonResp(r.id, result.asJson).noSpaces.getBytes("UTF-8")
@@ -2746,7 +2834,7 @@ object CachedTest:
    * This exercises the cross-frame id-splice path in [[Cached.synthesize]].
    */
   case class SplitIdMock(counter: AtomicInteger, result: Int) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.flatMap { r =>
           val idValue = r.id match
@@ -2770,7 +2858,7 @@ object CachedTest:
    * Exercises the depth tracking for '['/']' pairs in id-context computation.
    */
   case class ResultArrayMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map { r =>
           val idValue = r.id match
@@ -2789,7 +2877,7 @@ object CachedTest:
    * exposing `}` to the depth counter and corrupting it from 1 to 0.
    */
   case class EscapedStringResultMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map { r =>
           val idValue = r.id match
@@ -2809,7 +2897,7 @@ object CachedTest:
    * before the outer one, so depth-tracking is required to pick the correct field.
    */
   case class ResultBeforeIdMock(counter: AtomicInteger) extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
         val frames = req.body.toList.map { r =>
           val idValue = r.id match
@@ -2823,7 +2911,7 @@ object CachedTest:
     override def healthCheck: Check = Check.always
 
   case object NotFoundRemote extends Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       Stream
         .emits(req.body.toList)
         .map(r => ResponseFrame.lobsterErrorResponse(r.id, JrpcErrors.internalError("not found")))

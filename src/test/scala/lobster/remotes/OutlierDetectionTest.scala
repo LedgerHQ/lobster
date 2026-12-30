@@ -32,8 +32,8 @@ class OutlierDetectionTest extends CatsEffectSuite:
       check: Check = Check.always
   ): Remote =
     new Remote:
-      override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = respond(req)
-      override val healthCheck: Check                                = check
+      override def apply(req: RPCRequest): ResponseStream = TestStream(respond(req))
+      override val healthCheck: Check                     = check
 
   test("OutlierDetection ejects after consecutive 5xx/429 failures and recovers after ejection time") {
     for

@@ -3,17 +3,45 @@
 // SPDX-License-Identifier: Apache-2.0
 
 package lobster
-package cache
+package response
 
 import cats.data.NonEmptyList
 import cats.effect.IO
+import cats.effect.Resource
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
 import java.io.IOException
+import lobster.core.ReplayTopic
+import lobster.core.Singleflight
 import lobster.core.Singleflight.FlightWriter
+import lobster.core.Singleflight.Result
+
+/**
+ * Each subscriber receives an opaque response with its own request ID.
+ */
+final class FlightRouter[K] private (
+    flights: Singleflight[K, RequestID, ResponseFrame],
+    bufferLimit: ResponseBufferLimit
+):
+  def run(requests: List[Singleflight.Request[K, RequestID]])(
+      produce: NonEmptyList[FlightRouter.Target] => IO[Unit]
+  ): Resource[IO, List[Result[RequestID, ResponseStream]]] =
+    flights
+      .run(requests) { jobs =>
+        val targets = jobs.map(job => FlightRouter.Target(job.meta, job.writer))
+        IO.defer(produce(targets)).handleErrorWith(err => jobs.traverse_(_.writer.fail(err).attempt.void))
+      }
+      .map { results =>
+        results.zip(requests).map {
+          case (Result.Fill(s), _)               => Result.Fill(ResponseStream.wrap(s))
+          case (Result.Joined(expected, s), req) =>
+            Result.Joined(expected, ResponseStream.wrap(s.through(rewriteId[IO](expected, req.meta, bufferLimit))))
+          case (Result.Bypass, _) => Result.Bypass
+        }
+      }
 
 /**
  * Total, pure Mealy state machine and fs2 [[Pipe]] scanner that demultiplexes an upstream
@@ -23,28 +51,33 @@ import lobster.core.Singleflight.FlightWriter
  * Every stream event ([[Event.Frame]], [[Event.Eof]], [[Event.UpstreamError]]) is handled
  * exhaustively by [[transition]]; interruption/cancellation cleanup is guaranteed by [[route]].
  */
-private[lobster] object FlightRouter:
+object FlightRouter:
 
-  val DefaultMaxBufferBytes: Long = 16L * 1024 * 1024
+  def resource[K](bufferLimit: ResponseBufferLimit): Resource[IO, FlightRouter[K]] =
+    Singleflight
+      .resource[K, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame])
+      .map(new FlightRouter(_, bufferLimit))
 
-  final case class Target(id: RequestID, writer: FlightWriter[ResponseFrame])
+  final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame]):
+    def complete(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]]): IO[Unit] =
+      ResponseFrame.withId(bytes, bounds, id, metadata).toList.traverse_(writer.publish) *> writer.complete
 
   /**
    * Per-target byte/cache tracking while streaming a non-error result object.
    */
-  enum StreamAcc:
+  private[response] enum StreamAcc:
     case Accumulating(frames: Vector[ResponseFrame], bytes: Long)
     case Counting(bytes: Long)
     case Evicted
 
-  object StreamAcc:
+  private[response] object StreamAcc:
     def initial(shouldStore: Boolean): StreamAcc =
       if shouldStore then Accumulating(Vector.empty, 0L) else Counting(0L)
 
   /**
    * Current JSON object framing phase inside [[RouterState.Active]].
    */
-  enum ObjectPhase:
+  private[response] enum ObjectPhase:
     case Idle
     case StreamingResult(target: Target, acc: StreamAcc)
     case StreamingError(target: Target)
@@ -56,14 +89,14 @@ private[lobster] object FlightRouter:
   /**
    * What unanswered targets receive at [[Event.Eof]].
    */
-  enum EofFallback:
+  private[response] enum EofFallback:
     case Truncated
     case UncorrelatedError(frames: NonEmptyList[ResponseFrame])
 
   /**
    * Top-level router state: either actively routing or permanently [[Closed]] (absorbing sink).
    */
-  enum RouterState:
+  private[response] enum RouterState:
     case Active(
         phase: ObjectPhase,
         remaining: Map[RequestID, Target],
@@ -72,14 +105,14 @@ private[lobster] object FlightRouter:
     )
     case Closed
 
-  object RouterState:
+  private[response] object RouterState:
     def initial(targets: Map[RequestID, Target]): RouterState =
       Active(ObjectPhase.Idle, targets, EofFallback.Truncated, singleTarget = targets.size == 1)
 
   /**
    * Closed input alphabet for [[transition]].
    */
-  enum Event:
+  private[response] enum Event:
     case Frame(frame: ResponseFrame)
     case Eof
     case UpstreamError(err: Throwable)
@@ -87,13 +120,16 @@ private[lobster] object FlightRouter:
   /**
    * Closed output alphabet emitted by [[transition]] and executed by [[runActions]].
    */
-  enum Action:
+  private[response] enum Action:
     case Evict(target: Target)
     case Store(target: Target, frames: Vector[ResponseFrame], totalBytes: Long, end: ResponseFrame.BodyEnd)
     case Publish(target: Target, frame: ResponseFrame)
     case Complete(target: Target)
     case Fail(target: Target, err: Throwable)
 
+  /**
+   * Store callbacks must treat the payload as read-only. Subscribers can share its array.
+   */
   type StoreFn = (RequestID, Array[Byte], IDContext.Found, Option[Chunk[Byte]]) => IO[Unit]
 
   private def stepResultAcc(
@@ -131,12 +167,12 @@ private[lobster] object FlightRouter:
    * Total transition function `(RouterState, Event) => (RouterState, List[Action])`.
    * Every `(ObjectPhase, ResponseFrame)` cell and every terminal event is explicitly decided.
    */
-  def transition(
+  private[response] def transition(
       state: RouterState,
       event: Event,
       maxBytes: Long,
       shouldStore: Boolean,
-      maxBufferBytes: Long = DefaultMaxBufferBytes
+      maxBufferBytes: Long = ResponseBufferLimit.default.bytes
   ): (RouterState, List[Action]) =
     state match
       case RouterState.Closed         => (RouterState.Closed, Nil)
@@ -248,33 +284,19 @@ private[lobster] object FlightRouter:
       val actions = (Action.Evict(t) :: frames.map(Action.Publish(t, _)).toList) :+ Action.Complete(t)
       (st.copy(phase = Idle, remaining = st.remaining - t.id), actions)
 
-    (st.phase, frame) match
-      // --- Starting frames from Streaming*: fail poisoned target first, then start new object ---
-      case (StreamingResult(t, _), h: ResponseFrame.Header) =>
-        val (afterFail, failActs) = failStreaming(t, "upstream started new object before BodyEnd")
-        val (next, startActs)     = startHeader(afterFail, h)
-        (next, failActs ++ startActs)
-      case (StreamingError(t), h: ResponseFrame.Header) =>
-        val (afterFail, failActs) = failStreaming(t, "upstream started new object before ErrorBodyEnd")
-        val (next, startActs)     = startHeader(afterFail, h)
-        (next, failActs ++ startActs)
-      case (StreamingResult(t, _), eh: ResponseFrame.ErrorHeader) =>
-        val (afterFail, failActs) = failStreaming(t, "upstream started new error object before BodyEnd")
-        val (next, startActs)     = startErrorHeader(afterFail, eh)
-        (next, failActs ++ startActs)
-      case (StreamingError(t), eh: ResponseFrame.ErrorHeader) =>
-        val (afterFail, failActs) = failStreaming(t, "upstream started new error object before ErrorBodyEnd")
-        val (next, startActs)     = startErrorHeader(afterFail, eh)
-        (next, failActs ++ startActs)
+    def begin(start: RouterState.Active => (RouterState.Active, List[Action])) =
+      val (base, aborted) = st.phase match
+        case StreamingResult(t, _) =>
+          failStreaming(t, "upstream started new object before BodyEnd")
+        case StreamingError(t) =>
+          failStreaming(t, "upstream started new object before ErrorBodyEnd")
+        case _ => (st, Nil)
+      val (next, actions) = start(base)
+      (next, aborted ++ actions)
 
-      // --- Starting frames from non-streaming phases ---
-      case (Idle | BufferingResult(_, _) | BufferingError(_, _) | Oversized | Skipping, h: ResponseFrame.Header) =>
-        startHeader(st, h)
-      case (
-            Idle | BufferingResult(_, _) | BufferingError(_, _) | Oversized | Skipping,
-            eh: ResponseFrame.ErrorHeader
-          ) =>
-        startErrorHeader(st, eh)
+    (st.phase, frame) match
+      case (_, h: ResponseFrame.Header)      => begin(startHeader(_, h))
+      case (_, h: ResponseFrame.ErrorHeader) => begin(startErrorHeader(_, h))
 
       // --- Idle ---
       case (Idle, _: ResponseFrame.Body | _: ResponseFrame.ErrorBody) =>
@@ -422,7 +444,7 @@ private[lobster] object FlightRouter:
       case Action.Evict(t)                   => t.writer.evict
       case Action.Store(t, frames, bytes, e) =>
         e.validId(bytes, t.id).traverse_ { ctx =>
-          store(t.id, Chunk.concat(frames.map(_.bytes)).toArray, ctx, e.metadata).attempt.void
+          store(t.id, ResponseStream.cacheBytes(frames), ctx, e.metadata).attempt.void
         }
       case Action.Publish(t, frame) => t.writer.publish(frame)
       case Action.Complete(t)       => t.writer.complete
@@ -432,11 +454,11 @@ private[lobster] object FlightRouter:
   /**
    * Pure fs2 scanner turning an upstream [[ResponseFrame]] stream into per-event [[Action]] batches.
    */
-  def scan(
+  private[response] def scan(
       targets: Map[RequestID, Target],
       maxBytes: Long,
       shouldStore: Boolean,
-      maxBufferBytes: Long = DefaultMaxBufferBytes
+      maxBufferBytes: Long = ResponseBufferLimit.default.bytes
   ): Pipe[IO, ResponseFrame, List[Action]] =
     in =>
       def go(stream: Stream[IO, ResponseFrame], state: RouterState): Pull[IO, List[Action], Unit] =
@@ -459,11 +481,11 @@ private[lobster] object FlightRouter:
 
   def route(
       targets: NonEmptyList[Target],
-      upstream: Stream[IO, ResponseFrame],
+      upstream: ResponseStream,
       maxBytes: Long,
       shouldStore: Boolean,
       store: StoreFn,
-      maxBufferBytes: Long = DefaultMaxBufferBytes
+      maxBufferBytes: Long = ResponseBufferLimit.default.bytes
   ): IO[Unit] =
     val targetsById = targets.toList.map(t => t.id -> t).toMap
     val allIdle     =
@@ -477,7 +499,8 @@ private[lobster] object FlightRouter:
             .scan(Map.empty[Int, Int])(_ + _)
             .collect { case counts if counts.size == list.size => counts.values.forall(_ == 0) }
 
-    upstream
+    ResponseStream
+      .raw(upstream)
       .through(scan(targetsById, maxBytes, shouldStore, maxBufferBytes))
       .evalMap(runActions(_, store))
       .interruptWhen(allIdle)
