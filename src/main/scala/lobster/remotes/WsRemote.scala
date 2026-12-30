@@ -86,9 +86,10 @@ private[lobster] object WsInbound:
   def feed(
       session: NonBlockingJsonScanner.ScanSession,
       state: CutResult.Continue,
-      fragment: Array[Byte]
+      fragment: Array[Byte],
+      length: Int
   ): Either[CutResult.Continue, WsInbound] =
-    session.feeder.feedInput(fragment, 0, fragment.length)
+    session.feeder.feedInput(fragment, 0, length)
     session.computeCut(state) match
       case next: CutResult.Continue  => kind(next.acc).orElse(started(next)).toRight(next)
       case CutResult.Done(_, _, acc) =>
@@ -108,7 +109,7 @@ private[lobster] object WsInbound:
       rest match
         case Nil          => (Invalid("message is not a complete JSON object"), read)
         case head :: tail =>
-          feed(scan, state, head) match
+          feed(scan, state, head, head.length) match
             case Right(found) => (found, read + 1)
             case Left(next)   => go(next, tail, read + 1)
     go(scan.initialState, fragments, 0)
@@ -207,16 +208,27 @@ final private class WsUpstream(
     if after.last then Stream.empty
     else Stream.eval(continuation).flatMap(fragment => Stream.emit(fragment) ++ rest(fragment))
 
-  // Reads fragments until the kind of the message is known.
+  // Only the unclassified prefix is bounded. The fragment that reveals the ID can also contain a large result.
   private def classify(first: Fragment): IO[(WsInbound, List[Fragment])] =
-    val scan                                                                                 = WsInbound.session()
-    def go(state: CutResult.Continue, seen: List[Fragment]): IO[(WsInbound, List[Fragment])] =
-      WsInbound.feed(scan, state, seen.head.bytes) match
-        case Right(found)              => IO.pure((found, seen.reverse))
-        case Left(_) if seen.head.last =>
-          IO.pure((WsInbound.Invalid("message is not a complete JSON object"), seen.reverse))
-        case Left(next) => continuation.flatMap(fragment => go(next, fragment :: seen))
-    go(scan.initialState, List(first))
+    val scan = WsInbound.session()
+    def go(
+        state: CutResult.Continue,
+        seen: List[Fragment],
+        current: Fragment,
+        remaining: Int
+    ): IO[(WsInbound, List[Fragment])] =
+      val length = current.bytes.length.min(remaining)
+      WsInbound.feed(scan, state, current.bytes, length) match
+        case Right(found)                   => IO.pure((found, (current :: seen).reverse))
+        case Left(_) if length == remaining =>
+          val reason = s"unclassified prefix exceeded maxResponseBufferBytes=${bufferLimit.bytes}"
+          IO.pure((WsInbound.Invalid(reason), List(current)))
+        case Left(_) if current.last =>
+          IO.pure((WsInbound.Invalid("message is not a complete JSON object"), List(current)))
+        case Left(next) =>
+          val prefix = if length == 0 && seen.nonEmpty then seen else current :: seen
+          continuation.flatMap(fragment => go(next, prefix, fragment, remaining - length))
+    go(scan.initialState, Nil, first, bufferLimit.bytes.toInt)
 
   /**
    * Reads the connection until the node closes it. Notifications go to the client.
@@ -234,9 +246,9 @@ final private class WsUpstream(
 
   private def message(first: Fragment, client: WsUpstream.Client): IO[Unit] =
     classify(first).flatMap { (kind, seen) =>
-      val fragments = Stream.emits(seen) ++ rest(seen.last)
       kind match
         case WsInbound.Notification =>
+          val fragments = Stream.emits(seen) ++ rest(seen.last)
           // A cut message cannot be completed: close the client before another message starts.
           client.notification(
             fragments.zipWithIndex
@@ -249,19 +261,16 @@ final private class WsUpstream(
         case WsInbound.Response(id)    => deliver(id, seen, rest(seen.last), client)
         case WsInbound.Invalid(reason) =>
           warn(s"[$name] WS message dropped ($reason): ${new String(first.bytes.take(256), UTF_8)}") *>
-            fragments.compile.drain
+            rest(seen.last).compile.drain
     }
 
   // The node answers with the id that Lobster sent; the client gets its own id back.
-  private def withClientId(seen: List[Fragment], id: IDContext.Found, clientId: RequestID): Fragment =
-    val bytes = Array.concat(seen.map(_.bytes)*)
-    val start = bytes.indexWhere(b => b != ' ' && b != '\n' && b != '\r' && b != '\t')
+  private def withClientId(seen: List[Fragment], id: IDContext.Found, clientId: RequestID): Stream[IO, Chunk[Byte]] =
+    val bytes = Stream.emits(seen).flatMap(fragment => Stream.chunk(fragment.chunk))
+    val start =
+      seen.iterator.flatMap(_.bytes.iterator).takeWhile(b => b == ' ' || b == '\n' || b == '\r' || b == '\t').length
     val token = s""""id":${clientId.asJson.noSpaces}""".getBytes(UTF_8)
-    Fragment(
-      Array.concat(bytes.take(start + id.from), token, bytes.drop(start + id.to)),
-      seen.last.last,
-      seen.head.text
-    )
+    (bytes.take(start.toLong + id.from) ++ Stream.chunk(Chunk.array(token)) ++ bytes.drop(start.toLong + id.to)).chunks
 
   private def deliver(
       id: IDContext.Found,
@@ -276,8 +285,8 @@ final private class WsUpstream(
         // Once the request stops, `send` fails fast and the rest of the message is dropped.
         // Then wait until the response is written: a subscription ack before its first notification.
         inbox.started.complete(Right(())) *>
-          (Stream.emit(withClientId(seen, id, inbox.clientId)) ++ rest)
-            .evalMap(fragment => inbox.channel.send(fragment.chunk).void)
+          (withClientId(seen, id, inbox.clientId) ++ rest.map(_.chunk))
+            .evalMap(chunk => inbox.channel.send(chunk).void)
             .compile
             .drain
             .onError { case _: UpstreamCut => client.closed }
