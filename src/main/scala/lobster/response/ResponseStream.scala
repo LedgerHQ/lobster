@@ -66,6 +66,8 @@ object ResponseStream:
 
   val empty: ResponseStream = Stream.empty
 
+  def defer(next: => ResponseStream): ResponseStream = Stream.suspend(next)
+
   def decode(bytes: Stream[IO, Byte], version: Version, metadata: Option[Chunk[Byte]]): ResponseStream =
     bytes.through(streams.decodeResponse(version, metadata))
 

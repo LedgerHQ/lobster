@@ -57,6 +57,25 @@ class SwitchOnJrpcMethodTest extends CatsEffectSuite {
     } yield ()
   }
 
+  test("batch dispatch defers child construction failures until the response is consumed") {
+    val failure = new IllegalStateException("child construction failed")
+    val broken  = new Remote:
+      def healthCheck: Check                     = Check.always
+      def apply(req: RPCRequest): ResponseStream = throw failure
+
+    val route = Switch.method(IndexedSeq(RpcMethod("broken") -> broken), remote1, SwitchHealthMode.AlwaysEnabled)
+    def batch(second: String): RPCRequest =
+      val calls = NonEmptyList.of(mkJrpcRequest("broken", id = 1), mkJrpcRequest(second, id = 2))
+      RPCRequest(body = WireBody.Built(RequestBody.multiple(calls)))
+
+    val mixed = route(batch("other"))
+    val same  = route(batch("broken"))
+    for
+      _ <- assertIO(mixed.drain.attempt, Left(failure))
+      _ <- assertIO(same.drain.attempt, Left(failure))
+    yield ()
+  }
+
   test("batch of heterogeneous methods are dispatched") {
 
     val r1 = mkJrpcRequest("method1", id = 1)

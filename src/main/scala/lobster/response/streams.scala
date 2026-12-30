@@ -96,8 +96,11 @@ private[lobster] def responseMember(
 /**
  * fs2 [[Pipe]] that incrementally scans a raw byte stream and emits [[ResponseFrame]]s.
  */
-private[response] def decode: Pipe[IO, Byte, ResponseFrame] =
+private[response] def decode: Pipe[IO, Byte, ResponseFrame] = input =>
+  // A mutable ScanSession belongs to one consumption, even when the same stream is replayed.
+  Stream.suspend(decodeOnce(input))
 
+private def decodeOnce(input: Stream[IO, Byte]): Stream[IO, ResponseFrame] =
   def isHeaderPassed(acc: Acc): Boolean = acc.resultState == ResultState.NonNull
 
   def isErrorHeaderPassed(acc: Acc): Boolean = acc.errorNonNull && acc.errorCode.isDefined
@@ -310,7 +313,7 @@ private[response] def decode: Pipe[IO, Byte, ResponseFrame] =
         else Pull.raiseError(JsonScanException("invalid wire response stream: finished mid-object"))
     }
 
-  stream => go(stream, StreamState.Header(Chunk.empty), initialState).stream
+  go(input, StreamState.Header(Chunk.empty), initialState).stream
 
 /**
  * Recovers from an error of a response stream only between two response objects.

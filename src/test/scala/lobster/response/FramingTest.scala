@@ -18,6 +18,7 @@ import lobster.JrpcErrors
 import lobster.RequestID
 import lobster.ResponseFrame
 import lobster.Shape
+import lobster.Version
 
 class FramingTest extends munit.CatsEffectSuite:
   import ResponseStream.RequestOutcome
@@ -28,6 +29,21 @@ class FramingTest extends munit.CatsEffectSuite:
   private val end    = Fixtures.bodyEnd(bytes, id)
   private val head   = ResponseFrame.Header(Chunk.empty, IDContext.Pending)
   private val prefix = ResponseFrame.Header(Chunk.array("{broken".getBytes("UTF-8")), IDContext.Absent)
+
+  test("a decoded response can be reused after stopping mid-string and merged with itself") {
+    val json          = """{"jsonrpc":"2.0","id":1,"result":"hello"}"""
+    val (first, last) = json.splitAt(json.indexOf("llo"))
+    val input = Stream.chunk(Chunk.array(first.getBytes("UTF-8"))) ++ Stream.chunk(Chunk.array(last.getBytes("UTF-8")))
+    val response = ResponseStream.decode(input, Version.V2, None)
+    for
+      header <- TestStream.inspect(response).take(1).compile.lastOrError
+      _ = assertEquals(header.bytes.toList, first.getBytes("UTF-8").toList)
+      replay <- response.collectSuccessful(1024).compile.toList
+      both   <- ResponseStream.merge(List(response, response)).collectSuccessful(1024).compile.toList
+    yield
+      assertEquals(replay.map(r => new String(r.bytes, "UTF-8")), List(json))
+      assertEquals(both.map(r => new String(r.bytes, "UTF-8")), List(json, json))
+  }
 
   test("chunk boundaries cannot change collected bytes, metadata or metrics after an interrupted object") {
     val metadata = Some(Chunk.singleton(1.toByte))

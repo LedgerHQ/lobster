@@ -17,8 +17,8 @@ private def dispatchBatch(req: RPCRequest)(resolve: WireRequest => Remote): Resp
       case None       => Some(RequestBody.single(r))
       case Some(body) => Some(body.prepend(r))
 
-  if groups.size == 1 then groups.head._1(req)
-  else ResponseStream.merge(groups.toList.map((remote, batch) => remote(req.withBody(batch))))
+  if groups.size == 1 then ResponseStream.defer(groups.head._1(req))
+  else ResponseStream.merge(groups.toList.map((remote, batch) => ResponseStream.defer(remote(req.withBody(batch)))))
 
 class MethodSwitch(dispatch: Map[RpcMethod, Remote], default: Remote, check: Check) extends Remote:
 
