@@ -122,6 +122,9 @@ enum Transport:
 final case class StoreCall(cacheName: String, keep: Option[StoredResponse] = None)
 final case class StoredResponse(entry: Store.Entry, expiry: Deadline)
 
+enum ResponseExpectation:
+  case Required, Optional
+
 final case class RPCRequest(
     body: WireBody,
     metadata: Map[String, String] = Map.empty,
@@ -130,6 +133,9 @@ final case class RPCRequest(
     store: Option[StoreCall] = None
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
+
+  def responseExpectation: ResponseExpectation =
+    if store.exists(_.keep.isDefined) then ResponseExpectation.Optional else ResponseExpectation.Required
 
   def withBody(body: RequestBody): RPCRequest = copy(body = WireBody.Built(body))
 

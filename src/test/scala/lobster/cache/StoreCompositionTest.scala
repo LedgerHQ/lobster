@@ -233,6 +233,24 @@ class StoreCompositionTest extends CatsEffectSuite {
     yield ()
   }
 
+  test("OutlierDetection accepts a silent store write and counts a failed write") {
+    val entry = Store.Entry("""{"id":1,"result":1}""".getBytes("UTF-8"), (1, 7))
+    val write = batch(1 -> "a").copy(store = Some(StoreCall("cache", Some(StoredResponse(entry, 1.minute.fromNow)))))
+    fakeStore().flatMap { store =>
+      OutlierDetection.make(store, consecutiveFailures = 1).use { guarded =>
+        for
+          _       <- guarded(write).drain
+          healthy <- guarded.healthCheck.get
+          _       <- store.failing.set(true)
+          _       <- guarded(write).drain
+          after   <- guarded.healthCheck.get
+        yield
+          assert(healthy, "a successful write has no response")
+          assert(!after, "a failed write must still eject the store")
+      }
+    }
+  }
+
   test("OutlierDetection ejects a store that fails to read, even if it still writes") {
     for
       store <- fakeStore()
