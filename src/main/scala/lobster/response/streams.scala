@@ -132,17 +132,15 @@ private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit
       !cont.previousKey.isDefined || cont.previousKey.get != "result" || keyAt < 0
     then false
     else
-      val slice                                               = obj.toArraySlice
-      val arr                                                 = slice.values
-      val end                                                 = slice.offset + slice.length
+      // Inspect the key and delimiter without flattening a fragmented header.
       @tailrec def scan(i: Int, afterColon: Boolean): Boolean =
-        if i >= end then false
+        if i >= obj.size then false
         else
-          val b = arr(i)
+          val b = obj(i)
           if !afterColon then scan(i + 1, b == ':')
           else if b == ' ' || b == '\n' || b == '\r' || b == '\t' then scan(i + 1, afterColon = true)
           else b == '"'
-      scan(slice.offset + keyAt, afterColon = false)
+      scan(keyAt, afterColon = false)
 
   val session      = NonBlockingJsonScanner.ScanSession(responseMember)
   val initialState = session.initialState
@@ -166,9 +164,9 @@ private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit
       state: CutResult.Continue
   ): Pull[IO, ResponseFrame, Unit] =
     stream.pull.uncons.flatMap {
-      case Some((head, tail)) =>
-        val chunkSlice = head.toArraySlice
-        session.feeder.feedInput(chunkSlice.values, chunkSlice.offset, chunkSlice.offset + chunkSlice.length)
+      case Some((inputChunk, tail)) =>
+        val head = inputChunk.toArraySlice
+        session.feeder.feedInput(head.values, head.offset, head.offset + head.length)
 
         /**
          * Extracts and emits all complete JSON objects from the current chunk, advancing
@@ -236,7 +234,7 @@ private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
               val overLimit = pending.size.toLong + remaining.size > bufferLimit.bytes
-              val header    = pending ++ remaining
+              val header    = ResponseStream.appendBytes(pending, remaining)
               if isHeaderPassed(cont.acc) || isStringResultStarted(cont, header) then
                 emitAnd(out, ResponseFrame.Header(header, idContextOf(cont))) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
@@ -283,7 +281,7 @@ private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit
               val slice = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
               if isHeaderPassed(acc) then
                 // Include an ID completed in this slice even if an earlier chunk only held "{".
-                val headerChunk         = pending ++ slice.dropRight(1)
+                val headerChunk         = ResponseStream.appendBytes(pending, slice.dropRight(1))
                 val bodyEndChunk        = slice.takeRight(1)
                 val headerId: IDContext = acc.id match
                   case ctx: IDContext.Found if ctx.to <= headerChunk.size => ctx
@@ -405,13 +403,6 @@ private[response] def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]]
     case many        => Chunk.concat(many.reverse)
 
   @tailrec
-  def collectSingle(chunk: Chunk[ResponseFrame], idx: Int, parts: List[Chunk[Byte]]): Chunk[Byte] =
-    if idx >= chunk.size then concatReversed(parts)
-    else
-      val bytes = wireBytes(chunk(idx))
-      collectSingle(chunk, idx + 1, if bytes.nonEmpty then bytes :: parts else parts)
-
-  @tailrec
   def collectMultiple(
       chunk: Chunk[ResponseFrame],
       idx: Int,
@@ -436,7 +427,7 @@ private[response] def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]]
           .collect:
             case chunk if chunk.nonEmpty =>
               if chunk.size == 1 then wireBytes(chunk(0))
-              else collectSingle(chunk, 0, Nil)
+              else chunk.foldLeft(Chunk.empty[Byte])((acc, frame) => ResponseStream.appendBytes(acc, wireBytes(frame)))
           .filter(_.nonEmpty)
 
     case Shape.Multiple =>

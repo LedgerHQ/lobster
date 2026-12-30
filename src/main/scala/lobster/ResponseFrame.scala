@@ -137,7 +137,12 @@ object ResponseFrame:
 
   def spliceId(chunk: Chunk[Byte], from: Int, to: Int, id: RequestID): (Chunk[Byte], IDContext.Found) =
     val newId   = idTokenBytes(id)
-    val patched = chunk.take(from) ++ Chunk.array(newId) ++ chunk.drop(to)
+    val patched = chunk match
+      case Chunk.ArraySlice(bytes, offset, size)
+          if to - from == newId.length && IDContext.validBounds(from, to, size) &&
+            java.util.Arrays.equals(bytes, offset + from, offset + to, newId, 0, newId.length) =>
+        chunk
+      case _ => chunk.take(from) ++ Chunk.array(newId) ++ chunk.drop(to)
     (patched, IDContext.Found(id, from, from + newId.length))
 
   /**
@@ -225,7 +230,7 @@ package response {
               val localToL   = ctx.to.toLong - baseOffset
               if localFromL >= 0L && localFromL <= localToL && localToL <= bufferedBytes then
                 val (patched, localNewCtx) =
-                  spliceId(Chunk.concat(frames.map(_.bytes)), localFromL.toInt, localToL.toInt, targetId)
+                  spliceId(ResponseStream.frameBytes(frames), localFromL.toInt, localToL.toInt, targetId)
                 val globalNewCtx: IDContext.Found =
                   IDContext(targetId, ctx.from, ctx.from + (localNewCtx.to - localNewCtx.from))
                 Some((patched, globalNewCtx))

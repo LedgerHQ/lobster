@@ -101,6 +101,66 @@ class FramingTest extends munit.CatsEffectSuite:
       assertEquals(both.map(r => new String(r.bytes, "UTF-8")), List(json, json))
   }
 
+  test("collection and encoding reuse contiguous slices of a complete response") {
+    (0 to bytes.length).toList.traverse_ { at =>
+      val chunk    = Chunk.ArraySlice(bytes)
+      val input    = Stream.chunk(chunk.take(at)) ++ Stream.chunk(chunk.drop(at))
+      val response = ResponseStream.decode(input, Version.V2, None)
+      for
+        hit  <- response.collectSuccessful(bytes.length.toLong).compile.lastOrError
+        wire <- response.encode(Shape.Single).compile.toList
+      yield
+        assert(hit.bytes eq bytes, s"cache split at $at")
+        assertEquals(wire.flatMap(_.toList), bytes.toList)
+        assert(wire.forall(_.toArraySlice.values eq bytes), s"wire split at $at")
+    }
+  }
+
+  test("a batch slice stays shared on the wire but the cache retains only its object") {
+    val batch    = s"[${new String(bytes, "UTF-8")}]".getBytes("UTF-8")
+    val response = ResponseStream.decode(Stream.chunk(Chunk.ArraySlice(batch)), Version.V2, None)
+    for
+      hit  <- response.collectSuccessful(bytes.length.toLong).compile.lastOrError
+      wire <- response.encode(Shape.Single).compile.lastOrError
+    yield
+      assertEquals(hit.bytes.toList, bytes.toList)
+      assert(wire.toArraySlice.values eq batch)
+      assertEquals(wire.toArraySlice.offset, 1)
+      assertEquals(wire.toList, bytes.toList)
+  }
+
+  test("collection skips gaps between slices of the same array") {
+    val at     = bytes.length / 2
+    val padded = bytes.take(at) ++ Array(0.toByte) ++ bytes.drop(at)
+    val chunk  = Chunk.ArraySlice(padded)
+    val frames = List(ResponseFrame.Header(chunk.take(at), IDContext.Pending), end.copy(chunk = chunk.drop(at + 1)))
+    TestStream(Stream.emits(frames)).collectSuccessful(bytes.length.toLong).compile.lastOrError.map { hit =>
+      assertEquals(hit.bytes.toList, bytes.toList)
+    }
+  }
+
+  test("a cache hit with the same ID reuses the stored bytes") {
+    val ctx = Fixtures.idContextOf(bytes, id)
+    val hit = ResponseStream.withId(id, bytes, (ctx.from, ctx.to), None)
+    hit.encode(Shape.Single).compile.lastOrError.map(chunk => assert(chunk.toArraySlice.values eq bytes))
+  }
+
+  test("rewriting an ID across two arrays keeps the original prefix and suffix") {
+    val ctx           = Fixtures.idContextOf(bytes, id)
+    val (left, right) = bytes.splitAt(ctx.from + 2)
+    val frames = List(ResponseFrame.Header(Chunk.array(left), IDContext.Pending), end.copy(chunk = Chunk.array(right)))
+    for
+      hit  <- TestStream(Stream.emits(frames)).collectSuccessful(bytes.length.toLong).compile.lastOrError
+      wire <- hit.replay(RequestID.Num(99)).encode(Shape.Single).compile.lastOrError
+    yield
+      assertEquals(new String(wire.toArray, "UTF-8"), """{"jsonrpc":"2.0","id":99,"result":42}""")
+      wire match
+        case parts: Chunk.Queue[Byte] =>
+          assert(parts.chunks.head.toArraySlice.values eq left)
+          assert(parts.chunks.last.toArraySlice.values eq right)
+        case _ => fail("expected the original slices around the replacement ID")
+  }
+
   test("chunk boundaries cannot change collected bytes, metadata or metrics after an interrupted object") {
     val metadata = Some(Chunk.singleton(1.toByte))
     val frames   = List(prefix, head, end.copy(metadata = metadata))

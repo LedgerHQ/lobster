@@ -56,12 +56,31 @@ object ResponseStream:
     case Success(id: IDContext.Final, bytes: Long)
     case Failure(id: IDContext.Final, error: ErrorContext)
 
+  // The decoder splits even a complete object before its closing brace. Rejoin adjacent
+  // slices as a view and let FS2 keep unrelated fragments in a queue until a copy is needed.
+  private[response] def appendBytes(left: Chunk[Byte], right: Chunk[Byte]): Chunk[Byte] =
+    (left, right) match
+      case (Chunk.ArraySlice(a, start, size), Chunk.ArraySlice(b, offset, length))
+          if (a eq b) && start + size == offset =>
+        Chunk.ArraySlice(a, start, size + length)
+      case _ => left ++ right
+
+  private[response] def frameBytes(frames: Vector[ResponseFrame]): Chunk[Byte] =
+    frames.foldLeft(Chunk.empty[Byte])((acc, frame) => appendBytes(acc, frame.bytes))
+
+  // Only a whole array can be retained without pinning unrelated objects from a batch.
+  private[response] def cacheBytes(frames: Vector[ResponseFrame]): Array[Byte] =
+    frameBytes(frames).compact.values
+
   final class Collected private[response] (
       private[response] val frames: Vector[ResponseFrame],
       val id: IDContext.Found,
       val metadata: Option[Chunk[Byte]]
   ):
-    def bytes: Array[Byte]                        = Chunk.concat(frames.map(_.bytes)).toArray
+    /**
+     * Read-only: the array can be shared with replay and the original response.
+     */
+    def bytes: Array[Byte]                        = cacheBytes(frames)
     def replay(target: RequestID): ResponseStream =
       Stream.emits(frames).through(rewriteId[IO](id.value, target))
 

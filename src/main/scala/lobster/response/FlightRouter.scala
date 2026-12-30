@@ -127,6 +127,9 @@ object FlightRouter:
     case Complete(target: Target)
     case Fail(target: Target, err: Throwable)
 
+  /**
+   * Store callbacks must treat the payload as read-only. Subscribers can share its array.
+   */
   type StoreFn = (RequestID, Array[Byte], IDContext.Found, Option[Chunk[Byte]]) => IO[Unit]
 
   private def stepResultAcc(
@@ -441,7 +444,7 @@ object FlightRouter:
       case Action.Evict(t)                   => t.writer.evict
       case Action.Store(t, frames, bytes, e) =>
         e.validId(bytes, t.id).traverse_ { ctx =>
-          store(t.id, Chunk.concat(frames.map(_.bytes)).toArray, ctx, e.metadata).attempt.void
+          store(t.id, ResponseStream.cacheBytes(frames), ctx, e.metadata).attempt.void
         }
       case Action.Publish(t, frame) => t.writer.publish(frame)
       case Action.Complete(t)       => t.writer.complete

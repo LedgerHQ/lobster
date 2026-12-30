@@ -521,6 +521,24 @@ class FlightRouterTest extends CatsEffectSuite:
     }
   }
 
+  test("route: store reuses a whole response array and detaches a batch member") {
+    val bytes = bodyEnd(Some(1)).bytes.toArray
+    val batch = s"[${new String(bytes, UTF_8)}]".getBytes(UTF_8)
+    List(bytes, batch).traverse_ { input =>
+      val response = ResponseStream.decode(Stream.chunk(Chunk.ArraySlice(input)), Version.V2, None)
+      for
+        subs        <- SignallingRef[IO].of(1)
+        (target, _) <- recordingTarget(1, subs)
+        stored      <- Deferred[IO, Array[Byte]]
+        store: StoreFn = (_, payload, _, _) => stored.complete(payload).void
+        _ <- FlightRouter.route(NonEmptyList.one(target), response, bytes.length.toLong, shouldStore = true, store)
+        payload <- stored.tryGet.map(_.getOrElse(fail("expected a stored response")))
+      yield
+        assertEquals(payload.toList, bytes.toList)
+        assertEquals(payload eq input, input eq bytes)
+    }
+  }
+
   test("route: publishes valid JSON frames, invokes store with valid JSON, and completes targets") {
     for
       subs      <- SignallingRef[IO].of(1)
