@@ -19,6 +19,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+          cache: sbt
 
       - name: Setup sbt
         uses: sbt/setup-sbt@v1.6.1
@@ -30,4 +31,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: sbom
-          path: target/*.bom.json
+          # sbt 2 writes task outputs below target/out/ rather than directly in target/.
+          path: target/**/*.bom.json

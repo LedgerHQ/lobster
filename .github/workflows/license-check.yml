@@ -19,6 +19,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+          cache: sbt
 
       - name: Setup sbt
         uses: sbt/setup-sbt@v1.6.1
