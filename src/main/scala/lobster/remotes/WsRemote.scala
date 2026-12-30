@@ -152,7 +152,8 @@ final private class WsUpstream(
     nextId: Ref[IO, Int],
     name: String,
     requestTimeout: FiniteDuration,
-    origin: Option[Chunk[Byte]]
+    origin: Option[Chunk[Byte]],
+    bufferLimit: ResponseBufferLimit
 ):
   private val printer = Printer.noSpaces
 
@@ -180,7 +181,8 @@ final private class WsUpstream(
 
     exchange.respond {
       case Left(error)  => ResponseStream.errors(List(wire.id), error, ErrorSource.Transport(error.message))
-      case Right(inbox) => ResponseStream.decode(inbox.channel.stream.flatMap(Stream.chunk), Version.V2, origin)
+      case Right(inbox) =>
+        ResponseStream.decode(inbox.channel.stream.flatMap(Stream.chunk), Version.V2, origin, bufferLimit)
     }
 
   private def nextFragment: IO[Option[Fragment]] =
@@ -319,7 +321,8 @@ final class WsRemote(
     check: Check,
     name: String,
     requestTimeout: FiniteDuration,
-    exposeMetadata: Boolean = false
+    exposeMetadata: Boolean = false,
+    bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
 ) extends Remote:
 
   private val key = WsSession.Key[WsUpstream]()
@@ -374,7 +377,7 @@ final class WsRemote(
         .map(_._1)
       pending <- IO.ref(Option(Map.empty[RequestID, Inbox])).toResource
       nextId  <- IO.ref(0).toResource
-      upstream = WsUpstream(conn, pending, nextId, name, requestTimeout, origin)
+      upstream = WsUpstream(conn, pending, nextId, name, requestTimeout, origin, bufferLimit)
       _ <- upstream
         .read(downstream)
         .guaranteeCase {

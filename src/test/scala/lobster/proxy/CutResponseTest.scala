@@ -177,6 +177,18 @@ class CutResponseTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("recovery consumes one occurrence of a repeated ID per complete response") {
+    val repeated = s"[$single,$single]"
+    stackWith(FailsAfterFirst).use { (client, port) =>
+      post(client, port, repeated).map { result =>
+        val replies =
+          result.toOption.flatMap(io.circe.parser.parse(_).flatMap(_.as[List[Json]]).toOption).getOrElse(Nil)
+        assertEquals(replies.map(_.hcursor.get[Int]("id")), List(Right(1), Right(1)), result)
+        assertEquals(replies.map(_.hcursor.downField("error").succeeded), List(false, true))
+      }
+    }
+  }
+
   test("an error of the remote before any byte answers the request with its own id") {
     stackWith(FailsAtOnce).use { (client, port) =>
       post(client, port, single).map { result =>

@@ -57,7 +57,7 @@ class SimpleInterpreter(
           .run(base)
           .use { response =>
             if response.status == Status.Ok then
-              ResponseStream.decode(response.body, Version.V2, None).completions.compile.last.map {
+              ResponseStream.decode(response.body, Version.V2, None, bufferLimit).completions.compile.last.map {
                 case Some(ResponseStream.Completion.Success(_, _)) => true
                 case _                                             => false
               }
@@ -138,7 +138,8 @@ class SimpleInterpreter(
           meter,
           remote.name,
           exposeMetadata,
-          remote.retries
+          remote.retries,
+          bufferLimit
         )
       )
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, http))
@@ -157,7 +158,8 @@ class SimpleInterpreter(
         check,
         remote.name,
         remote.timeout.getOrElse(WsRemote.defaultTimeout),
-        exposeMetadata
+        exposeMetadata,
+        bufferLimit
       )
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, ws))
     yield instr

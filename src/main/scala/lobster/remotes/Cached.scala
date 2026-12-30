@@ -114,7 +114,12 @@ class Cached private (
       def save(id: RequestID, bytes: Array[Byte], ctx: IDContext.Found, meta: Option[Chunk[Byte]]) =
         storeIfEnabled(keyById(id), bytes, ctx, meta)
 
-      val flights = router.run(items.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
+      // Only one subscription per key can make progress while this batch writes an object.
+      val leaders    = items.distinctBy(wr => keyById(wr.id))
+      val duplicates =
+        if leaders.size == items.size then Map.empty[Key, List[WireRequest]]
+        else items.groupBy(wr => keyById(wr.id)).view.mapValues(_.tail).toMap
+      val flights = router.run(leaders.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
         readCache(jobs.toList.map(job => keyById(job.id)))
           .flatMap(entries =>
             jobs.traverse { job =>
@@ -146,11 +151,11 @@ class Cached private (
           }
       }
       flights.respond { results =>
-        ResponseStream.merge(items.zip(results).map {
-          case (_, Result.Fill(stream))      => stream
-          case (w, Result.Joined(_, stream)) =>
+        def response(w: WireRequest, result: Result[RequestID, ResponseStream]): ResponseStream = result match
+          case Result.Fill(stream)      => stream
+          case Result.Joined(_, stream) =>
             instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute).thenRespond(stream)
-          case (w, Result.Bypass) =>
+          case Result.Bypass =>
             val key = keyById(w.id)
             readCache(List(key)).respond { entries =>
               entries.get(key) match
@@ -163,6 +168,14 @@ class Cached private (
                     writeThrough(reqFor(NonEmptyList.one(w)))
                   }
             }
+        ResponseStream.merge(leaders.zip(results).map { (leader, result) =>
+          val stream = response(leader, result)
+          duplicates.getOrElse(keyById(leader.id), Nil) match
+            case Nil  => stream
+            case rest =>
+              instruments
+                .recordCacheOutcome(rest, CacheOutcome.Coalesced, nameAttribute)
+                .thenRespond(stream.replayForDuplicates(leader.id, rest.map(_.id), bufferLimit))
         })
       }
 

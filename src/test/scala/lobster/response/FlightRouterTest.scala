@@ -8,6 +8,7 @@ import cats.data.NonEmptyList
 import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.Ref
+import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Stream
 import fs2.concurrent.SignallingRef
@@ -461,6 +462,30 @@ class FlightRouterTest extends CatsEffectSuite:
         def abort: IO[Unit]                     = closeOnce(WriterEvent.Aborted)
         def subscribers: Stream[IO, Int]        = subs.discrete
       (Target(RequestID.Num(id), writer), log)
+
+  test("an ID-first result over the routing limit streams at every input split") {
+    val json  = s"""{"id":1,"result":"${"x" * 80}"}"""
+    val bytes = json.getBytes(UTF_8)
+    (0 to bytes.length).toList.traverse_ { at =>
+      val input = Stream.chunk(Chunk.array(bytes.take(at))) ++ Stream.chunk(Chunk.array(bytes.drop(at)))
+      for
+        subs      <- SignallingRef[IO].of(1)
+        (t1, log) <- recordingTarget(1, subs)
+        (t2, _)   <- recordingTarget(2, subs)
+        _         <- FlightRouter.route(
+          NonEmptyList.of(t1, t2),
+          ResponseStream.decode(input, Version.V2, None),
+          32L,
+          false,
+          (_, _, _, _) => IO.unit,
+          maxBufferBytes = 32L
+        )
+        events <- log.get
+      yield
+        assertEquals(events.last, WriterEvent.Completed, s"split at $at")
+        assertEquals(events.collect { case WriterEvent.Published(f) => f.bytes.toList }.flatten, bytes.toList)
+    }
+  }
 
   test("route: publishes valid JSON frames, invokes store with valid JSON, and completes targets") {
     for

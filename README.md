@@ -295,6 +295,10 @@ The cache has a separate storage budget. Lobster can stream larger responses wit
 If an error exceeds the limit, `Failover` forwards the original error without retrying.
 If Lobster must buffer a batch response until it finds the ID, exceeding the limit fails that call.
 
+When several calls in one HTTP batch share a cache key, `Cache` can send one request to the node.
+If the response exceeds the replay limit, the first call still receives the response.
+Each duplicate receives a JSON-RPC error with its own ID. `Cache` does not repeat the upstream request.
+
 #### Remote Configuration Structure
 
 ```toml

@@ -193,11 +193,10 @@ object LobsterServer {
 
   // Answers each request id not answered yet with an error. When every id is answered, the
   // response is complete: the error is only logged.
-  private def onErrorEmitFailure(uri: String, body: RequestBody, userAgent: UserAgent, answered: Set[RequestID])(
+  private def onErrorEmitFailure(uri: String, body: RequestBody, userAgent: UserAgent, pending: List[RequestID])(
       error: Throwable
   ): ResponseStream =
-    val pending = body.toList.map(_.id).filterNot(answered)
-    val log     = warn(
+    val log = warn(
       withUserAgent(userAgent)(
         s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri (${pending.size} ids not answered)"
       ),
@@ -300,7 +299,9 @@ object LobsterServer {
                 val body   = frontend
                   .remote(rpcReq)
                   .observeCompleted(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
-                  .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))
+                  .recoverBetweenObjects(request)((e, pending) =>
+                    onErrorEmitFailure(uri, request, userAgent, pending)(e)
+                  )
                   .encode(request.shape)
                   .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
                 sampler.record(request) *>
@@ -391,7 +392,7 @@ object LobsterServer {
             .through(wsMessage)
           val failure = (e: Throwable) =>
             output.send(
-              onErrorEmitFailure(path, body, userAgent, Set.empty)(e)
+              onErrorEmitFailure(path, body, userAgent, List(body.values.head.id))(e)
                 .encode(Shape.Single)
                 .map(f => WebSocketFrame.Text(f.toByteVector))
             )

@@ -31,7 +31,8 @@ class HttpRemote(
     name: String,
     exposeMetadata: Boolean = false,
     httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long],
-    retries: Int = HttpRemote.defaultRetries
+    retries: Int = HttpRemote.defaultRetries,
+    bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
 ) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
 
@@ -40,11 +41,9 @@ class HttpRemote(
       Chunk.array(s""", "__metadata": {"__lobster_origin": "$name"}""".getBytes("UTF-8"))
     )
 
-  private def makeError(req: HttpRequest, message: String, data: Json, source: ErrorSource)(
-      answered: Set[RequestID]
-  ): ResponseStream =
+  private def makeError(pending: List[RequestID], message: String, data: Json, source: ErrorSource): ResponseStream =
     val error = JrpcErrors.internalError(message, data.some)
-    ResponseStream.errors(req.body.toList.map(_.id).filterNot(answered), error, source)
+    ResponseStream.errors(pending, error, source)
 
   // Bracket-safe: release is bound to the fs2 scope (via `Stream.resource` in `call`), so it runs on
   // every exit incl. cancellation — unlike manual allocation, whose release was lost on a
@@ -98,27 +97,27 @@ class HttpRemote(
   def call(req: HttpRequest, retries: Int): ResponseStream =
     acquire(req, retries)
       .respond { response =>
-        val decoded = ResponseStream.decode(response.body, version, originMetaBytes)
+        val decoded = ResponseStream.decode(response.body, version, originMetaBytes, bufferLimit)
         if response.status.isSuccess then decoded
         else
           val httpSource = ErrorSource.UpstreamHttp(response.status.code, response.status.reason)
           // Retag decoded JSON-RPC errors on non-2xx responses with UpstreamHttp so downstream
           // routing/outlier-detection sees the HTTP failure status (while preserving the JSON-RPC
           // error code on ErrorContext for `jrpcErrorCodes` matching).
-          def fallback(answered: Set[RequestID]) = makeError(
-            req,
-            s"Upstream returned ${response.status.code}",
-            Json.fromString(response.status.reason),
-            httpSource
-          )(answered)
           // Same rule as below: only the ids not answered yet, and an error inside an object goes on.
           decoded
             .withErrorSource(httpSource)
-            .recoverBetweenObjects((_, answered) => fallback(answered))
-            .ifEmpty(fallback(Set.empty))
+            .recoverBetweenObjects(req.body.parsed) { (_, pending) =>
+              makeError(
+                pending,
+                s"Upstream returned ${response.status.code}",
+                Json.fromString(response.status.reason),
+                httpSource
+              )
+            }
       }
       // Only the ids not answered yet get an error. An error inside a response object goes on.
-      .recoverBetweenObjects { (e, answered) =>
+      .recoverBetweenObjects(req.body.parsed) { (e, pending) =>
         val (log, failed) = e match
           case NonFatal(e) =>
             (
@@ -129,21 +128,21 @@ class HttpRemote(
                 )
               ),
               makeError(
-                req,
+                pending,
                 "Lobster upstream call failed",
                 e.toString.asJson,
                 ErrorSource.Transport(e.toString)
-              )(answered)
+              )
             )
           case fatal =>
             (
               error(s"[remote $uri] Unrecoverable error", fatal),
               makeError(
-                req,
+                pending,
                 "Lobster internal error",
                 fatal.toString.asJson,
                 ErrorSource.Lobster(fatal.toString)
-              )(answered)
+              )
             )
         log.thenRespond(failed)
       }
@@ -167,7 +166,8 @@ object HttpRemote:
       meter: Meter[IO],
       name: String,
       exposeMetadata: Boolean = false,
-      retries: Int = defaultRetries
+      retries: Int = defaultRetries,
+      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Resource[IO, HttpRemote] =
     Resource
       .eval(
@@ -179,4 +179,4 @@ object HttpRemote:
           .withUnit("ms")
           .create
       )
-      .map(ttfb => new HttpRemote(client, uri, check, version, name, exposeMetadata, ttfb, retries))
+      .map(ttfb => new HttpRemote(client, uri, check, version, name, exposeMetadata, ttfb, retries, bufferLimit))

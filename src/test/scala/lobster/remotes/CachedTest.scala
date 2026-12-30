@@ -1181,6 +1181,39 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("an oversized intra-batch replay preserves the leader and fails only the duplicate without retrying") {
+    val first     = mkJrpcRequest("getBlock", id = 1)
+    val duplicate = mkJrpcRequest("getBlock", id = 2)
+    val request   = httpRequestOf(RequestBody.multiple(NonEmptyList.of(first, duplicate)))
+    val prefix    = """{"id":1,"result":""""
+    val result    = "x" * 128
+    val limit     = ResponseBufferLimit.fromBytes(32).fold(fail(_), identity)
+    ResponseCache.of(cacheDesc).use { cache =>
+      for
+        sent <- IO.ref(List.empty[RequestID])
+        inner = new Remote:
+          def healthCheck: Check                     = Check.always
+          def apply(req: RPCRequest): ResponseStream =
+            val parts = List(prefix, result, """"}""")
+            val bytes = Stream.emits(parts).flatMap(s => Stream.chunk(Chunk.array(s.getBytes("UTF-8"))))
+            sent.update(_ ++ req.body.toList.map(_.id)).thenRespond(ResponseStream.decode(bytes, Version.V2, None))
+        replies <- Cached.resource(inner, cache, ttl, "test", bufferLimit = limit).use { cached =>
+          cached(request).completions.compile.toList
+        }
+        upstream <- sent.get
+      yield
+        assertEquals(upstream, List(first.id))
+        assertEquals(
+          replies.collect { case ResponseStream.Completion.Success(ctx: IDContext.Found, _) => ctx.value },
+          List(first.id)
+        )
+        assertEquals(
+          replies.collect { case ResponseStream.Completion.Failure(ctx: IDContext.Found, _) => ctx.value },
+          List(duplicate.id)
+        )
+    }
+  }
+
   test("intra-batch duplicate with multi-chunk ID-first response does not deadlock on output permit") {
     import cats.effect.Deferred
 
@@ -1583,7 +1616,7 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("a coalesced HTTP error uses the configured response buffer limit for ID rewriting") {
+  test("a coalesced HTTP error replays at the limit and isolates an oversized duplicate") {
     val error = ResponseFrame.lobsterErrorResponse(RequestID.Num(1), JrpcError(-32000, "boom", None))
     val inner = new Remote:
       def healthCheck: Check                     = Check.always
@@ -1600,12 +1633,23 @@ class CachedTest extends munit.CatsEffectSuite {
     ResponseCache.of(cacheDesc).use { cache =>
       def run(bytes: Long) =
         val limit = ResponseBufferLimit.fromBytes(bytes).fold(fail(_), identity)
-        Cached.resource(inner, cache, ttl, "test", bufferLimit = limit).use(_(request).drain)
+        Cached.resource(inner, cache, ttl, "test", bufferLimit = limit).use { cached =>
+          cached(request).completions
+            .collect { case ResponseStream.Completion.Failure(ctx: IDContext.Found, err) =>
+              ctx.value -> err
+            }
+            .compile
+            .toList
+        }
 
       for
-        _    <- run(error.byteSize)
-        over <- run(error.byteSize - 1L).attempt
-      yield assert(over.left.exists(_.getMessage.contains("maxResponseBufferBytes")), over.toString)
+        exact <- run(error.byteSize)
+        over  <- run(error.byteSize - 1L)
+      yield
+        assertEquals(exact, calls.toList.map(_.id -> error.error))
+        assertEquals(over.map(_._1), calls.toList.map(_.id))
+        assertEquals(over.head._2, error.error)
+        assert(over.last._2.message.exists(_.contains("maxResponseBufferBytes")))
     }
   }
 

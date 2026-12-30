@@ -16,6 +16,7 @@ import lobster.Fixtures
 import lobster.IDContext
 import lobster.JrpcErrors
 import lobster.RequestID
+import lobster.ResponseBufferLimit
 import lobster.ResponseFrame
 import lobster.Shape
 import lobster.Version
@@ -29,6 +30,61 @@ class FramingTest extends munit.CatsEffectSuite:
   private val end    = Fixtures.bodyEnd(bytes, id)
   private val head   = ResponseFrame.Header(Chunk.empty, IDContext.Pending)
   private val prefix = ResponseFrame.Header(Chunk.array("{broken".getBytes("UTF-8")), IDContext.Absent)
+
+  test("an empty response fails the request and cannot be encoded as a single object") {
+    for
+      outcome <- Deferred[IO, RequestOutcome]
+      _       <- ResponseStream.empty.observeRequest(_ => false)(outcome.complete(_).void).drain
+      result  <- outcome.get
+      encoded <- ResponseStream.empty.encode(Shape.Single).compile.drain.attempt
+    yield
+      assertEquals(result, RequestOutcome.Failed)
+      assert(encoded.isLeft)
+  }
+
+  test("a batch without its closing bracket fails even between objects") {
+    val json  = s"[${new String(bytes, "UTF-8")},"
+    val input = Stream.emits(json.getBytes("UTF-8"))
+    ResponseStream.decode(input, Version.V2, None).completions.attempt.compile.toList.map { events =>
+      assertEquals(events.map(_.isRight), List(true, false))
+    }
+  }
+
+  test("error data exceeding the buffer streams before a late error code") {
+    val start                          = """{"id":1,"error":{"data":["""
+    val limit                          = ResponseBufferLimit.fromBytes(start.length).fold(fail(_), identity)
+    val input                          = Stream.emits(start.getBytes("UTF-8")) ++ Stream.emit('1'.toByte)
+    val tail                           = """],"code":-32000,"message":"late"}}"""
+    def decode(rest: Stream[IO, Byte]) = ResponseStream.decode(input ++ rest, Version.V2, None, limit)
+    for
+      first <- TestStream
+        .inspect(decode(Stream.raiseError[IO](new IllegalStateException("waited for code"))))
+        .take(1)
+        .compile
+        .lastOrError
+      frames <- TestStream.inspect(decode(Stream.emits(tail.getBytes("UTF-8")))).compile.toList
+    yield
+      assert(first.isInstanceOf[ResponseFrame.ErrorHeader])
+      assertEquals(first.byteSize, start.length + 1)
+      assertEquals(new String(frames.flatMap(_.bytes.toList).toArray, "UTF-8"), start + "1" + tail)
+      assertEquals(frames.collect { case ResponseFrame.ErrorBodyEnd(_, _, err) => err.code }, List(Some(-32000)))
+  }
+
+  test("an observer failure preserves every preceding completion at any chunk boundary") {
+    val error  = ResponseFrame.lobsterErrorResponse(id, JrpcErrors.internalError("second"))
+    val boom   = new IllegalStateException("observer")
+    val frames = List(end, error, end)
+    (0 to frames.size).toList.traverse_ { at =>
+      val input    = TestStream(Stream.emits(frames.take(at)) ++ Stream.emits(frames.drop(at)))
+      val observed = input.observeCompleted {
+        case _: ResponseStream.Completion.Success => IO.unit
+        case _: ResponseStream.Completion.Failure => IO.raiseError(boom)
+      }
+      TestStream.inspect(observed).attempt.compile.toList.map { output =>
+        assertEquals(output, List(Right(end), Left(boom)), s"split at $at")
+      }
+    }
+  }
 
   test("a decoded response can be reused after stopping mid-string and merged with itself") {
     val json          = """{"jsonrpc":"2.0","id":1,"result":"hello"}"""

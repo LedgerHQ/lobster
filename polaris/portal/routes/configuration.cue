@@ -53,7 +53,7 @@ import (
 								["`parsing`", "`\(D.parsing)`", "Request parser mode (`Strict` or `Lenient`)."],
 								["`cache.maxBytes`", "`\(D.cacheMaxBytes)` (64 MiB)", "Global byte budget for response caches."],
 								["`maxIncomingBatchSize`", "`\(D.maxIncomingBatchSize)`", "Maximum calls per incoming JSON-RPC batch."],
-								["`maxResponseBufferBytes`", "`\(D.maxResponseBufferBytes)`", "Maximum bytes to buffer per JSON-RPC response for failover, caching and batch routing."],
+								["`maxResponseBufferBytes`", "`\(D.maxResponseBufferBytes)`", "Maximum bytes to buffer per JSON-RPC response for decoding, failover, caching and batch routing."],
 							]
 						}
 					}, {
@@ -64,6 +64,10 @@ import (
 							`maxResponseBufferBytes` does not cap total memory use for the batch.
 							With a 64 MiB limit, 100 responses of 10 MiB each are all within the limit.
 							A single 70 MiB response exceeds it.
+
+							When calls in one HTTP batch share an upstream request, `Cache` buffers the response for the duplicates.
+							If the response exceeds the limit, the first call still receives the response.
+							Each duplicate receives a JSON-RPC error with its own ID.
 							"""
 					}]
 				}
