@@ -60,23 +60,33 @@ class PostgresConfigTest extends munit.FunSuite:
     val password = result.toOption
       .flatMap(_.remote.backends.get("db"))
       .collect { case RemoteDesc.Store("shared", pg: StoreStrategyDesc.Postgresql) =>
-        pg.connectionUri.password
+        pg.connectionUri.dataSource.getPassword
       }
-      .flatten
     assertEquals(password, Some("p$1+/"))
   }
 
   test("separate credentials from the JDBC URL and preserve host lists and TLS options") {
-    val uri = PostgresUri.parse("postgres://us%40er:p%3Aw+%2F@h1:5432,h2/db?sslmode=require").fold(fail(_), identity)
-    assertEquals(uri.jdbcUrl, "jdbc:postgresql://h1:5432,h2/db?sslmode=require")
-    assertEquals(uri.user, Some("us@er"))
-    assertEquals(uri.password, Some("p:w+/"))
+    val uri    = PostgresUri.parse("postgres://us%40er:p%3Aw+%2F@h1:5433,h2/db?sslmode=require").fold(fail(_), identity)
+    val source = uri.dataSource
+    assertEquals(source.getServerNames.toList, List("h1", "h2"))
+    assertEquals(source.getPortNumbers.toList, List(5433, 5432))
+    assertEquals(source.getDatabaseName, "db")
+    assertEquals(source.getSslMode, "require")
+    assertEquals(source.getUser, "us@er")
+    assertEquals(source.getPassword, "p:w+/")
+    assert(!source.getURL.contains("@"))
+  }
+
+  test("query credentials reach the driver but stay out of the rendered descriptor") {
     val query =
       PostgresUri.parse("postgresql://db/cache?password=a%2Bb&sslpassword=secret&user=u").fold(fail(_), identity)
-    assertEquals(query.jdbcUrl, "jdbc:postgresql://db/cache")
-    assertEquals(query.dataSource.getPassword, "a+b")
+    val source = query.dataSource
+    assertEquals(source.getPassword, "a+b")
+    assertEquals(source.getUser, "u")
+    assertEquals(source.getSslPassword, "secret")
+    assertEquals(query.toString, "PostgresUri(***)")
+    source.setUser("another")
     assertEquals(query.dataSource.getUser, "u")
-    assertEquals(query.dataSource.getSslPassword, "secret")
   }
 
   test("invalid URI errors omit credentials") {
