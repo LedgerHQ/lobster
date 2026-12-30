@@ -7,11 +7,29 @@
 // @ref: $> mise run dashboards:datadog:copy lobster
 package datadog
 
-import "ledger.com/lobster/polaris/kb/server"
+import (
+	"strings"
+	"ledger.com/lobster/polaris/kb/server"
+)
 
 // @invariant: Every metric referenced in this dashboard MUST exist in serverCatalog.metrics (generated from Scala Instruments).
 // Renaming or removing a metric in Scala + running `mise run docs:gen` immediately fails `cue vet` here.
 let M = {for m in server.serverCatalog.metrics {(m.name): m.name}}
+
+// @invariant: Every catalog metric must appear in a Datadog metric query.
+// Match the full metric name between the aggregator and the tag filter.
+metricChecks: {
+	[string]: true
+	let Queries = strings.Join([
+		for group in dashboards.lobster.groups
+		for widget in group.widgets if widget.definition.requests != _|_
+		for request in widget.definition.requests if request.queries != _|_
+		for q in request.queries if q.data_source == "metrics" {q.query},
+	], "\n")
+	for name in M {
+		"\(name): used in Lobster dashboard": strings.Contains(Queries, ":\(name){")
+	}
+}
 
 // @what: Shared template-variable scopes matching Datadog tag prefixes.
 let Base = "$instance_name,$datacenter"
