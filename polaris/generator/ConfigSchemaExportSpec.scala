@@ -119,6 +119,11 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#CacheBudget", classOf[CacheDesc], None),
       ("#UserAgent", classOf[UserAgentDesc], None),
       ("#SamplerConfig", classOf[SamplerDesc], None),
+      ("#WireRequest", classOf[WireRequest], None),
+      ("#Periodic", classOf[HealthCheckDesc.Periodic], Some("Periodic")),
+      ("#CheckHttp", classOf[HealthCheckActionDesc.CheckHttp], Some("CheckHttp")),
+      ("#CheckJrpc", classOf[HealthCheckActionDesc.CheckJrpc], Some("CheckJrpc")),
+      ("#CheckJrpcWs", classOf[HealthCheckActionDesc.CheckJrpcWs], Some("CheckJrpcWs")),
       ("#WeightedRemote", classOf[WeightedRemote], None),
       ("#SwitchBranch", classOf[SwitchBranch], None),
       ("#QueryParamBranch", classOf[QueryParamBranch], None),
@@ -144,19 +149,25 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#TokenBucket", classOf[BackpressureStrategyDesc.TokenBucket], Some("TokenBucket"))
     )
 
-    specs.map { case (cueDef, cls, disc) =>
+    // Singleton enum cases have no constructor fields. The TOML discriminator is their only key.
+    val constantChecks = List(HealthCheckDesc.AlwaysEnabled, HealthCheckDesc.AlwaysDisabled).map { check =>
+      ConfigStructFact(s"#$check", s"HealthCheckDesc.$check", Some(check.toString), Nil)
+    }
+
+    constantChecks ++ specs.map { case (cueDef, cls, disc) =>
       val simpleName = cls.getName
         .stripPrefix("lobster.desc.")
+        .stripPrefix("lobster.")
         .replace('$', '.')
         .stripSuffix(".")
       val fields = cueDef match
+        // The custom TOML decoder supplies None when params is omitted.
+        case "#WireRequest" =>
+          extractFields(cls).map(f => if f.name == "params" then f.copy(required = false) else f)
         // In TOML/CUE, `remotes` lives on the parent `#LoadBalancer` table while the Scala ADT
         // carries strongly-typed `remotes` inside each `LoadBalancerStrategyDesc` subtype.
         case "#LoadBalancer" =>
-          List(
-            ConfigFieldFact("remotes", "List<WeightedRemote | RemoteDesc>", required = true),
-            ConfigFieldFact("strategy", "LoadBalancerStrategyDesc", required = true)
-          )
+          ConfigFieldFact("remotes", "List<WeightedRemote | RemoteDesc>", required = true) :: extractFields(cls)
         case "#WeightedRoundRobin" | "#PeakEwma" =>
           extractFields(cls).filterNot(_.name == "remotes")
         case _ =>

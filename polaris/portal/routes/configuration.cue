@@ -2,11 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// @what: /configuration/ — Server defaults, admin endpoints, error codes, and OTel metrics catalog (all L1 sourced).
+// @what: /configuration/ — Config fields, server defaults, admin endpoints, error codes, and OTel metrics.
+@experiment(try)
+
 package routes
 
 import (
 	pportal "ledger.com/polaris/portal"
+	"ledger.com/lobster/polaris/kb/config/checks"
 	"ledger.com/lobster/polaris/kb/server"
 	"ledger.com/lobster/polaris/portal/components"
 	"ledger.com/lobster/polaris/portal/content"
@@ -22,10 +25,11 @@ import (
 	}
 
 	let D = server.serverCatalog.defaults
+	let FieldsRef = "cue://ledger.com/lobster/polaris/kb/config/checks/configSchemaCatalog.structs"
 
 	page: pportal.#DocPage & {
 		title:       "Configuration"
-		description: "Server defaults, admin probes, error codes, and OpenTelemetry metrics."
+		description: "Configuration fields, server defaults, admin probes, error codes, and OpenTelemetry metrics."
 		footer:      Intro.footer
 		blocks: [
 			for b in Intro.blocks {b},
@@ -50,6 +54,42 @@ import (
 								["`cache.maxBytes`", "`\(D.cacheMaxBytes)` (64 MiB)", "Global byte budget for response caches."],
 								["`maxIncomingBatchSize`", "`\(D.maxIncomingBatchSize)`", "Maximum calls per incoming JSON-RPC batch."],
 								["`maxResponseBufferBytes`", "`\(D.maxResponseBufferBytes)`", "Maximum bytes to buffer per JSON-RPC response for failover, caching and batch routing."],
+							]
+						}
+					}, {
+						key:  "cfg-response-buffer"
+						refs: ["cue://ledger.com/lobster/polaris/kb/server/serverCatalog.defaults.maxResponseBufferBytes"]
+						md: """
+							Lobster resets the byte count for each JSON-RPC response in a batch.
+							`maxResponseBufferBytes` does not cap total memory use for the batch.
+							With a 64 MiB limit, 100 responses of 10 MiB each are all within the limit.
+							A single 70 MiB response exceeds it.
+							"""
+					}]
+				}
+			},
+			{
+				key:  "cfg-fields-group"
+				refs: [FieldsRef]
+				group: {
+					title: "Configuration fields"
+					blocks: [{
+						key:    "cfg-fields-search"
+						refs:   []
+						search: {placeholder: "Filter by schema or field name..."}
+					}, {
+						key:  "cfg-fields-table"
+						refs: [FieldsRef]
+						table: {
+							columns: ["CUE schema", "Field", "Scala type or fixed value", "Required"]
+							rows: [
+								for def, s in checks.configSchemaCatalog.structs
+								for f in [
+									try {{name: "type", scalaType: "\"\(s.discriminator?)\"", required: true}},
+									for field in s.fields {field},
+								] {
+									[def, f.name, "`\(f.scalaType)`", [if f.required {"Yes"}, "No"][0]]
+								},
 							]
 						}
 					}]

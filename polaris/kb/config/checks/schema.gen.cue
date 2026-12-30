@@ -9,6 +9,18 @@ package checks
 
 configSchemaCatalog: {
 	structs: {
+		"#AlwaysDisabled": {
+			cueDef:        "#AlwaysDisabled"
+			scalaClass:    "HealthCheckDesc.AlwaysDisabled"
+			discriminator: "AlwaysDisabled"
+			fields:        []
+		}
+		"#AlwaysEnabled": {
+			cueDef:        "#AlwaysEnabled"
+			scalaClass:    "HealthCheckDesc.AlwaysEnabled"
+			discriminator: "AlwaysEnabled"
+			fields:        []
+		}
 		"#Backpressure": {
 			cueDef:        "#Backpressure"
 			scalaClass:    "RemoteDesc.Backpressure"
@@ -35,6 +47,28 @@ configSchemaCatalog: {
 			fields: [
 				{name: "maxBytes", scalaType: "Long", required: true},
 			]
+		}
+		"#CheckHttp": {
+			cueDef:        "#CheckHttp"
+			scalaClass:    "HealthCheckActionDesc.CheckHttp"
+			discriminator: "CheckHttp"
+			fields: [
+				{name: "path", scalaType: "String", required: true},
+			]
+		}
+		"#CheckJrpc": {
+			cueDef:        "#CheckJrpc"
+			scalaClass:    "HealthCheckActionDesc.CheckJrpc"
+			discriminator: "CheckJrpc"
+			fields: [
+				{name: "request", scalaType: "WireRequest", required: true},
+			]
+		}
+		"#CheckJrpcWs": {
+			cueDef:        "#CheckJrpcWs"
+			scalaClass:    "HealthCheckActionDesc.CheckJrpcWs"
+			discriminator: "CheckJrpcWs"
+			fields:        []
 		}
 		"#Deny": {
 			cueDef:        "#Deny"
@@ -181,6 +215,15 @@ configSchemaCatalog: {
 				{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
 			]
 		}
+		"#Periodic": {
+			cueDef:        "#Periodic"
+			scalaClass:    "HealthCheckDesc.Periodic"
+			discriminator: "Periodic"
+			fields: [
+				{name: "action", scalaType: "HealthCheckActionDesc", required: true},
+				{name: "period", scalaType: "FiniteDuration", required: true},
+			]
+		}
 		"#QueryParamBranch": {
 			cueDef:     "#QueryParamBranch"
 			scalaClass: "QueryParamBranch"
@@ -290,6 +333,16 @@ configSchemaCatalog: {
 			scalaClass:    "LoadBalancerStrategyDesc.WeightedRoundRobin"
 			discriminator: "WeightedRoundRobin"
 			fields:        []
+		}
+		"#WireRequest": {
+			cueDef:     "#WireRequest"
+			scalaClass: "WireRequest"
+			fields: [
+				{name: "id", scalaType: "RequestID", required: true},
+				{name: "method", scalaType: "String", required: true},
+				{name: "params", scalaType: "Option<io.circe.Json>", required: false},
+				{name: "jsonrpc", scalaType: "Option<String>", required: false},
+			]
 		}
 		"#WsEndpoint": {
 			cueDef:        "#WsEndpoint"

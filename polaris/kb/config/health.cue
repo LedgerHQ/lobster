@@ -13,12 +13,14 @@ package config
 	jsonrpc?: string
 }
 
-#HealthCheckAction:
-	{type: "CheckHttp", path: string} |
-		{type: "CheckJrpc", request: #WireRequest} |
-		{type: "CheckJrpcWs"}
+#CheckHttp:   {type: "CheckHttp", path: string}
+#CheckJrpc:   {type: "CheckJrpc", request: #WireRequest}
+#CheckJrpcWs: {type: "CheckJrpcWs"}
 
-#HealthCheck:
-	{type: "AlwaysEnabled"} |
-		{type: "AlwaysDisabled"} |
-		{type: "Periodic", action: #HealthCheckAction, period: #Duration}
+#HealthCheckAction: #CheckHttp | #CheckJrpc | #CheckJrpcWs
+
+#AlwaysEnabled:  {type: "AlwaysEnabled"}
+#AlwaysDisabled: {type: "AlwaysDisabled"}
+#Periodic:       {type: "Periodic", action: #HealthCheckAction, period: #Duration}
+
+#HealthCheck: #AlwaysEnabled | #AlwaysDisabled | #Periodic

@@ -285,7 +285,12 @@ maxIncomingBatchSize = 1000 # Maximum JSON-RPC calls per incoming HTTP batch (de
 maxResponseBufferBytes = 67108864 # Buffer limit per JSON-RPC response (default: 64 MiB)
 ```
 
-`maxResponseBufferBytes` accepts 1 to 2147483647 bytes. Each response in a batch has its own limit.
+`maxResponseBufferBytes` limits how many bytes Lobster buffers **per JSON-RPC response object** (1 to 2,147,483,647 bytes).
+Lobster resets the byte count for each response in a batch. This setting does not cap total memory use for the batch.
+
+With the default 64 MiB limit, 100 responses of 10 MiB each are all within the limit.
+A single 70 MiB response exceeds it.
+
 The cache has a separate storage budget. Lobster can stream larger responses without caching them.
 If an error exceeds the limit, `Failover` forwards the original error without retrying.
 If Lobster must buffer a batch response until it finds the ID, exceeding the limit fails that call.
