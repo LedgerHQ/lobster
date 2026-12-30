@@ -15,6 +15,7 @@ import fs2.Stream
 import lobster.Fixtures
 import lobster.IDContext
 import lobster.JrpcErrors
+import lobster.RequestBody
 import lobster.RequestID
 import lobster.ResponseBufferLimit
 import lobster.ResponseFrame
@@ -48,6 +49,22 @@ class FramingTest extends munit.CatsEffectSuite:
     ResponseStream.decode(input, Version.V2, None).completions.attempt.compile.toList.map { events =>
       assertEquals(events.map(_.isRight), List(true, false))
     }
+  }
+
+  test("a cut after a null-ID error reports the failure without appending a second reply") {
+    val request = RequestBody.single(Fixtures.mkJrpcRequest("getblockcount"))
+    val error   = """{"id":null,"error":{"code":-32700,"message":"parse error"}}"""
+    val input   = Stream.emits(s"[$error".getBytes("UTF-8"))
+    for
+      reported <- Deferred[IO, List[RequestID]]
+      response = ResponseStream.decode(input, Version.V2, None).recoverBetweenObjects(request) { (_, pending) =>
+        reported.complete(pending).void.thenRespond(ResponseStream.errors(pending, JrpcErrors.internalError("cut")))
+      }
+      wire <- response.encode(Shape.Single).compile.toList
+      ids  <- reported.tryGet
+    yield
+      assertEquals(ids, Some(List.empty[RequestID]))
+      assertEquals(new String(wire.flatMap(_.toList).toArray, "UTF-8"), error)
   }
 
   test("error data exceeding the buffer streams before a late error code") {

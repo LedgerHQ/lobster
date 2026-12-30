@@ -341,7 +341,9 @@ private[response] def recoverBetweenObjects(request: RequestBody)(
 ): Pipe[IO, ResponseFrame, ResponseFrame] =
   import ResponseStream.Phase
   def pending(answered: List[IDContext.Final]): List[RequestID] =
-    request.toList.map(_.id).diff(answered.collect { case ctx: IDContext.Found => ctx.value })
+    // A completed null-ID error covers the batch, even if the upstream fails afterwards.
+    if answered.contains(IDContext.Absent) then Nil
+    else request.toList.map(_.id).diff(answered.collect { case ctx: IDContext.Found => ctx.value })
 
   def go(s: Stream[IO, ResponseFrame], phase: Phase, answered: List[IDContext.Final]): Pull[IO, ResponseFrame, Unit] =
     s.pull.uncons.attempt.flatMap {
@@ -356,9 +358,7 @@ private[response] def recoverBetweenObjects(request: RequestBody)(
             }
             Pull.output(frames) >> go(rest, next, ids)
       case Right(None) if phase != Phase.Idle => Pull.raiseError[IO](ResponseStream.truncated)
-      // Only a null-ID error can stand in for the whole batch.
-      case Right(None) if answered.contains(IDContext.Absent) => Pull.done
-      case Right(None)                                        =>
+      case Right(None)                        =>
         pending(answered) match
           case Nil     => Pull.done
           case missing => recover(ResponseStream.incomplete, missing).pull.echo
