@@ -8,6 +8,7 @@ package routes
 import (
 	"strings"
 	pportal "ledger.com/polaris/portal"
+	"ledger.com/lobster/polaris/kb/config/checks"
 	"ledger.com/lobster/polaris/kb/remotes"
 	"ledger.com/lobster/polaris/portal/components"
 )
@@ -19,6 +20,29 @@ import (
 
 	let RefUri = "cue://ledger.com/lobster/polaris/kb/remotes/remotesCatalog.remotes.\(#name)"
 	let GuideUri = "cue://ledger.com/lobster/polaris/kb/remotes/remoteGuides.\(#name)"
+	let FieldsUri = "cue://ledger.com/lobster/polaris/kb/config/checks/configSchemaCatalog.structs"
+
+	// Use the TOML layout: LoadBalancer.remotes belongs to the parent. Ref is a bare string.
+	let Catalog = checks.configSchemaCatalog
+	let Fields = [if R.category != "reference" {Catalog.structs["#\(#name)"].fields}, R.fields][0]
+	let Tables = [
+		{
+			key:    "remote-\(R.slug)-fields-table"
+			fields: Fields
+		},
+		for f in Fields if f.name == "strategy"
+		for tag in Catalog.unions[strings.TrimSuffix(f.scalaType, "Desc")] {
+			key: "remote-\(R.slug)-\(strings.ToLower(tag))-fields-table"
+			fields: [
+				{name: "strategy.type", scalaType: "\"\(tag)\"", required: true},
+				for field in Catalog.structs["#\(tag)"].fields {
+					name:      "strategy.\(field.name)"
+					scalaType: field.scalaType
+					required:  field.required
+				},
+			]
+		},
+	]
 
 	let WsBadge = [if R.supportsWs {"Yes"}, "HTTP only"][0]
 	let BatchBadge = [if R.supportsBatch {"Yes"}, "Single only"][0]
@@ -29,7 +53,7 @@ import (
 		// The page URL is the slug of its title: "http-endpoint" gives "Http Endpoint".
 		title:       strings.ToTitle(strings.Replace(R.slug, "-", " ", -1))
 		description: G.summary
-		footer:      "Guide reviewed \(G.reviewedAt). Sources: \(strings.Join([for p in G.about {"`\(p)`"}], ", ")). Field list and health semantics extracted by `LobsterKbExportSpec`."
+		footer:      "Guide reviewed \(G.reviewedAt). Sources: \(strings.Join([for p in G.about {"`\(p)`"}], ", ")). Fields and health semantics come from `ConfigSchemaExportSpec` and `LobsterKbExportSpec`."
 		blocks: [
 			{
 				key:  "remote-\(R.slug)-header"
@@ -74,12 +98,12 @@ import (
 				group: {
 					title: "Configuration"
 					blocks: [
-						if len(R.fields) > 0 {
-							key:  "remote-\(R.slug)-fields-table"
-							refs: [RefUri]
+						for t in Tables if len(t.fields) > 0 {
+							key:  t.key
+							refs: [RefUri, FieldsUri]
 							table: {
-								columns: ["Field", "Scala Type", "Required"]
-								rows: [for f in R.fields {
+								columns: ["Field", "Scala type or fixed value", "Required"]
+								rows: [for f in t.fields {
 									let ReqBadge = [if f.required {{badge: "required", tone: "high"}}, {badge: "optional", tone: "muted"}][0]
 									cells: [
 										"`\(f.name)`",
@@ -89,7 +113,7 @@ import (
 								}]
 							}
 						},
-						if len(R.fields) == 0 {
+						if len(Fields) == 0 {
 							key:  "remote-\(R.slug)-no-fields"
 							refs: [RefUri]
 							md:   "This remote takes no configuration fields beyond `type = \"\(R.tomlType)\"`."
