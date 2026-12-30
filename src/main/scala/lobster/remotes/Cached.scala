@@ -173,9 +173,14 @@ class Cached private (
           duplicates.getOrElse(keyById(leader.id), Nil) match
             case Nil  => stream
             case rest =>
-              instruments
-                .recordCacheOutcome(rest, CacheOutcome.Coalesced, nameAttribute)
-                .thenRespond(stream.replayForDuplicates(leader.id, rest.map(_.id), bufferLimit))
+              val ids = rest.map(_.id)
+              instruments.recordCacheOutcome(rest, CacheOutcome.Coalesced, nameAttribute).thenRespond {
+                stream.replayForDuplicates(leader.id, ids, bufferLimit) {
+                  val error =
+                    JrpcErrors.internalError(s"batch replay exceeded maxResponseBufferBytes=${bufferLimit.bytes}")
+                  ResponseStream.errors(ids, error)
+                }
+              }
         })
       }
 

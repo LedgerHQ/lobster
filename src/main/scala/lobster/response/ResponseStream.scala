@@ -8,7 +8,6 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Resource
 import cats.effect.std.Semaphore
-import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
@@ -19,7 +18,6 @@ import lobster.ErrorContext
 import lobster.ErrorSource
 import lobster.IDContext
 import lobster.JrpcError
-import lobster.JrpcErrors
 import lobster.RequestBody
 import lobster.RequestID
 import lobster.ResponseBufferLimit
@@ -178,7 +176,7 @@ object ResponseStream:
         original: RequestID,
         duplicates: List[RequestID],
         limit: ResponseBufferLimit
-    ): ResponseStream =
+    )(onOverflow: => ResponseStream): ResponseStream =
       if duplicates.isEmpty then self
       else
         val batches =
@@ -198,11 +196,7 @@ object ResponseStream:
               Stream
                 .emits(duplicates)
                 .flatMap(id => Stream.emits(buffer.frames).through(rewriteId[IO](original, id, limit)))
-            case Event(_, None) =>
-              errors(
-                duplicates,
-                JrpcErrors.internalError(s"batch replay exceeded maxResponseBufferBytes=${limit.bytes}")
-              )
+            case Event(_, None) => onOverflow
           }
         }
 
