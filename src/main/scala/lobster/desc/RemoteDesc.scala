@@ -18,25 +18,26 @@ case class QueryParamBranch(value: String, remote: RemoteDesc)
 case class ParamBranch(value: String, remote: RemoteDesc)
 
 sealed trait RemoteDesc:
+  def name: String
 
   /**
    * Remotes declared directly inside this one. A `Ref` has none: its target is declared elsewhere.
    */
   def children: List[RemoteDesc] = this match
-    case _: RemoteDesc.Ref | _: RemoteDesc.HttpEndpoint | _: RemoteDesc.WsEndpoint | RemoteDesc.Deny => Nil
-    case RemoteDesc.LoadBalancer(s: LoadBalancerStrategyDesc.WeightedRoundRobin) => s.remotes.map(_.remote)
-    case RemoteDesc.LoadBalancer(s: LoadBalancerStrategyDesc.PeakEwma)           => s.remotes
-    case d: RemoteDesc.FallBack                                                  => List(d.primary, d.fallback)
-    case d: RemoteDesc.Failover                                                  => List(d.primary, d.fallback)
-    case d: RemoteDesc.Switch                                                    => d.default :: d.remotes.map(_.remote)
-    case d: RemoteDesc.QueryParamSwitch                                          => d.default :: d.remotes.map(_.remote)
-    case d: RemoteDesc.ParamSwitch                                               => d.default :: d.remotes.map(_.remote)
-    case d: RemoteDesc.Rewrite                                                   => List(d.remote)
-    case d: RemoteDesc.Instrumented                                              => List(d.remote)
-    case d: RemoteDesc.Cache                                                     => List(d.remote)
-    case d: RemoteDesc.Backpressure                                              => List(d.remote)
-    case d: RemoteDesc.OutlierDetection                                          => List(d.remote)
-    case d: RemoteDesc.MethodFilter                                              => List(d.remote)
+    case _: RemoteDesc.Ref | _: RemoteDesc.HttpEndpoint | _: RemoteDesc.WsEndpoint | _: RemoteDesc.Deny => Nil
+    case RemoteDesc.LoadBalancer(_, s: LoadBalancerStrategyDesc.WeightedRoundRobin) => s.remotes.map(_.remote)
+    case RemoteDesc.LoadBalancer(_, s: LoadBalancerStrategyDesc.PeakEwma)           => s.remotes
+    case d: RemoteDesc.FallBack                                                     => List(d.primary, d.fallback)
+    case d: RemoteDesc.Failover                                                     => List(d.primary, d.fallback)
+    case d: RemoteDesc.Switch           => d.default :: d.remotes.map(_.remote)
+    case d: RemoteDesc.QueryParamSwitch => d.default :: d.remotes.map(_.remote)
+    case d: RemoteDesc.ParamSwitch      => d.default :: d.remotes.map(_.remote)
+    case d: RemoteDesc.Rewrite          => List(d.remote)
+    case d: RemoteDesc.Instrumented     => List(d.remote)
+    case d: RemoteDesc.Cache            => List(d.remote)
+    case d: RemoteDesc.Backpressure     => List(d.remote)
+    case d: RemoteDesc.OutlierDetection => List(d.remote)
+    case d: RemoteDesc.MethodFilter     => List(d.remote)
 
 object RemoteDesc:
 
@@ -65,15 +66,16 @@ object RemoteDesc:
       timeout: Option[FiniteDuration] = None
   ) extends Value
 
-  case class LoadBalancer(strategy: LoadBalancerStrategyDesc) extends Value
+  case class LoadBalancer(name: String, strategy: LoadBalancerStrategyDesc) extends Value
 
   object LoadBalancer:
-    def apply(remotes: List[WeightedRemote]): LoadBalancer =
-      LoadBalancer(LoadBalancerStrategyDesc.WeightedRoundRobin(remotes))
+    def apply(name: String, remotes: List[WeightedRemote]): LoadBalancer =
+      LoadBalancer(name, LoadBalancerStrategyDesc.WeightedRoundRobin(remotes))
 
-  case class FallBack(primary: RemoteDesc, fallback: RemoteDesc) extends Value
+  case class FallBack(name: String, primary: RemoteDesc, fallback: RemoteDesc) extends Value
 
   case class Failover(
+      name: String,
       primary: RemoteDesc,
       fallback: RemoteDesc,
       mode: FailoverHealthMode = FailoverHealthMode.All,
@@ -82,6 +84,7 @@ object RemoteDesc:
   ) extends Value
 
   case class Switch(
+      name: String,
       remotes: List[SwitchBranch],
       default: RemoteDesc,
       healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled,
@@ -89,6 +92,7 @@ object RemoteDesc:
   ) extends Value
 
   case class QueryParamSwitch(
+      name: String,
       key: String,
       remotes: List[QueryParamBranch],
       default: RemoteDesc,
@@ -96,19 +100,21 @@ object RemoteDesc:
   ) extends Value
 
   case class ParamSwitch(
+      name: String,
       path: String,
       remotes: List[ParamBranch],
       default: RemoteDesc,
       healthMode: SwitchHealthMode = SwitchHealthMode.AlwaysEnabled
   ) extends Value
 
-  case class Rewrite(remote: RemoteDesc, mapping: Map[RpcMethod, RpcMethod]) extends Value
-  case class Instrumented(remote: RemoteDesc, name: String)                  extends Value
-  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String)    extends Value
+  case class Rewrite(name: String, remote: RemoteDesc, mapping: Map[RpcMethod, RpcMethod]) extends Value
+  case class Instrumented(remote: RemoteDesc, name: String)                                extends Value
+  case class Cache(remote: RemoteDesc, ttl: FiniteDuration, name: String)                  extends Value
 
   case class Backpressure(remote: RemoteDesc, strategy: BackpressureStrategyDesc, name: String) extends Value
 
   case class OutlierDetection(
+      name: String,
       remote: RemoteDesc,
       consecutiveFailures: Int = 5,
       baseEjectionTime: FiniteDuration = 30.seconds,
@@ -118,7 +124,7 @@ object RemoteDesc:
   ) extends Value
 
   // Rejects every method; the default of a `Switch` that allows only its branches.
-  case object Deny extends Value
+  case class Deny(name: String) extends Value
 
   // `Allow`: only the methods that match a pattern go to `remote`; `Deny`: those methods do not.
-  case class MethodFilter(remote: RemoteDesc, mode: MethodFilterMode, methods: List[String]) extends Value
+  case class MethodFilter(name: String, remote: RemoteDesc, mode: MethodFilterMode, methods: List[String]) extends Value

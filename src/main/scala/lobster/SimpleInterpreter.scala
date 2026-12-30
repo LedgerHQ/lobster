@@ -235,7 +235,7 @@ class SimpleInterpreter(
             case Left(err) => IllegalArgumentException(err).raiseError
         }
 
-      case RemoteDesc.Deny => Eff.fromIO(IO.pure(Deny))
+      case _: RemoteDesc.Deny => Eff.fromIO(IO.pure(Deny))
 
       case remote: RemoteDesc.MethodFilter =>
         for child <- next(remote.remote)
@@ -271,26 +271,18 @@ class SimpleInterpreter(
           yield new Backpressure(child, strategy, instruments)
         }
 
-      case remote: RemoteDesc.OutlierDetection =>
+      case guard: RemoteDesc.OutlierDetection =>
         val isFailure =
-          ErrorContext.failurePredicate(remote.nonErrorHttpStatusCodes.toSet, remote.jrpcErrorCodes.toSet)
-        val metricName = remote.remote match
-          case RemoteDesc.Ref(refName)    => refName
-          case d: RemoteDesc.HttpEndpoint => d.name
-          case d: RemoteDesc.WsEndpoint   => d.name
-          case d: RemoteDesc.Instrumented => d.name
-          case d: RemoteDesc.Cache        => d.name
-          case d: RemoteDesc.Backpressure => d.name
-          case _                          => "outlier_detection"
-        next(remote.remote).flatMap { child =>
+          ErrorContext.failurePredicate(guard.nonErrorHttpStatusCodes.toSet, guard.jrpcErrorCodes.toSet)
+        next(guard.remote).flatMap { child =>
           for
-            instruments <- Eff.fromIO(OutlierDetectionInstruments.init(metricName, meter))
+            instruments <- Eff.fromIO(OutlierDetectionInstruments.init(guard.remote.name, meter))
             od          <- Eff.fromResourceIO(
               OutlierDetection.make(
                 child = child,
-                consecutiveFailures = remote.consecutiveFailures,
-                baseEjectionTime = remote.baseEjectionTime,
-                maxEjectionTime = remote.maxEjectionTime,
+                consecutiveFailures = guard.consecutiveFailures,
+                baseEjectionTime = guard.baseEjectionTime,
+                maxEjectionTime = guard.maxEjectionTime,
                 isFailure = isFailure,
                 instruments = instruments
               )

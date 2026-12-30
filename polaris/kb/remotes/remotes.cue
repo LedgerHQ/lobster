@@ -85,6 +85,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.lb]
 			type = "LoadBalancer"
+			name = "lb"
 			strategy = { type = "WeightedRoundRobin" }
 			remotes = [
 			  { remote = "node1", weight = 2 },
@@ -108,6 +109,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.fb]
 			type = "FallBack"
+			name = "fb"
 			primary = "internal_node"
 			fallback = "external_provider"
 			"""
@@ -128,6 +130,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.fo]
 			type = "JrpcFailover"
+			name = "fo"
 			primary = "full_node"
 			fallback = "archive_node"
 			mode = "Any"
@@ -150,6 +153,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.router]
 			type = "Switch"
+			name = "router"
 			routing = "Exact"
 			healthMode = "AnyHealthy"
 			default = "regular_node"
@@ -173,6 +177,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.qp]
 			type = "QueryParamSwitch"
+			name = "qp"
 			key = "mev"
 			default = "regular_node"
 			remotes = [
@@ -194,6 +199,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.compat]
 			type = "Rewrite"
+			name = "compat"
 			remote = "upstream"
 			mapping = { "eth_getBlockByNumber" = "custom_getBlock" }
 			"""
@@ -274,6 +280,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.node1_guarded]
 			type = "OutlierDetection"
+			name = "node1_guarded"
 			remote = "node1"
 			"""
 		about:      ["src/main/scala/lobster/remotes/OutlierDetection.scala", "src/test/scala/lobster/remotes/OutlierDetectionTest.scala"]
@@ -291,6 +298,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.deny_all]
 			type = "Deny"
+			name = "deny_all"
 			"""
 		about:      ["src/main/scala/lobster/remotes/Deny.scala", "src/test/scala/lobster/remotes/DenyTest.scala"]
 		reviewedAt: "2026-12-03"
@@ -309,6 +317,7 @@ remoteGuides: {
 		minimalToml: """
 			[remote.backends.safe_rpc]
 			type = "MethodFilter"
+			name = "safe_rpc"
 			mode = "Deny"
 			methods = ["debug_.*", "admin_.*"]
 			remote = "eth_node"

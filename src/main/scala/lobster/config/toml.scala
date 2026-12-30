@@ -174,17 +174,16 @@ private def loadBalancerCodec(using Codec[RemoteDesc]): Codec[RemoteDesc.LoadBal
       val remotesValue =
         table.values.get("remotes").toRight(Nil -> s"Missing 'remotes' field for LoadBalancer at index $index")
 
-      def decodeWeighted: Either[Parse.Error, RemoteDesc.LoadBalancer] =
+      def decodeWeighted: Either[Parse.Error, LoadBalancerStrategyDesc] =
         remotesValue.flatMap: rv =>
           Codec
             .summon[List[WeightedRemote]]
             .apply(rv, Map.empty, index)
             .flatMap: remotes =>
-              if remotes.forall(_.weight > 0) then
-                Right(RemoteDesc.LoadBalancer(LoadBalancerStrategyDesc.WeightedRoundRobin(remotes)))
+              if remotes.forall(_.weight > 0) then Right(LoadBalancerStrategyDesc.WeightedRoundRobin(remotes))
               else Left(Nil -> s"WeightedRoundRobin requires strictly positive weights at index $index")
 
-      table.values.get("strategy") match
+      def decodeStrategy: Either[Parse.Error, LoadBalancerStrategyDesc] = table.values.get("strategy") match
         case None =>
           Left(Nil -> s"Missing 'strategy' field for LoadBalancer at index $index")
         case Some(stratTbl: Tbl) =>
@@ -202,8 +201,11 @@ private def loadBalancerCodec(using Codec[RemoteDesc]): Codec[RemoteDesc.LoadBal
                 cfg     <- Codec
                   .summon[PeakEwmaStrategyConfig]
                   .apply(stratTbl.copy(values = stratTbl.values - "type"), Map.empty, index)
-              yield RemoteDesc.LoadBalancer(
-                LoadBalancerStrategyDesc.PeakEwma(remotes, cfg.decay, cfg.nonErrorHttpStatusCodes, cfg.jrpcErrorCodes)
+              yield LoadBalancerStrategyDesc.PeakEwma(
+                remotes,
+                cfg.decay,
+                cfg.nonErrorHttpStatusCodes,
+                cfg.jrpcErrorCodes
               )
             case Some(Str(other)) =>
               Left(Nil -> s"Unknown LoadBalancer strategy '$other' at index $index")
@@ -211,6 +213,12 @@ private def loadBalancerCodec(using Codec[RemoteDesc]): Codec[RemoteDesc.LoadBal
               Left(Nil -> s"Missing 'type' field in LoadBalancer strategy at index $index")
         case Some(_) =>
           Left(Nil -> s"Expected a table for LoadBalancer 'strategy' at index $index")
+
+      for
+        rawName  <- table.values.get("name").toRight(Nil -> s"Missing 'name' field for LoadBalancer at index $index")
+        name     <- Codec.stringCodec(rawName, Map.empty, index)
+        strategy <- decodeStrategy
+      yield RemoteDesc.LoadBalancer(name, strategy)
 
     case _ => Left(Nil -> s"Expected a table for LoadBalancer at index $index")
 given Codec[RemoteDesc.FallBack] = Codec.derived
@@ -229,6 +237,7 @@ given Codec[MethodFilterMode] =
     case "Deny"  => Right(MethodFilterMode.Deny)
     case str     => Left(s"Expected 'Allow' or 'Deny' for MethodFilter mode, got: $str")
 
+given Codec[RemoteDesc.Deny]         = Codec.derived
 given Codec[RemoteDesc.MethodFilter] =
   Codec
     .derived[RemoteDesc.MethodFilter]
@@ -286,7 +295,7 @@ given remoteDescCodec: Codec[RemoteDesc] =
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
     case "Backpressure"     => Codec.summon[RemoteDesc.Backpressure].widen
     case "OutlierDetection" => Codec.summon[RemoteDesc.OutlierDetection].widen
-    case "Deny"             => Codec.constant(RemoteDesc.Deny)
+    case "Deny"             => Codec.summon[RemoteDesc.Deny].widen
     case "MethodFilter"     => Codec.summon[RemoteDesc.MethodFilter].widen
 
   val shortRef = Codec.stringCodec.map: str =>

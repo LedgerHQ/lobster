@@ -56,14 +56,17 @@ class IntegrationTest extends munit.CatsEffectSuite:
         healthDesc = HealthCheckDesc.AlwaysEnabled
       ),
       "failover" -> RemoteDesc.Failover(
+        name = "failover",
         primary = RemoteDesc.Ref("primary"),
         fallback = RemoteDesc.Ref("secondary")
       ),
       "fallback_chain" -> RemoteDesc.FallBack(
+        name = "fallback_chain",
         primary = RemoteDesc.Ref("failover"),
         fallback = RemoteDesc.Ref("secondary")
       ),
       "router" -> RemoteDesc.Switch(
+        name = "router",
         remotes = List(
           SwitchBranch(RpcMethod("eth_blockNumber"), RemoteDesc.Ref("fallback_chain")),
           SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("fallback_chain"))

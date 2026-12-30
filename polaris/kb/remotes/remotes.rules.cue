@@ -61,11 +61,11 @@ remoteChecks: {
 		"R6 \(name): decorator delegates health to child": remotesCatalog.remotes[name].healthSemantics == "DelegatesToChild"
 	}
 
-	// @invariant: R7, every non-Deny remote exposes at least one configuration field.
-	for name, r in remotesCatalog.remotes if name != "Deny" {
-		"R7 \(name): remote declares config fields": len(r.fields) > 0
+	// @invariant: R7, every remote requires a name.
+	for kind, r in remotesCatalog.remotes {
+		"R7 \(kind): remote requires a name": list.Contains(r.fields, {name: "name", scalaType: "String", required: true})
 	}
 
-	// @invariant: R8, Deny has zero configuration fields.
-	"R8: Deny takes no config fields": len(remotesCatalog.remotes.Deny.fields) == 0
+	// @invariant: R8, Deny has no other configuration fields.
+	"R8: Deny takes only a name": len(remotesCatalog.remotes.Deny.fields) == 1
 }

@@ -12,6 +12,24 @@ import org.http4s.Uri
 
 class LobsterDescMultiParsingTest extends munit.FunSuite:
 
+  test("TOML requires names on backend and inline remote definitions") {
+    val unnamed = List(
+      """{ type = "Deny" }""",
+      """{ type = "LoadBalancer", strategy = { type = "PeakEwma" }, remotes = ["node"] }""",
+      """{ type = "Switch", name = "router", remotes = [], default = { type = "Deny" } }"""
+    )
+    unnamed.foreach { remote =>
+      val toml =
+        s"""[remote.backends]
+           |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
+           |backend = $remote
+           |[remote.frontends]
+           |"/" = { httpPath = "/", remote = "backend" }
+           |""".stripMargin
+      assert(parse(toml).left.exists(_.toString.contains("name")), remote)
+    }
+  }
+
   test("Parsing TopologyDesc: minimal configuration") {
     val toml =
       """
@@ -112,6 +130,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |node2 = { type = "HttpEndpoint", name = "node2", uri = "http://node2:8545" }
         |loadBalanced = {
         |  type = "LoadBalancer",
+        |  name = "pool",
         |  strategy = { type = "WeightedRoundRobin" },
         |  remotes = [
         |    { remote = { type = "Ref", name = "node1" }, weight = 3 },
@@ -134,6 +153,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val loadBalanced = RemoteDesc.LoadBalancer(
+      "pool",
       List(WeightedRemote(RemoteDesc.Ref("node1"), 3), WeightedRemote(RemoteDesc.Ref("node2"), 1))
     )
 
@@ -169,6 +189,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |backup = { type = "HttpEndpoint", name = "backup", uri = "http://backup:8545" }
         |resilient = {
         |  type = "FallBack",
+        |  name = "resilient",
         |  primary = { type = "Ref", name = "primary" },
         |  fallback = { type = "Ref", name = "backup" }
         |}
@@ -187,7 +208,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
       uri = "http://backup:8545"
     )
 
-    val resilient = RemoteDesc.FallBack(RemoteDesc.Ref("primary"), RemoteDesc.Ref("backup"))
+    val resilient = RemoteDesc.FallBack("resilient", RemoteDesc.Ref("primary"), RemoteDesc.Ref("backup"))
 
     val expected = LobsterDesc(
       remote = TopologyDesc(
@@ -221,6 +242,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |archive = { type = "HttpEndpoint", name = "archive", uri = "http://archive-node:8545" }
         |smart = {
         |  type = "Switch",
+        |  name = "smart",
         |  remotes = [
         |    { name = "eth_getLogs", remote = { type = "Ref", name = "archive" } },
         |    { name = "eth_getBlockByNumber", remote = { type = "Ref", name = "archive" } }
@@ -243,6 +265,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val smart = RemoteDesc.Switch(
+      "smart",
       List(
         SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("archive")),
         SwitchBranch(RpcMethod("eth_getBlockByNumber"), RemoteDesc.Ref("archive"))
@@ -290,6 +313,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |
         |mainnet_balanced = {
         |  type = "LoadBalancer",
+        |  name = "mainnet_balanced",
         |  strategy = { type = "WeightedRoundRobin" },
         |  remotes = [
         |    { remote = { type = "Ref", name = "mainnet_fast" }, weight = 2 },
@@ -299,6 +323,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |
         |mainnet_switch = {
         |  type = "Switch",
+        |  name = "mainnet_switch",
         |  remotes = [
         |    { name = "eth_getLogs", remote = { type = "Ref", name = "mainnet_archive" } },
         |    { name = "debug_traceTransaction", remote = { type = "Ref", name = "mainnet_archive" } }
@@ -328,6 +353,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val mainnetBalanced = RemoteDesc.LoadBalancer(
+      "mainnet_balanced",
       List(
         WeightedRemote(RemoteDesc.Ref("mainnet_fast"), 2),
         WeightedRemote(RemoteDesc.Ref("mainnet_archive"), 1)
@@ -335,6 +361,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val mainnetSwitch = RemoteDesc.Switch(
+      "mainnet_switch",
       List(
         SwitchBranch(RpcMethod("eth_getLogs"), RemoteDesc.Ref("mainnet_archive")),
         SwitchBranch(RpcMethod("debug_traceTransaction"), RemoteDesc.Ref("mainnet_archive"))
@@ -378,6 +405,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |secondary = { type = "HttpEndpoint", name = "secondary", uri = "http://secondary:8545" }
         |resilient = {
         |  type = "JrpcFailover",
+        |  name = "resilient",
         |  primary = { type = "Ref", name = "primary" },
         |  fallback = { type = "Ref", name = "secondary" }
         |}
@@ -396,7 +424,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
       uri = "http://secondary:8545"
     )
 
-    val resilient = RemoteDesc.Failover(RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary"))
+    val resilient = RemoteDesc.Failover("resilient", RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary"))
 
     val expected = LobsterDesc(
       remote = TopologyDesc(
@@ -429,6 +457,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |base = { type = "HttpEndpoint", name = "base", uri = "http://base:8545" }
         |modified = {
         |  type = "Rewrite",
+        |  name = "modified",
         |  remote = { type = "Ref", name = "base" },
         |  mapping = { "eth_getBalance" = "custom_getBalance", "eth_blockNumber" = "custom_blockNumber" }
         |}
@@ -443,6 +472,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     )
 
     val modified = RemoteDesc.Rewrite(
+      "modified",
       RemoteDesc.Ref("base"),
       Map(
         RpcMethod("eth_getBalance")  -> RpcMethod("custom_getBalance"),
@@ -599,6 +629,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |
         |[remote.backends.router]
         |type = "QueryParamSwitch"
+        |name = "router"
         |key = "mevProvider"
         |default = "regular"
         |remotes = [
@@ -614,6 +645,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     val mevBlink  = RemoteDesc.HttpEndpoint(name = "mev_blink", uri = "http://blink:8545")
     val mevMerkle = RemoteDesc.HttpEndpoint(name = "mev_merkle", uri = "http://merkle:8545")
     val router    = RemoteDesc.QueryParamSwitch(
+      "router",
       key = "mevProvider",
       remotes = List(
         QueryParamBranch("blink", RemoteDesc.Ref("mev_blink")),
@@ -654,6 +686,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |
         |[remote.backends.router]
         |type = "QueryParamSwitch"
+        |name = "router"
         |key = "debug"
         |default = "b"
         |healthMode = "AllHealthy"
@@ -670,7 +703,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     obtained match {
       case Right(desc) =>
         desc.remote.backends("router") match {
-          case RemoteDesc.QueryParamSwitch(key, remotes, _, healthMode) =>
+          case RemoteDesc.QueryParamSwitch("router", key, remotes, _, healthMode) =>
             assertEquals(key, "debug")
             assertEquals(remotes.head.value, "1")
             assertEquals(healthMode, SwitchHealthMode.AllHealthy)
@@ -689,6 +722,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
         |
         |[remote.backends.router]
         |type = "ParamSwitch"
+        |name = "router"
         |path = "$[1].commitment"
         |default = "cached"
         |healthMode = "AnyHealthy"
@@ -704,7 +738,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     parse(toml) match {
       case Right(desc) =>
         desc.remote.backends("router") match {
-          case RemoteDesc.ParamSwitch(path, remotes, default, healthMode) =>
+          case RemoteDesc.ParamSwitch("router", path, remotes, default, healthMode) =>
             assertEquals(path, "$[1].commitment")
             assertEquals(remotes.map(_.value), List("confirmed", "processed"))
             assertEquals(default, RemoteDesc.Ref("cached"))
@@ -724,6 +758,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
           |
           |[remote.backends.router]
           |type = "ParamSwitch"
+          |name = "router"
           |path = "$invalidPath"
           |default = "a"
           |remotes = []
@@ -745,6 +780,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
          |
          |[remote.backends.router]
          |type = "Switch"
+         |name = "router"
          |default = "cached"
          |remotes = [
          |  { name = "getBlock", remote = { type = "Cache", name = "$inlineName", ttl = "60s", remote = "node" } }

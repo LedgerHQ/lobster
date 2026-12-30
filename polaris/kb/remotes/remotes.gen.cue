@@ -46,8 +46,10 @@ remotesCatalog: remotes: {
 		healthSemantics: "AlwaysEnabled"
 		supportsWs:      true
 		supportsBatch:   true
-		fields:          []
-		exampleConfigs:  ["config/websocket-allowlist.cue"]
+		fields: [
+			{name: "name", scalaType: "String", required: true},
+		]
+		exampleConfigs: ["config/websocket-allowlist.cue"]
 	}
 	FallBack: {
 		tomlType:        "FallBack"
@@ -58,6 +60,7 @@ remotesCatalog: remotes: {
 		supportsWs:      true
 		supportsBatch:   true
 		fields: [
+			{name: "name", scalaType: "String", required: true},
 			{name: "primary", scalaType: "RemoteDesc", required: true},
 			{name: "fallback", scalaType: "RemoteDesc", required: true},
 		]
@@ -107,6 +110,7 @@ remotesCatalog: remotes: {
 		supportsWs:      true
 		supportsBatch:   true
 		fields: [
+			{name: "name", scalaType: "String", required: true},
 			{name: "primary", scalaType: "RemoteDesc", required: true},
 			{name: "fallback", scalaType: "RemoteDesc", required: true},
 			{name: "mode", scalaType: "FailoverHealthMode", required: false},
@@ -124,6 +128,7 @@ remotesCatalog: remotes: {
 		supportsWs:      true
 		supportsBatch:   true
 		fields: [
+			{name: "name", scalaType: "String", required: true},
 			{name: "strategy", scalaType: "LoadBalancerStrategyDesc", required: true},
 		]
 		exampleConfigs: ["config/bitcoin-nodes.cue", "config/load-balancer.cue", "config/mev-protection.cue", "config/multiple-endpoints.cue"]
@@ -137,6 +142,7 @@ remotesCatalog: remotes: {
 		supportsWs:      true
 		supportsBatch:   true
 		fields: [
+			{name: "name", scalaType: "String", required: true},
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "mode", scalaType: "MethodFilterMode", required: true},
 			{name: "methods", scalaType: "List<String>", required: true},
@@ -152,6 +158,7 @@ remotesCatalog: remotes: {
 		supportsWs:      true
 		supportsBatch:   true
 		fields: [
+			{name: "name", scalaType: "String", required: true},
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "consecutiveFailures", scalaType: "Int", required: false},
 			{name: "baseEjectionTime", scalaType: "FiniteDuration", required: false},
@@ -170,6 +177,7 @@ remotesCatalog: remotes: {
 		supportsWs:      true
 		supportsBatch:   true
 		fields: [
+			{name: "name", scalaType: "String", required: true},
 			{name: "key", scalaType: "String", required: true},
 			{name: "remotes", scalaType: "List<QueryParamBranch>", required: true},
 			{name: "default", scalaType: "RemoteDesc", required: true},
@@ -199,6 +207,7 @@ remotesCatalog: remotes: {
 		supportsWs:      true
 		supportsBatch:   true
 		fields: [
+			{name: "name", scalaType: "String", required: true},
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "mapping", scalaType: "Map<String, String>", required: true},
 		]
@@ -213,6 +222,7 @@ remotesCatalog: remotes: {
 		supportsWs:      true
 		supportsBatch:   true
 		fields: [
+			{name: "name", scalaType: "String", required: true},
 			{name: "remotes", scalaType: "List<SwitchBranch>", required: true},
 			{name: "default", scalaType: "RemoteDesc", required: true},
 			{name: "healthMode", scalaType: "SwitchHealthMode", required: false},

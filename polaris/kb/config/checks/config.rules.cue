@@ -143,4 +143,17 @@ configChecks: {
 	for tag in tags {
 		"C5 \(union).\(tag): variant has a config struct": configSchemaCatalog.structs["#\(tag)"].discriminator == tag
 	}
+
+	// @invariant: C6, only unnamed backend definitions take their name from the key.
+	let Sample = cfg.#Topology & {
+		backends: {
+			blocked: {type: "Deny"}
+			node:    {type: "HttpEndpoint", name: "primary", uri: "http://node:8545"}
+			alias:   "node"
+		}
+		frontends: {}
+	}
+	"C6a: backend name defaults to its key": Sample.backends.blocked.name == "blocked"
+	"C6b: explicit name takes precedence":   Sample.backends.node.name == "primary"
+	"C6c: reference keeps its target key":   Sample.backends.alias == "node"
 }

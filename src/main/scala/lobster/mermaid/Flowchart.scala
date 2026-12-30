@@ -98,8 +98,7 @@ object Flowchart {
       ctx => ctx.define(remote, render)
 
     def addRelation(from: Remote, to: Remote, label: String): RemoteContext => RemoteContext =
-      ctx =>
-        ctx.addRelation(from, to, (a, b) => s"${ctx.id(a).show} --${escapeRelationLabel(label)}--> ${ctx.id(b).show}")
+      ctx => ctx.addRelation(from, to, (a, b) => s"${ctx.id(a).show} --${escapeLabel(label)}--> ${ctx.id(b).show}")
 
   private def extractRemoteName(remote: Remote): String =
     remote match
@@ -156,93 +155,88 @@ object Flowchart {
       state => state.addRelation(from, to, -->(state, label))
 
   private def run(desc: RemoteDesc): Context => Context = {
+    def namedNode(label: String): Render = node(escapeLabel(s"$label ${desc.name}"))
+
     desc match
       case remote: RemoteDesc.Ref => // token impl, as we want to interpret a Remote and not a Ref
         Context.define(desc, id => s"${id.show}[[Ref: ${remote.name}]]")
 
-      case remote: RemoteDesc.HttpEndpoint =>
-        val label        = s"[🌏 ${remote.name}]"
-        def repr(id: Id) = s"${id.show}$label"
+      case _: RemoteDesc.HttpEndpoint => Context.define(desc, namedNode("🌏"))
+      case _: RemoteDesc.WsEndpoint   => Context.define(desc, namedNode("🔌"))
 
-        Context.define(desc, repr)
-
-      case remote: RemoteDesc.WsEndpoint =>
-        val label        = s"[🔌 ${remote.name}]"
-        def repr(id: Id) = s"${id.show}$label"
-
-        Context.define(desc, repr)
-
-      case RemoteDesc.LoadBalancer(strategy) =>
+      case RemoteDesc.LoadBalancer(_, strategy) =>
         strategy match
           case LoadBalancerStrategyDesc.WeightedRoundRobin(remotes) =>
             val label        = "Load Balancer ⚖️"
             val sumOfWeights = remotes.map(_._2).sum.toDouble
-            remotes.foldLeft(Context.define(desc, node(label))) { case (previous, WeightedRemote(branch, weight)) =>
-              previous
-                .andThen(run(branch))
-                .andThen(Context.addRelation(desc, branch, s"${(weight / sumOfWeights) * 100}%"))
+            remotes.foldLeft(Context.define(desc, namedNode(label))) {
+              case (previous, WeightedRemote(branch, weight)) =>
+                previous
+                  .andThen(run(branch))
+                  .andThen(Context.addRelation(desc, branch, s"${(weight / sumOfWeights) * 100}%"))
             }
           case LoadBalancerStrategyDesc.PeakEwma(remotes, decay, _, _) =>
             val label = s"Load Balancer ⚖️ (PeakEwma decay=$decay)"
-            remotes.zipWithIndex.foldLeft(Context.define(desc, node(label))) { case (previous, (branch, idx)) =>
+            remotes.zipWithIndex.foldLeft(Context.define(desc, namedNode(label))) { case (previous, (branch, idx)) =>
               previous
                 .andThen(run(branch))
                 .andThen(Context.addRelation(desc, branch, s"Peer ${idx + 1}"))
             }
 
-      case RemoteDesc.FallBack(primaryDesc, fallbackDesc) =>
+      case RemoteDesc.FallBack(_, primaryDesc, fallbackDesc) =>
         Context
-          .define(desc, node("Fallback 🪂"))
+          .define(desc, namedNode("Fallback 🪂"))
           .andThen(run(primaryDesc))
           .andThen(Context.addRelation(desc, primaryDesc, "Primary ✅"))
           .andThen(run(fallbackDesc))
           .andThen(Context.addRelation(desc, fallbackDesc, "Fallback ⚠"))
 
-      case RemoteDesc.Failover(primaryDesc, secondaryDesc, _, _, _) =>
+      case RemoteDesc.Failover(_, primaryDesc, secondaryDesc, _, _, _) =>
         Context
-          .define(desc, node("JrpcFailover 🔁"))
+          .define(desc, namedNode("JrpcFailover 🔁"))
           .andThen(run(primaryDesc))
           .andThen(Context.addRelation(desc, primaryDesc, "Primary ✅"))
           .andThen(run(secondaryDesc))
           .andThen(Context.addRelation(desc, secondaryDesc, "Secondary ⚠"))
 
-      case RemoteDesc.Switch(childrenDesc, defaultDesc, _, _) =>
+      case RemoteDesc.Switch(_, childrenDesc, defaultDesc, _, _) =>
         childrenDesc
-          .foldLeft(Context.define(desc, node("Method Switch 🔀"))) { case (previous, SwitchBranch(method, branch)) =>
-            previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"${method.value}()"))
+          .foldLeft(Context.define(desc, namedNode("Method Switch 🔀"))) {
+            case (previous, SwitchBranch(method, branch)) =>
+              previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"${method.value}()"))
           }
           .andThen(run(defaultDesc))
           .andThen(Context.addRelation(desc, defaultDesc, "Default()"))
 
-      case RemoteDesc.QueryParamSwitch(key, branches, defaultDesc, _) =>
+      case RemoteDesc.QueryParamSwitch(_, key, branches, defaultDesc, _) =>
         branches
-          .foldLeft(Context.define(desc, node("QueryParam Switch 🔀"))) {
+          .foldLeft(Context.define(desc, namedNode("QueryParam Switch 🔀"))) {
             case (previous, QueryParamBranch(value, branch)) =>
               previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"$key=$value"))
           }
           .andThen(run(defaultDesc))
           .andThen(Context.addRelation(desc, defaultDesc, "Default"))
 
-      case RemoteDesc.ParamSwitch(path, branches, defaultDesc, _) =>
+      case RemoteDesc.ParamSwitch(_, path, branches, defaultDesc, _) =>
         branches
-          .foldLeft(Context.define(desc, node("Param Switch 🔀"))) { case (previous, ParamBranch(value, branch)) =>
+          .foldLeft(Context.define(desc, namedNode("Param Switch 🔀"))) { case (previous, ParamBranch(value, branch)) =>
             previous.andThen(run(branch)).andThen(Context.addRelation(desc, branch, s"$path=$value"))
           }
           .andThen(run(defaultDesc))
           .andThen(Context.addRelation(desc, defaultDesc, "Default"))
 
-      case RemoteDesc.Deny =>
-        Context.define(desc, node("Deny ⛔"))
+      case _: RemoteDesc.Deny =>
+        Context.define(desc, namedNode("Deny ⛔"))
 
-      case RemoteDesc.MethodFilter(childDesc, mode, methods) =>
+      case RemoteDesc.MethodFilter(_, childDesc, mode, methods) =>
         run(childDesc)
-          .andThen(Context.define(desc, node(s"Method Filter 🚧 ($mode)")))
+          .andThen(Context.define(desc, namedNode(s"Method Filter 🚧 ($mode)")))
           .andThen(Context.addRelation(desc, childDesc, methods.mkString(" | ")))
 
       // TODO: more context on the rewrite (esp. the mapping)
-      case RemoteDesc.Rewrite(childDesc, mapping) =>
+      case RemoteDesc.Rewrite(_, childDesc, mapping) =>
         run(childDesc)
-          .andThen(Context.define(desc, node("Rewrite 📝")))
+          .andThen(Context.define(desc, namedNode("Rewrite 📝")))
           .andThen(
             Context
               .addRelation(desc, childDesc, mapping.map((from, to) => s"${from.value} = ${to.value}").mkString(", "))
@@ -255,7 +249,7 @@ object Flowchart {
 
       case RemoteDesc.Cache(childDesc, ttl, _) =>
         run(childDesc)
-          .andThen(Context.define(desc, node(s"Cache 🗄️ (ttl=$ttl)")))
+          .andThen(Context.define(desc, namedNode(s"Cache 🗄️ (ttl=$ttl)")))
           .andThen(Context.addRelation(desc, childDesc, "caches"))
 
       case RemoteDesc.Backpressure(childDesc, strategy, _) =>
@@ -263,12 +257,12 @@ object Flowchart {
           case BackpressureStrategyDesc.TokenBucket(capacity, refresh) =>
             s"Backpressure 🚦 (TokenBucket $capacity / ${refresh.interval})"
         run(childDesc)
-          .andThen(Context.define(desc, node(label)))
+          .andThen(Context.define(desc, namedNode(label)))
           .andThen(Context.addRelation(desc, childDesc, "guards"))
 
-      case RemoteDesc.OutlierDetection(childDesc, consecutiveFailures, baseEjectionTime, _, _, _) =>
+      case RemoteDesc.OutlierDetection(_, childDesc, consecutiveFailures, baseEjectionTime, _, _, _) =>
         run(childDesc)
-          .andThen(Context.define(desc, node(s"OutlierDetection 🛡️ ($consecutiveFailures / $baseEjectionTime)")))
+          .andThen(Context.define(desc, namedNode(s"OutlierDetection 🛡️ ($consecutiveFailures / $baseEjectionTime)")))
           .andThen(Context.addRelation(desc, childDesc, "guards"))
 
   }
@@ -282,7 +276,7 @@ object Flowchart {
 
   private val mermaidUnsafeLabelChars = Set('"', '|', '\n', '\r', '<', '>', '[', ']')
 
-  private def escapeRelationLabel(label: String): String =
+  private def escapeLabel(label: String): String =
     val needsQuoting =
       label.exists(mermaidUnsafeLabelChars.contains) ||
         label.contains("--") ||
@@ -297,7 +291,7 @@ object Flowchart {
       s""""$escaped""""
 
   private def -->(state: Context, label: String)(x: RemoteDesc, y: RemoteDesc): String =
-    s"${state.id(x).show} --${escapeRelationLabel(label)}--> ${state.id(y).show}"
+    s"${state.id(x).show} --${escapeLabel(label)}--> ${state.id(y).show}"
 
   private case class Id(i: Int):
     def next: Id = Id(i + 1)

@@ -174,11 +174,13 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         |
         |[remote.backends.pool_default]
         |type = "LoadBalancer"
+        |name = "default"
         |strategy = { type = "WeightedRoundRobin" }
         |remotes = [{ remote = "n1", weight = 1 }, { remote = "n2", weight = 1 }]
         |
         |[remote.backends.pool_ewma]
         |type = "LoadBalancer"
+        |name = "adaptive"
         |strategy = { type = "PeakEwma", decay = "5s", nonErrorHttpStatusCodes = [429], jrpcErrorCodes = [-32005, -32603] }
         |remotes = ["n1", "n2"]
         |
@@ -190,13 +192,14 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     val desc = lobster.config.parse(toml).fold(e => fail(s"parse failed: $e"), identity)
     desc.remote.backends("pool_default") match
       case lobster.desc.RemoteDesc.LoadBalancer(
+            "default",
             lobster.desc.LoadBalancerStrategyDesc.WeightedRoundRobin(remotes)
           ) =>
         assertEquals(remotes.size, 2)
       case other => fail(s"unexpected: $other")
 
     desc.remote.backends("pool_ewma") match
-      case lobster.desc.RemoteDesc.LoadBalancer(strat: lobster.desc.LoadBalancerStrategyDesc.PeakEwma) =>
+      case lobster.desc.RemoteDesc.LoadBalancer("adaptive", strat: lobster.desc.LoadBalancerStrategyDesc.PeakEwma) =>
         assertEquals(strat.remotes, List(lobster.desc.RemoteDesc.Ref("n1"), lobster.desc.RemoteDesc.Ref("n2")))
         assertEquals(strat.decay, 5.seconds)
         assertEquals(strat.nonErrorHttpStatusCodes, List(429))
@@ -223,6 +226,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         |
         |[remote.backends.pool_ewma]
         |type = "LoadBalancer"
+        |name = "adaptive"
         |strategy = { type = "PeakEwma", decay = "5s" }
         |remotes = [{ remote = "n1", weight = 50 }]
         |
@@ -236,8 +240,9 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       """
         |[remote.backends.pool_ewma]
         |type = "LoadBalancer"
+        |name = "adaptive"
         |strategy = { type = "PeakEwma", decay = "5s" }
-        |remotes = [{ type = "Deny", weight = 50 }]
+        |remotes = [{ type = "Deny", name = "blocked", weight = 50 }]
         |
         |[remote.frontends.main]
         |httpPath = "/rpc"
@@ -254,6 +259,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         |
         |[remote.backends.pool_ewma]
         |type = "LoadBalancer"
+        |name = "adaptive"
         |strategy = { type = "PeakEwma", decay = "0s" }
         |remotes = ["n1"]
         |
@@ -272,6 +278,7 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
         |
         |[remote.backends.pool]
         |type = "LoadBalancer"
+        |name = "pool"
         |remotes = [{ remote = "n1", weight = 1 }]
         |
         |[remote.frontends.main]
