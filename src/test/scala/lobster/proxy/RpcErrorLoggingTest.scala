@@ -183,7 +183,8 @@ class RpcErrorLoggingTest extends munit.CatsEffectSuite {
   }
 
   test("a method refused by a filter does NOT emit a WARN, even when logRpcError matches it") {
-    val filter = RemoteDesc.MethodFilter(RemoteDesc.Ref("node"), MethodFilterMode.Deny, List("eth_sendRawTransaction"))
+    val filter =
+      RemoteDesc.MethodFilter("filter", RemoteDesc.Ref("node"), MethodFilterMode.Deny, List("eth_sendRawTransaction"))
     setup(logPattern = Some(".*"), remote = filter).use { case (client, lobsterPort, warnJsons) =>
       for {
         _ <- warnJsons.set(Vector.empty).pure[IO]

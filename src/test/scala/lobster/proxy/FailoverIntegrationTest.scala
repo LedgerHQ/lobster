@@ -86,6 +86,7 @@ class FailoverIntegrationTest extends munit.CatsEffectSuite {
           "/" -> FrontendDesc(
             Some(Uri.Path.Root),
             RemoteDesc.Failover(
+              name = "failover",
               primary = RemoteDesc.Ref("primary"),
               fallback = RemoteDesc.Ref("secondary"),
               nonFailoverErrorCodes = nonFailoverErrorCodes

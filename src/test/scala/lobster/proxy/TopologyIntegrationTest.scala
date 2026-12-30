@@ -273,14 +273,15 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
             "primary"   -> RemoteDesc.HttpEndpoint("primary", s"http://localhost:$primaryPort"),
             "secondary" -> RemoteDesc.HttpEndpoint("secondary", s"http://localhost:$secondaryPort"),
             "archive"   -> RemoteDesc.HttpEndpoint("archive", s"http://localhost:$archivePort"),
-            "failover"  -> RemoteDesc.Failover(RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary")),
+            "failover"  -> RemoteDesc.Failover("failover", RemoteDesc.Ref("primary"), RemoteDesc.Ref("secondary")),
             "cached"    -> RemoteDesc.Cache(RemoteDesc.Ref("failover"), 30.seconds, "cached"),
             "router"    -> RemoteDesc.Switch(
+              name = "router",
               remotes = List(
                 SwitchBranch(RpcMethod("getSlot"), RemoteDesc.Ref("cached")),
                 SwitchBranch(RpcMethod("getBlock"), RemoteDesc.Ref("archive"))
               ),
-              default = RemoteDesc.Deny
+              default = RemoteDesc.Deny("blocked")
             )
           ),
           frontends = Map(
@@ -386,10 +387,12 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
             ),
             "backup" -> RemoteDesc.HttpEndpoint("backup", s"http://localhost:$backupPort"),
             "lb"     -> RemoteDesc.LoadBalancer(
+              "lb",
               List(WeightedRemote(RemoteDesc.Ref("lb1"), 1), WeightedRemote(RemoteDesc.Ref("lb2"), 1))
             ),
-            "fb"      -> RemoteDesc.FallBack(RemoteDesc.Ref("down"), RemoteDesc.Ref("backup")),
+            "fb"      -> RemoteDesc.FallBack("fb", RemoteDesc.Ref("down"), RemoteDesc.Ref("backup")),
             "qswitch" -> RemoteDesc.QueryParamSwitch(
+              name = "qswitch",
               key = "route",
               remotes = List(
                 QueryParamBranch("lb", RemoteDesc.Ref("lb")),
@@ -466,10 +469,12 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
               "bp"
             ),
             "rw" -> RemoteDesc.Rewrite(
+              "rw",
               RemoteDesc.Ref("bp"),
               Map(RpcMethod("block_height") -> RpcMethod("getblockcount"))
             ),
             "filter" -> RemoteDesc.MethodFilter(
+              "filter",
               RemoteDesc.Ref("rw"),
               MethodFilterMode.Allow,
               List("block_height")

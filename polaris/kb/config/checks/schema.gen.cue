@@ -74,13 +74,16 @@ configSchemaCatalog: {
 			cueDef:        "#Deny"
 			scalaClass:    "RemoteDesc.Deny"
 			discriminator: "Deny"
-			fields:        []
+			fields: [
+				{name: "name", scalaType: "String", required: true},
+			]
 		}
 		"#FallBack": {
 			cueDef:        "#FallBack"
 			scalaClass:    "RemoteDesc.FallBack"
 			discriminator: "FallBack"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "primary", scalaType: "RemoteDesc", required: true},
 				{name: "fallback", scalaType: "RemoteDesc", required: true},
 			]
@@ -126,6 +129,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.Failover"
 			discriminator: "JrpcFailover"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "primary", scalaType: "RemoteDesc", required: true},
 				{name: "fallback", scalaType: "RemoteDesc", required: true},
 				{name: "mode", scalaType: "FailoverHealthMode", required: false},
@@ -139,6 +143,7 @@ configSchemaCatalog: {
 			discriminator: "LoadBalancer"
 			fields: [
 				{name: "remotes", scalaType: "List<WeightedRemote | RemoteDesc>", required: true},
+				{name: "name", scalaType: "String", required: true},
 				{name: "strategy", scalaType: "LoadBalancerStrategyDesc", required: true},
 			]
 		}
@@ -168,6 +173,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.MethodFilter"
 			discriminator: "MethodFilter"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "mode", scalaType: "MethodFilterMode", required: true},
 				{name: "methods", scalaType: "List<String>", required: true},
@@ -178,6 +184,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.OutlierDetection"
 			discriminator: "OutlierDetection"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "consecutiveFailures", scalaType: "Int", required: false},
 				{name: "baseEjectionTime", scalaType: "FiniteDuration", required: false},
@@ -199,6 +206,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.ParamSwitch"
 			discriminator: "ParamSwitch"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "path", scalaType: "String", required: true},
 				{name: "remotes", scalaType: "List<ParamBranch>", required: true},
 				{name: "default", scalaType: "RemoteDesc", required: true},
@@ -237,6 +245,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.QueryParamSwitch"
 			discriminator: "QueryParamSwitch"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "key", scalaType: "String", required: true},
 				{name: "remotes", scalaType: "List<QueryParamBranch>", required: true},
 				{name: "default", scalaType: "RemoteDesc", required: true},
@@ -257,6 +266,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.Rewrite"
 			discriminator: "Rewrite"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "mapping", scalaType: "Map<String, String>", required: true},
 			]
@@ -281,6 +291,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.Switch"
 			discriminator: "Switch"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "remotes", scalaType: "List<SwitchBranch>", required: true},
 				{name: "default", scalaType: "RemoteDesc", required: true},
 				{name: "healthMode", scalaType: "SwitchHealthMode", required: false},

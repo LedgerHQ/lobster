@@ -54,16 +54,19 @@ package config
 
 #LoadBalancer: {
 	type:     "LoadBalancer"
+	name:     string
 	strategy: #WeightedRoundRobin
 	remotes:  [...#WeightedRemote]
 } | {
 	type:     "LoadBalancer"
+	name:     string
 	strategy: #PeakEwma
 	remotes:  [...#Remote]
 }
 
 #FallBack: {
 	type:     "FallBack"
+	name:     string
 	primary:  #Remote
 	fallback: #Remote
 }
@@ -73,6 +76,7 @@ package config
 
 #JrpcFailover: {
 	type:     "JrpcFailover"
+	name:     string
 	primary:  #Remote
 	fallback: #Remote
 	mode?:    #FailoverHealthMode
@@ -90,6 +94,7 @@ package config
 // Route by method. Under Regexp, branch order matters (specific first).
 #Switch: {
 	type:        "Switch"
+	name:        string
 	remotes:     [...#SwitchBranch]
 	default:     #Remote
 	routing?:    #RoutingMode
@@ -103,6 +108,7 @@ package config
 
 #QueryParamSwitch: {
 	type:        "QueryParamSwitch"
+	name:        string
 	key:         string
 	remotes:     [...#QueryParamBranch]
 	default:     #Remote
@@ -117,6 +123,7 @@ package config
 // Route by a JSONPath expression inside the JSON-RPC `params` field (e.g. "$[1].commitment", "$[0]").
 #ParamSwitch: {
 	type:        "ParamSwitch"
+	name:        string
 	path:        string & =~"^\\$(\\[[0-9]+\\]|\\.[A-Za-z_][A-Za-z0-9_-]*)+$"
 	remotes:     [...#ParamBranch]
 	default:     #Remote
@@ -125,6 +132,7 @@ package config
 
 #Rewrite: {
 	type:    "Rewrite"
+	name:    string
 	remote:  #Remote
 	mapping: {[#RpcMethod]: #RpcMethod}
 }
@@ -171,6 +179,7 @@ package config
 // Passive consecutive-failure outlier detection; ejects child via Check with progressive backoff.
 #OutlierDetection: {
 	type:                     "OutlierDetection"
+	name:                     string
 	remote:                   #Remote
 	consecutiveFailures?:     int & >0
 	baseEjectionTime?:        #Duration
@@ -183,6 +192,7 @@ package config
 // #Switch, it allows only the methods of the switch branches.
 #Deny: {
 	type: "Deny"
+	name: string
 }
 
 // `Allow`: only the methods that match one of `methods` go to `remote`; `Deny`:
@@ -190,6 +200,7 @@ package config
 // A method that does not go through gets -32601 Method not found.
 #MethodFilter: {
 	type:    "MethodFilter"
+	name:    string
 	mode:    #MethodFilterMode
 	methods: [...string]
 	remote:  #Remote

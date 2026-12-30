@@ -9,6 +9,9 @@ import cats.effect.IO
 import cats.effect.Ref
 import fs2.Chunk
 import fs2.Stream
+import lobster.cache.ResponseCache
+import lobster.desc.CacheDesc
+import lobster.desc.RemoteDesc
 import munit.CatsEffectSuite
 import org.http4s.*
 import org.http4s.client.Client
@@ -190,10 +193,12 @@ class OutlierDetectionTest extends CatsEffectSuite:
         |
         |[remote.backends.od_default]
         |type = "OutlierDetection"
+        |name = "default-guard"
         |remote = "n1"
         |
         |[remote.backends.od_custom]
         |type = "OutlierDetection"
+        |name = "custom-guard"
         |remote = "n1"
         |consecutiveFailures = 3
         |baseEjectionTime = "15s"
@@ -304,6 +309,23 @@ class OutlierDetectionTest extends CatsEffectSuite:
     yield ()
   }
 
+  test("the interpreter labels ejections with the name of the guarded inline remote") {
+    val node     = RemoteDesc.Ref("node")
+    val upstream = stubRemote(_ => Stream.emit(errorFrame(ErrorSource.UpstreamHttp(503, "Service Unavailable"))))
+    val rewrite  = RemoteDesc.Rewrite("compat", node, Map.empty)
+    val guard    = RemoteDesc.OutlierDetection("guard", rewrite, consecutiveFailures = 1)
+
+    for
+      metrics <- MetricsProbe.collect: meter =>
+        new SimpleInterpreter(meter, ResponseCache.make(CacheDesc(1024L)))
+          .run(guard, Map.empty)
+          .runA(Map(node -> upstream))
+          .use: remote =>
+            remote(sampleReq).compile.drain
+      points = MetricsProbe.counterPoints(metrics, "lobster_outlier_detection_ejections_number")
+    yield assertEquals(points, List(MetricsProbe.Point(Map("remote.name" -> "compat"), 1L)))
+  }
+
   test("OutlierDetection triggers a single ejection and OTEL counter increment under concurrent failures") {
     import cats.syntax.parallel.*
 
@@ -335,6 +357,7 @@ class OutlierDetectionTest extends CatsEffectSuite:
          |
          |[remote.backends.od]
          |type = "OutlierDetection"
+         |name = "guard"
          |remote = "n1"
          |$extra
          |
