@@ -140,6 +140,17 @@ class FlowchartTest extends munit.CatsEffectSuite {
     )
   }
 
+  test("method switch quotes node labels containing parentheses") {
+    val switch = RemoteDesc.Switch("router(1)", List.empty, default = RemoteDesc.Ref("node(2)"))
+    assertEquals(
+      sut(switch),
+      """flowchart LR
+        |id1["Method Switch 🔀 router(1)"]
+        |id2[["Ref: node(2)"]]
+        |id1 --Default()--> id2""".stripMargin
+    )
+  }
+
   test("param switch quotes and escapes special characters in descriptor diagram") {
     val branchEndpoint = RemoteDesc.HttpEndpoint("branch.com", "http://branch.com")
     val paramSwitch    = RemoteDesc.ParamSwitch(

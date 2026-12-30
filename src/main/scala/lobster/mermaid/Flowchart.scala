@@ -155,11 +155,12 @@ object Flowchart {
       state => state.addRelation(from, to, -->(state, label))
 
   private def run(desc: RemoteDesc): Context => Context = {
-    def namedNode(label: String): Render = node(escapeLabel(s"$label ${desc.name}"))
+    def namedNode(label: String): Render = node(s"$label ${desc.name}")
 
     desc match
       case remote: RemoteDesc.Ref => // token impl, as we want to interpret a Remote and not a Ref
-        Context.define(desc, id => s"${id.show}[[Ref: ${remote.name}]]")
+        val label = escapeNodeLabel(s"Ref: ${remote.name}")
+        Context.define(desc, id => s"${id.show}[[$label]]")
 
       case _: RemoteDesc.HttpEndpoint => Context.define(desc, namedNode("🌏"))
       case _: RemoteDesc.WsEndpoint   => Context.define(desc, namedNode("🔌"))
@@ -267,7 +268,7 @@ object Flowchart {
 
   }
 
-  private def node(label: String): Render = id => s"${id.show}[$label]"
+  private def node(label: String): Render = id => s"${id.show}[${escapeNodeLabel(label)}]"
 
   private def subgraph(state: Context, label: String, child: RemoteDesc): Render =
     id => s"""subgraph ${node(label)(id)}
@@ -275,10 +276,13 @@ object Flowchart {
              |end""".stripMargin
 
   private val mermaidUnsafeLabelChars = Set('"', '|', '\n', '\r', '<', '>', '[', ']')
+  private val mermaidUnsafeNodeChars  = mermaidUnsafeLabelChars ++ Set('(', ')')
 
-  private def escapeLabel(label: String): String =
+  private def escapeNodeLabel(label: String): String = escapeLabel(label, mermaidUnsafeNodeChars)
+
+  private def escapeLabel(label: String, unsafeChars: Set[Char] = mermaidUnsafeLabelChars): String =
     val needsQuoting =
-      label.exists(mermaidUnsafeLabelChars.contains) ||
+      label.exists(unsafeChars.contains) ||
         label.contains("--") ||
         label.contains("==") ||
         label.contains("-.")
