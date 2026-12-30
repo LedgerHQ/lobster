@@ -233,7 +233,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
   // ---- 4. per-method cache hit and miss ------------------------------------
 
-  test("direct store reads count distinct keys in mixed batches and writes report accepted bytes only") {
+  test("store counters distinguish methods and skip reasons while durations aggregate them") {
     MetricsProbe
       .collect { meter =>
         Memory.resource(StoreStrategyDesc.Memory(1024), name = "shared", meter = meter).use { memory =>
@@ -244,7 +244,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
             _ <- memory.put(key, StoredResponse(entry, 1.minute.fromNow))
             _ <- memory.put(key, StoredResponse(entry, (-1).second.fromNow))
             _ <- memory.put(key, StoredResponse(entry.copy(bytes = new Array[Byte](1025)), 1.minute.fromNow))
-            _ <- store(batchOf(List("a", "a", "b"))).compile.drain
+            _ <- store(batchOf(List("a", "a", "b", "c"))).compile.drain
           yield ()
         }
       }
@@ -253,40 +253,30 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         assert(operations.forall(p => attr(p, "remote.name") == "shared" && attr(p, "strategy") == "memory"))
         assertEquals(
           operations
-            .map(p => (attr(p, "operation"), attr(p, "outcome"), p.attributes.getOrElse("reason", ""), p.value))
+            .map(p =>
+              (
+                attr(p, "method"),
+                attr(p, "operation"),
+                attr(p, "outcome"),
+                p.attributes.getOrElse("reason", ""),
+                p.value
+              )
+            )
             .toSet,
           Set(
-            ("get", "hit", "", 1L),
-            ("get", "miss", "not_returned", 1L),
-            ("set", "success", "", 1L),
-            ("set", "skipped", "expired", 1L),
-            ("set", "skipped", "capacity", 1L)
+            ("a", "get", "hit", "", 1L),
+            ("b", "get", "miss", "not_returned", 1L),
+            ("c", "get", "miss", "not_returned", 1L),
+            ("a", "set", "success", "", 1L),
+            ("a", "set", "skipped", "expired", 1L),
+            ("a", "set", "skipped", "capacity", 1L)
           )
         )
-        assertEquals(MetricsProbe.histogramPoints(metrics, "lobster_store_operation_duration").toSet, operations.toSet)
-        assertEquals(MetricsProbe.counterPoints(metrics, "lobster_store_written_bytes").map(_.value), List(19L))
-      }
-  }
-
-  test("disabled and unhealthy caches report skipped lookups separately from store misses") {
-    val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
-    val down  = new Remote:
-      def apply(req: RPCRequest): ResponseStream = fail("unexpected store operation")
-      override def healthCheck: Check            = Check.never
-    MetricsProbe
-      .collect { meter =>
-        Instruments.init(meter).flatMap { instruments =>
-          def call(ttl: FiniteDuration) = Cached.resource(inner, down, ttl, "cache", instruments).use { cache =>
-            cache(batchOf(List("a"))).compile.drain
-          }
-          call(Duration.Zero) *> call(1.minute)
-        }
-      }
-      .map { metrics =>
-        val points = MetricsProbe.counterPoints(metrics, "lobster_remote_cache_skipped_number")
+        val points = MetricsProbe.histogramPoints(metrics, "lobster_store_operation_duration")
+        assert(points.forall(_.attributes.keySet == Set("remote.name", "strategy", "operation", "outcome")))
         assertEquals(
-          points.map(p => (attr(p, "operation"), attr(p, "reason"), p.value)).toSet,
-          Set(("get", "disabled", 1L), ("get", "unhealthy", 1L), ("set", "unhealthy", 1L))
+          points.map(p => (attr(p, "operation"), attr(p, "outcome"), p.value)).toSet,
+          Set(("get", "hit", 1L), ("get", "miss", 2L), ("set", "success", 1L), ("set", "skipped", 2L))
         )
       }
   }

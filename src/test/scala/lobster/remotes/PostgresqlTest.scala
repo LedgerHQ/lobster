@@ -93,10 +93,8 @@ class PostgresqlTest extends munit.CatsEffectSuite:
               _       <- put(store, key)
               _       <- eventually(waiting(pg.table))(identity)
               blocked <- metrics
-              _    = assertEquals(MetricsProbe.counterPoints(blocked, "lobster_store_operation_number"), Nil)
-              pool = MetricsProbe.gaugePoints(blocked, "lobster_store_postgresql_connections")
-              _    = assertEquals(pool.find(_.attributes("state") == "active").map(_.value), Some(1L))
-              _    = assert(
+              _ = assertEquals(MetricsProbe.counterPoints(blocked, "lobster_store_operation_number"), Nil)
+              _ = assert(
                 MetricsProbe.gaugePoints(blocked, "lobster_store_postgresql_pending_bytes").exists(_.value > 0)
               )
               _ <- eventually(writes)(_.exists(_.attributes.get("reason").contains("timeout")))
@@ -113,16 +111,16 @@ class PostgresqlTest extends munit.CatsEffectSuite:
         yield
           assertEquals(results.map(_.value).sum, 3L)
           assert(results.forall(p => p.attributes("network") == "evm:1" && p.attributes("strategy") == "postgresql"))
-          assertEquals(
-            MetricsProbe.counterPoints(ms, "lobster_store_written_bytes").map(_.value),
-            List(entry.bytes.length.toLong)
-          )
           val ops = MetricsProbe.counterPoints(ms, "lobster_store_operation_number")
           assertEquals(
             ops.filter(_.attributes("operation") == "get").map(_.attributes("outcome")).toSet,
             Set("hit", "miss")
           )
-          assertEquals(MetricsProbe.histogramPoints(ms, "lobster_store_operation_duration").toSet, ops.toSet)
+          val durations = MetricsProbe.histogramPoints(ms, "lobster_store_operation_duration")
+          assertEquals(
+            durations.map(p => p.attributes -> p.value).toMap,
+            ops.groupMapReduce(p => p.attributes - "method" - "reason")(_.value)(_ + _)
+          )
       }
     }
   }
@@ -383,40 +381,30 @@ class PostgresqlTest extends munit.CatsEffectSuite:
 
   test("cleanup removes multiple batches of expired rows and preserves live responses") {
     fresh.use { pg =>
-      MetricsProbe
-        .collect { meter =>
-          Postgresql.resource("db", pg, meter = meter).evalTap(s => eventually(s.healthCheck.get)(identity)).use {
-            store =>
-              for
-                _ <- put(store, key)
-                _ <- hit(store, key)
-                _ <- connection.use(c =>
-                  run(
-                    c,
-                    s"""INSERT INTO "${pg.table}" (key, value, id_from, id_to, expires_at)
+      open(pg).use { store =>
+        for
+          _ <- put(store, key)
+          _ <- hit(store, key)
+          _ <- connection.use(c =>
+            run(
+              c,
+              s"""INSERT INTO "${pg.table}" (key, value, id_from, id_to, expires_at)
           SELECT i::text, 'expired'::bytea, 1, 7, now() FROM generate_series(1, 10001) AS i"""
-                  )
-                )
-                _    <- store.cleanUp
-                rows <- connection.use(c =>
-                  IO.blocking(Using.resource(c.createStatement()) { s =>
-                    val result = s.executeQuery(s"""SELECT count(*) FROM "${pg.table}"""")
-                    result.next()
-                    result.getInt(1)
-                  })
-                )
-                found <- store.getAll(List(key))
-              yield
-                assertEquals(rows, 1)
-                assertEquals(found.keySet, Set(key))
-          }
-        }
-        .map { ms =>
-          assertEquals(
-            MetricsProbe.counterPoints(ms, "lobster_store_postgresql_deleted_rows").map(_.value),
-            List(10001L)
+            )
           )
-        }
+          _    <- store.cleanUp
+          rows <- connection.use(c =>
+            IO.blocking(Using.resource(c.createStatement()) { s =>
+              val result = s.executeQuery(s"""SELECT count(*) FROM "${pg.table}"""")
+              result.next()
+              result.getInt(1)
+            })
+          )
+          found <- store.getAll(List(key))
+        yield
+          assertEquals(rows, 1)
+          assertEquals(found.keySet, Set(key))
+      }
     }
   }
 

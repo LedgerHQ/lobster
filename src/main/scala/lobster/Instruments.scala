@@ -28,8 +28,7 @@ case class Instruments(
     requestCount: Counter[IO, Long],
     incomingRequestCount: Counter[IO, Long],
     responseBytes: Histogram[IO, Long],
-    cacheHitCount: Counter[IO, Long],
-    cacheSkipped: Counter[IO, Long]
+    cacheHitCount: Counter[IO, Long]
 ):
   def recordHealth(check: Boolean, attributes: Attribute[?]*): IO[Unit] =
     if check then health.record(1L, attributes) else health.record(0L, attributes)
@@ -116,12 +115,6 @@ object Instruments {
       .withUnit("{request}")
       .create
 
-    val skipped = meter
-      .counter[Long]("lobster_remote_cache_skipped_number")
-      .withDescription("Cache operations skipped before the store lookup or write, by operation and reason")
-      .withUnit("{operation}")
-      .create
-
     (
       health,
       batchNumber,
@@ -129,8 +122,7 @@ object Instruments {
       requestNumber,
       incomingRequestNumber,
       responseBytes,
-      cacheHitNumber,
-      skipped
+      cacheHitNumber
     ).mapN(Instruments.apply)
 
   def noop: Instruments = Instruments(
@@ -140,7 +132,6 @@ object Instruments {
     requestCount = Counter.noop[IO, Long],
     incomingRequestCount = Counter.noop[IO, Long],
     responseBytes = Histogram.noop[IO, Long],
-    cacheHitCount = Counter.noop[IO, Long],
-    cacheSkipped = Counter.noop[IO, Long]
+    cacheHitCount = Counter.noop[IO, Long]
   )
 }

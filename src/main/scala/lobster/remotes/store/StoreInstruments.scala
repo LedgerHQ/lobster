@@ -18,20 +18,19 @@ import org.typelevel.otel4s.metrics.*
 import scala.concurrent.duration.FiniteDuration
 
 private[remotes] final class StoreInstruments private (
-    val attributes: Attributes,
+    attributes: Attributes,
     operations: Counter[IO, Long],
-    duration: Histogram[IO, Double],
-    written: Counter[IO, Long]
+    duration: Histogram[IO, Double]
 ):
   import StoreInstruments.*
 
   private val get = attributes + Attribute("operation", "get")
   private val set = attributes + Attribute("operation", "set")
 
-  private def record(base: Attributes, result: Result, seconds: Double): IO[Unit] =
-    val attrs = base + Attribute("outcome", result.outcome)
-    val tags  = result.reason.fold(attrs)(r => attrs + Attribute("reason", r))
-    operations.inc(tags) *> duration.record(seconds, tags)
+  private def record(base: Attributes, method: Attribute[String], result: Result, seconds: Double): IO[Unit] =
+    val timing = base + Attribute("outcome", result.outcome)
+    val count  = result.reason.fold(timing)(r => timing + Attribute("reason", r)) + method
+    operations.inc(count) *> duration.record(seconds, timing)
 
   private def observe[A](start: FiniteDuration, run: IO[A])(report: (Either[Result, A], Double) => IO[Unit]): IO[A] =
     run.guaranteeCase { outcome =>
@@ -63,21 +62,18 @@ private[remotes] final class StoreInstruments private (
                 case Some(entry) if entry.valid => Result.Hit
                 case Some(_)                    => Result.Invalid
           )
-          record(get + methodTag(key.method), result, seconds)
+          record(get, methodTag(key.method), result, seconds)
         }
       }
     }
 
-  // Keep only bounded tags and byte count while a write waits for a connection.
-  def startWrite(method: String, size: Int): IO[Write] =
-    IO.monotonic.map(start => Write(start, set + methodTag(method), size))
+  // Keep only the bounded method tag while a write waits for a connection.
+  def startWrite(method: String): IO[Write] =
+    IO.monotonic.map(start => Write(start, methodTag(method)))
 
-  final class Write(start: FiniteDuration, tags: Attributes, size: Int):
+  final class Write(start: FiniteDuration, method: Attribute[String]):
     def apply(run: IO[Result]): IO[Unit] =
-      observe(start, run) { (outcome, seconds) =>
-        val result = outcome.merge
-        record(tags, result, seconds) *> written.add(size.toLong, tags).whenA(result == Result.Stored)
-      }.void
+      observe(start, run)((outcome, seconds) => record(set, method, outcome.merge, seconds)).void
 
 private[remotes] object StoreInstruments:
   enum Result(val outcome: String, val reason: Option[String] = None):
@@ -111,12 +107,7 @@ private[remotes] object StoreInstruments:
           BucketBoundaries(0.00001, 0.0001, 0.001, 0.005, 0.01, 0.05, 0.1, 0.3, 1.0, 2.0, 5.0, 10.0)
         )
         .create
-      written <- meter
-        .counter[Long]("lobster_store_written_bytes")
-        .withDescription("Response bytes accepted by the store, excluding metadata")
-        .withUnit("By")
-        .create
-    yield StoreInstruments(attributes, operations, duration, written)
+    yield StoreInstruments(attributes, operations, duration)
 
   val noop: StoreInstruments =
-    StoreInstruments(Attributes.empty, Counter.noop[IO, Long], Histogram.noop[IO, Double], Counter.noop[IO, Long])
+    StoreInstruments(Attributes.empty, Counter.noop[IO, Long], Histogram.noop[IO, Double])

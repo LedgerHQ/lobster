@@ -21,7 +21,7 @@ import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.metrics.Meter
 
-final class Memory private (private val entries: Cache[Key, Memory.Expiring], capacity: Long, metrics: StoreInstruments)
+final class Memory private (entries: Cache[Key, Memory.Expiring], capacity: Long, metrics: StoreInstruments)
     extends StoreStrategy:
   val healthCheck: Check = Check.always
 
@@ -31,7 +31,7 @@ final class Memory private (private val entries: Cache[Key, Memory.Expiring], ca
     )
 
   def put(key: Key, response: StoredResponse): IO[Unit] =
-    metrics.startWrite(key.method, response.entry.bytes.length).flatMap { write =>
+    metrics.startWrite(key.method).flatMap { write =>
       write(IO.delay {
         val ttl = response.expiry.timeLeft.toNanos
         if ttl <= 0 then Result.Expired
@@ -61,17 +61,7 @@ object Memory:
       meter: Meter[IO] = Meter.noop[IO]
   ): Resource[IO, Memory] =
     val tags = Attributes(Attribute("remote.name", name), Attribute("strategy", "memory"))
-    for
-      metrics <- Resource.eval(StoreInstruments.init(meter, tags))
-      memory  <- Resource.eval(IO.delay(build(desc, ticker, metrics)))
-      _       <- meter
-        .observableGauge[Long]("lobster_store_memory_bytes")
-        .withDescription("Current eviction weight of the memory store")
-        .withUnit("By")
-        .createWithCallback { obs =>
-          IO.blocking(memory.entries.policy().eviction().get().weightedSize().orElse(0L)).flatMap(obs.record(_, tags))
-        }
-    yield memory
+    Resource.eval(StoreInstruments.init(meter, tags).map(metrics => build(desc, ticker, metrics)))
 
   def make(desc: StoreStrategyDesc.Memory, ticker: Ticker = Ticker.systemTicker()): Memory =
     build(desc, ticker, StoreInstruments.noop)

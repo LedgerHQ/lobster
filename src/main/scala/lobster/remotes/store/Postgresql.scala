@@ -13,7 +13,6 @@ import cats.effect.std.Semaphore
 import cats.effect.std.Supervisor
 import cats.syntax.all.*
 import com.zaxxer.hikari.HikariConfig
-import com.zaxxer.hikari.HikariDataSource
 import fs2.Chunk
 import io.circe.Json
 import io.circe.Printer
@@ -35,7 +34,6 @@ import org.typelevel.doobie.postgres.implicits.*
 import org.typelevel.doobie.util.transactor.Strategy
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
-import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
@@ -51,8 +49,7 @@ final class Postgresql private (
     budget: Semaphore[IO],
     writers: Semaphore[IO],
     lastWarning: Ref[IO, Option[FiniteDuration]],
-    metrics: StoreInstruments,
-    deletedRows: Counter[IO, Long]
+    metrics: StoreInstruments
 ) extends StoreStrategy:
   import Postgresql.*
 
@@ -79,7 +76,7 @@ final class Postgresql private (
       }
 
   def put(key: Key, response: StoredResponse): IO[Unit] =
-    metrics.startWrite(key.method, response.entry.bytes.length).flatMap { write =>
+    metrics.startWrite(key.method).flatMap { write =>
       healthCheck.get.ifM(
         IO.defer {
           if response.expiry.isOverdue() then write(IO.pure(Result.Expired))
@@ -111,11 +108,7 @@ final class Postgresql private (
       }
     }
 
-  private[remotes] def cleanUp: IO[Unit] =
-    def loop: IO[Unit] = table.deleteExpired.flatMap { deleted =>
-      deletedRows.add(deleted.toLong, metrics.attributes) *> (if deleted == CleanupBatch then loop else IO.unit)
-    }
-    loop.timeout(30.seconds)
+  private[remotes] def cleanUp: IO[Unit] = table.deleteExpired.timeout(30.seconds)
 
   private def warnSometimes(error: Throwable): IO[Unit] =
     IO.monotonic
@@ -149,59 +142,22 @@ object Postgresql:
       config  <- Resource.eval(IO.delay(poolConfig(name, desc)))
       pool    <- HikariTransactor.fromHikariConfig[IO](config)
       metrics <- Resource.eval(StoreInstruments.init(meter, tags))
-      deleted <- Resource.eval(
-        meter
-          .counter[Long]("lobster_store_postgresql_deleted_rows")
-          .withDescription("Expired rows removed by PostgreSQL cleanup across all namespaces in the table")
-          .withUnit("{row}")
-          .create
-      )
       // All operations use one statement in autocommit mode.
       table = Table(desc.table, Transactor.strategy.set(pool, Strategy.void), bufferLimit)
-      check      <- Check.periodic(5.seconds)(report(name, "health check", table.check.timeout(ProbeTimeout)))
-      budget     <- Resource.eval(Semaphore[IO](WriteBudget))
-      _          <- observePool(meter, tags, pool.kernel, budget)
-      writers    <- Resource.eval(Semaphore[IO]((desc.maxConns / 2).max(1).toLong))
-      warning    <- Resource.eval(IO.ref(Option.empty[FiniteDuration]))
-      supervisor <- Supervisor[IO]
-      store   = Postgresql(name, desc, table, check, supervisor, budget, writers, warning, metrics, deleted)
-      cleanup = check.get.ifM(report(name, "cleanup", store.cleanUp).void, IO.unit)
-      _ <- Resource.eval(supervisor.supervise((IO.sleep(5.minutes) *> cleanup).foreverM))
-    yield store
-
-  private def observePool(
-      meter: Meter[IO],
-      tags: Attributes,
-      pool: HikariDataSource,
-      budget: Semaphore[IO]
-  ): Resource[IO, Unit] =
-    for
-      _ <- meter
-        .observableGauge[Long]("lobster_store_postgresql_connections")
-        .withDescription("PostgreSQL connections by state: active, idle or maximum")
-        .withUnit("{connection}")
-        .createWithCallback { obs =>
-          IO.delay(Option(pool.getHikariPoolMXBean))
-            .flatMap(_.traverse_ { bean =>
-              obs.record(bean.getActiveConnections.toLong, tags + Attribute("state", "active")) *>
-                obs.record(bean.getIdleConnections.toLong, tags + Attribute("state", "idle")) *>
-                obs.record(pool.getMaximumPoolSize.toLong, tags + Attribute("state", "maximum"))
-            })
-        }
-      _ <- meter
-        .observableGauge[Long]("lobster_store_postgresql_waiters")
-        .withDescription("Threads waiting for a PostgreSQL connection")
-        .withUnit("{thread}")
-        .createWithCallback(obs =>
-          IO.delay(Option(pool.getHikariPoolMXBean))
-            .flatMap(_.traverse_(bean => obs.record(bean.getThreadsAwaitingConnection.toLong, tags)))
-        )
-      _ <- meter
+      check  <- Check.periodic(5.seconds)(report(name, "health check", table.check.timeout(ProbeTimeout)))
+      budget <- Resource.eval(Semaphore[IO](WriteBudget))
+      _      <- meter
         .observableGauge[Long]("lobster_store_postgresql_pending_bytes")
         .withDescription("Bytes reserved for queued and active PostgreSQL writes")
         .withUnit("By")
         .createWithCallback(obs => budget.available.flatMap(n => obs.record(WriteBudget - n, tags)))
-    yield ()
+      writers    <- Resource.eval(Semaphore[IO]((desc.maxConns / 2).max(1).toLong))
+      warning    <- Resource.eval(IO.ref(Option.empty[FiniteDuration]))
+      supervisor <- Supervisor[IO]
+      store   = Postgresql(name, desc, table, check, supervisor, budget, writers, warning, metrics)
+      cleanup = check.get.ifM(report(name, "cleanup", store.cleanUp).void, IO.unit)
+      _ <- Resource.eval(supervisor.supervise((IO.sleep(5.minutes) *> cleanup).foreverM))
+    yield store
 
   private def poolConfig(name: String, desc: StoreStrategyDesc.Postgresql): HikariConfig =
     val source = desc.connectionUri.dataSource
@@ -284,7 +240,9 @@ object Postgresql:
         }
         .transact(database)
 
-    def deleteExpired: IO[Int] =
+    def deleteExpired: IO[Unit] =
       sql"""DELETE FROM $table WHERE ctid = ANY(ARRAY(
               SELECT ctid FROM $table WHERE expires_at <= now() ORDER BY expires_at LIMIT $CleanupBatch FOR UPDATE SKIP LOCKED
-            ))""".update.run.transact(database)
+            ))""".update.run.transact(database).flatMap { deleted =>
+        if deleted == CleanupBatch then deleteExpired else IO.unit
+      }
