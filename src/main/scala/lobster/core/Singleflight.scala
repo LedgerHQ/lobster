@@ -27,7 +27,7 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
 
   private final case class Flight(meta: LeaderMeta, channel: Broadcast[StreamItem])
   private type Acquired = (
-      result: Result[LeaderMeta, StreamItem],
+      result: Result[LeaderMeta, Stream[IO, StreamItem]],
       job: Option[Job[DedupKey, LeaderMeta, StreamItem]]
   )
 
@@ -40,7 +40,7 @@ final class Singleflight[DedupKey, LeaderMeta, StreamItem] private (
    */
   def run(requests: List[Request[DedupKey, LeaderMeta]])(
       produce: NonEmptyList[Job[DedupKey, LeaderMeta, StreamItem]] => IO[Unit]
-  ): Resource[IO, List[Result[LeaderMeta, StreamItem]]] =
+  ): Resource[IO, List[Result[LeaderMeta, Stream[IO, StreamItem]]]] =
     for
       handedOff <- Deferred[IO, Unit].toResource
       acquired  <- requests
@@ -117,9 +117,9 @@ object Singleflight:
       writer: FlightWriter[StreamItem]
   )
 
-  enum Result[+LeaderMeta, +StreamItem]:
-    case Joined(meta: LeaderMeta, stream: Stream[IO, StreamItem])
-    case Fill(stream: Stream[IO, StreamItem])
+  enum Result[+LeaderMeta, +S]:
+    case Joined(meta: LeaderMeta, stream: S)
+    case Fill(stream: S)
     case Bypass
 
   trait FlightWriter[StreamItem]:

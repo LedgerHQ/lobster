@@ -23,7 +23,9 @@ class SingleflightTest extends CatsEffectSuite:
       sf: Singleflight[String, Int, String],
       key: String,
       meta: Int
-  )(produce: Singleflight.FlightWriter[String] => IO[Unit]): Resource[IO, Singleflight.Result[Int, String]] =
+  )(
+      produce: Singleflight.FlightWriter[String] => IO[Unit]
+  ): Resource[IO, Singleflight.Result[Int, Stream[IO, String]]] =
     sf.run(List(Singleflight.Request(key, meta)))(jobs => produce(jobs.head.writer)).map(_.head)
 
   test("concurrent follower joins in-flight broadcast and receives all items with leader meta") {

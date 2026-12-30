@@ -79,6 +79,12 @@ object NonBlockingJsonScanner:
 
     val initialState: CutResult.Continue = CutResult.Continue(AwaitTopLevel, Acc(), DepthToSkip.zero)
 
+    // AwaitTopLevel also occurs between array elements. Let the parser check the closing bracket.
+    def finish(): Unit =
+      feeder.endOfInput()
+      try if parser.nextToken() != null then throw JsonScanException("unexpected trailing JSON token")
+      catch case NonFatal(e) => throw JsonScanException(e.getMessage)
+
     /**
      * Drains all tokens buffered by the Jackson parser, advancing the state machine until
      * `ID_NOT_AVAILABLE` (chunk exhausted) or a boundary `}`, top-level `[` or top-level `]`.

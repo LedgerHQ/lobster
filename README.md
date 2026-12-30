@@ -73,6 +73,8 @@ Lobster uses a composable architecture. You build a proxy configuration by combi
 
    [remote.backends.lb]
    type = "LoadBalancer"
+   name = "lb"
+   strategy = { type = "WeightedRoundRobin" }
    remotes = [
      { remote = "node1", weight = 1 },
      { remote = "node2", weight = 1 }
@@ -109,6 +111,7 @@ archive_node = { type = "HttpEndpoint", name = "archive", uri = "http://archive-
 
 [remote.backends.router]
 type = "Switch"
+name = "router"
 default = "full_node"
 remotes = [
   { name = "debug_traceTransaction", remote = "archive_node" },
@@ -141,6 +144,7 @@ uri  = "http://backup:8545"
 
 [remote.backends.resilient]
 type     = "FallBack"
+name     = "resilient"
 primary  = "primary"
 fallback = "backup"
 
@@ -159,6 +163,7 @@ eth_ws   = { type = "WsEndpoint",   name = "eth-ws",   uri = "wss://eth-mainnet.
 
 [remote.backends.router]
 type = "Switch"
+name = "router"
 default = "eth_http"
 remotes = [
   { name = "eth_subscribe",   remote = "eth_ws" },
@@ -282,9 +287,31 @@ log = "INFO"               # Log level: TRACE, DEBUG, INFO, WARN, ERROR (default
 telemetry = "Yes"          # Enable telemetry: Yes, No, LoadTest (default: Yes)
 parsing = "Strict"         # Request parser mode: Strict, Lenient (default: Strict)
 maxIncomingBatchSize = 1000 # Maximum JSON-RPC calls per incoming HTTP batch (default: 1000)
+maxResponseBufferBytes = 67108864 # Buffer limit per JSON-RPC response (default: 64 MiB)
 ```
 
+`maxResponseBufferBytes` limits how many bytes Lobster buffers **per JSON-RPC response object** (1 to 2,147,483,647 bytes).
+Lobster resets the byte count for each response in a batch. This setting does not cap total memory use for the batch.
+
+With the default 64 MiB limit, 100 responses of 10 MiB each are all within the limit.
+A single 70 MiB response exceeds it.
+
+The cache has a separate storage budget. Lobster can stream larger responses without caching them.
+If an error exceeds the limit, `Failover` forwards the original error without retrying.
+If Lobster must buffer a batch response until it finds the ID, exceeding the limit fails that call.
+
+When several calls in one HTTP batch share a cache key, `Cache` can send one request to the node.
+If the response exceeds the replay limit, the first call still receives the response.
+Each duplicate receives a JSON-RPC error with its own ID. `Cache` does not repeat the upstream request.
+
 #### Remote Configuration Structure
+
+In TOML, every remote definition requires a `name`, including inline remotes. The backend key identifies the target of a reference.
+For example, `"my_endpoint"` refers to the remote named `"backend"` below.
+
+In CUE, `#Topology` uses the backend key as the default `name`. An explicit `name` takes precedence.
+
+**Migration:** Before you upgrade, add missing names to inline remotes and hand-written TOML definitions. Keep string references unchanged.
 
 ```toml
 [remote.backends]
@@ -292,6 +319,8 @@ my_endpoint = { type = "HttpEndpoint", name = "backend", uri = "http://backend:8
 
 [remote.backends.lb]
 type = "LoadBalancer"
+name = "lb"
+strategy = { type = "WeightedRoundRobin" }
 remotes = [
   { remote = "my_endpoint", weight = 1 }
 ]
@@ -316,17 +345,19 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 
 - **HttpEndpoint**: `{ type = "HttpEndpoint", name = "...", uri = "...", [path = "..."], [authToken = "..."], [version = "V1"|"V2"], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
 - **WsEndpoint**: `{ type = "WsEndpoint", name = "...", uri = "...", [authToken = "..."], [healthDesc = {...}], [ignoreInvalidCert = false], [timeout = "..."] }`
-- **LoadBalancer**: `{ type = "LoadBalancer", remotes = [{ remote = "...", weight = N }] }`
-- **Switch**: `{ type = "Switch", remotes = [{ name = "method", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"], [routing = "Exact"|"Regexp"] }`
-- **QueryParamSwitch**: `{ type = "QueryParamSwitch", key = "...", remotes = [{ value = "...", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"] }`
-- **FallBack**: `{ type = "FallBack", primary = "...", fallback = "..." }`
-- **JrpcFailover**: `{ type = "JrpcFailover", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — replays JSON-RPC error responses on `fallback`, except codes in `nonFailoverErrorCodes` (empty by default).
-- **Rewrite**: `{ type = "Rewrite", remote = "...", mapping = { "old_method" = "new_method" } }`
+- **LoadBalancer**: `{ type = "LoadBalancer", name = "...", strategy = { type = "WeightedRoundRobin" }, remotes = [{ remote = "...", weight = N }] }`
+- **Switch**: `{ type = "Switch", name = "...", remotes = [{ name = "method", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"], [routing = "Exact"|"Regexp"] }`
+- **QueryParamSwitch**: `{ type = "QueryParamSwitch", name = "...", key = "...", remotes = [{ value = "...", remote = "..." }], default = "...", [healthMode = "AlwaysEnabled"|"AnyHealthy"|"AllHealthy"] }`
+- **ParamSwitch**: `{ type = "ParamSwitch", name = "...", path = "$[0]", remotes = [{ value = "...", remote = "..." }], default = "..." }`
+- **FallBack**: `{ type = "FallBack", name = "...", primary = "...", fallback = "..." }`
+- **JrpcFailover**: `{ type = "JrpcFailover", name = "...", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — replays JSON-RPC error responses on `fallback`, except codes in `nonFailoverErrorCodes` (empty by default).
+- **Rewrite**: `{ type = "Rewrite", name = "...", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
 - **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s" }` — caches successful responses in Caffeine and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
-- **Deny**: `{ type = "Deny" }` — as the `default` of a `Switch`, only the switch branches are allowed.
-- **MethodFilter**: `{ type = "MethodFilter", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — each pattern is a regex that matches the full method name.
+- **OutlierDetection**: `{ type = "OutlierDetection", name = "...", remote = "..." }`
+- **Deny**: `{ type = "Deny", name = "..." }` — as the `default` of a `Switch`, only the switch branches are allowed.
+- **MethodFilter**: `{ type = "MethodFilter", name = "...", mode = "Allow"|"Deny", methods = ["eth_.*", "net_version"], remote = "..." }` — each pattern is a regex that matches the full method name.
 - **Ref**: `{ type = "Ref", name = "reference_name" }` or `"reference_name"`
 
 #### RPC Error Logging

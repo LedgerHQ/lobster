@@ -5,7 +5,6 @@
 package lobster.polaris
 
 import cats.effect.IO
-import fs2.Stream
 import io.circe.Json
 import io.circe.parser.parse as parseJson
 import java.nio.file.Files
@@ -73,8 +72,8 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
   )
 
   private def stubRemote(healthy: Boolean): Remote = new Remote:
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] = Stream.empty
-    override def healthCheck: Check                                = if healthy then Check.always else Check.never
+    override def apply(req: RPCRequest): ResponseStream = ResponseStream.empty
+    override def healthCheck: Check                     = if healthy then Check.always else Check.never
 
   private def simplifyType(raw: String): String =
     val cleaned = raw
@@ -92,42 +91,40 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       case other     => other
 
   private def extractFields(cls: Class[?]): List[FieldFact] =
-    if cls == RemoteDesc.Deny.getClass then Nil
-    else
-      val ctor = cls.getConstructors.headOption
-        .getOrElse(throw new IllegalStateException(s"No public constructor on ${cls.getName}"))
-      val companionDefaultIndexes: Set[Int] =
-        val companionName = cls.getName + "$"
-        scala.util
-          .Try(Class.forName(companionName))
-          .map(
-            _.getMethods
-              .map(_.getName)
-              .collect { case name if name.startsWith("apply$default$") => name.stripPrefix("apply$default$").toInt }
-              .toSet
-          )
-          .getOrElse(Set.empty)
-
-      val ctorDefaultIndexes: Set[Int] =
-        cls.getMethods
-          .map(_.getName)
-          .collect {
-            case name if name.startsWith("$lessinit$greater$default$") =>
-              name.stripPrefix("$lessinit$greater$default$").toInt
-          }
-          .toSet
-
-      val defaults = companionDefaultIndexes ++ ctorDefaultIndexes
-
-      ctor.getParameters.zipWithIndex.toList.map { case (param, idx) =>
-        val paramNum  = idx + 1
-        val scalaType = simplifyType(param.getParameterizedType.getTypeName)
-        FieldFact(
-          name = param.getName,
-          scalaType = scalaType,
-          required = !defaults.contains(paramNum)
+    val ctor = cls.getConstructors.headOption
+      .getOrElse(throw new IllegalStateException(s"No public constructor on ${cls.getName}"))
+    val companionDefaultIndexes: Set[Int] =
+      val companionName = cls.getName + "$"
+      scala.util
+        .Try(Class.forName(companionName))
+        .map(
+          _.getMethods
+            .map(_.getName)
+            .collect { case name if name.startsWith("apply$default$") => name.stripPrefix("apply$default$").toInt }
+            .toSet
         )
-      }
+        .getOrElse(Set.empty)
+
+    val ctorDefaultIndexes: Set[Int] =
+      cls.getMethods
+        .map(_.getName)
+        .collect {
+          case name if name.startsWith("$lessinit$greater$default$") =>
+            name.stripPrefix("$lessinit$greater$default$").toInt
+        }
+        .toSet
+
+    val defaults = companionDefaultIndexes ++ ctorDefaultIndexes
+
+    ctor.getParameters.zipWithIndex.toList.map { case (param, idx) =>
+      val paramNum  = idx + 1
+      val scalaType = simplifyType(param.getParameterizedType.getTypeName)
+      FieldFact(
+        name = param.getName,
+        scalaType = scalaType,
+        required = !defaults.contains(paramNum)
+      )
+    }
 
   private def scanConfigExamples(): Map[String, List[String]] =
     val configDir = repoRoot.resolve("config")
@@ -267,7 +264,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "AnyOfChildren",
         true,
         true,
-        """{ type = "LoadBalancer", strategy = { type = "WeightedRoundRobin" }, remotes = [{ remote = "leaf", weight = 1 }] }"""
+        """{ type = "LoadBalancer", name = "pool", strategy = { type = "WeightedRoundRobin" }, remotes = [{ remote = "leaf", weight = 1 }] }"""
       ),
       (
         "FallBack",
@@ -277,7 +274,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "AnyOfChildren",
         true,
         true,
-        """{ type = "FallBack", primary = "leaf", fallback = "leaf" }"""
+        """{ type = "FallBack", name = "fallback", primary = "leaf", fallback = "leaf" }"""
       ),
       (
         "JrpcFailover",
@@ -287,7 +284,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Configurable",
         true,
         true,
-        """{ type = "JrpcFailover", primary = "leaf", fallback = "leaf" }"""
+        """{ type = "JrpcFailover", name = "failover", primary = "leaf", fallback = "leaf" }"""
       ),
       (
         "Switch",
@@ -297,7 +294,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Configurable",
         true,
         true,
-        """{ type = "Switch", default = "leaf", remotes = [{ name = "eth_call", remote = "leaf" }] }"""
+        """{ type = "Switch", name = "router", default = "leaf", remotes = [{ name = "eth_call", remote = "leaf" }] }"""
       ),
       (
         "QueryParamSwitch",
@@ -307,7 +304,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "Configurable",
         true,
         true,
-        """{ type = "QueryParamSwitch", key = "tier", default = "leaf", remotes = [{ value = "pro", remote = "leaf" }] }"""
+        """{ type = "QueryParamSwitch", name = "tiers", key = "tier", default = "leaf", remotes = [{ value = "pro", remote = "leaf" }] }"""
       ),
       (
         "Rewrite",
@@ -317,7 +314,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        """{ type = "Rewrite", remote = "leaf", mapping = { "a" = "b" } }"""
+        """{ type = "Rewrite", name = "alias", remote = "leaf", mapping = { "a" = "b" } }"""
       ),
       (
         "Instrumented",
@@ -357,17 +354,17 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        """{ type = "OutlierDetection", remote = "leaf" }"""
+        """{ type = "OutlierDetection", name = "guard", remote = "leaf" }"""
       ),
       (
         "Deny",
         "deny",
-        RemoteDesc.Deny.getClass,
+        classOf[RemoteDesc.Deny],
         "policy",
         "AlwaysEnabled",
         true,
         true,
-        """{ type = "Deny" }"""
+        """{ type = "Deny", name = "blocked" }"""
       ),
       (
         "MethodFilter",
@@ -377,7 +374,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        """{ type = "MethodFilter", mode = "Allow", methods = ["eth_.*"], remote = "leaf" }"""
+        """{ type = "MethodFilter", name = "eth", mode = "Allow", methods = ["eth_.*"], remote = "leaf" }"""
       )
     )
 
@@ -455,16 +452,17 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     case RemoteDesc.Ref(name) =>
       val target = backends.getOrElse(name, throw new IllegalStateException(s"Undefined backend ref: $name"))
       inlineRefs(target, backends)
-    case RemoteDesc.LoadBalancer(strategy) =>
+    case RemoteDesc.LoadBalancer(name, strategy) =>
       strategy match
         case LoadBalancerStrategyDesc.WeightedRoundRobin(remotes) =>
           RemoteDesc.LoadBalancer(
+            name,
             LoadBalancerStrategyDesc.WeightedRoundRobin(
               remotes.map(w => w.copy(remote = inlineRefs(w.remote, backends)))
             )
           )
         case pe: LoadBalancerStrategyDesc.PeakEwma =>
-          RemoteDesc.LoadBalancer(pe.copy(remotes = pe.remotes.map(inlineRefs(_, backends))))
+          RemoteDesc.LoadBalancer(name, pe.copy(remotes = pe.remotes.map(inlineRefs(_, backends))))
     case fb: RemoteDesc.FallBack =>
       fb.copy(primary = inlineRefs(fb.primary, backends), fallback = inlineRefs(fb.fallback, backends))
     case fo: RemoteDesc.Failover =>
@@ -661,15 +659,16 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
   ): Json =
     Json.obj(
       "defaults" -> Json.obj(
-        "host"                 -> Json.fromString(defaults.host.toString),
-        "port"                 -> Json.fromInt(defaults.port.value),
-        "adminHost"            -> Json.fromString(defaults.adminHost.toString),
-        "adminPort"            -> Json.fromInt(defaults.adminPort.value),
-        "log"                  -> Json.fromString(defaults.log.name.toUpperCase),
-        "telemetry"            -> Json.fromString(defaults.telemetry.toString),
-        "parsing"              -> Json.fromString(defaults.parsing.toString),
-        "cacheMaxBytes"        -> Json.fromLong(defaults.cache.maxBytes),
-        "maxIncomingBatchSize" -> Json.fromInt(defaults.maxIncomingBatchSize)
+        "host"                   -> Json.fromString(defaults.host.toString),
+        "port"                   -> Json.fromInt(defaults.port.value),
+        "adminHost"              -> Json.fromString(defaults.adminHost.toString),
+        "adminPort"              -> Json.fromInt(defaults.adminPort.value),
+        "log"                    -> Json.fromString(defaults.log.name.toUpperCase),
+        "telemetry"              -> Json.fromString(defaults.telemetry.toString),
+        "parsing"                -> Json.fromString(defaults.parsing.toString),
+        "cacheMaxBytes"          -> Json.fromLong(defaults.cache.maxBytes),
+        "maxIncomingBatchSize"   -> Json.fromInt(defaults.maxIncomingBatchSize),
+        "maxResponseBufferBytes" -> Json.fromLong(defaults.maxResponseBufferBytes.bytes)
       ),
       "errorCodes" -> Json.fromValues(
         errors.map(e =>
@@ -771,6 +770,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |\t\tparsing:              ${q(defaults.parsing.toString)}
        |\t\tcacheMaxBytes:        ${defaults.cache.maxBytes}
        |\t\tmaxIncomingBatchSize: ${defaults.maxIncomingBatchSize}
+       |\t\tmaxResponseBufferBytes: ${defaults.maxResponseBufferBytes.bytes}
        |\t}
        |\terrorCodes: [
        |$errorsBlock

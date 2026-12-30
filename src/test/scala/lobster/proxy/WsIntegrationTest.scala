@@ -98,6 +98,10 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
                   )
                   IO.pure(Stream(reply(id, "0xbig".asJson)) ++ fragmented(notification.noSpaces))
                 case "big_call" | "big_cached" => IO.pure(fragmented(reply(id, bigPayload.asJson).str))
+                case "late_id"                 =>
+                  val oversized = s"""{"result":"${"a" * 120}","id":${id.noSpaces}}"""
+                  val retry     = s""" {"result":"retry","id":${id.noSpaces}}"""
+                  IO.pure(fragmented(oversized) ++ fragmented(retry, pause = 10.millis))
                 case "big_call_slow" => IO.pure(fragmented(reply(id, bigPayload.asJson).str, pause = 600.millis))
                 case "slow_call"     => IO.pure(Stream.sleep_[IO](1500.millis) ++ Stream(reply(id, "0xslow".asJson)))
                 // Never answered, and does not block the node.
@@ -153,6 +157,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       maxWsClients: Int = 10_000,
       default: RemoteDesc = RemoteDesc.Ref("http"),
       wsTimeout: Option[FiniteDuration] = None,
+      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default,
       wrap: RemoteDesc => RemoteDesc = identity,
       meter: Meter[IO] = Meter.noop[IO]
   ): Resource[IO, Stack] =
@@ -169,27 +174,27 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         "main" -> FrontendDesc(
           httpPath = Some(Uri.Path.unsafeFromString("/")),
           wsPath = Some(Uri.Path.unsafeFromString("/ws")),
-          remote =
-            wrap(
-              RemoteDesc.Switch(
-                remotes = wsRoutes(
-                  "eth_subscribe",
-                  "eth_unsubscribe",
-                  "eth_chainId",
-                  "debug_drop",
-                  "big_notify",
-                  "big_call",
-                  "big_call_slow",
-                  "slow_call",
-                  "stall_call",
-                  "never_call"
-                ) :+ SwitchBranch(
-                  RpcMethod("big_cached"),
-                  RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")
-                ) :+ SwitchBranch(RpcMethod("eth_gasPrice"), RemoteDesc.Ref("http")),
-                default = default
-              )
+          remote = wrap(
+            RemoteDesc.Switch(
+              name = "router",
+              remotes = wsRoutes(
+                "eth_subscribe",
+                "eth_unsubscribe",
+                "eth_chainId",
+                "debug_drop",
+                "big_notify",
+                "big_call",
+                "big_call_slow",
+                "slow_call",
+                "stall_call",
+                "never_call"
+              ) :+ SwitchBranch(
+                RpcMethod("big_cached"),
+                RemoteDesc.Cache(RemoteDesc.Ref("ws"), 1.minute, "ws-cache")
+              ) :+ SwitchBranch(RpcMethod("eth_gasPrice"), RemoteDesc.Ref("http")),
+              default = default
             )
+          )
         )
       )
     )
@@ -197,7 +202,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       stats   <- (IO.ref(0), IO.ref(0)).mapN(UpstreamStats.apply).toResource
       _       <- serveWs(wsUpstream(stats), wsPort)
       _       <- Fixtures.serve(httpUpstream, httpPort)
-      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 16L * 1024 * 1024)).runA(topology)
+      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 16L * 1024 * 1024), bufferLimit).runA(topology)
       _       <- LobsterServer.multiEntrypoint(
         host"0.0.0.0",
         lobsterPort,
@@ -353,12 +358,24 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("a fragmented response keeps its id and its whole result") {
-    fullStack().use { stack =>
+  test("a fragmented response with an early ID streams beyond the prefix limit") {
+    fullStack(bufferLimit = ResponseBufferLimit.fromBytes(64).fold(fail(_), identity)).use { stack =>
       stack.connect.use { conn =>
         call(conn, rpc(9, "big_call")).map { answer =>
           assert(hasId(9)(answer), answer)
           assertEquals(resultOf(answer), Some(bigPayload.asJson))
+        }
+      }
+    }
+  }
+
+  test("an oversized fragmented ID-last response is drained before the next message") {
+    val limit = ResponseBufferLimit.fromBytes(64).fold(fail(_), identity)
+    fullStack(default = RemoteDesc.Ref("ws"), bufferLimit = limit).use { stack =>
+      stack.connect.use { conn =>
+        call(conn, rpc(9, "late_id")).map { answer =>
+          assert(hasId(9)(answer), answer)
+          assertEquals(resultOf(answer), Some("retry".asJson))
         }
       }
     }
@@ -394,7 +411,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("a Switch with a Deny default allows only its branches, over WebSocket") {
-    fullStack(default = RemoteDesc.Deny).use { stack =>
+    fullStack(default = RemoteDesc.Deny("blocked")).use { stack =>
       stack.connect.use { conn =>
         for
           denied <- call(conn, rpc(1, "eth_blockNumber"))
@@ -410,7 +427,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("a Switch with a Deny default allows only its branches, over HTTP") {
-    fullStack(default = RemoteDesc.Deny).use { stack =>
+    fullStack(default = RemoteDesc.Deny("blocked")).use { stack =>
       def post(frame: String): IO[Json] =
         stack.http.expect[Json](
           Request[IO](Method.POST, Uri.unsafeFromString(s"http://localhost:${stack.lobsterPort}/"))
@@ -527,7 +544,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   }
 
   private def filtered(mode: MethodFilterMode, methods: String*): RemoteDesc => RemoteDesc =
-    remote => RemoteDesc.MethodFilter(remote, mode, methods.toList)
+    remote => RemoteDesc.MethodFilter("filter", remote, mode, methods.toList)
 
   private def codeOf(json: Json): Option[Int] = json.hcursor.downField("error").get[Int]("code").toOption
 

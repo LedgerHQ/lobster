@@ -55,16 +55,19 @@ type = "AlwaysEnabled"
 
 [remote.backends.failover]
 type = "JrpcFailover"
+name = "failover"
 primary = "primary"
 fallback = "secondary"
 
 [remote.backends.fallback_chain]
 type = "FallBack"
+name = "fallback_chain"
 primary = "failover"
 fallback = "secondary"
 
 [remote.backends.router]
 type = "Switch"
+name = "router"
 default = "fallback_chain"
 remotes = [
   { name = "eth_blockNumber", remote = "fallback_chain" },

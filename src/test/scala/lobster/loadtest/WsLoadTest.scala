@@ -75,6 +75,7 @@ class WsLoadTest extends munit.CatsEffectSuite:
         "main" -> FrontendDesc(
           wsPath = Some(Uri.Path.unsafeFromString("/ws")),
           remote = RemoteDesc.Switch(
+            name = "router",
             remotes = List(SwitchBranch(RpcMethod("bench_subscribe"), RemoteDesc.Ref("ws"))),
             default = RemoteDesc.Ref("ws")
           )

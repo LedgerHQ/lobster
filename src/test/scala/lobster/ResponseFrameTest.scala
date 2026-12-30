@@ -21,7 +21,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
       from: RequestID,
       to: RequestID
   ): Either[Throwable, Vector[ResponseFrame]] =
-    Stream.emits(frames).covary[Fallible].through(ResponseFrame.rewriteId(from, to)).compile.toVector
+    Stream.emits(frames).covary[Fallible].through(TestStream.rewriteId(from, to)).compile.toVector
 
   test("IDContext.validBounds rejects negative, inverted, and out-of-range spans") {
     assert(IDContext.validBounds(0, 5, 10))
@@ -191,6 +191,21 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
     assertEquals(runRewrite(List(nullIdEnd), RequestID.Num(1), RequestID.Num(2)).toTry.get, Vector(nullIdEnd))
   }
 
+  test("rewriteId cannot splice across interrupted or consecutive objects") {
+    val id     = RequestID.Num(1)
+    val prefix = ResponseFrame.Header(Chunk.array("{".getBytes("UTF-8")), IDContext.Pending)
+    val bytes  = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
+    val end    = Fixtures.bodyEnd(bytes, id)
+    val head   = ResponseFrame.Header(Chunk.empty, IDContext.Pending)
+    for
+      target <- List(id, RequestID.Num(2))
+      frames <- List(List(prefix, head, end), List(end, end))
+    do
+      assert(runRewrite(frames, id, target).left.exists(_.isInstanceOf[IOException]))
+      val split = Stream.emits(frames).covary[Fallible].flatMap(f => Stream.emit(f))
+      assert(split.through(TestStream.rewriteId(id, target)).compile.drain.left.exists(_.isInstanceOf[IOException]))
+  }
+
   test("rewriteId rejects invalid bounds, propagates trailing errors, and handles empty/truncated streams") {
     val h1       = """{"jsonrpc":"2.0","id":1,"result":1}""".getBytes("UTF-8")
     val badEnd   = ResponseFrame.BodyEnd(Chunk.array(h1), IDContext(RequestID.Num(1), 0, h1.length + 10))
@@ -206,7 +221,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
       ResponseFrame.Header(Chunk.array("""{"jsonrpc":"2.0","result":1""".getBytes("UTF-8")), IDContext.Pending),
       ResponseFrame.Body(Chunk.array(""","more":2""".getBytes("UTF-8")), IDContext.Pending)
     )
-    assertEquals(runRewrite(truncated, RequestID.Num(1), RequestID.Num(2)), Right(Vector.empty))
+    assert(runRewrite(truncated, RequestID.Num(1), RequestID.Num(2)).left.exists(_.isInstanceOf[IOException]))
 
     // Trailing stream error after ID-last BodyEnd is propagated
     val s0           = """{"jsonrpc":"2.0","result":"ok","id":1}""".getBytes("UTF-8")
@@ -217,7 +232,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
         List(ResponseFrame.Header(Chunk.empty, IDContext.Pending), ResponseFrame.BodyEnd(Chunk.array(s0), sCtx))
       )
       .covary[Fallible] ++ Stream.raiseError[Fallible](boom))
-      .through(ResponseFrame.rewriteId(RequestID.Num(1), RequestID.Num(7)))
+      .through(TestStream.rewriteId(RequestID.Num(1), RequestID.Num(7)))
       .compile
       .toVector
     assertEquals(withTrailErr, Left(boom))
@@ -233,13 +248,13 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
       rawStream = Stream.chunk(c1) ++ Stream.chunk(c2) ++ Stream.chunk(c3) ++ Stream.exec(gate.get) ++ Stream.chunk(c4)
       decoded   = rawStream
         .through(streams.decode)
-        .through(ResponseFrame.rewriteId(RequestID.Num(1), RequestID.Txt("f-99")))
+        .through(TestStream.rewriteId(RequestID.Num(1), RequestID.Txt("f-99")))
       // Pulling the first 3 frames (Header + 2 Body) must complete BEFORE gate is released!
       firstThree <- decoded.take(3).compile.toVector
       _          <- gate.complete(())
       full       <- (Stream.chunk(c1) ++ Stream.chunk(c2) ++ Stream.chunk(c3) ++ Stream.chunk(c4))
         .through(streams.decode)
-        .through(ResponseFrame.rewriteId(RequestID.Num(1), RequestID.Txt("f-99")))
+        .through(TestStream.rewriteId(RequestID.Num(1), RequestID.Txt("f-99")))
         .compile
         .toVector
     yield
@@ -260,14 +275,14 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
       rawStream = Stream.chunk(c1) ++ Stream.chunk(c2) ++ Stream.exec(gate.get) ++ Stream.chunk(c3)
       firstTwo <- rawStream
         .through(streams.decode)
-        .through(ResponseFrame.rewriteId(RequestID.Num(42), RequestID.Num(7)))
+        .through(TestStream.rewriteId(RequestID.Num(42), RequestID.Num(7)))
         .take(2)
         .compile
         .toVector
       _    <- gate.complete(())
       full <- (Stream.chunk(c1) ++ Stream.chunk(c2) ++ Stream.chunk(c3))
         .through(streams.decode)
-        .through(ResponseFrame.rewriteId(RequestID.Num(42), RequestID.Num(7)))
+        .through(TestStream.rewriteId(RequestID.Num(42), RequestID.Num(7)))
         .compile
         .toVector
     yield
@@ -302,7 +317,7 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
         .reduce(_ ++ _)
         .covary[IO]
         .through(streams.decode)
-        .through(ResponseFrame.rewriteId(from, to))
+        .through(TestStream.rewriteId(from, to))
         .compile
         .toVector
 

@@ -64,7 +64,7 @@ object Fixtures {
   case class RemoteMock(i: Int, healthy: Boolean) extends Remote:
     val uri = Uri(None, None, Uri.Path.Root / "mock" / "remote" / i, Query.empty)
 
-    override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+    override def apply(req: RPCRequest): ResponseStream = TestStream:
       val responses = req.body.toList.flatMap { r =>
         val idJson = r.id match
           case RequestID.Num(v) => v.asJson

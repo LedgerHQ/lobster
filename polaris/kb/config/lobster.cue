@@ -22,7 +22,8 @@ package config
 }
 
 #Topology: {
-	backends:  {[string]: #Remote}
+	// Only backend definitions have a key to use as the default name. Keep string references unchanged.
+	backends:  {[string]~(Key,_): #Ref | (#Remote & {name: *Key | string})}
 	frontends: {[string]: #Frontend}
 
 	// Referential integrity tests
@@ -68,6 +69,7 @@ package config
 	tempFfPreserveRequestIdType?: bool
 	cache?:                       #CacheBudget
 	maxIncomingBatchSize?:        int & >0
+	maxResponseBufferBytes?:      int32 & >0
 	userAgents?:                  [...#UserAgent]
 	sampler?:                     #SamplerConfig
 }

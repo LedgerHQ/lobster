@@ -2,12 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package lobster.cache
+package lobster.response
 
 import cats.data.NonEmptyList
 import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.Ref
+import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Stream
 import fs2.concurrent.SignallingRef
@@ -15,8 +16,10 @@ import io.circe.parser.parse
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import lobster.*
-import lobster.cache.FlightRouter.*
+import lobster.core.Singleflight
 import lobster.core.Singleflight.FlightWriter
+import lobster.core.Singleflight.Result
+import lobster.response.FlightRouter.*
 import munit.CatsEffectSuite
 import scala.concurrent.duration.*
 import scala.util.Random
@@ -121,6 +124,77 @@ class FlightRouterTest extends CatsEffectSuite:
     case Action.Complete(t) => Some(t)
     case Action.Fail(t, _)  => Some(t)
     case _                  => None
+
+  private def checkRewriteOverflow(frames: List[ResponseFrame], maxBytes: Long, pauseAfter: Int): IO[Unit] =
+    val leader = Singleflight.Request("key", RequestID.Num(1))
+    val other  = Singleflight.Request("key", RequestID.Num(2))
+
+    val limit          = ResponseBufferLimit.fromBytes(maxBytes).fold(fail(_), identity)
+    val (prefix, tail) = frames.splitAt(pauseAfter)
+    FlightRouter.resource[String](limit).use { router =>
+      Deferred[IO, Unit].flatMap { release =>
+        val input = Stream.emits(prefix) ++ Stream.exec(release.get) ++ Stream.emits(tail)
+        router
+          .run(List(leader, leader, other)) { targets =>
+            FlightRouter.route(targets, TestStream(input), 4096L, false, (_, _, _, _) => IO.unit, limit.bytes)
+          }
+          .use {
+            case List(Result.Fill(original), Result.Joined(_, unchanged), Result.Joined(_, rewritten)) =>
+              for
+                failure <- rewritten.drain.attempt.timeout(3.seconds)
+                _       <- release.complete(())
+                first   <- TestStream.inspect(original).compile.toList
+                same    <- TestStream.inspect(unchanged).compile.toList
+              yield
+                assert(failure.left.exists {
+                  case e: IOException => e.getMessage.contains(s"maxResponseBufferBytes=$maxBytes")
+                  case _              => false
+                })
+                assertEquals(first, frames)
+                assertEquals(same, frames)
+            case _ => fail("expected one producer and two attached callers")
+          }
+      }
+    }
+
+  test("an oversized streamed error fails only the ID rewriter before the final frame arrives") {
+    val frames = List(errorHeader, errorBody, errorBodyEndFragment(Some(1), afterBody = true))
+    checkRewriteOverflow(frames, errorHeader.byteSize - 1L, 1) *> checkRewriteOverflow(frames, errorHeader.byteSize, 2)
+  }
+
+  private val pendingPrefix = """{"result":42,"""
+  private val pendingMember = """"extra":true,"""
+  private val lateId        = """"id":1}"""
+
+  private def decodeParts(parts: String*): Stream[IO, ResponseFrame] =
+    Stream.emits(parts).flatMap(s => Stream.chunk(Chunk.array(s.getBytes(UTF_8)))).through(TestStream.decode)
+
+  test("a joined caller rejects an oversized first pending frame before reading more") {
+    decodeParts(pendingPrefix, pendingMember, lateId).compile.toList.flatMap { frames =>
+      checkRewriteOverflow(frames, pendingPrefix.length - 1L, 1)
+    }
+  }
+
+  test("a joined caller bounds successive pending frames before the ID arrives") {
+    decodeParts(pendingPrefix, pendingMember, lateId).compile.toList.flatMap { frames =>
+      checkRewriteOverflow(frames, pendingPrefix.length, 2) *>
+        checkRewriteOverflow(frames, (pendingPrefix + pendingMember + lateId).length - 1L, 3)
+    }
+  }
+
+  test("rewriteId permits exact fits and streams large frames that do not need buffering") {
+    def check(max: Long, parts: String*) =
+      val limit = ResponseBufferLimit.fromBytes(max).fold(fail(_), identity)
+      decodeParts(parts*).through(rewriteId[IO](RequestID.Num(1), RequestID.Num(2), limit)).compile.toVector.map {
+        out =>
+          assertValidJsonWithId(Chunk.concat(out.map(_.bytes)).toArray, 2)
+      }
+    val large = "1," * 100
+    check((pendingPrefix + pendingMember + lateId).length, pendingPrefix, pendingMember, lateId) *>
+      check(1, s"""{"id":1,"result":[$large""", "2]}") *>
+      check(1, s"""{"result":[$large""", "2]," + lateId) *>
+      check(pendingPrefix.length, pendingPrefix, s""""extra":[$large""", "2],", lateId)
+  }
 
   test("Header with known mismatched id must NOT hijack soleTarget") {
     val t1   = targetFor(1)
@@ -423,6 +497,48 @@ class FlightRouterTest extends CatsEffectSuite:
         def subscribers: Stream[IO, Int]        = subs.discrete
       (Target(RequestID.Num(id), writer), log)
 
+  test("an ID-first result over the routing limit streams at every input split") {
+    val json  = s"""{"id":1,"result":"${"x" * 80}"}"""
+    val bytes = json.getBytes(UTF_8)
+    (0 to bytes.length).toList.traverse_ { at =>
+      val input = Stream.chunk(Chunk.array(bytes.take(at))) ++ Stream.chunk(Chunk.array(bytes.drop(at)))
+      for
+        subs      <- SignallingRef[IO].of(1)
+        (t1, log) <- recordingTarget(1, subs)
+        (t2, _)   <- recordingTarget(2, subs)
+        _         <- FlightRouter.route(
+          NonEmptyList.of(t1, t2),
+          ResponseStream.decode(input, Version.V2, None),
+          32L,
+          false,
+          (_, _, _, _) => IO.unit,
+          maxBufferBytes = 32L
+        )
+        events <- log.get
+      yield
+        assertEquals(events.last, WriterEvent.Completed, s"split at $at")
+        assertEquals(events.collect { case WriterEvent.Published(f) => f.bytes.toList }.flatten, bytes.toList)
+    }
+  }
+
+  test("route: store reuses a whole response array and detaches a batch member") {
+    val bytes = bodyEnd(Some(1)).bytes.toArray
+    val batch = s"[${new String(bytes, UTF_8)}]".getBytes(UTF_8)
+    List(bytes, batch).traverse_ { input =>
+      val response = ResponseStream.decode(Stream.chunk(Chunk.ArraySlice(input)), Version.V2, None)
+      for
+        subs        <- SignallingRef[IO].of(1)
+        (target, _) <- recordingTarget(1, subs)
+        stored      <- Deferred[IO, Array[Byte]]
+        store: StoreFn = (_, payload, _, _) => stored.complete(payload).void
+        _ <- FlightRouter.route(NonEmptyList.one(target), response, bytes.length.toLong, shouldStore = true, store)
+        payload <- stored.tryGet.map(_.getOrElse(fail("expected a stored response")))
+      yield
+        assertEquals(payload.toList, bytes.toList)
+        assertEquals(payload eq input, input eq bytes)
+    }
+  }
+
   test("route: publishes valid JSON frames, invokes store with valid JSON, and completes targets") {
     for
       subs      <- SignallingRef[IO].of(1)
@@ -431,7 +547,13 @@ class FlightRouterTest extends CatsEffectSuite:
       storedRef <- Ref.of[IO, List[(RequestID, Array[Byte])]](Nil)
       store: StoreFn = (id, bytes, _, _) => storedRef.update(_ :+ (id -> bytes))
       upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1), headerWithoutId, bodyEndFragment(2)))
-      _      <- FlightRouter.route(NonEmptyList.of(t1, t2), upstream, maxBytes = 4096L, shouldStore = true, store)
+      _ <- FlightRouter.route(
+        NonEmptyList.of(t1, t2),
+        TestStream(upstream),
+        maxBytes = 4096L,
+        shouldStore = true,
+        store
+      )
       e1     <- l1.get
       e2     <- l2.get
       stored <- storedRef.get
@@ -453,7 +575,7 @@ class FlightRouterTest extends CatsEffectSuite:
       (t1, l1) <- recordingTarget(1, subs)
       store: StoreFn = (_, _, _, _) => IO.raiseError(new RuntimeException("store boom"))
       upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1)))
-      _  <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = true, store)
+      _  <- FlightRouter.route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = true, store)
       e1 <- l1.get
     yield
       assertEquals(e1.last, WriterEvent.Completed)
@@ -467,11 +589,13 @@ class FlightRouterTest extends CatsEffectSuite:
       sent     <- Deferred[IO, Unit]
       upstream       = Stream.emit(headerWithId(1)) ++ Stream.eval(sent.complete(()) *> IO.never)
       store: StoreFn = (_, _, _, _) => IO.unit
-      fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = false, store).start
-      _   <- sent.get
-      _   <- subs.set(0)
-      _   <- fib.joinWithNever.timeout(2.seconds)
-      e1  <- l1.get
+      fib <- FlightRouter
+        .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = false, store)
+        .start
+      _  <- sent.get
+      _  <- subs.set(0)
+      _  <- fib.joinWithNever.timeout(2.seconds)
+      e1 <- l1.get
     yield assertEquals(e1.last, WriterEvent.Aborted)
   }
 
@@ -482,8 +606,10 @@ class FlightRouterTest extends CatsEffectSuite:
       (t1, l1) <- recordingTarget(1, subs)
       upstream       = Stream.emit(headerWithId(1)) ++ Stream.raiseError[IO](boom)
       store: StoreFn = (_, _, _, _) => IO.unit
-      res <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = false, store).attempt
-      e1  <- l1.get
+      res <- FlightRouter
+        .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = false, store)
+        .attempt
+      e1 <- l1.get
     yield
       assertEquals(res, Left(boom))
       assertEquals(e1.last, WriterEvent.Failed(boom))
@@ -496,10 +622,12 @@ class FlightRouterTest extends CatsEffectSuite:
       sent     <- Deferred[IO, Unit]
       upstream       = Stream.emit(headerWithId(1)) ++ Stream.eval(sent.complete(()) *> IO.never)
       store: StoreFn = (_, _, _, _) => IO.unit
-      fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = false, store).start
-      _   <- sent.get
-      _   <- fib.cancel.timeout(2.seconds)
-      e1  <- l1.get
+      fib <- FlightRouter
+        .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = false, store)
+        .start
+      _  <- sent.get
+      _  <- fib.cancel.timeout(2.seconds)
+      e1 <- l1.get
     yield assertEquals(e1.last, WriterEvent.Aborted)
   }
 
@@ -510,10 +638,12 @@ class FlightRouterTest extends CatsEffectSuite:
       inStore  <- Deferred[IO, Unit]
       store: StoreFn = (_, _, _, _) => inStore.complete(()) *> IO.never
       upstream       = Stream.emits(List(headerWithId(1), bodyEndForHeader(1)))
-      fib <- FlightRouter.route(NonEmptyList.one(t1), upstream, maxBytes = 4096L, shouldStore = true, store).start
-      _   <- inStore.get
-      _   <- fib.cancel.timeout(2.seconds)
-      e1  <- l1.get
+      fib <- FlightRouter
+        .route(NonEmptyList.one(t1), TestStream(upstream), maxBytes = 4096L, shouldStore = true, store)
+        .start
+      _  <- inStore.get
+      _  <- fib.cancel.timeout(2.seconds)
+      e1 <- l1.get
     yield assertEquals(e1.last, WriterEvent.Aborted)
   }
 
@@ -772,7 +902,7 @@ class FlightRouterTest extends CatsEffectSuite:
       fib <- FlightRouter
         .route(
           NonEmptyList.of(w1, w2),
-          upstream,
+          TestStream(upstream),
           maxBytes = 1024L,
           shouldStore = false,
           store = (_, _, _, _) => IO.unit

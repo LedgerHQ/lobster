@@ -49,14 +49,14 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
     interpreter.runAndInstrument("test", root, refs).runA(Map.empty).attempt.use(result => IO(test(result)))
 
   test("Compile simple endpoint") {
-    testCompile(RemoteDesc.FallBack(ep1, ep2)) { result =>
+    testCompile(RemoteDesc.FallBack("fallback", ep1, ep2)) { result =>
       assert(result.isRight, s"Expected Right but got: $result")
     }
   }
 
   test("Compile endpoint with reference") {
     testCompile(
-      root = RemoteDesc.FallBack(RemoteDesc.Ref("a"), RemoteDesc.Ref("b")),
+      root = RemoteDesc.FallBack("fallback", RemoteDesc.Ref("a"), RemoteDesc.Ref("b")),
       refs = Map("a" -> ep1, "b" -> ep2)
     ) { result =>
       assert(result.isRight, s"Expected Right but got: $result")
@@ -69,7 +69,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       refs = Map(
         "a" -> ep1,
         "b" -> ep2,
-        "c" -> RemoteDesc.FallBack(RemoteDesc.Ref("a"), RemoteDesc.Ref("b"))
+        "c" -> RemoteDesc.FallBack("c", RemoteDesc.Ref("a"), RemoteDesc.Ref("b"))
       )
     ) { result =>
       assert(result.isRight, s"Expected Right but got: $result")
@@ -77,7 +77,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
   }
 
   test("Compile error: undefined in root") {
-    testCompile(RemoteDesc.FallBack(RemoteDesc.Ref("a"), ep2)) { result =>
+    testCompile(RemoteDesc.FallBack("fallback", RemoteDesc.Ref("a"), ep2)) { result =>
       assert(result.isLeft, s"Expected Left but got: $result")
       result match {
         case Left(ex) => assert(ex.getMessage.contains("Undefined reference: a"))
@@ -88,7 +88,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
 
   test("Compile error: undefined in refs") {
     testCompile(
-      root = RemoteDesc.FallBack(RemoteDesc.Ref("a"), RemoteDesc.Ref("b")),
+      root = RemoteDesc.FallBack("fallback", RemoteDesc.Ref("a"), RemoteDesc.Ref("b")),
       refs = Map("a" -> ep1, "b" -> RemoteDesc.Ref("c"))
     ) { result =>
       assert(result.isLeft, s"Expected Left but got: $result")

@@ -9,6 +9,18 @@ package checks
 
 configSchemaCatalog: {
 	structs: {
+		"#AlwaysDisabled": {
+			cueDef:        "#AlwaysDisabled"
+			scalaClass:    "HealthCheckDesc.AlwaysDisabled"
+			discriminator: "AlwaysDisabled"
+			fields:        []
+		}
+		"#AlwaysEnabled": {
+			cueDef:        "#AlwaysEnabled"
+			scalaClass:    "HealthCheckDesc.AlwaysEnabled"
+			discriminator: "AlwaysEnabled"
+			fields:        []
+		}
 		"#Backpressure": {
 			cueDef:        "#Backpressure"
 			scalaClass:    "RemoteDesc.Backpressure"
@@ -36,17 +48,42 @@ configSchemaCatalog: {
 				{name: "maxBytes", scalaType: "Long", required: true},
 			]
 		}
+		"#CheckHttp": {
+			cueDef:        "#CheckHttp"
+			scalaClass:    "HealthCheckActionDesc.CheckHttp"
+			discriminator: "CheckHttp"
+			fields: [
+				{name: "path", scalaType: "String", required: true},
+			]
+		}
+		"#CheckJrpc": {
+			cueDef:        "#CheckJrpc"
+			scalaClass:    "HealthCheckActionDesc.CheckJrpc"
+			discriminator: "CheckJrpc"
+			fields: [
+				{name: "request", scalaType: "WireRequest", required: true},
+			]
+		}
+		"#CheckJrpcWs": {
+			cueDef:        "#CheckJrpcWs"
+			scalaClass:    "HealthCheckActionDesc.CheckJrpcWs"
+			discriminator: "CheckJrpcWs"
+			fields:        []
+		}
 		"#Deny": {
 			cueDef:        "#Deny"
 			scalaClass:    "RemoteDesc.Deny"
 			discriminator: "Deny"
-			fields:        []
+			fields: [
+				{name: "name", scalaType: "String", required: true},
+			]
 		}
 		"#FallBack": {
 			cueDef:        "#FallBack"
 			scalaClass:    "RemoteDesc.FallBack"
 			discriminator: "FallBack"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "primary", scalaType: "RemoteDesc", required: true},
 				{name: "fallback", scalaType: "RemoteDesc", required: true},
 			]
@@ -92,6 +129,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.Failover"
 			discriminator: "JrpcFailover"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "primary", scalaType: "RemoteDesc", required: true},
 				{name: "fallback", scalaType: "RemoteDesc", required: true},
 				{name: "mode", scalaType: "FailoverHealthMode", required: false},
@@ -105,6 +143,7 @@ configSchemaCatalog: {
 			discriminator: "LoadBalancer"
 			fields: [
 				{name: "remotes", scalaType: "List<WeightedRemote | RemoteDesc>", required: true},
+				{name: "name", scalaType: "String", required: true},
 				{name: "strategy", scalaType: "LoadBalancerStrategyDesc", required: true},
 			]
 		}
@@ -124,6 +163,7 @@ configSchemaCatalog: {
 				{name: "tempFfPreserveRequestIdType", scalaType: "Boolean", required: false},
 				{name: "cache", scalaType: "CacheDesc", required: false},
 				{name: "maxIncomingBatchSize", scalaType: "Int", required: false},
+				{name: "maxResponseBufferBytes", scalaType: "Long", required: false},
 				{name: "userAgents", scalaType: "List<UserAgentDesc>", required: false},
 				{name: "sampler", scalaType: "Option<SamplerDesc>", required: false},
 			]
@@ -133,6 +173,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.MethodFilter"
 			discriminator: "MethodFilter"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "mode", scalaType: "MethodFilterMode", required: true},
 				{name: "methods", scalaType: "List<String>", required: true},
@@ -143,6 +184,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.OutlierDetection"
 			discriminator: "OutlierDetection"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "consecutiveFailures", scalaType: "Int", required: false},
 				{name: "baseEjectionTime", scalaType: "FiniteDuration", required: false},
@@ -164,6 +206,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.ParamSwitch"
 			discriminator: "ParamSwitch"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "path", scalaType: "String", required: true},
 				{name: "remotes", scalaType: "List<ParamBranch>", required: true},
 				{name: "default", scalaType: "RemoteDesc", required: true},
@@ -180,6 +223,15 @@ configSchemaCatalog: {
 				{name: "jrpcErrorCodes", scalaType: "List<Int>", required: false},
 			]
 		}
+		"#Periodic": {
+			cueDef:        "#Periodic"
+			scalaClass:    "HealthCheckDesc.Periodic"
+			discriminator: "Periodic"
+			fields: [
+				{name: "action", scalaType: "HealthCheckActionDesc", required: true},
+				{name: "period", scalaType: "FiniteDuration", required: true},
+			]
+		}
 		"#QueryParamBranch": {
 			cueDef:     "#QueryParamBranch"
 			scalaClass: "QueryParamBranch"
@@ -193,6 +245,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.QueryParamSwitch"
 			discriminator: "QueryParamSwitch"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "key", scalaType: "String", required: true},
 				{name: "remotes", scalaType: "List<QueryParamBranch>", required: true},
 				{name: "default", scalaType: "RemoteDesc", required: true},
@@ -213,6 +266,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.Rewrite"
 			discriminator: "Rewrite"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "mapping", scalaType: "Map<String, String>", required: true},
 			]
@@ -237,6 +291,7 @@ configSchemaCatalog: {
 			scalaClass:    "RemoteDesc.Switch"
 			discriminator: "Switch"
 			fields: [
+				{name: "name", scalaType: "String", required: true},
 				{name: "remotes", scalaType: "List<SwitchBranch>", required: true},
 				{name: "default", scalaType: "RemoteDesc", required: true},
 				{name: "healthMode", scalaType: "SwitchHealthMode", required: false},
@@ -289,6 +344,16 @@ configSchemaCatalog: {
 			scalaClass:    "LoadBalancerStrategyDesc.WeightedRoundRobin"
 			discriminator: "WeightedRoundRobin"
 			fields:        []
+		}
+		"#WireRequest": {
+			cueDef:     "#WireRequest"
+			scalaClass: "WireRequest"
+			fields: [
+				{name: "id", scalaType: "RequestID", required: true},
+				{name: "method", scalaType: "String", required: true},
+				{name: "params", scalaType: "Option<io.circe.Json>", required: false},
+				{name: "jsonrpc", scalaType: "Option<String>", required: false},
+			]
 		}
 		"#WsEndpoint": {
 			cueDef:        "#WsEndpoint"

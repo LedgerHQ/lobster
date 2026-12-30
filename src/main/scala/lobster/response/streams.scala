@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 package lobster
+package response
 package streams
 
+import cats.data.NonEmptyList
 import cats.effect.IO
 import fs2.Chunk
 import fs2.Pipe
@@ -31,6 +33,42 @@ private enum StreamState:
   case Header(pending: Chunk[Byte])
   case Body
   case ErrorBody(error: ErrorContext)
+
+private val v2Prefix = Chunk.array("{\"jsonrpc\":\"2.0\",".getBytes("UTF-8"))
+
+// Replacing the opening brace shifts every ID offset in the object by the same amount.
+private def patchV1(frame: ResponseFrame): ResponseFrame =
+  def prepend(bytes: Chunk[Byte])       = if bytes.isEmpty then bytes else v2Prefix ++ bytes.drop(1)
+  def shift(id: IDContext.Found)        = id.copy(from = id.from + v2Prefix.size - 1, to = id.to + v2Prefix.size - 1)
+  def shiftId(id: IDContext): IDContext = id match
+    case f: IDContext.Found => shift(f)
+    case other              => other
+  def shiftFinal(id: IDContext.Final): IDContext.Final = id match
+    case f: IDContext.Found => shift(f)
+    case IDContext.Absent   => IDContext.Absent
+  def upstream(err: ErrorContext) = err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult
+  frame match
+    case ResponseFrame.Header(chunk, id)                            => ResponseFrame.Header(prepend(chunk), shiftId(id))
+    case ResponseFrame.Body(chunk, id)                              => ResponseFrame.Body(chunk, shiftId(id))
+    case e @ ResponseFrame.ErrorHeader(chunk, err) if upstream(err) => e.copy(chunk = prepend(chunk))
+    case end: ResponseFrame.BodyEnd                                 => end.copy(id = shiftFinal(end.id))
+    case end @ ResponseFrame.ErrorBodyEnd(_, _, err) if upstream(err) => end.copy(id = shiftFinal(end.id))
+    case other                                                        => other
+
+private[response] def decodeResponse(
+    version: Version,
+    metadata: Option[Chunk[Byte]],
+    bufferLimit: ResponseBufferLimit
+): Pipe[IO, Byte, ResponseFrame] =
+  bytes =>
+    val decoded = bytes.through(decodeWithLimit(bufferLimit))
+    val patched = if version == Version.V1 then decoded.map(patchV1) else decoded
+    metadata.fold(patched) { meta =>
+      patched.map {
+        case end: ResponseFrame.BodyEnd => end.copy(metadata = Some(meta))
+        case f                          => f
+      }
+    }
 
 /**
  * Reads the top-level members of a JSON-RPC response: `id` (with its byte range), `result` and `error`.
@@ -62,11 +100,14 @@ private[lobster] def responseMember(
 /**
  * fs2 [[Pipe]] that incrementally scans a raw byte stream and emits [[ResponseFrame]]s.
  */
-def decode: Pipe[IO, Byte, ResponseFrame] =
+private[response] def decode: Pipe[IO, Byte, ResponseFrame] = decodeWithLimit(ResponseBufferLimit.default)
 
+private def decodeWithLimit(bufferLimit: ResponseBufferLimit): Pipe[IO, Byte, ResponseFrame] = input =>
+  // A mutable ScanSession belongs to one consumption, even when the same stream is replayed.
+  Stream.suspend(decodeOnce(input, bufferLimit))
+
+private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit): Stream[IO, ResponseFrame] =
   def isHeaderPassed(acc: Acc): Boolean = acc.resultState == ResultState.NonNull
-
-  def isErrorHeaderPassed(acc: Acc): Boolean = acc.errorNonNull && acc.errorCode.isDefined
 
   // Determines the ID state for a mid-object Header/Body frame:
   //   - Found: `"id"` is already parsed.
@@ -91,17 +132,15 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
       !cont.previousKey.isDefined || cont.previousKey.get != "result" || keyAt < 0
     then false
     else
-      val slice                                               = obj.toArraySlice
-      val arr                                                 = slice.values
-      val end                                                 = slice.offset + slice.length
+      // Inspect the key and delimiter without flattening a fragmented header.
       @tailrec def scan(i: Int, afterColon: Boolean): Boolean =
-        if i >= end then false
+        if i >= obj.size then false
         else
-          val b = arr(i)
+          val b = obj(i)
           if !afterColon then scan(i + 1, b == ':')
           else if b == ' ' || b == '\n' || b == '\r' || b == '\t' then scan(i + 1, afterColon = true)
           else b == '"'
-      scan(slice.offset + keyAt, afterColon = false)
+      scan(keyAt, afterColon = false)
 
   val session      = NonBlockingJsonScanner.ScanSession(responseMember)
   val initialState = session.initialState
@@ -125,9 +164,9 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
       state: CutResult.Continue
   ): Pull[IO, ResponseFrame, Unit] =
     stream.pull.uncons.flatMap {
-      case Some((head, tail)) =>
-        val chunkSlice = head.toArraySlice
-        session.feeder.feedInput(chunkSlice.values, chunkSlice.offset, chunkSlice.offset + chunkSlice.length)
+      case Some((inputChunk, tail)) =>
+        val head = inputChunk.toArraySlice
+        session.feeder.feedInput(head.values, head.offset, head.offset + head.length)
 
         /**
          * Extracts and emits all complete JSON objects from the current chunk, advancing
@@ -194,14 +233,24 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             // Chunk exhausted mid-object, header just passed — transition to Body and flush
             case (StreamState.Header(pending), cont: CutResult.Continue) =>
               val remaining = head.drop((scannerStartAt + cont.objectStartAt).toInt)
-              if isHeaderPassed(cont.acc) || isStringResultStarted(cont, pending ++ remaining) then
-                emitAnd(out, ResponseFrame.Header(pending ++ remaining, idContextOf(cont))) >>
+              val overLimit = pending.size.toLong + remaining.size > bufferLimit.bytes
+              val header    = ResponseStream.appendBytes(pending, remaining)
+              if isHeaderPassed(cont.acc) || isStringResultStarted(cont, header) then
+                emitAnd(out, ResponseFrame.Header(header, idContextOf(cont))) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
-              else if isErrorHeaderPassed(cont.acc) then
+              // error.data can precede code. Stream it once the prefix no longer fits;
+              // ErrorBodyEnd still carries the final code and message.
+              else if cont.acc.errorNonNull && (cont.acc.errorCode.isDefined || overLimit) then
                 val err = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)
-                emitAnd(out, ResponseFrame.ErrorHeader(pending ++ remaining, err)) >>
+                emitAnd(out, ResponseFrame.ErrorHeader(header, err)) >>
                   go(tail, StreamState.ErrorBody(err), resetChunkOffset(cont))
-              else emit(out) >> go(tail, StreamState.Header(pending ++ remaining), resetChunkOffset(cont))
+              else if overLimit then
+                emit(out) >> Pull.raiseError[IO](
+                  JsonScanException(
+                    s"unclassified response header exceeded maxResponseBufferBytes=${bufferLimit.bytes}"
+                  )
+                )
+              else emit(out) >> go(tail, StreamState.Header(header), resetChunkOffset(cont))
 
             // Object complete, in body-streaming mode — emit BodyEnd / ErrorBodyEnd with final slice
             case (StreamState.Body, CutResult.Done(objectStartAt, objectEndAt, acc)) =>
@@ -231,8 +280,9 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
             case (StreamState.Header(pending), CutResult.Done(objectStartAt, objectEndAt, acc)) =>
               val slice = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
               if isHeaderPassed(acc) then
-                val (headerChunk, bodyEndChunk) =
-                  if pending.isEmpty then (slice.dropRight(1), slice.takeRight(1)) else (pending, slice)
+                // Include an ID completed in this slice even if an earlier chunk only held "{".
+                val headerChunk         = ResponseStream.appendBytes(pending, slice.dropRight(1))
+                val bodyEndChunk        = slice.takeRight(1)
                 val headerId: IDContext = acc.id match
                   case ctx: IDContext.Found if ctx.to <= headerChunk.size => ctx
                   case _                                                  => IDContext.Pending
@@ -272,11 +322,11 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
 
       case None =>
         if state.scanState == AwaitTopLevel
-        then Pull.done
+        then Pull.eval(IO.delay(session.finish()))
         else Pull.raiseError(JsonScanException("invalid wire response stream: finished mid-object"))
     }
 
-  stream => go(stream, StreamState.Header(Chunk.empty), initialState).stream
+  go(input, StreamState.Header(Chunk.empty), initialState).stream
 
 /**
  * Recovers from an error of a response stream only between two response objects.
@@ -284,32 +334,39 @@ def decode: Pipe[IO, Byte, ResponseFrame] =
  * Inside an object, the bytes already sent cannot be completed into valid JSON, so the error goes
  * on: the HTTP connection is cut, and the client sees a network error that it can retry, instead
  * of invalid JSON (a node that reboots in the middle of a response). Between objects, `recover`
- * gets the error and the ids already answered, and can answer the other ids.
+ * gets the error and the remaining request IDs in request order, including repeats.
  */
-def recoverBetweenObjects(
-    recover: (Throwable, Set[RequestID]) => Stream[IO, ResponseFrame]
+private[response] def recoverBetweenObjects(request: RequestBody)(
+    recover: (Throwable, List[RequestID]) => Stream[IO, ResponseFrame]
 ): Pipe[IO, ResponseFrame, ResponseFrame] =
-  def step(inObject: Boolean, answered: Set[RequestID], frame: ResponseFrame): (Boolean, Set[RequestID]) =
-    frame match
-      case _: ResponseFrame.Header | _: ResponseFrame.ErrorHeader => (true, answered)
-      case _: ResponseFrame.Body | _: ResponseFrame.ErrorBody     => (inObject, answered)
-      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)      => (false, answered + ctx.value)
-      case ResponseFrame.BodyEnd(_, IDContext.Absent, _)          => (false, answered)
-      case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => (false, answered + ctx.value)
-      case ResponseFrame.ErrorBodyEnd(_, IDContext.Absent, _)     => (false, answered)
+  import ResponseStream.Phase
+  def pending(answered: List[IDContext.Final]): List[RequestID] =
+    // A completed null-ID error covers the batch, even if the upstream fails afterwards.
+    if answered.contains(IDContext.Absent) then Nil
+    else request.toList.map(_.id).diff(answered.collect { case ctx: IDContext.Found => ctx.value })
 
-  def go(s: Stream[IO, ResponseFrame], inObject: Boolean, answered: Set[RequestID]): Pull[IO, ResponseFrame, Unit] =
+  def go(s: Stream[IO, ResponseFrame], phase: Phase, answered: List[IDContext.Final]): Pull[IO, ResponseFrame, Unit] =
     s.pull.uncons.attempt.flatMap {
       case Right(Some((frames, rest))) =>
-        val (nextInObject, nextAnswered) =
-          frames.foldLeft((inObject, answered))((state, frame) => step(state._1, state._2, frame))
-        Pull.output(frames) >> go(rest, nextInObject, nextAnswered)
-      case Right(None)         => Pull.done
-      case Left(e) if inObject => Pull.raiseError[IO](e)
-      case Left(e)             => recover(e, answered).pull.echo
+        phase.advance(frames) match
+          case Phase.Invalid => Pull.raiseError[IO](ResponseStream.invalid)
+          case next          =>
+            val ids = frames.foldLeft(answered) {
+              case (acc, ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)) => ctx :: acc
+              case (acc, ResponseFrame.ErrorBodyEnd(_, ctx, _))             => ctx :: acc
+              case (acc, _)                                                 => acc
+            }
+            Pull.output(frames) >> go(rest, next, ids)
+      case Right(None) if phase != Phase.Idle => Pull.raiseError[IO](ResponseStream.truncated)
+      case Right(None)                        =>
+        pending(answered) match
+          case Nil     => Pull.done
+          case missing => recover(ResponseStream.incomplete, missing).pull.echo
+      case Left(e) if phase != Phase.Idle => Pull.raiseError[IO](e)
+      case Left(e)                        => recover(e, pending(answered)).pull.echo
     }
 
-  frames => go(frames, inObject = false, Set.empty).stream
+  frames => go(frames, Phase.Idle, Nil).stream
 
 private val open         = Chunk.array("[".getBytes("UTF-8"))
 private val comma        = Chunk.array(",".getBytes("UTF-8"))
@@ -338,19 +395,12 @@ private def wireBytes(frame: ResponseFrame): Chunk[Byte] = frame match
  * before the first one or after the last. Object boundaries are [[ResponseFrame.BodyEnd]] and
  * [[ResponseFrame.ErrorBodyEnd]]; a comma is emitted before any frame that follows one of those.
  */
-def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
+private[response] def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
 
   def concatReversed(parts: List[Chunk[Byte]]): Chunk[Byte] = parts match
     case Nil         => Chunk.empty
     case only :: Nil => only
     case many        => Chunk.concat(many.reverse)
-
-  @tailrec
-  def collectSingle(chunk: Chunk[ResponseFrame], idx: Int, parts: List[Chunk[Byte]]): Chunk[Byte] =
-    if idx >= chunk.size then concatReversed(parts)
-    else
-      val bytes = wireBytes(chunk(idx))
-      collectSingle(chunk, idx + 1, if bytes.nonEmpty then bytes :: parts else parts)
 
   @tailrec
   def collectMultiple(
@@ -377,7 +427,7 @@ def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
           .collect:
             case chunk if chunk.nonEmpty =>
               if chunk.size == 1 then wireBytes(chunk(0))
-              else collectSingle(chunk, 0, Nil)
+              else chunk.foldLeft(Chunk.empty[Byte])((acc, frame) => ResponseStream.appendBytes(acc, wireBytes(frame)))
           .filter(_.nonEmpty)
 
     case Shape.Multiple =>
@@ -410,46 +460,37 @@ extension [F[_], A](stream: Stream[F, A])
    * Like [[groupAdjacentWhen]], but bounds each emitted `Right(chunk)` to at most `limit` elements.
    */
   def groupAdjacentWhenLimit(limit: Int)(p: A => Boolean): Stream[F, Either[A, Chunk[A]]] =
-    require(limit > 0, s"limit must be positive, got $limit")
+    groupAdjacentRight(stream.map(a => Either.cond(p(a), a, a)), limit).flatMap {
+      case Left(pass)   => Stream.chunk(pass.map(Left(_)))
+      case Right(group) => Stream.emit(Right(Chunk.from(group.toList)))
+    }
 
-    def emitQueue(acc: scala.collection.immutable.Queue[Either[A, Chunk[A]]]): Pull[F, Either[A, Chunk[A]], Unit] =
-      if acc.isEmpty then Pull.done else Pull.output(Chunk.from(acc))
+// Only right values cross chunk boundaries. Emit each contiguous left slice immediately.
+private[response] def groupAdjacentRight[F[_], L, R](
+    stream: Stream[F, Either[L, R]],
+    limit: Int = Int.MaxValue
+): Stream[F, Either[Chunk[L], NonEmptyList[R]]] =
+  require(limit > 0, s"limit must be positive, got $limit")
+  type Output = Either[Chunk[L], NonEmptyList[R]]
+  def flush(pending: List[R]): Pull[F, Output, Unit] =
+    NonEmptyList.fromList(pending.reverse) match
+      case None         => Pull.done
+      case Some(values) => Pull.output1(Right(values))
 
-    def go(pending: Chunk[A], s: Stream[F, A]): Pull[F, Either[A, Chunk[A]], Unit] =
-      s.pull.uncons.flatMap:
-        case Some((hd, tl)) => doChunk(hd, tl, pending, scala.collection.immutable.Queue.empty)
-        case None           => if pending.isEmpty then Pull.done else Pull.output1(Right(pending))
-
-    @tailrec
-    def doChunk(
-        chunk: Chunk[A],
-        rest: Stream[F, A],
-        pending: Chunk[A],
-        acc: scala.collection.immutable.Queue[Either[A, Chunk[A]]]
-    ): Pull[F, Either[A, Chunk[A]], Unit] =
-      if chunk.isEmpty then emitQueue(acc) >> go(pending, rest)
-      else if pending.isEmpty && !p(chunk(0)) then
-        chunk.indexWhere(p) match
-          case None =>
-            val lefts = chunk.map(Left(_))
-            val out   = if acc.isEmpty then lefts else Chunk.from(acc) ++ lefts
-            Pull.output(out) >> go(Chunk.empty, rest)
-          case Some(i) =>
-            val (falses, tail) = chunk.splitAt(i)
-            doChunk(tail, rest, Chunk.empty, acc.enqueueAll(falses.toList.map(Left(_))))
-      else
-        chunk.indexWhere(!p(_)) match
-          case None =>
-            if pending.size + chunk.size < limit then emitQueue(acc) >> go(pending ++ chunk, rest)
-            else
-              val (prefix, suffix) = chunk.splitAt(limit - pending.size)
-              doChunk(suffix, rest, Chunk.empty, acc.enqueue(Right(pending ++ prefix)))
-          case Some(i) =>
-            val (trues, tail) = chunk.splitAt(i)
-            if pending.size + trues.size <= limit then
-              doChunk(tail, rest, Chunk.empty, acc.enqueue(Right(pending ++ trues)))
-            else
-              val (prefix, suffix) = trues.splitAt(limit - pending.size)
-              doChunk(suffix ++ tail, rest, Chunk.empty, acc.enqueue(Right(pending ++ prefix)))
-
-    go(Chunk.empty, stream).stream
+  def loop(s: Stream[F, Either[L, R]], pending: List[R], room: Int): Pull[F, Output, Unit] =
+    s.pull.uncons.flatMap:
+      case None                => flush(pending)
+      case Some((chunk, tail)) =>
+        def emit(rest: Chunk[Either[L, R]], acc: List[R], remaining: Int): Pull[F, Output, Unit] =
+          if rest.isEmpty then loop(tail, acc, remaining)
+          else if rest(0).isLeft then
+            val (pass, more) = rest.splitAt(rest.indexWhere(_.isRight).getOrElse(rest.size))
+            flush(acc) >> Pull.output1(Left(pass.collect { case Left(value) => value })) >> emit(more, Nil, limit)
+          else
+            val prefix      = rest.take(remaining)
+            val (run, more) = rest.splitAt(prefix.indexWhere(_.isLeft).getOrElse(prefix.size))
+            val next        = run.foldLeft(acc)((values, item) => item.fold(_ => values, _ :: values))
+            if run.size == remaining || more.nonEmpty then flush(next) >> emit(more, Nil, limit)
+            else loop(tail, next, remaining - run.size)
+        emit(chunk, pending, room)
+  loop(stream, Nil, limit).stream

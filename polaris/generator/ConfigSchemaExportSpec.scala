@@ -71,44 +71,42 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       case other     => other
 
   private def extractFields(cls: Class[?]): List[ConfigFieldFact] =
-    if cls == RemoteDesc.Deny.getClass then Nil
-    else
-      val ctor = cls.getConstructors
-        .maxByOption(_.getParameterCount)
-        .getOrElse(throw new IllegalStateException(s"No public constructor on ${cls.getName}"))
+    val ctor = cls.getConstructors
+      .maxByOption(_.getParameterCount)
+      .getOrElse(throw new IllegalStateException(s"No public constructor on ${cls.getName}"))
 
-      val companionDefaultIndexes: Set[Int] =
-        val companionName = cls.getName + "$"
-        scala.util
-          .Try(Class.forName(companionName))
-          .map(
-            _.getMethods
-              .map(_.getName)
-              .collect { case name if name.startsWith("apply$default$") => name.stripPrefix("apply$default$").toInt }
-              .toSet
-          )
-          .getOrElse(Set.empty)
-
-      val ctorDefaultIndexes: Set[Int] =
-        cls.getMethods
-          .map(_.getName)
-          .collect {
-            case name if name.startsWith("$lessinit$greater$default$") =>
-              name.stripPrefix("$lessinit$greater$default$").toInt
-          }
-          .toSet
-
-      val defaults = companionDefaultIndexes ++ ctorDefaultIndexes
-
-      ctor.getParameters.zipWithIndex.toList.map { case (param, idx) =>
-        val paramNum  = idx + 1
-        val scalaType = simplifyType(param.getParameterizedType.getTypeName)
-        ConfigFieldFact(
-          name = param.getName,
-          scalaType = scalaType,
-          required = !defaults.contains(paramNum)
+    val companionDefaultIndexes: Set[Int] =
+      val companionName = cls.getName + "$"
+      scala.util
+        .Try(Class.forName(companionName))
+        .map(
+          _.getMethods
+            .map(_.getName)
+            .collect { case name if name.startsWith("apply$default$") => name.stripPrefix("apply$default$").toInt }
+            .toSet
         )
-      }
+        .getOrElse(Set.empty)
+
+    val ctorDefaultIndexes: Set[Int] =
+      cls.getMethods
+        .map(_.getName)
+        .collect {
+          case name if name.startsWith("$lessinit$greater$default$") =>
+            name.stripPrefix("$lessinit$greater$default$").toInt
+        }
+        .toSet
+
+    val defaults = companionDefaultIndexes ++ ctorDefaultIndexes
+
+    ctor.getParameters.zipWithIndex.toList.map { case (param, idx) =>
+      val paramNum  = idx + 1
+      val scalaType = simplifyType(param.getParameterizedType.getTypeName)
+      ConfigFieldFact(
+        name = param.getName,
+        scalaType = scalaType,
+        required = !defaults.contains(paramNum)
+      )
+    }
 
   private lazy val extractedStructs: List[ConfigStructFact] =
     val specs: List[(String, Class[?], Option[String])] = List(
@@ -119,6 +117,11 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#CacheBudget", classOf[CacheDesc], None),
       ("#UserAgent", classOf[UserAgentDesc], None),
       ("#SamplerConfig", classOf[SamplerDesc], None),
+      ("#WireRequest", classOf[WireRequest], None),
+      ("#Periodic", classOf[HealthCheckDesc.Periodic], Some("Periodic")),
+      ("#CheckHttp", classOf[HealthCheckActionDesc.CheckHttp], Some("CheckHttp")),
+      ("#CheckJrpc", classOf[HealthCheckActionDesc.CheckJrpc], Some("CheckJrpc")),
+      ("#CheckJrpcWs", classOf[HealthCheckActionDesc.CheckJrpcWs], Some("CheckJrpcWs")),
       ("#WeightedRemote", classOf[WeightedRemote], None),
       ("#SwitchBranch", classOf[SwitchBranch], None),
       ("#QueryParamBranch", classOf[QueryParamBranch], None),
@@ -138,25 +141,31 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#Cache", classOf[RemoteDesc.Cache], Some("Cache")),
       ("#Backpressure", classOf[RemoteDesc.Backpressure], Some("Backpressure")),
       ("#OutlierDetection", classOf[RemoteDesc.OutlierDetection], Some("OutlierDetection")),
-      ("#Deny", RemoteDesc.Deny.getClass, Some("Deny")),
+      ("#Deny", classOf[RemoteDesc.Deny], Some("Deny")),
       ("#MethodFilter", classOf[RemoteDesc.MethodFilter], Some("MethodFilter")),
       ("#RefreshConfig", classOf[RefreshConfig], None),
       ("#TokenBucket", classOf[BackpressureStrategyDesc.TokenBucket], Some("TokenBucket"))
     )
 
-    specs.map { case (cueDef, cls, disc) =>
+    // Singleton enum cases have no constructor fields. The TOML discriminator is their only key.
+    val constantChecks = List(HealthCheckDesc.AlwaysEnabled, HealthCheckDesc.AlwaysDisabled).map { check =>
+      ConfigStructFact(s"#$check", s"HealthCheckDesc.$check", Some(check.toString), Nil)
+    }
+
+    constantChecks ++ specs.map { case (cueDef, cls, disc) =>
       val simpleName = cls.getName
         .stripPrefix("lobster.desc.")
+        .stripPrefix("lobster.")
         .replace('$', '.')
         .stripSuffix(".")
       val fields = cueDef match
+        // The custom TOML decoder supplies None when params is omitted.
+        case "#WireRequest" =>
+          extractFields(cls).map(f => if f.name == "params" then f.copy(required = false) else f)
         // In TOML/CUE, `remotes` lives on the parent `#LoadBalancer` table while the Scala ADT
         // carries strongly-typed `remotes` inside each `LoadBalancerStrategyDesc` subtype.
         case "#LoadBalancer" =>
-          List(
-            ConfigFieldFact("remotes", "List<WeightedRemote | RemoteDesc>", required = true),
-            ConfigFieldFact("strategy", "LoadBalancerStrategyDesc", required = true)
-          )
+          ConfigFieldFact("remotes", "List<WeightedRemote | RemoteDesc>", required = true) :: extractFields(cls)
         case "#WeightedRoundRobin" | "#PeakEwma" =>
           extractFields(cls).filterNot(_.name == "remotes")
         case _ =>

@@ -58,7 +58,8 @@ class FailoverIntegrationTest extends munit.CatsEffectSuite {
   private def setup(
       primaryRoutes: HttpRoutes[IO],
       secondaryRoutes: HttpRoutes[IO],
-      nonFailoverErrorCodes: List[Int]
+      nonFailoverErrorCodes: List[Int],
+      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ) = {
     val primaryPort   = portNumber.getAndIncrement()
     val secondaryPort = portNumber.getAndIncrement()
@@ -85,6 +86,7 @@ class FailoverIntegrationTest extends munit.CatsEffectSuite {
           "/" -> FrontendDesc(
             Some(Uri.Path.Root),
             RemoteDesc.Failover(
+              name = "failover",
               primary = RemoteDesc.Ref("primary"),
               fallback = RemoteDesc.Ref("secondary"),
               nonFailoverErrorCodes = nonFailoverErrorCodes
@@ -94,6 +96,7 @@ class FailoverIntegrationTest extends munit.CatsEffectSuite {
       ),
       port = lobsterPort,
       adminPort = adminPort,
+      maxResponseBufferBytes = bufferLimit,
       telemetry = Telemetry.Enabled.No,
       log = scribe.Level.Warn
     )
@@ -101,7 +104,7 @@ class FailoverIntegrationTest extends munit.CatsEffectSuite {
     for {
       _       <- Fixtures.serve(primaryRoutes, primaryPort)
       _       <- Fixtures.serve(secondaryRoutes, secondaryPort)
-      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(desc.remote)
+      remotes <- MultiInterpreter(Meter.noop[IO], desc.cache, desc.maxResponseBufferBytes).runA(desc.remote)
       _       <- (
         LobsterServer
           .multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, Meter.noop[IO])
@@ -161,6 +164,23 @@ class FailoverIntegrationTest extends munit.CatsEffectSuite {
           yield
             assertEquals(res.hcursor.get[String]("result"), Right("from-secondary"))
             assertEquals(calls, List(List(RequestID.Num(1))))
+      }
+    }
+  }
+
+  test("the root buffer limit forwards an oversized eligible error intact without calling secondary") {
+    val error   = jsonRpcError(RequestID.Num(1), -32000, "node overloaded", Some(largeData))
+    val primary = HttpRoutes.of[IO] { case _ => Http4sResponse[IO](Status.Ok).withEntity(error).pure }
+    val limit   = ResponseBufferLimit.fromBytes(1024).fold(fail(_), identity)
+    Ref.of[IO, List[List[RequestID]]](Nil).flatMap { secondaryCalls =>
+      setup(primary, recordingSecondary(secondaryCalls), Nil, limit).use { (cli, port) =>
+        val req = Json.obj("jsonrpc" -> "2.0".asJson, "id" -> 1.asJson, "method" -> "eth_call".asJson)
+        for
+          res   <- post(cli, port, req)
+          calls <- secondaryCalls.get
+        yield
+          assertEquals(res, error)
+          assertEquals(calls, Nil)
       }
     }
   }

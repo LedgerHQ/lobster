@@ -20,21 +20,31 @@ class MethodFilterConfigTest extends munit.FunSuite {
 
   test("a MethodFilter is read with its mode and patterns") {
     parse(
-      config("""{ type = "MethodFilter", mode = "Deny", methods = ["debug_.*", "admin_.*"], remote = "node" }""")
+      config(
+        """{ type = "MethodFilter", name = "public", mode = "Deny", methods = ["debug_.*", "admin_.*"], remote = "node" }"""
+      )
     ) match
       case Right(desc) =>
         assertEquals(
           desc.remote.backends("filtered"),
-          RemoteDesc.MethodFilter(RemoteDesc.Ref("node"), MethodFilterMode.Deny, List("debug_.*", "admin_.*"))
+          RemoteDesc.MethodFilter("public", RemoteDesc.Ref("node"), MethodFilterMode.Deny, List("debug_.*", "admin_.*"))
         )
       case Left(err) => fail(s"expected a valid config, got $err")
   }
 
   test("an invalid pattern is rejected at load") {
-    assert(parse(config("""{ type = "MethodFilter", mode = "Allow", methods = ["eth_("], remote = "node" }""")).isLeft)
+    assert(
+      parse(
+        config("""{ type = "MethodFilter", name = "public", mode = "Allow", methods = ["eth_("], remote = "node" }""")
+      ).isLeft
+    )
   }
 
   test("an unknown mode is rejected at load") {
-    assert(parse(config("""{ type = "MethodFilter", mode = "allow", methods = ["eth_.*"], remote = "node" }""")).isLeft)
+    assert(
+      parse(
+        config("""{ type = "MethodFilter", name = "public", mode = "allow", methods = ["eth_.*"], remote = "node" }""")
+      ).isLeft
+    )
   }
 }

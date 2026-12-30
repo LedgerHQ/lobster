@@ -131,14 +131,14 @@ object LobsterServer {
       rpcReq: RPCRequest,
       logMethodPattern: Option[Regex],
       userAgent: UserAgent
-  ): ResponseFrame => IO[Unit] =
+  ): ResponseStream.Completion => IO[Unit] =
     val body = rpcReq.body.parsed
     {
-      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) =>
+      case ResponseStream.Completion.Success(ctx: IDContext.Found, _) if isDebugEnabled =>
         debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri ${ctx.value}"))
-      case ResponseFrame.BodyEnd(_, IDContext.Absent, _) =>
+      case ResponseStream.Completion.Success(IDContext.Absent, _) if isDebugEnabled =>
         debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-- $uri (id unknown)"))
-      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Node, code, message)) =>
+      case ResponseStream.Completion.Failure(ctx, ErrorContext(ErrorSource.Node, code, message)) =>
         val id = idOrZero(ctx)
         if logMethodPattern.isDefined then
           rpcReq.byID.get(id) match
@@ -147,48 +147,34 @@ object LobsterServer {
             case _ =>
               debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
         else debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error from backend"))
-      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.EmptyResult, _, _)) =>
+      case ResponseStream.Completion.Failure(ctx, ErrorContext(ErrorSource.EmptyResult, _, _)) =>
         val id = idOrZero(ctx)
         debugIO(withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} empty result from backend"))
-      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.UpstreamHttp(status, msg), _, _)) =>
+      case ResponseStream.Completion.Failure(ctx, ErrorContext(ErrorSource.UpstreamHttp(status, msg), _, _)) =>
         val id = idOrZero(ctx)
         warn(
           withUserAgent(userAgent)(
             s"[${body.fingerprint}] <-x $uri id=${id.show} HTTP $status from backend: $msg"
           )
         )
-      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Transport(msg), _, _)) =>
+      case ResponseStream.Completion.Failure(ctx, ErrorContext(ErrorSource.Transport(msg), _, _)) =>
         val id = idOrZero(ctx)
         warn(
           withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} transport error: $msg")
         )
-      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Lobster(msg), _, _)) =>
+      case ResponseStream.Completion.Failure(ctx, ErrorContext(ErrorSource.Lobster(msg), _, _)) =>
         val id = idOrZero(ctx)
         warn(
           withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} RPC error (lobster internal): $msg")
         )
       // A refusal is a decision of the configuration, not a failure: never a WARN, whatever `logRpcError`.
-      case ResponseFrame.ErrorBodyEnd(_, ctx, ErrorContext(ErrorSource.Policy, _, _)) =>
+      case ResponseStream.Completion.Failure(ctx, ErrorContext(ErrorSource.Policy, _, _)) =>
         val id = idOrZero(ctx)
         debugIO(
           withUserAgent(userAgent)(s"[${body.fingerprint}] <-x $uri id=${id.show} method refused by the configuration")
         )
       case _ => IO.unit
     }
-
-  private def tapLogResponseChunk(
-      uri: String,
-      rpcReq: RPCRequest,
-      logMethodPattern: Option[Regex],
-      userAgent: UserAgent
-  ): Pipe[IO, ResponseFrame, ResponseFrame] =
-    _.chunks
-      .evalTap { chunk =>
-        if isDebugEnabled || chunk.exists(_.isInstanceOf[ResponseFrame.ErrorBodyEnd]) then
-          chunk.traverse_(logResponse(uri, rpcReq, logMethodPattern, userAgent))
-        else IO.unit
-      }
-      .unchunks
 
   private def logBodyCompleted(uri: String, body: RequestBody, userAgent: UserAgent): Resource.ExitCase => IO[Unit] =
     case Resource.ExitCase.Succeeded =>
@@ -207,29 +193,24 @@ object LobsterServer {
 
   // Answers each request id not answered yet with an error. When every id is answered, the
   // response is complete: the error is only logged.
-  private def onErrorEmitFailure(uri: String, body: RequestBody, userAgent: UserAgent, answered: Set[RequestID])(
+  private def onErrorEmitFailure(uri: String, body: RequestBody, userAgent: UserAgent, pending: List[RequestID])(
       error: Throwable
-  ): Stream[IO, ResponseFrame] =
-    val pending = body.toList.map(_.id).filterNot(answered)
-    Stream.exec(
-      warn(
-        withUserAgent(userAgent)(
-          s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri (${pending.size} ids not answered)"
-        ),
-        error
+  ): ResponseStream =
+    val log = warn(
+      withUserAgent(userAgent)(
+        s"[${body.fingerprint}] [!] Unexpected exception while streaming response from $uri (${pending.size} ids not answered)"
+      ),
+      error
+    )
+    log.thenRespond {
+      val details = Json.obj(
+        "fingerprint" -> Json.fromString(body.fingerprint),
+        "message"     -> Json.fromString(Option(error.getMessage).getOrElse(error.getClass.getSimpleName)),
+        "stack"       -> Json.fromValues(error.getStackTrace.take(10).map(t => Json.fromString(t.toString)))
       )
-    ) ++ Stream
-      .eval(IO.delay {
-        Json.obj(
-          "fingerprint" -> Json.fromString(body.fingerprint),
-          "message"     -> Json.fromString(Option(error.getMessage).getOrElse(error.getClass.getSimpleName)),
-          "stack"       -> Json.fromValues(error.getStackTrace.take(10).map(t => Json.fromString(t.toString)))
-        )
-      })
-      .flatMap { details =>
-        val failure = JrpcErrors.internalError(error.getClass.getName, Some(details))
-        Stream.emits(pending).map(ResponseFrame.lobsterErrorResponse(_, failure))
-      }
+      val failure = JrpcErrors.internalError(error.getClass.getName, Some(details))
+      ResponseStream.errors(pending, failure)
+    }
 
   private val jsonBytesEncoder = EntityEncoder
     .streamEncoder[IO, Chunk[Byte]]
@@ -317,12 +298,11 @@ object LobsterServer {
                 val rpcReq = RPCRequest(wireBody, req.params, userAgent)
                 val body   = frontend
                   .remote(rpcReq)
-                  .through(tapLogResponseChunk(uri, rpcReq, frontend.logMethodPattern, userAgent))
-                  .through(
-                    streams
-                      .recoverBetweenObjects((e, answered) => onErrorEmitFailure(uri, request, userAgent, answered)(e))
+                  .observeCompleted(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
+                  .recoverBetweenObjects(request)((e, pending) =>
+                    onErrorEmitFailure(uri, request, userAgent, pending)(e)
                   )
-                  .through(streams.encode(request.shape))
+                  .encode(request.shape)
                   .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
                 sampler.record(request) *>
                   logRequestBodyDebug(uri, request, userAgent) *>
@@ -407,14 +387,14 @@ object LobsterServer {
           val rpcReq   = RPCRequest(WireBody.Built(body), metadata, userAgent, Transport.Ws(session, written))
           val response = frontend
             .remote(rpcReq)
-            .through(tapLogResponseChunk(path, rpcReq, frontend.logMethodPattern, userAgent))
-            .through(streams.encode(Shape.Single))
+            .observeCompleted(logResponse(path, rpcReq, frontend.logMethodPattern, userAgent))
+            .encode(Shape.Single)
             .through(wsMessage)
           val failure = (e: Throwable) =>
             output.send(
-              onErrorEmitFailure(path, body, userAgent, Set.empty)(e).map(f =>
-                WebSocketFrame.Text(f.bytes.toByteVector)
-              )
+              onErrorEmitFailure(path, body, userAgent, List(body.values.head.id))(e)
+                .encode(Shape.Single)
+                .map(f => WebSocketFrame.Text(f.toByteVector))
             )
           sampler.record(body) *>
             logRequestBodyDebug(path, body, userAgent) *>

@@ -160,7 +160,7 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
       gate     <- Deferred[IO, Unit]
       canceled <- Deferred[IO, Unit]
       remote = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream
             .eval(started.complete(()) *> gate.get)
             .flatMap { _ =>
@@ -218,7 +218,7 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
       gate     <- Deferred[IO, Unit]
       released <- Deferred[IO, Unit]
       remote = new Remote:
-        override def apply(req: RPCRequest): Stream[IO, ResponseFrame] =
+        override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream
             .bracket(started.complete(()))(_ => released.complete(()).void)
             .flatMap { _ =>

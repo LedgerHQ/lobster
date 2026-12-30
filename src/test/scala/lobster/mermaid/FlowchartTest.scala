@@ -27,13 +27,14 @@ class FlowchartTest extends munit.CatsEffectSuite {
 
   test("a load balancer that balances on a single remote") {
     val loadBalancer = RemoteDesc.LoadBalancer(
+      "pool",
       List(WeightedRemote(endpoint, 100))
     )
     val actual = sut(loadBalancer)
     assertEquals(
       actual,
       """flowchart LR
-        |id1[Load Balancer ⚖️]
+        |id1[Load Balancer ⚖️ pool]
         |id2[🌏 localhost:8080]
         |id1 --100.0%--> id2""".stripMargin
     )
@@ -41,18 +42,19 @@ class FlowchartTest extends munit.CatsEffectSuite {
 
   test("a load balancer that balances with 2 remotes, one of the endpoint is used twice") {
     val loadBalancer = RemoteDesc.LoadBalancer(
+      "pool",
       List(
         WeightedRemote(endpoint, 24),
-        WeightedRemote(RemoteDesc.Rewrite(endpoint, Map(RpcMethod("a") -> RpcMethod("b"))), 76)
+        WeightedRemote(RemoteDesc.Rewrite("alias", endpoint, Map(RpcMethod("a") -> RpcMethod("b"))), 76)
       )
     )
     val actual = sut(loadBalancer)
     assertEquals(
       actual,
       """flowchart LR
-        |id1[Load Balancer ⚖️]
+        |id1[Load Balancer ⚖️ pool]
         |id2[🌏 localhost:8080]
-        |id3[Rewrite 📝]
+        |id3[Rewrite 📝 alias]
         |id1 --24.0%--> id2
         |id3 --a = b--> id2
         |id1 --76.0%--> id3""".stripMargin
@@ -60,27 +62,31 @@ class FlowchartTest extends munit.CatsEffectSuite {
   }
 
   test("rewrite") {
-    val rewrite = RemoteDesc.Rewrite(endpoint, Map(RpcMethod("foo") -> RpcMethod("bar")))
+    val rewrite = RemoteDesc.Rewrite("alias", endpoint, Map(RpcMethod("foo") -> RpcMethod("bar")))
     val actual  = sut(rewrite)
     assertEquals(
       actual,
       """flowchart LR
         |id1[🌏 localhost:8080]
-        |id2[Rewrite 📝]
+        |id2[Rewrite 📝 alias]
         |id2 --foo = bar--> id1""".stripMargin
     )
   }
 
   test("fallback") {
     val fallback =
-      RemoteDesc.FallBack(endpoint, RemoteDesc.Rewrite(endpoint, Map(RpcMethod("foo") -> RpcMethod("bar"))))
+      RemoteDesc.FallBack(
+        "resilient",
+        endpoint,
+        RemoteDesc.Rewrite("alias", endpoint, Map(RpcMethod("foo") -> RpcMethod("bar")))
+      )
     val actual = sut(fallback)
     assertEquals(
       actual,
       """flowchart LR
-        |id1[Fallback 🪂]
+        |id1[Fallback 🪂 resilient]
         |id2[🌏 localhost:8080]
-        |id3[Rewrite 📝]
+        |id3[Rewrite 📝 alias]
         |id1 --Primary ✅--> id2
         |id3 --foo = bar--> id2
         |id1 --Fallback ⚠--> id3""".stripMargin
@@ -90,16 +96,17 @@ class FlowchartTest extends munit.CatsEffectSuite {
   test("jrpcFailover") {
     val jrpcFailover =
       RemoteDesc.Failover(
+        "resilient",
         endpoint,
-        RemoteDesc.Rewrite(endpoint, Map(RpcMethod("foo") -> RpcMethod("bar")))
+        RemoteDesc.Rewrite("alias", endpoint, Map(RpcMethod("foo") -> RpcMethod("bar")))
       )
     val actual = sut(jrpcFailover)
     assertEquals(
       actual,
       """flowchart LR
-        |id1[JrpcFailover 🔁]
+        |id1[JrpcFailover 🔁 resilient]
         |id2[🌏 localhost:8080]
-        |id3[Rewrite 📝]
+        |id3[Rewrite 📝 alias]
         |id1 --Primary ✅--> id2
         |id3 --foo = bar--> id2
         |id1 --Secondary ⚠--> id3""".stripMargin
@@ -108,6 +115,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
 
   test("method switch") {
     val switch = RemoteDesc.Switch(
+      "router",
       List(
         SwitchBranch(
           lobster.RpcMethod("send_rawTransaction"),
@@ -124,7 +132,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     assertEquals(
       actual,
       """flowchart LR
-        |id1[Method Switch 🔀]
+        |id1[Method Switch 🔀 router]
         |id2[🌏 mevprotection.com]
         |id3[🌏 localhost:8080]
         |id1 --send_rawTransaction()--> id2
@@ -132,9 +140,21 @@ class FlowchartTest extends munit.CatsEffectSuite {
     )
   }
 
+  test("method switch quotes node labels containing parentheses") {
+    val switch = RemoteDesc.Switch("router(1)", List.empty, default = RemoteDesc.Ref("node(2)"))
+    assertEquals(
+      sut(switch),
+      """flowchart LR
+        |id1["Method Switch 🔀 router(1)"]
+        |id2[["Ref: node(2)"]]
+        |id1 --Default()--> id2""".stripMargin
+    )
+  }
+
   test("param switch quotes and escapes special characters in descriptor diagram") {
     val branchEndpoint = RemoteDesc.HttpEndpoint("branch.com", "http://branch.com")
     val paramSwitch    = RemoteDesc.ParamSwitch(
+      name = "router[1]",
       path = "$[1].commitment",
       remotes = List(
         ParamBranch("a-->b", branchEndpoint),
@@ -146,7 +166,7 @@ class FlowchartTest extends munit.CatsEffectSuite {
     assertEquals(
       actual,
       """flowchart LR
-        |id1[Param Switch 🔀]
+        |id1["Param Switch 🔀 router[1]"]
         |id2[🌏 branch.com]
         |id3[🌏 localhost:8080]
         |id1 --"$[1].commitment=a-->b"--> id2

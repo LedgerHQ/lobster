@@ -47,6 +47,51 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
     } yield frames
   }
 
+  test("a clean HTTP 200 EOF fills only missing responses, including repeated IDs") {
+    val wire   = WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None)
+    val single = RequestBody.single(wire)
+    val batch  = RequestBody.multiple(cats.data.NonEmptyList.of(wire, wire))
+    val first  = """{"id":1,"result":42}"""
+    List(("", single), ("[]", single), (s"[$first,", batch), (s"[$first]", batch)).traverse_ { (body, request) =>
+      val client = org.http4s.client.Client[IO](_ => Resource.pure(Http4sResponse[IO](Status.Ok).withEntity(body)))
+      val remote = HttpRemote(client, Uri.unsafeFromString("http://localhost:1"), Check.always, Version.V2, "test")
+      remote(RPCRequest(WireBody.Built(request))).completions.compile.toList.map { replies =>
+        assertEquals(replies.size, request.values.size, body)
+        assertEquals(replies.count(_.isInstanceOf[ResponseStream.Completion.Success]), request.values.size - 1)
+        assert(replies.last match
+          case ResponseStream.Completion.Failure(ctx: IDContext.Found, err) =>
+            ctx.value == wire.id && err.source.isInstanceOf[ErrorSource.Transport]
+          case _ => false)
+      }
+    }
+  }
+
+  test("duplicate and unrelated replies cannot hide missing IDs at clean EOF") {
+    val one     = WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None)
+    val two     = one.copy(id = RequestID.Num(2))
+    val request = RequestBody.multiple(cats.data.NonEmptyList.of(one, two, two))
+    val cases   = List(
+      """{"id":1,"result":44}"""                                        -> List(two.id),
+      """{"id":99,"result":44}"""                                       -> List(two.id),
+      """{"id":null,"result":44}"""                                     -> List(two.id),
+      """{"result":44}"""                                               -> List(two.id),
+      """{"id":2,"result":44}"""                                        -> Nil,
+      """{"id":null,"error":{"code":-32700,"message":"parse error"}}""" -> Nil
+    )
+    cases.traverse_ { (extra, missing) =>
+      val body   = s"""[{"id":1,"result":42},{"id":2,"result":43},$extra]"""
+      val client = org.http4s.client.Client[IO](_ => Resource.pure(Http4sResponse[IO](Status.Ok).withEntity(body)))
+      val remote = HttpRemote(client, Uri.unsafeFromString("http://localhost:1"), Check.always, Version.V2, "test")
+      remote(RPCRequest(WireBody.Built(request))).completions.compile.toList.map { replies =>
+        val recovered = replies.collect {
+          case ResponseStream.Completion.Failure(ctx: IDContext.Found, ErrorContext(_: ErrorSource.Transport, _, _)) =>
+            ctx.value
+        }
+        assertEquals(recovered, missing, body)
+      }
+    }
+  }
+
   test("when remote returns 200") {
     sut(Http4sRemoteTest.okJrpc).use { frames =>
       Stream.emits[IO, ResponseFrame](frames).through(ResponseFrameTestSupport.toJson).compile.toList.flatMap { jsons =>
