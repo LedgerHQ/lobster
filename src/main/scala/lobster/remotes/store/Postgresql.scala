@@ -23,6 +23,7 @@ import java.util.HexFormat
 import lobster.desc.StoreStrategyDesc
 import lobster.remotes.Store.Entry
 import lobster.remotes.Store.Key
+import org.postgresql.core.Utils.escapeIdentifier
 import org.typelevel.doobie.FC
 import org.typelevel.doobie.Fragment
 import org.typelevel.doobie.Transactor
@@ -52,7 +53,7 @@ final class Postgresql private (
     else
       healthCheck.get.ifM(
         IO.defer {
-          val indexed = keys.distinct.map(k => rowKey(desc.network, k) -> k)
+          val indexed = keys.distinct.map(k => rowKey(desc.network, name, k) -> k)
           val lookup  = indexed.toMap
           table.select(indexed.map(_._1)).map(_.map((id, entry) => lookup(id) -> entry))
         }.timeoutAndForget(desc.readTimeout)
@@ -64,7 +65,7 @@ final class Postgresql private (
     healthCheck.get.ifM(
       IO.defer {
         if response.expiry.isOverdue() then IO.unit
-        else submit(rowKey(desc.network, key), response, desc.writeTimeout.fromNow)
+        else submit(rowKey(desc.network, name, key), response, desc.writeTimeout.fromNow)
       },
       IO.unit
     )
@@ -155,21 +156,21 @@ object Postgresql:
   private val printer        = Printer.noSpaces.copy(sortKeys = true, escapeNonAscii = true)
   private val readableMethod = "[A-Za-z0-9_.-]{1,64}".r
 
-  private def rowKey(network: String, key: Key): String =
+  private def rowKey(network: String, namespace: String, key: Key): String =
     val identity = Json.obj(
-      "version"  -> Json.fromInt(1),
-      "network"  -> Json.fromString(network),
-      "cache"    -> Json.fromString(key.cacheName),
-      "method"   -> Json.fromString(key.method),
-      "params"   -> key.params.fold(Json.arr())(Json.arr(_)), // absent and explicit null differ
-      "metadata" -> Json.fromFields(key.metadata.view.mapValues(Json.fromString))
+      "version"   -> Json.fromInt(2),
+      "network"   -> Json.fromString(network),
+      "namespace" -> Json.fromString(namespace),
+      "method"    -> Json.fromString(key.method),
+      "params"    -> key.params.fold(Json.arr())(Json.arr(_)), // absent and explicit null differ
+      "metadata"  -> Json.fromFields(key.metadata.view.mapValues(Json.fromString))
     )
     val hash   = MessageDigest.getInstance("SHA-256").digest(printer.print(identity).getBytes(UTF_8))
     val method = if readableMethod.matches(key.method) then key.method else "other"
-    s"$network:${key.cacheName}:$method:${HexFormat.of().formatHex(hash)}"
+    s"$network:$namespace:$method:${HexFormat.of().formatHex(hash)}"
 
   private final class Table(name: String, database: Transactor[IO], bufferLimit: ResponseBufferLimit):
-    private val table = Fragment.const0("\"" + name.replace("\"", "\"\"") + "\"")
+    private val table = Fragment.const0(escapeIdentifier(null, name).toString)
 
     def check: IO[Unit] =
       sql"SELECT key, value, id_from, id_to, metadata, expires_at FROM $table LIMIT 0"

@@ -51,7 +51,7 @@ class Cached private (
     else
       IO.defer {
         val body    = if calls.tail.isEmpty then RequestBody.single(calls.head) else RequestBody.multiple(calls)
-        val request = RPCRequest(WireBody.Built(body), metadata, store = Some(StoreCall(name)))
+        val request = RPCRequest(WireBody.Built(body), metadata, store = Some(StoreCall.Read))
         store.healthCheck.get.ifM(
           store(request).collectSuccessful(bufferLimit.bytes).map(hit => hit.id.value -> hit).compile.to(Map),
           IO.pure(Map.empty)
@@ -59,9 +59,6 @@ class Cached private (
       }.handleErrorWith(err =>
         warn(s"[cache $name] read failed, going upstream: ${err.getClass.getSimpleName}").as(Map.empty)
       )
-
-  private def keyFor(wr: WireRequest, metadata: Map[String, String]): Key =
-    Key(name, wr.method.value, wr.params, metadata)
 
   private def storeIfEnabled(
       key: Key,
@@ -73,7 +70,7 @@ class Cached private (
       IO.defer {
         val response = StoredResponse(Store.Entry(bytes, (ctx.from, ctx.to), metadata), ttl.fromNow)
         val body     = RequestBody.single(WireRequest(ctx.value, RpcMethod(key.method), key.params))
-        val request  = RPCRequest(WireBody.Built(body), key.metadata, store = Some(StoreCall(name, Some(response))))
+        val request  = RPCRequest(WireBody.Built(body), key.metadata, store = Some(StoreCall.Write(response)))
         store.healthCheck.get.ifM(store(request).drain, IO.unit)
       }
     else IO.unit
@@ -83,7 +80,7 @@ class Cached private (
     else
       inner(req).tapSuccessful(bufferLimit.bytes) { hit =>
         req.body.parsed.uniqueByID.get(hit.id.value).traverse_ { wr =>
-          storeIfEnabled(keyFor(wr, req.metadata), hit.bytes, hit.id, hit.metadata).attempt.void
+          storeIfEnabled(Key.from(wr, req.metadata), hit.bytes, hit.id, hit.metadata).attempt.void
         }
       }
 
@@ -137,7 +134,7 @@ class Cached private (
         else req.withBody(RequestBody.multiple(wrs))
 
       val byId    = items.map(wr => wr.id -> wr).toMap
-      val keyById = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
+      val keyById = items.map(wr => wr.id -> Key.from(wr, req.metadata)).toMap
       def save(id: RequestID, bytes: Array[Byte], ctx: IDContext.Found, meta: Option[Chunk[Byte]]) =
         storeIfEnabled(keyById(id), bytes, ctx, meta)
 

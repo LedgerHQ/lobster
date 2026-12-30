@@ -64,7 +64,7 @@ class PostgresqlTest extends munit.CatsEffectSuite:
   private def open(pg: StoreStrategyDesc.Postgresql): Resource[IO, Postgresql] =
     Postgresql.resource("db", pg).evalTap(store => eventually(store.healthCheck.get)(identity))
 
-  private val key   = Key("cache", "eth_chainId", None)
+  private val key   = Key("eth_chainId", None)
   private val entry =
     Entry("""{"id":7,"result":"é"}""".getBytes(UTF_8), (1, 7), Some(Chunk.array(",\"x\":1".getBytes(UTF_8))))
 
@@ -86,20 +86,22 @@ class PostgresqlTest extends munit.CatsEffectSuite:
     }
   }
 
-  test("network and cache names that contain colons cannot share a key") {
+  test("the network and store name isolate entries even when they contain colons") {
     fresh.use { pg =>
-      val other = pg.copy(network = "evm:1:archive")
-      (open(pg), open(other)).tupled.use { (a, b) =>
-        val k = key.copy(cacheName = "archive:cache")
+      val other   = pg.copy(network = "evm:1:archive")
+      val archive = Postgresql.resource("archive:db", pg).evalTap(s => eventually(s.healthCheck.get)(identity))
+      (archive, open(other), open(pg)).tupled.use { (a, b, c) =>
         for
-          _      <- put(a, k)
-          _      <- hit(a, k)
-          cross  <- b.getAll(List(key))
-          misses <- a.getAll(
-            List(key, k.copy(method = "other"), k.copy(params = Some(Json.Null)), k.copy(metadata = Map("x" -> "y")))
+          _        <- put(a, key)
+          _        <- hit(a, key)
+          cross    <- b.getAll(List(key))
+          separate <- c.getAll(List(key))
+          misses   <- a.getAll(
+            List(key.copy(method = "other"), key.copy(params = Some(Json.Null)), key.copy(metadata = Map("x" -> "y")))
           )
         yield
           assertEquals(cross.size, 0)
+          assertEquals(separate.size, 0)
           assertEquals(misses.size, 0)
       }
     }
@@ -113,12 +115,12 @@ class PostgresqlTest extends munit.CatsEffectSuite:
     }
   }
 
-  test("a second Cache replays the first response with its own caller ID") {
+  test("a direct reader and a differently named Cache replay the first response with their own caller IDs") {
     fresh.use { pg =>
       val upstream                                = AtomicInteger(0)
       def cache(store: StoreStrategy, value: Int) =
         Cached
-          .resource(CachedTest.CountingMock(upstream, value), Store(store), 1.minute, key.cacheName)
+          .resource(CachedTest.CountingMock(upstream, value), Store(store), 1.minute, s"cache-$value")
           .map(RemoteClient(_))
       def request(client: RemoteClient, id: Int) =
         client.process(CachedTest.httpRequestOf(Fixtures.mkJrpcRequest(key.method, id)))
@@ -127,13 +129,15 @@ class PostgresqlTest extends munit.CatsEffectSuite:
         b      <- open(pg)
         first  <- cache(a, 42)
         second <- cache(b, 43)
-      yield (writer = a, first = first, second = second)
+      yield (writer = a, first = first, second = second, direct = RemoteClient(Store(b)))
       clients.use { c =>
         for
           _      <- request(c.first, 1)
           _      <- hit(c.writer, key)
+          direct <- request(c.direct, 10)
           result <- request(c.second, 99)
         yield
+          assertEquals(direct, CompletedResponse.simpleMockWithID(RequestID.Num(10), 42))
           assertEquals(result, CompletedResponse.simpleMockWithID(RequestID.Num(99), 42))
           assertEquals(upstream.get(), 1)
       }
@@ -196,16 +200,15 @@ class PostgresqlTest extends munit.CatsEffectSuite:
     fresh.use { pg =>
       open(pg.copy(readTimeout = 400.millis, maxConns = 1)).use { store =>
         val request = CachedTest.httpRequestOf(Fixtures.mkJrpcRequest(key.method, 5))
-        Cached.resource(CachedTest.CountingMock(AtomicInteger(0), 42), Store(store), 1.minute, key.cacheName).use {
-          cache =>
-            for
-              result <- lock(pg.table).use { _ =>
-                val read     = waiting(pg.table, "SELECT")
-                val canceled = eventually(read)(identity) *> eventually(read)(!_)
-                (RemoteClient(cache).process(request), canceled).parTupled.timeout(2.seconds)
-              }
-              _ <- hit(store, key)
-            yield assertEquals(result._1, CompletedResponse.simpleMockWithID(RequestID.Num(5), 42))
+        Cached.resource(CachedTest.CountingMock(AtomicInteger(0), 42), Store(store), 1.minute, "cache").use { cache =>
+          for
+            result <- lock(pg.table).use { _ =>
+              val read     = waiting(pg.table, "SELECT")
+              val canceled = eventually(read)(identity) *> eventually(read)(!_)
+              (RemoteClient(cache).process(request), canceled).parTupled.timeout(2.seconds)
+            }
+            _ <- hit(store, key)
+          yield assertEquals(result._1, CompletedResponse.simpleMockWithID(RequestID.Num(5), 42))
         }
       }
     }
@@ -274,7 +277,7 @@ class PostgresqlTest extends munit.CatsEffectSuite:
   test("new writes replace the value and a smaller reader skips oversized entries") {
     fresh.use { pg =>
       val limit = ResponseBufferLimit.fromBytes(32).fold(fail(_), identity)
-      val small = Postgresql.resource("small", pg, limit).evalTap(s => eventually(s.healthCheck.get)(identity))
+      val small = Postgresql.resource("db", pg, limit).evalTap(s => eventually(s.healthCheck.get)(identity))
       (open(pg), small).tupled.use { (writer, reader) =>
         val larger = entry.copy(bytes = Array.fill[Byte](100)(1))
         for

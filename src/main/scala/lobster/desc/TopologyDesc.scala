@@ -28,7 +28,7 @@ case class TopologyDesc(
 ):
 
   /**
-   * `Cache` names used more than once. The name is part of the cache key, so it must be unique.
+   * Duplicate `Cache` names would combine metrics from different caches.
    */
   def duplicateCacheNames: List[String] =
     def cacheNames(desc: RemoteDesc): List[String] =

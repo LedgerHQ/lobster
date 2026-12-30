@@ -512,6 +512,11 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       ),
       ("cached", "Response caching", "Cache successful responses in memory with a TTL and a byte budget."),
       (
+        "shared-cache",
+        "Shared PostgreSQL store",
+        "Share block responses across instances with the same Store name and network. Read the store directly at /replay."
+      ),
+      (
         "backpressure",
         "Rate limiting",
         "Protect an upstream quota with a phase-aligned token bucket that replies HTTP 429."

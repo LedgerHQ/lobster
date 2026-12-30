@@ -400,20 +400,36 @@ cached_node = { type = "Cache", name = "cached_node", remote = "node", store = "
 ```
 
 **Migration:** Remove the top-level `[cache]` table. Move its `maxBytes` value to the `Memory` strategy of a named `Store`.
-If you used the previous default, set `maxBytes = 67108864` (64 MiB). Add `store = "memory"` to each `Cache` that shares this budget.
-For independent budgets, define separate stores.
+If you used the previous default, set `maxBytes = 67108864` (64 MiB). Add `store = "memory"` to each `Cache` that can share responses.
+If two upstreams can give different answers to the same call, use separate stores.
 
-Each `Cache` sets its own `ttl` and must have a unique `name`. The key includes the cache name, method, parameters, and query metadata.
+The `Store` defines the namespace. It matches calls by method, parameters, and query metadata.
+All caches that reference the same store share entries. The cache that writes an entry sets its expiration time with `ttl`.
+Each `Cache` still needs a unique `name` for metrics.
 The `Memory` strategy can evict entries before their TTL expires to stay within `maxBytes`.
 `Cache` skips error responses and responses larger than `maxResponseBufferBytes`.
 
-Identical concurrent HTTP requests share one store lookup and at most one upstream call. WebSocket requests do not share in-flight calls.
+Within one `Cache`, identical concurrent HTTP requests share one store lookup and at most one upstream call.
+WebSocket requests do not share in-flight calls.
 With `ttl = "0s"`, `Cache` still requires `store` but skips all store reads and writes.
+
+##### Read directly from a store
+
+For read-only access, point a frontend directly at the store. For example, add this frontend to the configuration above:
+
+```toml
+[remote.frontends.replay]
+httpPath = "/replay"
+remote = "memory"
+```
+
+On a hit, the store returns the response with the caller's JSON-RPC `id`. On a miss, it returns a JSON-RPC error.
+To send misses upstream without saving the replies, use `JrpcFailover` with the store as `primary` and the node as `fallback`.
 
 ##### Shared PostgreSQL store
 
-To share responses, use the same table, `network`, and `Cache` name on each instance.
-Use a different `network` for each chain. The instance that writes the response sets its expiration time.
+To share responses across instances, use the same table, `network`, and `Store` name.
+Use a different `network` for each chain.
 
 Create the table and index before you enable the store. Grant the Lobster role `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the table.
 

@@ -17,12 +17,11 @@ final class Store(val strategy: StoreStrategy) extends Remote:
   override def healthCheck: Check = strategy.healthCheck
 
   def apply(req: RPCRequest): ResponseStream =
-    val cache                  = req.store.fold("")(_.cacheName)
-    def key(call: WireRequest) = Key(cache, call.method.value, call.params, req.metadata)
-    req.store.flatMap(_.keep) match
-      case Some(value) => strategy.put(key(req.body.values.head), value).thenRespond(ResponseStream.empty)
-      case None        =>
-        val calls = req.body.toList.map(call => call -> key(call))
+    req.store match
+      case Some(StoreCall.Write(value)) =>
+        strategy.put(Key.from(req.body.values.head, req.metadata), value).thenRespond(ResponseStream.empty)
+      case Some(StoreCall.Read) | None =>
+        val calls = req.body.toList.map(call => call -> Key.from(call, req.metadata))
         strategy.getAll(calls.map(_._2).distinct).respond { found =>
           ResponseStream.concat(calls.map { (call, k) =>
             found.get(k) match
@@ -37,9 +36,12 @@ object Store:
     ResponseStream.errors(List(id), JrpcErrors.internalError("No stored response"), ErrorSource.EmptyResult)
 
   final case class Key(
-      cacheName: String,
       method: String,
       params: Option[Json],
       metadata: Map[String, String] = Map.empty
   )
+
+  object Key:
+    def from(call: WireRequest, metadata: Map[String, String]): Key = Key(call.method.value, call.params, metadata)
+
   final case class Entry(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]] = None)

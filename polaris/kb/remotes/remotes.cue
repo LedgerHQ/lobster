@@ -226,9 +226,11 @@ remoteGuides: {
 	}
 
 	Cache: {
-		summary: "Reuses successful JSON-RPC responses for `ttl` and combines identical concurrent HTTP requests."
+		summary: "Reuses successful JSON-RPC responses and combines identical concurrent HTTP requests."
 		behavior: """
 			`Cache` reads a batch from `store` and sends only the misses to `remote`.
+			Caches that reference the same store share responses. The cache that writes a response sets its expiration time with `ttl`.
+			Use separate stores if the same call can produce different answers on different upstreams.
 			If the store fails, `Cache` sends the calls upstream. A failed write does not change the client response.
 			Identical concurrent HTTP requests share one lookup and at most one upstream call.
 			Each caller receives its own JSON-RPC `id`.
@@ -245,19 +247,20 @@ remoteGuides: {
 			store = "memory"
 			"""
 		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/response/FlightRouter.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
-		reviewedAt: "2026-12-29"
+		reviewedAt: "2026-12-30"
 	}
 
 	Store: {
-		summary: "Stores responses for one or more Cache remotes."
+		summary: "Serves stored JSON-RPC responses to frontends and other remotes."
 		behavior: """
+			The `Store` defines the namespace. The key includes the method, parameters, and query metadata.
+			A frontend can read the store directly. A hit returns the response with the caller's `id`. A miss returns a JSON-RPC error.
+			With the store as `primary`, `JrpcFailover` can send misses to a node without saving the replies.
 			The `Memory` strategy keeps responses in the Lobster process.
-			Caches that reference the same memory store share its `maxBytes` budget.
-			The `Postgresql` strategy shares responses across instances through an existing table. See `config/shared-cache.cue` and the README for setup.
-			Use a different `network` for each chain. Instances must use the same cache name and network to share responses.
+			Caches that reference the same memory store share entries and the `maxBytes` budget. `Memory` can evict entries before they expire.
+			With `Postgresql`, instances share responses through the same table, `network`, and `Store` name. Use a different `network` for each chain.
 			If the table is unavailable or a read times out, `Cache` sends requests upstream. Writes run in the background.
-			The key includes the cache name, method, parameters, and query metadata.
-			Each cache sets the expiration time for its entries. Only `Memory` can evict entries early to stay within `maxBytes`.
+			See `config/shared-cache.cue` and the README for setup.
 			"""
 		whenToUse: "Use `Memory` for local responses. Use `Postgresql` to share responses across Lobster instances."
 		minimalToml: """

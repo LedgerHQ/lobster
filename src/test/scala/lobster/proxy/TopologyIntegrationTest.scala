@@ -112,6 +112,43 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
       .withBodyStream(Stream.chunk(Chunk.array(body.getBytes(UTF_8))))
       .withContentType(`Content-Type`(MediaType.application.json))
 
+  test("a frontend reads a shared Store directly and never sends a miss upstream") {
+    val backendPort = nextPort()
+    val calls       = AtomicInteger(0)
+    val routes      = HttpRoutes.of[IO] { case POST -> Root =>
+      IO.delay {
+        calls.incrementAndGet()
+        okJsonResponse("""{"jsonrpc":"2.0","id":1,"result":"0x1"}""")
+      }
+    }
+    val desc = LobsterDesc(
+      port = Port.fromInt(nextPort()).get,
+      remote = TopologyDesc(
+        backends = Map(
+          "node"   -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
+          "db"     -> memory,
+          "cached" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 1.minute, "chain", RemoteDesc.Ref("db"))
+        ),
+        frontends = Map(
+          "live"   -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("cached")),
+          "replay" -> FrontendDesc(Uri.Path.unsafeFromString("/replay"), RemoteDesc.Ref("db"))
+        )
+      )
+    )
+    withLobster(desc, List(backendPort -> routes)).use { (client, uri) =>
+      val replay = uri / "replay"
+      for
+        miss <- postJson(client, replay, rpcCall(0.asJson, "eth_chainId"))
+        _    <- postJson(client, uri, rpcCall(1.asJson, "eth_chainId"))
+        hit  <- postJson(client, replay, rpcCall(99.asJson, "eth_chainId"))
+      yield
+        assert(miss.hcursor.downField("error").succeeded)
+        assertEquals(hit.hcursor.get[String]("result"), Right("0x1"))
+        assertEquals(hit.hcursor.get[Int]("id"), Right(99))
+        assertEquals(calls.get(), 1)
+    }
+  }
+
   test("burst of 20 identical concurrent calls (num + escaped string IDs) returns each caller's exact id") {
     val backendPort = nextPort()
     val lobsterPort = Port.fromInt(nextPort()).get

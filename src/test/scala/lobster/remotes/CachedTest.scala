@@ -186,13 +186,13 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("Cached remotes with different names do not share entries") {
-    memoryStore().use { cache =>
+  test("separate memory stores isolate responses") {
+    memoryStore().both(memoryStore()).use { (first, second) =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
 
-      Cached.resource(inner, cache, ttl, "cache-a").both(Cached.resource(inner, cache, ttl, "cache-b")).use {
+      Cached.resource(inner, first, ttl, "cache-a").both(Cached.resource(inner, second, ttl, "cache-b")).use {
         case (cachedA, cachedB) =>
           for
             _ <- RemoteClient(cachedA).process(req)
@@ -202,12 +202,12 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("Cached remotes with the same name share entries, as two processes on one backend would") {
+  test("differently named caches share entries in one memory store") {
     memoryStore().use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
 
-      Cached.resource(inner, cache, ttl, "test").both(Cached.resource(inner, cache, ttl, "test")).use {
+      Cached.resource(inner, cache, ttl, "cache-a").both(Cached.resource(inner, cache, ttl, "cache-b")).use {
         case (podA, podB) =>
           for
             _   <- RemoteClient(podA).process(httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1)))

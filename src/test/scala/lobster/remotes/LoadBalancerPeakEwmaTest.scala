@@ -126,8 +126,8 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
       override val healthCheck: Check            = Check.always
       def apply(req: RPCRequest): ResponseStream = ResponseStream.empty
     val entry = Store.Entry("""{"id":1,"result":1}""".getBytes("UTF-8"), (1, 7))
-    val read  = sampleReq.copy(store = Some(StoreCall("cache")))
-    val write = sampleReq.copy(store = Some(StoreCall("cache", Some(StoredResponse(entry, 1.minute.fromNow)))))
+    val read  = sampleReq.copy(store = Some(StoreCall.Read))
+    val write = sampleReq.copy(store = Some(StoreCall.Write(StoredResponse(entry, 1.minute.fromNow))))
     val decay = 10.seconds
     for
       strategy <- PeakEwma.make(List(store), decay)

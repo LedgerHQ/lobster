@@ -117,9 +117,11 @@ enum Transport:
   case Http
   case Ws(session: WsSession, written: Deferred[IO, Unit])
 
-// Marks the calls that a `Cache` sends to its store. With `keep`, the store keeps this response of the only call of
-// the request, and answers nothing unless it fails. Without `keep`, it answers the calls that it has a response for.
-final case class StoreCall(cacheName: String, keep: Option[StoredResponse] = None)
+// Internal calls bypass any intermediate Cache. Only a write carries a response.
+enum StoreCall:
+  case Read
+  case Write(response: StoredResponse)
+
 final case class StoredResponse(entry: Store.Entry, expiry: Deadline)
 
 enum ResponseExpectation:
@@ -134,8 +136,9 @@ final case class RPCRequest(
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
-  def responseExpectation: ResponseExpectation =
-    if store.exists(_.keep.isDefined) then ResponseExpectation.Optional else ResponseExpectation.Required
+  def responseExpectation: ResponseExpectation = store match
+    case Some(StoreCall.Write(_))    => ResponseExpectation.Optional
+    case Some(StoreCall.Read) | None => ResponseExpectation.Required
 
   def withBody(body: RequestBody): RPCRequest = copy(body = WireBody.Built(body))
 

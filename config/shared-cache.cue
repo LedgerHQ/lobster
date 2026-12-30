@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Share block responses across instances. Route other methods directly to the node.
+// Share block responses across instances. Read the same store directly at /replay.
 @experiment(try)
 
 package config
@@ -28,6 +28,9 @@ examples: "shared-cache": lobster.#LobsterConfig & {
 			blocks: {type: "Cache", store: "db", remote: "node", ttl: "1h"}
 			router: {type: "Switch", default: "node", remotes: [{name: "eth_getBlockByHash", remote: "blocks"}]}
 		}
-		frontends: "/": {httpPath: "/", remote: "router"}
+		frontends: {
+			"/":       {httpPath: "/", remote: "router"}
+			"/replay": {httpPath: "/replay", remote: "db"}
+		}
 	}
 }
