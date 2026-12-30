@@ -14,6 +14,7 @@ import fs2.Chunk
 import fs2.Stream
 import lobster.Fixtures
 import lobster.IDContext
+import lobster.JrpcErrors
 import lobster.RequestID
 import lobster.ResponseFrame
 import lobster.Shape
@@ -35,13 +36,14 @@ class FramingTest extends munit.CatsEffectSuite:
       val s = TestStream(Stream.emits(frames.take(at)) ++ Stream.emits(frames.drop(at)))
       for
         seen      <- IO.ref(List.empty[ResponseStream.Completion])
-        hits      <- s.observeCompleted(c => seen.update(c :: _)).collectSuccessful(bytes.length.toLong)
+        hits      <- s.observeCompleted(c => seen.update(c :: _)).collectSuccessful(bytes.length.toLong).compile.toList
         completed <- seen.get
-        small     <- s.collectSuccessful(bytes.length.toLong - 1)
+        small     <- s.collectSuccessful(bytes.length.toLong - 1).compile.toList
       yield
         assertEquals(completed, List(ResponseStream.Completion.Success(end.id, bytes.length.toLong)))
-        assertEquals(hits(id).bytes.toList, bytes.toList)
-        assertEquals(hits(id).metadata, metadata)
+        assertEquals(hits.map(_.id.value), List(id))
+        assertEquals(hits.head.bytes.toList, bytes.toList)
+        assertEquals(hits.head.metadata, metadata)
         assertEquals(small.size, 0)
     }
   }
@@ -51,14 +53,82 @@ class FramingTest extends munit.CatsEffectSuite:
     val wrong      = ResponseFrame.Body(Chunk.empty, IDContext(RequestID.Num(2), 0, 0))
     val identified = ResponseFrame.Header(Chunk.empty, end.id)
     List(List(orphan, end), List(head, wrong, end), List(identified, wrong, end)).traverse_ { frames =>
-      TestStream(Stream.emits(frames)).collectSuccessful(1024L).map(hits => assert(hits.isEmpty))
+      TestStream(Stream.emits(frames)).collectSuccessful(1024L).compile.toList.map(hits => assert(hits.isEmpty))
     }
+  }
+
+  test("collection preserves repeated IDs and yields a complete object before EOF") {
+    val one   = TestStream(Stream.emit(end))
+    val never = TestStream(Stream.exec(IO.never))
+    (one ++ one ++ never).collectSuccessful(1024L).take(2).compile.toList.map { hits =>
+      assertEquals(hits.map(_.id.value), List(id, id))
+    }
+  }
+
+  test("replacement groups adjacent selected values across chunks and preserves unselected errors") {
+    val error   = ResponseFrame.lobsterErrorResponse(id, JrpcErrors.internalError("error"))
+    val unknown = error.copy(id = IDContext.Absent)
+    val frames  = List(error, error, unknown, error, end)
+    (0 to frames.size).toList.traverse_ { at =>
+      val s = TestStream(Stream.emits(frames.take(at)) ++ Stream.emits(frames.drop(at)))
+      for
+        seen <- IO.ref(List.empty[List[Int]])
+        replaced = s.replaceAdjacentErrors(_ => true, error.byteSize.toLong) {
+          case (_: IDContext.Found, _) => Some(42)
+          case _                       => None
+        }(values => seen.update(_ :+ values.toList).thenRespond(TestStream(Stream.emit(end))))
+        output <- TestStream.inspect(replaced).compile.toList
+        groups <- seen.get
+      yield
+        assertEquals(output, List(end, unknown, end, end))
+        assertEquals(groups, List(List(42, 42), List(42)))
+    }
+  }
+
+  test("an oversized error flushes the held prefix immediately and cannot be replaced later") {
+    val error                      = ResponseFrame.lobsterErrorResponse(id, JrpcErrors.internalError("error"))
+    val h                          = ResponseFrame.ErrorHeader(error.chunk.take(1), error.error)
+    val b                          = ResponseFrame.ErrorBody(error.chunk.drop(1).take(1), error.error)
+    val e                          = error.copy(chunk = error.chunk.drop(2))
+    def replace(s: ResponseStream) =
+      s.replaceAdjacentErrors(_ => true, 1L)((_, _) => Some(()))(_ => ResponseStream.empty)
+    val start = Stream.emit(h) ++ Stream.emit(b)
+    for
+      early <- TestStream.inspect(replace(TestStream(start ++ Stream.exec(IO.never)))).take(2).compile.toList
+      full  <- TestStream.inspect(replace(TestStream(start ++ Stream.emit(e)))).compile.toList
+    yield
+      assertEquals(early, List(h, b))
+      assertEquals(full, List(h, b, e))
+  }
+
+  test("neither an interrupted candidate nor a truncated replacement can consume the next response") {
+    val error                      = ResponseFrame.lobsterErrorResponse(id, JrpcErrors.internalError("error"))
+    val h                          = ResponseFrame.ErrorHeader(error.chunk.take(1), error.error)
+    def replace(s: ResponseStream) =
+      s.replaceAdjacentErrors(_ => true, 1024L)((_, _) => Some(()))(_ => TestStream(Stream.emit(prefix)))
+    List(h, error).traverse_ { first =>
+      replace(TestStream(Stream.emit(first) ++ Stream.emit(end))).drain.attempt.map(result => assert(result.isLeft))
+    }
+  }
+
+  test("completions reject a truncated tail after a successful object") {
+    TestStream(Stream.emit(end) ++ Stream.emit(prefix)).completions.compile.last.attempt.map(r => assert(r.isLeft))
   }
 
   test("the wire rejects a truncated object and a second header after output has started") {
     List(List(prefix), List(prefix, head, end)).traverse_ { frames =>
       val wire = TestStream(Stream.emits(frames).flatMap(f => Stream.emit(f))).encode(Shape.Multiple)
       wire.compile.drain.attempt.map(r => assert(r.isLeft))
+    }
+  }
+
+  test("single output rejects a second complete response in the same or a later chunk") {
+    List(Stream.emits(List(end, end)), Stream.emit(end) ++ Stream.emit(end)).traverse_ { frames =>
+      val s = TestStream(frames)
+      for
+        single <- s.encode(Shape.Single).compile.drain.attempt
+        _      <- s.encode(Shape.Multiple).compile.drain
+      yield assert(single.isLeft)
     }
   }
 
@@ -96,11 +166,11 @@ class FramingTest extends munit.CatsEffectSuite:
         val s = TestStream(Stream.emits(frames.take(at)) ++ Stream.emits(frames.drop(at)))
         for
           outcomes <- IO.ref(List.empty[RequestOutcome])
-          seen     <- s.observeRequest(_ => false)(o => outcomes.update(o :: _)).collectSuccessful(1024)
+          seen     <- s.observeRequest(_ => false)(o => outcomes.update(o :: _)).collectSuccessful(1024).compile.toList
           result   <- outcomes.get
         yield
           assertEquals(result, List(RequestOutcome.Failed))
-          assertEquals(seen.get(id).map(_.bytes.toList), Option.when(frames.contains(end))(bytes.toList))
+          assertEquals(seen.map(_.bytes.toList), List.fill(frames.count(_ == end))(bytes.toList))
       }
     }
   }

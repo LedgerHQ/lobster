@@ -238,6 +238,25 @@ class FailoverTest extends munit.CatsEffectSuite {
     yield assertEquals(recorded, List(List(RequestID.Num(2), RequestID.Num(3))))
   }
 
+  test("only unambiguous IDs can be retried in a batch") {
+    val calls   = NonEmptyList.of(mkJrpcRequest("first", 1), mkJrpcRequest("second", 1), mkJrpcRequest("third", 2))
+    val req     = someRequest.withBody(RequestBody.multiple(calls))
+    val err     = jrpcError(Json.Null).get
+    val primary = new Remote:
+      def apply(req: RPCRequest): ResponseStream = ResponseStream.errors(req.body.toList.map(_.id), err)
+      def healthCheck: Check                     = Check.always
+    for
+      seen <- IO.ref(List.empty[WireRequest])
+      secondary = new Remote:
+        def apply(req: RPCRequest): ResponseStream = seen.update(_ ++ req.body.toList).thenRespond(secondaryRemote(req))
+        def healthCheck: Check                     = Check.always
+      frames  <- Failover(primary, secondary)(req).compile.toList
+      retried <- seen.get
+    yield
+      assertEquals(retried, List(calls.last))
+      assertEquals(frames.take(2), List.fill(2)(ResponseFrame.lobsterErrorResponse(RequestID.Num(1), err)))
+  }
+
   test("single-request failover preserves Shape.Single on secondary") {
     for
       seenShapes <- Ref.of[IO, List[Shape]](Nil)

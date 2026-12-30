@@ -68,9 +68,8 @@ class Cached private (
   private def writeThrough(req: RPCRequest): ResponseStream =
     if !shouldStore then inner(req)
     else
-      val missByID = req.body.values.toList.groupBy(_.id).collect { case (id, List(wr)) => id -> wr }
       inner(req).tapSuccessful(cache.maxBytes) { hit =>
-        missByID.get(hit.id.value).traverse_ { wr =>
+        req.body.parsed.uniqueByID.get(hit.id.value).traverse_ { wr =>
           storeIfEnabled(keyFor(wr, req.metadata), hit.bytes, hit.id, hit.metadata).attempt.void
         }
       }
@@ -82,7 +81,7 @@ class Cached private (
 
       val cached = instruments.recordCacheOutcome(hits.map(_._1), CacheOutcome.Hit, nameAttribute).thenRespond {
         ResponseStream.concat(hits.map { (wr, entry) =>
-          ResponseStream.stored(wr.id, entry.bytes, entry.bounds, entry.metadata)
+          ResponseStream.withId(wr.id, entry.bytes, entry.bounds, entry.metadata)
         })
       }
       cached ++ NonEmptyList.fromList(misses).fold(ResponseStream.empty) { batch =>
@@ -154,7 +153,7 @@ class Cached private (
               entries.get(key) match
                 case Some(entry) =>
                   instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute).thenRespond {
-                    ResponseStream.stored(w.id, entry.bytes, entry.bounds, entry.metadata)
+                    ResponseStream.withId(w.id, entry.bytes, entry.bounds, entry.metadata)
                   }
                 case None =>
                   instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute).thenRespond {

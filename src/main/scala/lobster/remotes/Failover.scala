@@ -9,6 +9,9 @@ import lobster.Check.*
 import scribe.cats.io.*
 
 object Failover:
+  // Above this limit, stream the original error to the caller instead of holding it for a retry.
+  private val MaxErrorBytes = 16L * 1024 * 1024
+
   def apply(
       primary: Remote,
       secondary: Remote,
@@ -47,8 +50,12 @@ class Failover(
 
   // The secondary is the last resort, so its health never prevents trying it.
   override def apply(req: RPCRequest): ResponseStream =
-    def attemptPrimary = primary(req).recoverErrors(req, shouldFailover) { body =>
-      info(errorLog(body.values.size)).thenRespond(secondary(req.withBody(body)))
+    def attemptPrimary = primary(req).replaceAdjacentErrors(shouldFailover, Failover.MaxErrorBytes) {
+      case (ctx: IDContext.Found, _) => req.body.parsed.uniqueByID.get(ctx.value)
+      case _                         => None
+    } { calls =>
+      val body = if calls.tail.isEmpty then RequestBody.single(calls.head) else RequestBody.multiple(calls)
+      info(errorLog(calls.size)).thenRespond(secondary(req.withBody(body)))
     }
     primary.healthCheck.get.ifResponse(attemptPrimary, secondary(req))
 

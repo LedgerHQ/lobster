@@ -52,10 +52,11 @@ class SimpleInterpreter(meter: Meter[IO], cache: ResponseCache) {
         client
           .run(base)
           .use { response =>
-            val jrpcOK = ResponseStream.decode(response.body, Version.V2, None).lastSuccessful
-
-            if response.status == Status.Ok
-            then jrpcOK
+            if response.status == Status.Ok then
+              ResponseStream.decode(response.body, Version.V2, None).completions.compile.last.map {
+                case Some(ResponseStream.Completion.Success(_, _)) => true
+                case _                                             => false
+              }
             else false.pure
           }
           .handleErrorWith(err =>

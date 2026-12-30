@@ -74,6 +74,10 @@ final case class RequestBody(shape: Shape, values: NonEmptyList[WireRequest]):
 
   def toList: List[WireRequest] = values.toList
 
+  // An out-of-order response cannot identify which of two calls with the same ID it belongs to.
+  lazy val uniqueByID: Map[RequestID, WireRequest] =
+    toList.groupBy(_.id).collect { case (id, List(call)) => id -> call }
+
   def prepend(req: WireRequest): RequestBody =
     RequestBody(Shape.Multiple, values.prepend(req))
 
