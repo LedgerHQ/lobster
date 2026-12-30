@@ -121,6 +121,27 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     yield ()
   }
 
+  test("PeakEwma penalizes an empty store read but accepts a silent write") {
+    val store = new Remote:
+      override val healthCheck: Check            = Check.always
+      def apply(req: RPCRequest): ResponseStream = ResponseStream.empty
+    val entry = Store.Entry("""{"id":1,"result":1}""".getBytes("UTF-8"), (1, 7))
+    val read  = sampleReq.copy(store = Some(StoreCall("cache")))
+    val write = sampleReq.copy(store = Some(StoreCall("cache", Some(StoredResponse(entry, 1.minute.fromNow)))))
+    val decay = 10.seconds
+    for
+      strategy <- PeakEwma.make(List(store), decay)
+      lb = new LoadBalancer(strategy)
+      _          <- lb(write).drain
+      afterWrite <- strategy.peerStates.map(_.head)
+      _          <- lb(read).drain
+      afterRead  <- strategy.peerStates.map(_.head)
+    yield
+      assertEquals(afterWrite.inFlight, 0L)
+      assert(afterWrite.latencyNanos < decay.toNanos.toDouble)
+      assert(afterRead.latencyNanos >= decay.toNanos.toDouble)
+  }
+
   test("LoadBalancer.peakEwma ignores latency for JSON-RPC errors matched by custom isFailure predicate") {
     val rateLimitFrame = ResponseFrame.ErrorBodyEnd(
       Chunk.array("""{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"rate limit"}}""".getBytes("UTF-8")),

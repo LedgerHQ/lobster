@@ -20,7 +20,6 @@ _cueConfigDefs: {
 	"#Topology":           cfg.#Topology
 	"#Frontend":           cfg.#Frontend
 	"#RpcErrorLog":        cfg.#RpcErrorLog
-	"#CacheBudget":        cfg.#CacheBudget
 	"#UserAgent":          cfg.#UserAgent
 	"#SamplerConfig":      cfg.#SamplerConfig
 	"#WireRequest":        cfg.#WireRequest
@@ -49,6 +48,8 @@ _cueConfigDefs: {
 	"#Cache":              cfg.#Cache
 	"#Backpressure":       cfg.#Backpressure
 	"#OutlierDetection":   cfg.#OutlierDetection
+	"#Memory":             cfg.#Memory
+	"#Store":              cfg.#Store
 	"#Deny":               cfg.#Deny
 	"#MethodFilter":       cfg.#MethodFilter
 	"#RefreshConfig":      cfg.#RefreshConfig
@@ -91,6 +92,11 @@ _unionChecks: {
 	remotes: {
 		for tag in configSchemaCatalog.unions.Remote {
 			(tag): cfg.#Remote & {type: tag, ...}
+		}
+	}
+	store: {
+		for tag in configSchemaCatalog.unions.StoreStrategy {
+			(tag): cfg.#StoreStrategy & {type: tag, ...}
 		}
 	}
 	backpressure: {

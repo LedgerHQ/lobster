@@ -24,6 +24,7 @@ _knownRemoteTypes: [
 	"QueryParamSwitch",
 	"Ref",
 	"Rewrite",
+	"Store",
 	"Switch",
 	"WsEndpoint",
 ]

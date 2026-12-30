@@ -58,7 +58,7 @@ class BearerAuthIntegrationTest extends munit.CatsEffectSuite {
     )
     for
       _       <- lobster.Fixtures.serve(node, nodePort)
-      remotes <- MultiInterpreter(Meter.noop[IO], CacheDesc(maxBytes = 1024L)).runA(topology)
+      remotes <- MultiInterpreter(Meter.noop[IO]).runA(topology)
       _       <- LobsterServer.multiEntrypoint(host"0.0.0.0", lobsterPort, remotes, ParserMode.Strict, Meter.noop[IO])
       client  <- EmberClientBuilder.default[IO].build
     yield (client, lobsterPort.value)

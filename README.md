@@ -43,6 +43,7 @@ Lobster uses a composable architecture. You build a proxy configuration by combi
 | **Rewrite**          | Transform method names                                                        | API compatibility                          |
 | **Instrumented**     | Emit OpenTelemetry metrics for a wrapped remote                               | Per-remote observability                   |
 | **Cache**            | TTL-bounded response cache with in-flight HTTP deduplication (`ttl = "0s"` for dedup only) | Reduce upstream cost, bursts, and latency  |
+| **Store**            | Keeps responses in memory with a byte budget per store | Share a budget across caches or give each cache its own budget |
 | **Backpressure**     | Rate-limit a guarded remote with a pluggable strategy (Token Bucket)          | Respect a provider quota                   |
 | **Deny**             | Answer every method with `-32601 Method not found`                            | Allow only the branches of a `Switch`      |
 | **MethodFilter**     | Allow or deny methods that match regex patterns (`-32601` otherwise)          | Block `debug_.*` or expose only `eth_.*`   |
@@ -353,7 +354,8 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 - **JrpcFailover**: `{ type = "JrpcFailover", name = "...", primary = "...", fallback = "...", [mode = "All"|"Any"], [nonFailoverErrorCodes = [...]] }` — replays JSON-RPC error responses on `fallback`, except codes in `nonFailoverErrorCodes` (empty by default).
 - **Rewrite**: `{ type = "Rewrite", name = "...", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
-- **Cache**: `{ type = "Cache", name = "...", remote = "...", ttl = "60s" }` — caches successful responses in Caffeine and deduplicates concurrent in-flight HTTP misses (set `ttl = "0s"` for pure in-flight deduplication without caching).
+- **Cache**: `{ type = "Cache", name = "...", remote = "...", store = "memory", ttl = "60s" }` — reuses successful responses and combines identical concurrent HTTP requests.
+- **Store**: `{ type = "Store", name = "memory", strategy = { type = "Memory", maxBytes = 67108864 } }` — keeps responses in the Lobster process.
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
 - **OutlierDetection**: `{ type = "OutlierDetection", name = "...", remote = "..." }`
 - **Deny**: `{ type = "Deny", name = "..." }` — as the `default` of a `Switch`, only the switch branches are allowed.
@@ -387,16 +389,26 @@ Example:
 
 #### Response Cache
 
-All `Cache` remotes share a single global Caffeine cache bounded by `[cache].maxBytes` (default: 64 MiB).
+Each `Cache` has two remotes. It reads responses from `store` and sends misses to `remote`.
+If the store fails or becomes unhealthy, `Cache` sends requests upstream. A failed write does not change the client response.
 
 ```toml
-[cache]
-maxBytes = 1073741824  # global byte budget shared across all Cache remotes (default: 64 MiB)
+[remote.backends]
+node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
+memory = { type = "Store", name = "memory", strategy = { type = "Memory", maxBytes = 1073741824 } }
+cached_node = { type = "Cache", name = "cached_node", remote = "node", store = "memory", ttl = "60s" }
 ```
 
-Each `Cache` remote sets its own `name` and `ttl`. The cache key is `(name, method, params, metadata)`, where `metadata` holds the query parameters. `name` must be unique across all `Cache` remotes: Lobster rejects a configuration with duplicates. Lobster does not cache error responses or responses larger than `maxBytes`. It also skips calls with duplicate JSON-RPC IDs in a batch.
+**Migration:** Remove the top-level `[cache]` table. Move its `maxBytes` value to the `Memory` strategy of a named `Store`.
+If you used the previous default, set `maxBytes = 67108864` (64 MiB). Add `store = "memory"` to each `Cache` that shares this budget.
+For independent budgets, define separate stores.
 
-Concurrent identical HTTP misses on a `Cache` remote share one in-flight upstream fetch (`Singleflight` backed by `ReplayTopic`) and populate Caffeine once at `BodyEnd`, eliminating both duplicate upstream bursts and duplicate response buffering. Set `ttl = "0s"` for standalone in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: replace `type = "Coalesce"` with `type = "Cache"` + `ttl = "0s"`, or point an existing outer `Cache` directly at the inner remote and drop `batchObjectMaxBytes`). WebSocket requests pass through without coalescing.
+Each `Cache` sets its own `ttl` and must have a unique `name`. The key includes the cache name, method, parameters, and query metadata.
+The `Memory` strategy can evict entries before their TTL expires to stay within `maxBytes`.
+`Cache` skips error responses and responses larger than `maxResponseBufferBytes`.
+
+Identical concurrent HTTP requests share one store lookup and at most one upstream call. WebSocket requests do not share in-flight calls.
+With `ttl = "0s"`, `Cache` still requires `store` but skips all store reads and writes.
 
 #### Backpressure
 
@@ -483,7 +495,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 Each metric counts one thing only. Per-method traffic is a sum of disjoint parts:
 
 - `lobster_remote_request_number` counts calls that a remote answered.
-- `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from Caffeine), `coalesced` (follower served from an in-flight fetch without an extra upstream call), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
+- `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from the store), `coalesced` (shared an in-flight request), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
 - `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
 
 ### Caller Identification

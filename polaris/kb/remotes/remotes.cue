@@ -226,14 +226,13 @@ remoteGuides: {
 	}
 
 	Cache: {
-		summary: "Caches successful JSON-RPC responses in Caffeine for `ttl` and coalesces concurrent identical misses."
+		summary: "Reuses successful JSON-RPC responses for `ttl` and combines identical concurrent HTTP requests."
 		behavior: """
-			The cache key is `(name, method, params, metadata)`, so `name` must be unique across the topology.
-			A lookup reads all calls of a batch at once. A failed lookup counts as a miss and goes upstream.
-			On a hit, `Cache` splices the caller `id` into the cached bytes without JSON re-parsing.
-			On concurrent HTTP misses, one supervised upstream producer streams frames into a shared `Singleflight` flight (backed by `Broadcast` / `ReplayTopic`) while all callers (initiator and followers) read uniformly (no `TTFB -> BodyEnd` gap, no duplicate buffering or `cache.put`).
-			Set `ttl = "0s"` for pure in-flight deduplication without storing entries in Caffeine (migrating from the removed `Coalesce` backend: use `Cache` with `ttl = "0s"`, or point an existing outer `Cache` directly at the former `Coalesce` child and drop `batchObjectMaxBytes`).
-			Errored responses, duplicate-ID batch items, and responses over `cache.maxBytes` (default 64 MiB) are not cached.
+			`Cache` reads a batch from `store` and sends only the misses to `remote`.
+			If the store fails, `Cache` sends the calls upstream. A failed write does not change the client response.
+			Identical concurrent HTTP requests share one lookup and at most one upstream call.
+			Each caller receives its own JSON-RPC `id`.
+			With `ttl = "0s"`, `Cache` skips store reads and writes but still combines concurrent HTTP requests.
 			`Cache` records `lobster_remote_cache_hit_number` with `outcome` (`hit`, `coalesced`, or `miss`).
 			"""
 		whenToUse: "Put `Cache` in front of read methods and outside `Backpressure` so hits and coalesced misses do not spend tokens."
@@ -243,9 +242,29 @@ remoteGuides: {
 			name = "eth-cache"
 			ttl = "10s"
 			remote = "eth_node"
+			store = "memory"
 			"""
-		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/core/Broadcast.scala", "src/main/scala/lobster/core/ReplayTopic.scala", "src/main/scala/lobster/response/FlightRouter.scala", "src/main/scala/lobster/ResponseFrame.scala", "src/main/scala/lobster/cache/ResponseCache.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
-		reviewedAt: "2026-12-11"
+		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/response/FlightRouter.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
+		reviewedAt: "2026-12-29"
+	}
+
+	Store: {
+		summary: "Stores responses for one or more Cache remotes."
+		behavior: """
+			The `Memory` strategy keeps responses in the Lobster process.
+			Each store has its own `maxBytes` budget. Caches that reference the same store share this budget.
+			The key includes the cache name, method, parameters, and query metadata.
+			Each cache sets the expiration time for its entries. The store can evict entries earlier to stay within its budget.
+			"""
+		whenToUse: "Reference the same store from several caches to share memory. For separate budgets, define separate stores."
+		minimalToml: """
+			[remote.backends.memory]
+			type = "Store"
+			name = "memory"
+			strategy = { type = "Memory", maxBytes = 67108864 }
+			"""
+		about:      ["src/main/scala/lobster/remotes/store/Store.scala", "src/main/scala/lobster/remotes/store/Memory.scala", "src/test/scala/lobster/cache/StoreCompositionTest.scala"]
+		reviewedAt: "2026-12-29"
 	}
 
 	Backpressure: {

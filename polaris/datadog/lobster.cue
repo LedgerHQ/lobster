@@ -292,7 +292,7 @@ dashboards: lobster: #Dashboard & {
 					layout:  {x: 0, y: 3, width: 6, height: 3}
 					#humanize: {
 						_header:    "Response Size Percentiles per Method"
-						purpose:    "Ranked table of p50/p95/p99 JSON-RPC payload sizes per method to size `cache.maxBytes` and streaming buffers."
+						purpose:    "Ranked table of p50/p95/p99 JSON-RPC payload sizes per method to size `maxBytes` of `Memory` and streaming buffers."
 						firefight:  "Multi-MiB p95/p99 methods explain heap pressure, GC pauses, and slow tail latency."
 						check_next: "Response Bandwidth — Top 5 Methods."
 					}
@@ -527,7 +527,7 @@ dashboards: lobster: #Dashboard & {
 					#humanize: {
 						_header:    "Cache Offload Rate % by Method"
 						purpose:    "Per-method percentage of Cache lookups absorbed without hitting upstream (cache hit + in-flight coalescing)."
-						firefight:  "A low offload % on a supposedly cacheable method points to high-cardinality params, too-short TTL, or oversized responses exceeding `cache.maxBytes`."
+						firefight:  "A low offload % on a supposedly cacheable method points to high-cardinality params, too-short TTL, or oversized responses larger than the store accepts."
 						check_next: "Response Size per Method."
 					}
 				},

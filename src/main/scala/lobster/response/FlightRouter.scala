@@ -59,8 +59,9 @@ object FlightRouter:
       .map(new FlightRouter(_, bufferLimit))
 
   final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame]):
-    def complete(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]]): IO[Unit] =
-      ResponseFrame.withId(bytes, bounds, id, metadata).toList.traverse_(writer.publish) *> writer.complete
+    def complete(hit: ResponseStream.Collected): IO[Unit] =
+      IO.raiseUnless(hit.id.value == id)(ResponseStream.invalid) *>
+        hit.frames.traverse_(writer.publish) *> writer.complete
 
   /**
    * Per-target byte/cache tracking while streaming a non-error result object.
@@ -479,6 +480,14 @@ object FlightRouter:
           }
       go(in, RouterState.initial(targets)).stream
 
+  // ReplayTopic seals an open flight when its last subscriber leaves. Each count stream
+  // starts with the current count, so a target that went idle earlier cannot be missed.
+  private def allIdle(targets: NonEmptyList[Target]): IO[Either[Throwable, Unit]] =
+    targets.traverse_(t => t.writer.subscribers.find(_ == 0).compile.drain).attempt
+
+  def whileSubscribed[A](targets: NonEmptyList[Target])(work: IO[A]): IO[Option[A]] =
+    Stream.eval(work).interruptWhen(allIdle(targets)).compile.last
+
   def route(
       targets: NonEmptyList[Target],
       upstream: ResponseStream,
@@ -488,22 +497,11 @@ object FlightRouter:
       maxBufferBytes: Long = ResponseBufferLimit.default.bytes
   ): IO[Unit] =
     val targetsById = targets.toList.map(t => t.id -> t).toMap
-    val allIdle     =
-      targets.tail match
-        case Nil => targets.head.writer.subscribers.map(_ == 0)
-        case _   =>
-          val list = targets.toList
-          Stream
-            .emits(list.zipWithIndex.map { (t, i) => t.writer.subscribers.map(i -> _) })
-            .parJoinUnbounded
-            .scan(Map.empty[Int, Int])(_ + _)
-            .collect { case counts if counts.size == list.size => counts.values.forall(_ == 0) }
-
     ResponseStream
       .raw(upstream)
       .through(scan(targetsById, maxBytes, shouldStore, maxBufferBytes))
       .evalMap(runActions(_, store))
-      .interruptWhen(allIdle)
+      .interruptWhen(allIdle(targets))
       .compile
       .drain
       .guarantee(targets.traverse_(_.writer.abort.attempt.void))

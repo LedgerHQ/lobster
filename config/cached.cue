@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Cache successful responses with a TTL and an explicit global byte budget.
+// Cache successful responses in memory, with a TTL and a byte budget.
 package config
 
 import lobster "ledger.com/lobster/polaris/kb/config"
@@ -14,11 +14,11 @@ examples: "cached": lobster.#LobsterConfig & {
 	adminPort: 18082
 	log:       "INFO"
 	telemetry: "Yes"
-	cache: maxBytes: 1073741824
 	remote: {
 		backends: {
 			node:        {type: "HttpEndpoint", name: "node", uri: "http://node:8545"}
-			cached_node: {type: "Cache", name: "cached_node", remote: "node", ttl: "60s"}
+			memory:      {type: "Store", strategy: {type: "Memory", maxBytes: 1073741824}}
+			cached_node: {type: "Cache", name: "cached_node", store: "memory", remote: "node", ttl: "60s"}
 		}
 		frontends: "/": {httpPath: "/", remote: "cached_node"}
 	}

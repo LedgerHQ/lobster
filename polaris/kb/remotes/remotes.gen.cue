@@ -35,6 +35,7 @@ remotesCatalog: remotes: {
 			{name: "remote", scalaType: "RemoteDesc", required: true},
 			{name: "ttl", scalaType: "FiniteDuration", required: true},
 			{name: "name", scalaType: "String", required: true},
+			{name: "store", scalaType: "RemoteDesc", required: true},
 		]
 		exampleConfigs: ["config/cached.cue"]
 	}
@@ -212,6 +213,20 @@ remotesCatalog: remotes: {
 			{name: "mapping", scalaType: "Map<String, String>", required: true},
 		]
 		exampleConfigs: ["config/mev-protection.cue", "config/mev-query-param.cue"]
+	}
+	Store: {
+		tomlType:        "Store"
+		slug:            "store"
+		scalaClass:      "RemoteDesc.Store"
+		category:        "leaf"
+		healthSemantics: "BuiltIn"
+		supportsWs:      true
+		supportsBatch:   true
+		fields: [
+			{name: "name", scalaType: "String", required: true},
+			{name: "strategy", scalaType: "StoreStrategyDesc", required: true},
+		]
+		exampleConfigs: ["config/cached.cue"]
 	}
 	Switch: {
 		tomlType:        "Switch"

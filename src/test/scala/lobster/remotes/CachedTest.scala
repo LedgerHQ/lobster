@@ -16,8 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import lobster.*
 import lobster.Fixtures.*
-import lobster.cache.ResponseCache
-import lobster.desc.CacheDesc
+import lobster.desc.StoreStrategyDesc
 import lobster.remotes.CachedTest.*
 import org.http4s.Status
 import scala.collection.immutable.HashSet
@@ -26,10 +25,22 @@ import scala.concurrent.duration.*
 class CachedTest extends munit.CatsEffectSuite {
 
   private val ttl       = 60.seconds
-  private val cacheDesc = CacheDesc(maxBytes = 64L * 1024L)
+  private val cacheDesc = StoreStrategyDesc.Memory(maxBytes = 64L * 1024L)
+
+  private def limit(bytes: Long): ResponseBufferLimit = ResponseBufferLimit.fromBytes(bytes).fold(fail(_), identity)
+
+  private def memoryStore(desc: StoreStrategyDesc.Memory = cacheDesc, ticker: Ticker = Ticker.systemTicker()) =
+    Memory.resource(desc, ticker).map(Store(_))
+
+  private def countingWrites(underlying: StoreStrategy, puts: cats.effect.Ref[IO, Int]): Store =
+    Store(new StoreStrategy:
+      export underlying.getAll
+      export underlying.healthCheck
+      def put(key: Store.Key, response: StoredResponse): IO[Unit] =
+        puts.update(_ + 1) *> underlying.put(key, response))
 
   private def withCached[A](mkInner: AtomicInteger => Remote)(body: (RemoteClient, AtomicInteger) => IO[A]): IO[A] =
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val counter = AtomicInteger(0)
       val inner   = mkInner(counter)
       Cached.resource(inner, cache, ttl, "test").use { cached =>
@@ -63,11 +74,10 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("the response buffer limit can be smaller than the cache budget without truncating HTTP responses") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val calls = AtomicInteger(0)
-      val limit = ResponseBufferLimit.fromBytes(1).fold(fail(_), identity)
       val req   = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
-      Cached.resource(CountingMock(calls, result = 42), cache, ttl, "test", bufferLimit = limit).use { cached =>
+      Cached.resource(CountingMock(calls, result = 42), cache, ttl, "test", bufferLimit = limit(1)).use { cached =>
         val client = RemoteClient(cached)
         for
           first  <- client.process(req)
@@ -77,6 +87,53 @@ class CachedTest extends munit.CatsEffectSuite {
           assertEquals(second, first)
           assertEquals(calls.get(), 2)
       }
+    }
+  }
+
+  test("a store hit above the response buffer limit falls back to the upstream") {
+    memoryStore().use { cache =>
+      val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
+      val calls   = AtomicInteger(0)
+      val warm    = Cached.resource(CountingMock(calls, result = 42), cache, ttl, "test")
+      val limited = Cached.resource(CountingMock(calls, result = 99), cache, ttl, "test", bufferLimit = limit(1))
+      for
+        _        <- warm.use(c => RemoteClient(c).process(req))
+        result   <- limited.use(c => RemoteClient(c).process(req))
+        original <- warm.use(c => RemoteClient(c).process(req))
+      yield
+        assertEquals(result, CompletedResponse.simpleMockWithID(RequestID.Num(1), 99))
+        assertEquals(original, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
+        assertEquals(calls.get(), 2)
+    }
+  }
+
+  test("WebSocket replay uses the configured limit for an ID-last store hit above 64 MiB") {
+    // Reuse the same whitespace chunk to exercise the byte count without allocating a 64 MiB payload.
+    val padding = ResponseFrame.Body(Chunk.array(Array.fill(1024 * 1024)(' '.toByte)), IDContext.Pending)
+    val header  = ResponseFrame.Header(Chunk.array("""{"result":42,""".getBytes("UTF-8")), IDContext.Pending)
+    val offset  = header.byteSize + 64 * padding.byteSize
+    val end     = ResponseFrame.BodyEnd(
+      Chunk.array(""""id":0}""".getBytes("UTF-8")),
+      IDContext(RequestID.Num(0), offset, offset + 6)
+    )
+    val store = new Remote:
+      def healthCheck: Check                     = Check.always
+      def apply(req: RPCRequest): ResponseStream = TestStream:
+        Stream.emit(header) ++ Stream.emits(List.fill(64)(padding)) ++ Stream.emit(end)
+    val calls = AtomicInteger(0)
+    val size  = offset + end.byteSize
+    val cache = Cached.resource(CountingMock(calls, 0), store, ttl, "lookup", bufferLimit = limit(size))
+    (WsSession.make(), cache).tupled.use { (session, cached) =>
+      for
+        written <- IO.deferred[Unit]
+        req = httpRequestOf(mkJrpcRequest("eth_blockNumber", 9)).copy(transport = Transport.Ws(session, written))
+        replies <- cached(req).completions.compile.toList
+      yield
+        assertEquals(calls.get(), 0)
+        assertEquals(
+          replies,
+          List(ResponseStream.Completion.Success(IDContext(RequestID.Num(9), offset, offset + 6), size.toLong))
+        )
     }
   }
 
@@ -130,7 +187,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("Cached remotes with different names do not share entries") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
@@ -146,7 +203,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("Cached remotes with the same name share entries, as two processes on one backend would") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
 
@@ -163,18 +220,19 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("a batch served from cache takes a single lookup") {
-    ResponseCache.of(cacheDesc).use { underlying =>
+    Memory.resource(cacheDesc).use { underlying =>
       val lookups = AtomicInteger(0)
-      val spy     = new ResponseCache:
-        export underlying.{getAll as _, *}
-        def getAll(keys: List[ResponseCache.Key]) = IO.delay(lookups.incrementAndGet()) *> underlying.getAll(keys)
+      val spy     = new StoreStrategy:
+        export underlying.healthCheck
+        export underlying.put
+        def getAll(keys: List[Store.Key]) = IO.delay(lookups.incrementAndGet()) *> underlying.getAll(keys)
 
       val counter = AtomicInteger(0)
       val batch   = httpRequestOf(
         RequestBody.multiple(NonEmptyList.of(1, 2, 3).map(i => mkJrpcRequest(s"method_$i", id = i)))
       )
 
-      Cached.resource(CountingPerRequestMock(counter), spy, ttl, "test").use { cached =>
+      Cached.resource(CountingPerRequestMock(counter), Store(spy), ttl, "test").use { cached =>
         val client = RemoteClient(cached)
         for
           _   <- client.process(batch)
@@ -189,21 +247,13 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("a cache that fails to read and write still serves requests from upstream") {
-    val broken = new ResponseCache:
-      val maxBytes: Long                        = cacheDesc.maxBytes
-      def getAll(keys: List[ResponseCache.Key]) = IO.raiseError(RuntimeException("cache down"))
-      def cleanUp: IO[Unit]                     = IO.unit
-      def put(
-          key: ResponseCache.Key,
-          bytes: Array[Byte],
-          id: RequestID,
-          bounds: (Int, Int),
-          ttl: FiniteDuration,
-          metadata: Option[Chunk[Byte]]
-      ): IO[Unit] = IO.raiseError(RuntimeException("cache down"))
+    val broken = new StoreStrategy:
+      val healthCheck                                             = Check.always
+      def getAll(keys: List[Store.Key])                           = IO.raiseError(RuntimeException("cache down"))
+      def put(key: Store.Key, response: StoredResponse): IO[Unit] = IO.raiseError(RuntimeException("cache down"))
 
     val counter = AtomicInteger(0)
-    Cached.resource(CountingMock(counter, result = 42), broken, ttl, "test").use { cached =>
+    Cached.resource(CountingMock(counter, result = 42), Store(broken), ttl, "test").use { cached =>
       val req = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
       for
         r1 <- RemoteClient(cached).process(req)
@@ -217,7 +267,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
   test("entries expire after ttl") {
     val ticker = FakeTicker()
-    ResponseCache.withTicker(cacheDesc, ticker).use { cache =>
+    memoryStore(ticker = ticker).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = 42)
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
@@ -227,7 +277,6 @@ class CachedTest extends munit.CatsEffectSuite {
         for
           _ <- client.process(req)
           _ <- IO.delay(ticker.advance(31.seconds))
-          _ <- cache.cleanUp
           _ <- client.process(req)
         yield assertEquals(counter.get(), 2)
       }
@@ -388,7 +437,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("errors from inner are returned when there are both cache hits and misses") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val warmReq = httpRequestOf(mkJrpcRequest("method_a", id = 1))
       val mixed   = httpRequestOf(
         RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("method_a", id = 2), mkJrpcRequest("method_b", id = 3)))
@@ -406,11 +455,8 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("entries heavier than maxBytes are rejected outright") {
-    // maxBytes smaller than any single response: Caffeine accepts the put but the maintenance
-    // task evicts the oversized entry. cleanUp forces that eviction synchronously, otherwise
-    // the second get may still observe the entry depending on scheduling.
-    val tinyDesc = CacheDesc(maxBytes = 8L)
-    ResponseCache.of(tinyDesc).use { cache =>
+    val tinyDesc = StoreStrategyDesc.Memory(maxBytes = 8L)
+    memoryStore(tinyDesc).use { cache =>
       val counter = AtomicInteger(0)
       val inner   = CountingMock(counter, result = "x".repeat(200))
       val req     = httpRequestOf(mkJrpcRequest("eth_blockNumber", id = 1))
@@ -419,7 +465,6 @@ class CachedTest extends munit.CatsEffectSuite {
         val client = RemoteClient(cached)
         for
           _ <- client.process(req)
-          _ <- cache.cleanUp
           _ <- client.process(req)
         yield
           // every call hits the inner because nothing fits under the cap
@@ -430,7 +475,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
   test("cache hit preserves BodyEnd metadata and matches params regardless of JSON object key order") {
     val meta = fs2.Chunk.array(""", "__metadata": {"__lobster_origin": "node1"}""".getBytes("UTF-8"))
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val counter = AtomicInteger(0)
       val inner   = new Remote:
         override def apply(req: RPCRequest): ResponseStream = TestStream:
@@ -465,9 +510,9 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("oversized multi-frame response resets tooLarge so a following small response in the same batch is cached") {
-    val capDesc = CacheDesc(maxBytes = 80L)
-    ResponseCache.of(capDesc).use { cache =>
+  test("a batch response larger than the store budget still routes and the next response is cached") {
+    val capDesc = StoreStrategyDesc.Memory(maxBytes = 80L)
+    memoryStore(capDesc).use { cache =>
       val counter = AtomicInteger(0)
       val bigBody = "x" * 120
       val inner   = new Remote:
@@ -510,7 +555,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("requests with different metadata (query params) do not share cache entries") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val counter = AtomicInteger(0)
       val inner   = new Remote:
         override def apply(req: RPCRequest): ResponseStream = TestStream:
@@ -584,25 +629,13 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Ref
     import java.nio.charset.StandardCharsets.UTF_8
 
-    ResponseCache.of(cacheDesc).use { underlying =>
+    Memory.resource(cacheDesc).use { underlying =>
       for
         puts    <- Ref.of[IO, Int](0)
         calls   <- Ref.of[IO, Int](0)
         started <- Deferred[IO, Unit]
         release <- Deferred[IO, Unit]
-        spyCache = new ResponseCache:
-          override def maxBytes: Long                        = underlying.maxBytes
-          override def getAll(keys: List[ResponseCache.Key]) = underlying.getAll(keys)
-          override def cleanUp: IO[Unit]                     = underlying.cleanUp
-          override def put(
-              key: ResponseCache.Key,
-              bytes: Array[Byte],
-              id: RequestID,
-              bounds: (Int, Int),
-              ttl: FiniteDuration,
-              metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit] =
-            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+        spyCache = countingWrites(underlying, puts)
 
         payload = "b" * 2048
         inner   = new Remote:
@@ -652,25 +685,13 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Ref
     import java.nio.charset.StandardCharsets.UTF_8
 
-    ResponseCache.of(cacheDesc).use { underlying =>
+    Memory.resource(cacheDesc).use { underlying =>
       for
         puts      <- Ref.of[IO, Int](0)
         calls     <- Ref.of[IO, Int](0)
         firstSent <- Deferred[IO, Unit]
         release2  <- Deferred[IO, Unit]
-        spyCache = new ResponseCache:
-          override def maxBytes: Long                        = underlying.maxBytes
-          override def getAll(keys: List[ResponseCache.Key]) = underlying.getAll(keys)
-          override def cleanUp: IO[Unit]                     = underlying.cleanUp
-          override def put(
-              key: ResponseCache.Key,
-              bytes: Array[Byte],
-              id: RequestID,
-              bounds: (Int, Int),
-              ttl: FiniteDuration,
-              metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit] =
-            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+        spyCache = countingWrites(underlying, puts)
 
         payload = "w" * 2048
         inner   = new Remote:
@@ -721,7 +742,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import java.nio.charset.StandardCharsets.UTF_8
 
     val payload = "s" * (120 * 128) // ~120 chunks of 128 bytes
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         started    <- Deferred[IO, Unit]
         release    <- Deferred[IO, Unit]
@@ -767,7 +788,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Ref
     import java.nio.charset.StandardCharsets.UTF_8
 
-    ResponseCache.of(cacheDesc).use { underlying =>
+    Memory.resource(cacheDesc).use { underlying =>
       for
         puts      <- Ref.of[IO, Int](0)
         calls     <- Ref.of[IO, Int](0)
@@ -775,19 +796,7 @@ class CachedTest extends munit.CatsEffectSuite {
         release1  <- Deferred[IO, Unit]
         firstSent <- Deferred[IO, Unit]
         release2  <- Deferred[IO, Unit]
-        spyCache = new ResponseCache:
-          override def maxBytes: Long                        = underlying.maxBytes
-          override def getAll(keys: List[ResponseCache.Key]) = underlying.getAll(keys)
-          override def cleanUp: IO[Unit]                     = underlying.cleanUp
-          override def put(
-              key: ResponseCache.Key,
-              bytes: Array[Byte],
-              id: RequestID,
-              bounds: (Int, Int),
-              ttl: FiniteDuration,
-              metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit] =
-            puts.update(_ + 1) *> underlying.put(key, bytes, id, bounds, ttl, metadata)
+        spyCache = countingWrites(underlying, puts)
 
         payload = "c" * 2048
         inner   = new Remote:
@@ -839,7 +848,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls   <- Ref.of[IO, Int](0)
         started <- Deferred[IO, Unit]
@@ -876,12 +885,12 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("started ID-first follower finishes cleanly without truncation when response exceeds cache.maxBytes") {
+  test("an ID-first follower gets the full response when it exceeds maxResponseBufferBytes") {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    val smallCacheDesc = CacheDesc(maxBytes = 128L)
-    ResponseCache.of(smallCacheDesc).use { cache =>
+    val smallCacheDesc = StoreStrategyDesc.Memory(maxBytes = 128L)
+    memoryStore(smallCacheDesc).use { cache =>
       for
         calls          <- Ref.of[IO, Int](0)
         headerSent     <- Deferred[IO, Unit]
@@ -908,38 +917,40 @@ class CachedTest extends munit.CatsEffectSuite {
             }
           override def healthCheck: Check = Check.always
 
-        _ <- Cached.resource(inner, cache, 30.seconds, "test-overflow").use { cached =>
-          val client   = RemoteClient(cached)
-          val expected = "a" * 80 + "b" * 80
-          for
-            fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).start
-            _         <- headerSent.get
-            fFollower <- RemoteClient(new Remote:
-              override def apply(req: RPCRequest): ResponseStream = TestStream:
-                cached(req).testFrames.evalTap {
-                  case _: ResponseFrame.Header => followerJoined.complete(()).void
-                  case _                       => IO.unit
-                }
-              override def healthCheck: Check =
-                Check.always).process(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).start
-            rLeader   <- fLeader.joinWithNever
-            rFollower <- fFollower.joinWithNever
-            count     <- calls.get
-            // Verify response was NOT cached (next call hits upstream)
-            _      <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 3)))
-            count2 <- calls.get
-          yield
-            assertEquals(count, 1)
-            assertEquals(count2, 2)
-            assertEquals(
-              rLeader,
-              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString(expected))))
-            )
-            assertEquals(
-              rFollower,
-              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString(expected))))
-            )
-        }
+        _ <- Cached
+          .resource(inner, cache, 30.seconds, "test-overflow", bufferLimit = limit(smallCacheDesc.maxBytes))
+          .use { cached =>
+            val client   = RemoteClient(cached)
+            val expected = "a" * 80 + "b" * 80
+            for
+              fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 1))).start
+              _         <- headerSent.get
+              fFollower <- RemoteClient(new Remote:
+                override def apply(req: RPCRequest): ResponseStream = TestStream:
+                  cached(req).testFrames.evalTap {
+                    case _: ResponseFrame.Header => followerJoined.complete(()).void
+                    case _                       => IO.unit
+                  }
+                override def healthCheck: Check =
+                  Check.always).process(httpRequestOf(mkJrpcRequest("getBlock", id = 2))).start
+              rLeader   <- fLeader.joinWithNever
+              rFollower <- fFollower.joinWithNever
+              count     <- calls.get
+              // Verify response was NOT cached (next call hits upstream)
+              _      <- client.process(httpRequestOf(mkJrpcRequest("getBlock", id = 3)))
+              count2 <- calls.get
+            yield
+              assertEquals(count, 1)
+              assertEquals(count2, 2)
+              assertEquals(
+                rLeader,
+                CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString(expected))))
+              )
+              assertEquals(
+                rFollower,
+                CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString(expected))))
+              )
+          }
       yield ()
     }
   }
@@ -948,7 +959,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls          <- Ref.of[IO, Int](0)
         bodyEmitted    <- Deferred[IO, Unit]
@@ -1002,7 +1013,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls          <- Ref.of[IO, Int](0)
         gotHeader      <- Deferred[IO, Unit]
@@ -1069,7 +1080,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls   <- Ref.of[IO, Int](0)
         started <- Deferred[IO, Unit]
@@ -1117,7 +1128,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         upstreamItems <- Ref.of[IO, Int](0)
         started       <- Deferred[IO, Unit]
@@ -1187,8 +1198,7 @@ class CachedTest extends munit.CatsEffectSuite {
     val request   = httpRequestOf(RequestBody.multiple(NonEmptyList.of(first, duplicate)))
     val prefix    = """{"id":1,"result":""""
     val result    = "x" * 128
-    val limit     = ResponseBufferLimit.fromBytes(32).fold(fail(_), identity)
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         sent <- IO.ref(List.empty[RequestID])
         inner = new Remote:
@@ -1197,7 +1207,7 @@ class CachedTest extends munit.CatsEffectSuite {
             val parts = List(prefix, result, """"}""")
             val bytes = Stream.emits(parts).flatMap(s => Stream.chunk(Chunk.array(s.getBytes("UTF-8"))))
             sent.update(_ ++ req.body.toList.map(_.id)).thenRespond(ResponseStream.decode(bytes, Version.V2, None))
-        replies <- Cached.resource(inner, cache, ttl, "test", bufferLimit = limit).use { cached =>
+        replies <- Cached.resource(inner, cache, ttl, "test", bufferLimit = limit(32)).use { cached =>
           cached(request).completions.compile.toList
         }
         upstream <- sent.get
@@ -1217,7 +1227,7 @@ class CachedTest extends munit.CatsEffectSuite {
   test("intra-batch duplicate with multi-chunk ID-first response does not deadlock on output permit") {
     import cats.effect.Deferred
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         headerEmitted <- Deferred[IO, Unit]
         inner = new Remote:
@@ -1263,7 +1273,7 @@ class CachedTest extends munit.CatsEffectSuite {
   test("external follower finishes cleanly when initiating batch client disconnects after ID-first Header") {
     import cats.effect.Deferred
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         headerSent     <- Deferred[IO, Unit]
         followerGotHdr <- Deferred[IO, Unit]
@@ -1325,70 +1335,41 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("single-request cache recheck failure after putIfAbsent goes upstream and cleans up reservation") {
-    import cats.effect.Ref
+  private def failFirstRead(base: StoreStrategy): IO[Store] = IO.ref(true).map { first =>
+    Store(new StoreStrategy:
+      export base.healthCheck
+      export base.put
+      def getAll(keys: List[Store.Key]): IO[Map[Store.Key, Store.Entry]] =
+        first.getAndSet(false).ifM(IO.raiseError(RuntimeException("read failed")), base.getAll(keys)))
+  }
 
-    ResponseCache.of(cacheDesc).use { baseCache =>
+  test("a failed store lookup goes upstream and cleans up the reservation") {
+    Memory.resource(cacheDesc).use { baseCache =>
       for
-        getCalls <- Ref.of[IO, Int](0)
-        flakyCache = new ResponseCache:
-          def maxBytes: Long = baseCache.maxBytes
-          def getAll(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]] =
-            getCalls.updateAndGet(_ + 1).flatMap { n =>
-              // 1st call: initial lookup (miss); 2nd call: post-putIfAbsent recheck (fails!)
-              if n == 2 then IO.raiseError(new RuntimeException("boom"))
-              else baseCache.getAll(keys)
-            }
-          def put(
-              key: ResponseCache.Key,
-              bytes: Array[Byte],
-              id: RequestID,
-              bounds: (Int, Int),
-              ttl: FiniteDuration,
-              metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
-          def cleanUp: IO[Unit] = baseCache.cleanUp
-
-        inner = CountingMock(AtomicInteger(0), 42)
-        _ <- Cached.resource(inner, flakyCache, 30.seconds, "test-recheck-fail-single").use { cached =>
+        flakyCache <- failFirstRead(baseCache)
+        counter = AtomicInteger(0)
+        inner   = CountingMock(counter, 42)
+        _ <- Cached.resource(inner, flakyCache, 30.seconds, "test-read-fail-single").use { cached =>
           val client = RemoteClient(cached)
           for
             r1 <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1)))
             _ = assertEquals(r1, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
             // Second call must NOT hang on an orphaned reservation!
             r2 <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).timeout(2.seconds)
-          yield assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(2), 42))
+          yield
+            assertEquals(counter.get(), 1)
+            assertEquals(r2, CompletedResponse.simpleMockWithID(RequestID.Num(2), 42))
         }
       yield ()
     }
   }
 
-  test("batch cache recheck failure goes upstream and leaves no reservation behind") {
-    import cats.effect.Ref
-
-    ResponseCache.of(cacheDesc).use { baseCache =>
+  test("a failed batch lookup goes upstream and leaves no reservation behind") {
+    Memory.resource(cacheDesc).use { baseCache =>
       for
-        getCalls <- Ref.of[IO, Int](0)
-        flakyCache = new ResponseCache:
-          def maxBytes: Long = baseCache.maxBytes
-          def getAll(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]] =
-            getCalls.updateAndGet(_ + 1).flatMap { n =>
-              // 1st call: initial batch lookup (miss); 2nd call: post-putIfAbsent recheck of the batch (fails!)
-              if n == 2 then IO.raiseError(new RuntimeException("boom-batch"))
-              else baseCache.getAll(keys)
-            }
-          def put(
-              key: ResponseCache.Key,
-              bytes: Array[Byte],
-              id: RequestID,
-              bounds: (Int, Int),
-              ttl: FiniteDuration,
-              metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
-          def cleanUp: IO[Unit] = baseCache.cleanUp
-
+        flakyCache <- failFirstRead(baseCache)
         inner = CountingMock(AtomicInteger(0), 77)
-        _ <- Cached.resource(inner, flakyCache, 30.seconds, "test-recheck-fail-batch").use { cached =>
+        _ <- Cached.resource(inner, flakyCache, 30.seconds, "test-read-fail-batch").use { cached =>
           val client = RemoteClient(cached)
           val batch  = RequestBody.multiple(
             NonEmptyList.of(mkJrpcRequest("mA", id = 1), mkJrpcRequest("mB", id = 2))
@@ -1410,7 +1391,7 @@ class CachedTest extends munit.CatsEffectSuite {
   test("leader disconnect before TTFB with 0 followers cancels upstream immediately") {
     import cats.effect.Deferred
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         started  <- Deferred[IO, Unit]
         canceled <- Deferred[IO, Unit]
@@ -1435,7 +1416,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls    <- Ref.of[IO, Int](0)
         started  <- Deferred[IO, Unit]
@@ -1472,131 +1453,151 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("follower joining during recheckCache and canceling before producer starts does NOT kill leader's entry") {
+  test("the last disconnect cancels a blocked lookup and frees the key for the next read") {
     import cats.effect.Deferred
-    import cats.effect.Ref
+    import cats.effect.testkit.TestControl
 
-    ResponseCache.of(cacheDesc).use { baseCache =>
+    TestControl.executeEmbed(Memory.resource(cacheDesc).use { base =>
       for
-        getCalls       <- Ref.of[IO, Int](0)
-        inRecheck      <- Deferred[IO, Unit]
-        releaseRecheck <- Deferred[IO, Unit]
-        followerJoined <- Deferred[IO, Unit]
-        customCache = new ResponseCache:
-          def maxBytes: Long = baseCache.maxBytes
-          def getAll(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]] =
-            getCalls.updateAndGet(_ + 1).flatMap {
-              case 2 =>
-                // Leader's post-putIfAbsent recheckCache: pause so follower can join and immediately cancel!
-                inRecheck.complete(()) *> releaseRecheck.get *> baseCache.getAll(keys)
-              case _ =>
-                baseCache.getAll(keys)
-            }
-          def put(
-              key: ResponseCache.Key,
-              bytes: Array[Byte],
-              id: RequestID,
-              bounds: (Int, Int),
-              ttl: FiniteDuration,
-              metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
-          def cleanUp: IO[Unit] = baseCache.cleanUp
+        reading  <- Deferred[IO, Unit]
+        canceled <- Deferred[IO, Unit]
+        reads    <- IO.ref(0)
+        store = new StoreStrategy:
+          export base.healthCheck
+          export base.put
+          def getAll(keys: List[Store.Key]) = reads.getAndUpdate(_ + 1).flatMap {
+            case 0 => (reading.complete(()) *> IO.never).onCancel(canceled.complete(()).void)
+            case _ => base.getAll(keys)
+          }
+        _ <- Cached.resource(CountingMock(AtomicInteger(0), 42), Store(store), ttl, "cancel-read").use { cached =>
+          val request = httpRequestOf(mkJrpcRequest("getSlot", id = 1))
+          for
+            _ <- cached(request).drain.background.use(_ => reading.get)
+            _ <- canceled.get.timeout(2.seconds)
+            // Let the producer's abort finalizer remove the reservation in virtual time.
+            _ <- IO.sleep(1.millis)
+            _ <- cached(request).drain
+            n <- reads.get
+          yield assertEquals(n, 2)
+        }
+      yield ()
+    })
+  }
+
+  test("a batch lookup stays alive while one key still has a follower") {
+    import cats.effect.Deferred
+    import cats.effect.std.Supervisor
+    import cats.effect.testkit.TestControl
+
+    TestControl.executeEmbed(Memory.resource(cacheDesc).use { base =>
+      for
+        reading <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        reads   <- IO.ref(0)
+        store = new StoreStrategy:
+          export base.healthCheck
+          export base.put
+          def getAll(keys: List[Store.Key]) =
+            reads.update(_ + 1) *> reading.complete(()) *> release.get *> base.getAll(keys)
+        inner = CountingPerRequestMock(AtomicInteger(0))
+        _ <- (Cached.resource(inner, Store(store), ttl, "keep-read"), Supervisor[IO]).tupled.use {
+          (cached, supervisor) =>
+            val first  = mkJrpcRequest("a", id = 1)
+            val second = mkJrpcRequest("b", id = 2)
+            val batch  = httpRequestOf(RequestBody.multiple(NonEmptyList.of(first, second)))
+            for
+              leader   <- supervisor.supervise(cached(batch).drain)
+              _        <- reading.get
+              follower <- supervisor.supervise(RemoteClient(cached).process(httpRequestOf(mkJrpcRequest("b", id = 3))))
+              _        <- IO.sleep(1.millis) *> leader.cancel *> IO.sleep(1.millis)
+              _        <- release.complete(())
+              result   <- follower.joinWithNever.timeout(2.seconds)
+              n        <- reads.get
+            yield
+              assertEquals(n, 1)
+              assertEquals(result, CompletedResponse.simpleMockWithID(RequestID.Num(3), "b"))
+        }
+      yield ()
+    })
+  }
+
+  test("canceling a follower during the shared store read leaves the leader running") {
+    import cats.effect.Deferred
+    import cats.effect.testkit.TestControl
+
+    TestControl.executeEmbed(Memory.resource(cacheDesc).use { baseCache =>
+      for
+        reading <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        customCache = new StoreStrategy:
+          export baseCache.healthCheck
+          export baseCache.put
+          def getAll(keys: List[Store.Key]) = reading.complete(()) *> release.get *> baseCache.getAll(keys)
 
         inner = CountingMock(AtomicInteger(0), 42)
-        _ <- Cached.resource(inner, customCache, ttl, "test-recheck-follower-cancel").use { cached =>
+        _ <- Cached.resource(inner, Store(customCache), ttl, "test-read-follower-cancel").use { cached =>
           val client = RemoteClient(cached)
           for
-            fLeader <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
-            _       <- inRecheck.get
-            // Follower sees initial cache miss (getCalls == 3), joins leader's inFlight entry, then cancels immediately!
-            fFollower <- cached(httpRequestOf(mkJrpcRequest("getSlot", id = 2)))
-              .onFinalize(followerJoined.complete(()).void)
-              .compile
-              .drain
-              .start
-            // Wait until follower has passed initial cache.get (getCalls >= 3) and subscribed, then cancel it
-            _ <- IO.sleep(20.millis)
-            _ <- fFollower.cancel
-            _ <- followerJoined.get
-            // Now let leader finish recheckCache and start producer
-            _       <- releaseRecheck.complete(())
+            fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
+            _         <- reading.get
+            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
+            // Virtual time only advances once the follower is waiting for the leader.
+            _       <- IO.sleep(1.millis)
+            _       <- fFollower.cancel
+            _       <- release.complete(())
             rLeader <- fLeader.joinWithNever.timeout(2.seconds)
           yield assertEquals(rLeader, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
         }
       yield ()
-    }
+    })
   }
 
-  test("follower joining right as BodyEnd completes via completeFromCache after winning putIfAbsent") {
+  test("a follower joining during a store hit gets its own ID from the same read") {
     import cats.effect.Deferred
     import cats.effect.Ref
+    import cats.effect.testkit.TestControl
 
-    ResponseCache.of(cacheDesc).use { baseCache =>
+    TestControl.executeEmbed(Memory.resource(cacheDesc).use { baseCache =>
       for
-        getCalls       <- Ref.of[IO, Int](0)
-        upstreamCalls  <- Ref.of[IO, Int](0)
-        inRecheck      <- Deferred[IO, Unit]
-        releaseRecheck <- Deferred[IO, Unit]
+        getCalls      <- Ref.of[IO, Int](0)
+        upstreamCalls <- Ref.of[IO, Int](0)
+        reading       <- Deferred[IO, Unit]
         populatedBytes = jsonResp(RequestID.Num(0), 99.asJson).noSpaces.getBytes("UTF-8")
         populatedCtx   = Fixtures.idContextOf(populatedBytes, RequestID.Num(0))
-        customCache    = new ResponseCache:
-          def maxBytes: Long = baseCache.maxBytes
-          def getAll(keys: List[ResponseCache.Key]): IO[Map[ResponseCache.Key, ResponseCache.Entry]] =
-            getCalls.updateAndGet(_ + 1).flatMap {
-              case 1 => IO.pure(Map.empty) // Leader initial miss
-              case 2 =>
-                // Simulate previous flight completing & populating cache right before leader's recheckCache!
-                inRecheck.complete(()) *>
-                  releaseRecheck.get *>
-                  baseCache.put(
-                    keys.head,
-                    populatedBytes,
-                    RequestID.Num(0),
-                    (populatedCtx.from, populatedCtx.to),
-                    ttl,
-                    None
-                  ) *>
-                  baseCache.getAll(keys)
-              case 3 => IO.pure(Map.empty) // Follower initial miss so it joins leader's inFlight entry!
-              case _ => baseCache.getAll(keys)
-            }
-          def put(
-              key: ResponseCache.Key,
-              bytes: Array[Byte],
-              id: RequestID,
-              bounds: (Int, Int),
-              ttl: FiniteDuration,
-              metadata: Option[fs2.Chunk[Byte]]
-          ): IO[Unit]           = baseCache.put(key, bytes, id, bounds, ttl, metadata)
-          def cleanUp: IO[Unit] = baseCache.cleanUp
+        entry          = Store.Entry(populatedBytes, (populatedCtx.from, populatedCtx.to))
+        customCache    = new StoreStrategy:
+          export baseCache.healthCheck
+          export baseCache.put
+          def getAll(keys: List[Store.Key]) =
+            getCalls.update(_ + 1) *> reading.complete(()) *> IO.sleep(1.millis).as(Map(keys.head -> entry))
 
         inner = new Remote:
           override def apply(req: RPCRequest): ResponseStream = TestStream:
             Stream.eval(upstreamCalls.update(_ + 1)).flatMap(_ => Stream.empty)
           override def healthCheck: Check = Check.always
 
-        _ <- Cached.resource(inner, customCache, ttl, "test-complete-from-cache").use { cached =>
+        _ <- Cached.resource(inner, Store(customCache), ttl, "test-complete-from-cache").use { cached =>
           val client = RemoteClient(cached)
           for
             fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
-            _         <- inRecheck.get
+            _         <- reading.get
             fFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
-            _         <- IO.sleep(20.millis)
-            _         <- releaseRecheck.complete(())
             rLeader   <- fLeader.joinWithNever.timeout(2.seconds)
             rFollower <- fFollower.joinWithNever.timeout(2.seconds)
             uCalls    <- upstreamCalls.get
+            reads     <- getCalls.get
           yield
+            assertEquals(reads, 1)
             assertEquals(uCalls, 0)
             assertEquals(rLeader, CompletedResponse.simpleMockWithID(RequestID.Num(1), 99))
             assertEquals(rFollower, CompletedResponse.simpleMockWithID(RequestID.Num(2), 99))
         }
       yield ()
-    }
+    })
   }
 
   test("upstream stream terminating mid-object without BodyEnd raises IOException for initiator") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val inner = new Remote:
         override def apply(req: RPCRequest): ResponseStream = TestStream:
           val prefix = """{"jsonrpc":"2.0","id":1,"result":"""".getBytes("UTF-8")
@@ -1630,10 +1631,9 @@ class CachedTest extends munit.CatsEffectSuite {
 
     val calls   = NonEmptyList.of(mkJrpcRequest("getSlot", id = 1), mkJrpcRequest("getSlot", id = 2))
     val request = httpRequestOf(RequestBody.multiple(calls))
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       def run(bytes: Long) =
-        val limit = ResponseBufferLimit.fromBytes(bytes).fold(fail(_), identity)
-        Cached.resource(inner, cache, ttl, "test", bufferLimit = limit).use { cached =>
+        Cached.resource(inner, cache, ttl, "test", bufferLimit = limit(bytes)).use { cached =>
           cached(request).completions
             .collect { case ResponseStream.Completion.Failure(ctx: IDContext.Found, err) =>
               ctx.value -> err
@@ -1657,7 +1657,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls   <- Ref.of[IO, Int](0)
         started <- Deferred[IO, Unit]
@@ -1718,7 +1718,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
     val boom = new RuntimeException("upstream-fail")
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls      <- Ref.of[IO, Int](0)
         hdrEmitted <- Deferred[IO, Unit]
@@ -1767,7 +1767,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("intra-batch duplicate cache keys with multi-chunk ID-last response does not deadlock") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val inner = new Remote:
         override def apply(req: RPCRequest): ResponseStream = TestStream:
           val r      = req.body.values.head
@@ -1807,7 +1807,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         upstreamItems <- Ref.of[IO, Int](0)
         started       <- Deferred[IO, Unit]
@@ -1887,7 +1887,7 @@ class CachedTest extends munit.CatsEffectSuite {
   test("batch client disconnects before TTFB with 0 external followers cancels upstream batch fiber") {
     import cats.effect.Deferred
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         started  <- Deferred[IO, Unit]
         canceled <- Deferred[IO, Unit]
@@ -1915,8 +1915,8 @@ class CachedTest extends munit.CatsEffectSuite {
 
     // Tiny maxBytes so the first request overflows into Status.Overflowed (causing a concurrent batch
     // item for the same key to get Slot.Fallback when subscribeResource returns false!)
-    val smallDesc = CacheDesc(maxBytes = 80L)
-    ResponseCache.of(smallDesc).use { cache =>
+    val smallDesc = StoreStrategyDesc.Memory(maxBytes = 80L)
+    memoryStore(smallDesc).use { cache =>
       for
         calls          <- Ref.of[IO, Int](0)
         overflowedOnce <- Deferred[IO, Unit]
@@ -1976,38 +1976,41 @@ class CachedTest extends munit.CatsEffectSuite {
           override def healthCheck: Check = Check.always
 
         // Force Slot.Fallback deterministically by having a slow cache that causes subscribeResource to race
-        // with an already-overflowed entry, OR even simpler: use a custom ResponseCache? Actually in Cached,
+        // with an already-overflowed entry. In Cached,
         // once an entry overflows, onRemove removes it from inFlight. To deterministically hit Slot.Fallback
         // we race acquireSlot with an entry still in inFlight that is non-Filling, OR test via an entry
         // that transitions during subscribeResource. Let's test BOTH:
         // (a) racing batch against in-flight overflow/error, and
         // (b) below test specifically exercising batch error > maxBytes.
-        _ <- Cached.resource(inner, cache, ttl, "test-batch-fallback").use { cached =>
-          val client = RemoteClient(cached)
-          for
-            f1 <- client.process(httpRequestOf(mkJrpcRequest("mBig", id = 1))).start
-            _  <- overflowedOnce.get
-            f2 <- client.process(httpRequestOf(mkJrpcRequest("mErr", id = 2))).start
-            _  <- IO.sleep(20.millis)
-            batch = RequestBody.multiple(
-              NonEmptyList.of(mkJrpcRequest("mBig", id = 10), mkJrpcRequest("mErr", id = 11))
-            )
-            rBatch <- client.process(httpRequestOf(batch)).timeout(2.seconds)
-            _      <- releaseFirst.complete(())
-            _      <- f1.joinWithNever
-            _      <- f2.joinWithNever
-          yield
-            assertEquals(rBatch.body.size, 2)
-            assert(
-              rBatch.body.exists(j =>
-                j.hcursor.get[Int]("id") == Right(10) && j.hcursor.get[String]("result") == Right(bigPayload)
+        _ <- Cached.resource(inner, cache, ttl, "test-batch-fallback", bufferLimit = limit(smallDesc.maxBytes)).use {
+          cached =>
+            val client = RemoteClient(cached)
+            for
+              f1 <- client.process(httpRequestOf(mkJrpcRequest("mBig", id = 1))).start
+              _  <- overflowedOnce.get
+              f2 <- client.process(httpRequestOf(mkJrpcRequest("mErr", id = 2))).start
+              _  <- IO.sleep(20.millis)
+              batch = RequestBody.multiple(
+                NonEmptyList.of(mkJrpcRequest("mBig", id = 10), mkJrpcRequest("mErr", id = 11))
               )
-            )
-            assert(
-              rBatch.body.exists(j =>
-                j.hcursor.get[Int]("id") == Right(11) && j.hcursor.downField("error").get[Int]("code") == Right(-32001)
+              rBatch <- client.process(httpRequestOf(batch)).timeout(2.seconds)
+              _      <- releaseFirst.complete(())
+              _      <- f1.joinWithNever
+              _      <- f2.joinWithNever
+            yield
+              assertEquals(rBatch.body.size, 2)
+              assert(
+                rBatch.body.exists(j =>
+                  j.hcursor.get[Int]("id") == Right(10) && j.hcursor.get[String]("result") == Right(bigPayload)
+                )
               )
-            )
+              assert(
+                rBatch.body.exists(j =>
+                  j.hcursor.get[Int]("id") == Right(11) && j.hcursor.downField("error").get[Int]("code") == Right(
+                    -32001
+                  )
+                )
+              )
         }
       yield ()
     }
@@ -2016,8 +2019,8 @@ class CachedTest extends munit.CatsEffectSuite {
   test(
     "batch error response larger than maxBytes (ErrorHeader + ErrorBody + ErrorBodyEnd) emits full error without headless truncation"
   ) {
-    val smallDesc = CacheDesc(maxBytes = 64L)
-    ResponseCache.of(smallDesc).use { cache =>
+    val smallDesc = StoreStrategyDesc.Memory(maxBytes = 64L)
+    memoryStore(smallDesc).use { cache =>
       val errCtx = ErrorContext(ErrorSource.Node, Some(-32000), Some("huge error"))
       val bigMsg = "e" * 120
       val inner  = new Remote:
@@ -2037,9 +2040,14 @@ class CachedTest extends munit.CatsEffectSuite {
           }
         override def healthCheck: Check = Check.always
 
-      Cached.resource(inner, cache, ttl, "test-batch-big-error").use { cached =>
+      val batch   = RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("bigErr", id = 1), mkJrpcRequest("ok", id = 2)))
+      val limited = Cached.resource(inner, cache, ttl, "limited", bufferLimit = limit(64))
+      limited.use { cached =>
+        cached(httpRequestOf(batch)).drain.attempt.timeout(2.seconds).map { outcome =>
+          assert(outcome.left.exists(_.getMessage.contains("buffered batch error exceeded maxBufferBytes=64")))
+        }
+      } *> Cached.resource(inner, cache, ttl, "test-batch-big-error").use { cached =>
         val client = RemoteClient(cached)
-        val batch  = RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("bigErr", id = 1), mkJrpcRequest("ok", id = 2)))
         client.process(httpRequestOf(batch)).timeout(2.seconds).map { res =>
           assertEquals(res.body.size, 2)
           assert(
@@ -2058,7 +2066,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         started  <- Deferred[IO, Unit]
         release  <- Deferred[IO, Unit]
@@ -2094,20 +2102,22 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test(
-    "single request oversized Header and BodyEnd (> maxBytes) with 0 followers and ID-last follower deliver intact and skip cache"
-  ) {
+  test("oversized Header and BodyEnd skip storage; only the rewrite budget limits the ID-last follower") {
     import cats.effect.Deferred
     import cats.effect.Ref
+    import cats.effect.std.Supervisor
+    import cats.effect.testkit.TestControl
 
-    val smallDesc = CacheDesc(maxBytes = 80L)
-    ResponseCache.of(smallDesc).use { cache =>
+    val smallDesc         = StoreStrategyDesc.Memory(maxBytes = 80L)
+    val bigPayload        = "q" * 100
+    def expected(id: Int) =
+      CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(id), Json.fromString(bigPayload))))
+    def check(bufferLimit: ResponseBufferLimit) = TestControl.executeEmbed(memoryStore(smallDesc).use { cache =>
       for
         calls   <- Ref.of[IO, Int](0)
         started <- Deferred[IO, Unit]
         release <- Deferred[IO, Unit]
-        bigPayload = "q" * 100
-        inner      = new Remote:
+        inner = new Remote:
           override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
@@ -2131,14 +2141,15 @@ class CachedTest extends munit.CatsEffectSuite {
             }
           override def healthCheck: Check = Check.always
 
-        _ <- Cached.resource(inner, cache, ttl, "test-single-oversized-variants").use { cached =>
+        resource = Cached.resource(inner, cache, ttl, "test-single-oversized-variants", bufferLimit = bufferLimit)
+        follower <- (resource, Supervisor[IO]).tupled.use { (cached, supervisor) =>
           val client = RemoteClient(cached)
           for
             // 1. Oversized Header ID-last with concurrent follower
-            f1 <- client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 1))).start
+            f1 <- supervisor.supervise(client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 1))))
             _  <- started.get
-            f2 <- client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 2))).start
-            _  <- IO.sleep(20.millis)
+            f2 <- supervisor.supervise(client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 2))).attempt)
+            _  <- IO.sleep(1.millis)
             _  <- release.complete(())
             r1 <- f1.joinWithNever
             r2 <- f2.joinWithNever
@@ -2150,25 +2161,33 @@ class CachedTest extends munit.CatsEffectSuite {
             cnt <- calls.get
           yield
             assertEquals(cnt, 4)
-            List((1, r1), (2, r2), (3, r3), (4, r4), (5, r5)).foreach { case (id, res) =>
-              assertEquals(
-                res,
-                CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(id), Json.fromString(bigPayload))))
-              )
-            }
+            assertEquals(r1, expected(1))
+            assertEquals(r3, expected(3))
+            assertEquals(r4, expected(4))
+            assertEquals(r5, expected(5))
+            r2
         }
-      yield ()
-    }
+      yield follower
+    })
+    for
+      within <- check(ResponseBufferLimit.default)
+      over   <- check(limit(smallDesc.maxBytes))
+    yield
+      assertEquals(within, Right(expected(2)))
+      assert(over.left.exists {
+        case e: java.io.IOException => e.getMessage.contains(s"maxResponseBufferBytes=${smallDesc.maxBytes}")
+        case _                      => false
+      })
   }
 
   test(
     "batch direct-passthrough race with ttl=0s returning oversized Body and multi-frame error emits full responses"
   ) {
-    val smallDesc  = CacheDesc(maxBytes = 80L)
+    val smallDesc  = StoreStrategyDesc.Memory(maxBytes = 80L)
     val errCtx     = ErrorContext(ErrorSource.Node, Some(-32005), Some("race-err"))
     val bigPayload = "r" * 120
 
-    ResponseCache.of(smallDesc).use { cache =>
+    memoryStore(smallDesc).use { cache =>
       val inner = new Remote:
         override def apply(req: RPCRequest): ResponseStream = TestStream:
           Stream.emits(req.body.toList).flatMap { r =>
@@ -2196,31 +2215,35 @@ class CachedTest extends munit.CatsEffectSuite {
           }
         override def healthCheck: Check = Check.always
 
-      Cached.resource(inner, cache, 0.seconds, "test-batch-fallback-race").use { cached =>
-        val client = RemoteClient(cached)
-        val batch  =
-          RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("raceBig", id = 10), mkJrpcRequest("raceErr", id = 11)))
-        // Run concurrent single + batch waves so batch items repeatedly hit Slot.Fallback against completing/errored entries
-        (1 to 25).toList.traverse_ { i =>
-          (
-            client.process(httpRequestOf(mkJrpcRequest("raceBig", id = i * 10 + 1))),
-            client.process(httpRequestOf(mkJrpcRequest("raceErr", id = i * 10 + 2))),
-            client.process(httpRequestOf(batch))
-          ).parTupled.map { case (_, _, rBatch) =>
-            assertEquals(rBatch.body.size, 2)
-            assert(
-              rBatch.body.exists(j =>
-                j.hcursor.get[Int]("id") == Right(10) && j.hcursor.get[String]("result") == Right(bigPayload)
+      Cached
+        .resource(inner, cache, 0.seconds, "test-batch-fallback-race", bufferLimit = limit(smallDesc.maxBytes))
+        .use { cached =>
+          val client = RemoteClient(cached)
+          val batch  =
+            RequestBody.multiple(NonEmptyList.of(mkJrpcRequest("raceBig", id = 10), mkJrpcRequest("raceErr", id = 11)))
+          // Run concurrent single + batch waves so batch items repeatedly hit Slot.Fallback against completing/errored entries
+          (1 to 25).toList.traverse_ { i =>
+            (
+              client.process(httpRequestOf(mkJrpcRequest("raceBig", id = i * 10 + 1))),
+              client.process(httpRequestOf(mkJrpcRequest("raceErr", id = i * 10 + 2))),
+              client.process(httpRequestOf(batch))
+            ).parTupled.map { case (_, _, rBatch) =>
+              assertEquals(rBatch.body.size, 2)
+              assert(
+                rBatch.body.exists(j =>
+                  j.hcursor.get[Int]("id") == Right(10) && j.hcursor.get[String]("result") == Right(bigPayload)
+                )
               )
-            )
-            assert(
-              rBatch.body.exists(j =>
-                j.hcursor.get[Int]("id") == Right(11) && j.hcursor.downField("error").get[Int]("code") == Right(-32005)
+              assert(
+                rBatch.body.exists(j =>
+                  j.hcursor.get[Int]("id") == Right(11) && j.hcursor.downField("error").get[Int]("code") == Right(
+                    -32005
+                  )
+                )
               )
-            )
+            }
           }
         }
-      }
     }
   }
 
@@ -2228,7 +2251,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls    <- Ref.of[IO, Int](0)
         bodySent <- Deferred[IO, Unit]
@@ -2279,7 +2302,7 @@ class CachedTest extends munit.CatsEffectSuite {
     import cats.effect.Deferred
     import cats.effect.Ref
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls   <- Ref.of[IO, Int](0)
         started <- Deferred[IO, Unit]
@@ -2332,7 +2355,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
     val boom = new IllegalStateException("pre-ttfb-boom")
 
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       for
         calls   <- Ref.of[IO, Int](0)
         started <- Deferred[IO, Unit]
@@ -2366,7 +2389,7 @@ class CachedTest extends munit.CatsEffectSuite {
   }
 
   test("batch upstream stream terminating mid-object without BodyEnd raises IOException") {
-    ResponseCache.of(cacheDesc).use { cache =>
+    memoryStore().use { cache =>
       val inner = new Remote:
         override def apply(req: RPCRequest): ResponseStream = TestStream:
           val r1     = req.body.values.head
@@ -2392,10 +2415,10 @@ class CachedTest extends munit.CatsEffectSuite {
   test("single request oversized Body (> maxBytes) with 0 followers delivers intact and skips cache") {
     import cats.effect.Ref
 
-    val smallDesc  = CacheDesc(maxBytes = 80L)
+    val smallDesc  = StoreStrategyDesc.Memory(maxBytes = 80L)
     val bigPayload = "b" * 120
 
-    ResponseCache.of(smallDesc).use { cache =>
+    memoryStore(smallDesc).use { cache =>
       for
         calls <- Ref.of[IO, Int](0)
         inner = new Remote:
@@ -2415,23 +2438,25 @@ class CachedTest extends munit.CatsEffectSuite {
             }
           override def healthCheck: Check = Check.always
 
-        _ <- Cached.resource(inner, cache, ttl, "test-single-oversized-body-solo").use { cached =>
-          val client = RemoteClient(cached)
-          for
-            r1  <- client.process(httpRequestOf(mkJrpcRequest("bigBody", id = 1)))
-            r2  <- client.process(httpRequestOf(mkJrpcRequest("bigBody", id = 2)))
-            cnt <- calls.get
-          yield
-            assertEquals(cnt, 2)
-            assertEquals(
-              r1,
-              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString(bigPayload))))
-            )
-            assertEquals(
-              r2,
-              CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString(bigPayload))))
-            )
-        }
+        _ <- Cached
+          .resource(inner, cache, ttl, "test-single-oversized-body-solo", bufferLimit = limit(smallDesc.maxBytes))
+          .use { cached =>
+            val client = RemoteClient(cached)
+            for
+              r1  <- client.process(httpRequestOf(mkJrpcRequest("bigBody", id = 1)))
+              r2  <- client.process(httpRequestOf(mkJrpcRequest("bigBody", id = 2)))
+              cnt <- calls.get
+            yield
+              assertEquals(cnt, 2)
+              assertEquals(
+                r1,
+                CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(1), Json.fromString(bigPayload))))
+              )
+              assertEquals(
+                r2,
+                CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(2), Json.fromString(bigPayload))))
+              )
+          }
       yield ()
     }
   }
@@ -2462,12 +2487,13 @@ class CachedTest extends munit.CatsEffectSuite {
             calls.incrementAndGet()
           }) >> Stream.emits(frames)
         override def healthCheck: Check = Check.always
-      val cache = ResponseCache.make(CacheDesc(maxBytes = maxBytes))
-      Cached.resource(inner, cache, ttl = 10.seconds, name = "ws-maxbytes").use { cached =>
-        cached(wsReq).compile.drain *> cached(wsReq).compile.drain *> IO.delay {
-          assertEquals(seenShape.get(), Shape.Single)
-          calls.get()
-        }
+      val cache = Store(Memory.make(cacheDesc))
+      Cached.resource(inner, cache, ttl = 10.seconds, name = "ws-maxbytes", bufferLimit = limit(maxBytes)).use {
+        cached =>
+          cached(wsReq).compile.drain *> cached(wsReq).compile.drain *> IO.delay {
+            assertEquals(seenShape.get(), Shape.Single)
+            calls.get()
+          }
       }
 
     WsSession.make().use { session =>
@@ -2503,7 +2529,7 @@ class CachedTest extends munit.CatsEffectSuite {
         })
       override def healthCheck: Check = Check.always
 
-    val cache = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
+    val cache = Store(Memory.make(StoreStrategyDesc.Memory(maxBytes = 1024 * 1024)))
     (WsSession.make(), Cached.resource(inner, cache, ttl = 10.seconds, name = "ws-batch")).tupled.use {
       (session, cached) =>
         for
@@ -2544,7 +2570,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
     (
       WsSession.make(),
-      ResponseCache.withTicker(CacheDesc(maxBytes = 1024 * 1024), ticker)
+      memoryStore(StoreStrategyDesc.Memory(maxBytes = 1024 * 1024), ticker)
     ).tupled.use { (session, cache) =>
       for
         written <- IO.deferred[Unit]
@@ -2586,7 +2612,7 @@ class CachedTest extends munit.CatsEffectSuite {
         )
       )
     )
-    val cache = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
+    val cache = Store(Memory.make(StoreStrategyDesc.Memory(maxBytes = 1024 * 1024)))
     Cached.resource(inner, cache, ttl = 10.seconds, name = "dup-partial").use { cached =>
       for
         _ <- cached(warmReq).compile.drain
@@ -2621,7 +2647,7 @@ class CachedTest extends munit.CatsEffectSuite {
     )
 
     val wsCalls = AtomicInteger(0)
-    val cache   = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
+    val cache   = Store(Memory.make(StoreStrategyDesc.Memory(maxBytes = 1024 * 1024)))
     for
       _ <- Cached.resource(httpInner, cache, ttl = 10.seconds, name = "partial-single").use { cached =>
         cached(warmReq).compile.drain *> cached(partialBatch).compile.drain
@@ -2662,9 +2688,29 @@ class CachedTest extends munit.CatsEffectSuite {
       override def healthCheck: Check                     = Check.always
 
     val req   = RPCRequest(WireBody.Built(RequestBody.single(Fixtures.mkJrpcRequest("eth_blockNumber", 1))))
-    val cache = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
+    val cache = Store(Memory.make(StoreStrategyDesc.Memory(maxBytes = 1024 * 1024)))
     Cached.resource(inner, cache, ttl = 10.seconds, name = "inner-throw").use { cached =>
       cached(req).compile.drain.attempt.map(res => assertEquals(res, Left(boom)))
+    }
+  }
+
+  test("lookup discards a truncated prefix before the next header, across chunk boundaries") {
+    val id     = RequestID.Num(1)
+    val bytes  = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
+    val prefix = ResponseFrame.Header(Chunk.array("{broken".getBytes("UTF-8")), IDContext.Pending)
+    val ctx    = Fixtures.idContextOf(bytes, id)
+    val good   = ResponseFrame.withId(bytes, (ctx.from, ctx.to), id)
+    List(Stream.chunk(Chunk.singleton(prefix) ++ good), Stream.emit(prefix) ++ Stream.chunk(good)).traverse_ { frames =>
+      val store = new Remote:
+        def apply(req: RPCRequest): ResponseStream = TestStream(frames)
+        def healthCheck: Check                     = Check.always
+      val calls = AtomicInteger(0)
+      Cached.resource(CountingMock(calls, 0), store, ttl, "lookup").use { cached =>
+        cached(httpRequestOf(mkJrpcRequest("eth_blockNumber", 1))).compile.toList.map { result =>
+          assertEquals(result, good.toList)
+          assertEquals(calls.get(), 0)
+        }
+      }
     }
   }
 
@@ -2692,7 +2738,7 @@ class CachedTest extends munit.CatsEffectSuite {
     // Duplicate ID on r1 routes the batch through writeThrough (intercept); r1 is truncated (no BodyEnd), r2 completes normally.
     val batchReq = httpRequestOf(RequestBody.multiple(NonEmptyList.of(r1, r1, r2)))
     val r2Req    = httpRequestOf(Fixtures.mkJrpcRequest("eth_blockNumber", 99))
-    val cache    = ResponseCache.make(CacheDesc(maxBytes = 1024 * 1024))
+    val cache    = Store(Memory.make(StoreStrategyDesc.Memory(maxBytes = 1024 * 1024)))
     Cached.resource(inner, cache, ttl = 10.seconds, name = "header-reset").use { cached =>
       for
         _      <- cached(batchReq).compile.drain
@@ -2712,19 +2758,12 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("writeThrough intercept isolates ResponseCache.put failures from the client stream") {
-    val failingCache = new ResponseCache:
-      val maxBytes: Long                        = 1024 * 1024
-      def getAll(keys: List[ResponseCache.Key]) = IO.pure(Map.empty)
-      def put(
-          key: ResponseCache.Key,
-          bytes: Array[Byte],
-          id: RequestID,
-          bounds: (Int, Int),
-          ttl: FiniteDuration,
-          metadata: Option[Chunk[Byte]] = None
-      ): IO[Unit]           = IO.raiseError(new RuntimeException("cache write failed"))
-      def cleanUp: IO[Unit] = IO.unit
+  test("writeThrough intercept isolates store write failures from the client stream") {
+    val failingCache = new StoreStrategy:
+      val healthCheck                                             = Check.always
+      def getAll(keys: List[Store.Key])                           = IO.pure(Map.empty)
+      def put(key: Store.Key, response: StoredResponse): IO[Unit] =
+        IO.raiseError(new RuntimeException("cache write failed"))
 
     val counter = new AtomicInteger(0)
     val inner   = CountingMock(counter, "0x1")
@@ -2732,7 +2771,7 @@ class CachedTest extends munit.CatsEffectSuite {
     val r2      = Fixtures.mkJrpcRequest("eth_chainId", 2)
     val req     = httpRequestOf(RequestBody.multiple(NonEmptyList.of(r1, r1, r2)))
 
-    Cached.resource(inner, failingCache, ttl = 10.seconds, name = "failing-put").use { cached =>
+    Cached.resource(inner, Store(failingCache), ttl = 10.seconds, name = "failing-put").use { cached =>
       cached(req).compile.toList.map { frames =>
         assertEquals(frames.count(_.isInstanceOf[ResponseFrame.BodyEnd]), 3)
       }
@@ -2742,7 +2781,7 @@ class CachedTest extends munit.CatsEffectSuite {
 
 object CachedTest:
 
-  private def httpRequestOf(req: WireRequest): RPCRequest =
+  def httpRequestOf(req: WireRequest): RPCRequest =
     RPCRequest(body = WireBody.Built(RequestBody.single(req)))
 
   private def httpRequestOf(body: RequestBody): RPCRequest =
