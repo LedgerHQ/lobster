@@ -121,24 +121,18 @@ class LoadBalancerPeakEwmaTest extends CatsEffectSuite:
     yield ()
   }
 
-  test("PeakEwma penalizes an empty store read but accepts a silent write") {
+  test("PeakEwma penalizes any empty response") {
     val store = new Remote:
       override val healthCheck: Check            = Check.always
       def apply(req: RPCRequest): ResponseStream = ResponseStream.empty
-    val entry = Store.Entry("""{"id":1,"result":1}""".getBytes("UTF-8"), (1, 7))
-    val read  = sampleReq.copy(store = Some(StoreCall.Read))
-    val write = sampleReq.copy(store = Some(StoreCall.Write(StoredResponse(entry, 1.minute.fromNow))))
     val decay = 10.seconds
     for
       strategy <- PeakEwma.make(List(store), decay)
       lb = new LoadBalancer(strategy)
-      _          <- lb(write).drain
-      afterWrite <- strategy.peerStates.map(_.head)
-      _          <- lb(read).drain
-      afterRead  <- strategy.peerStates.map(_.head)
+      _         <- lb(sampleReq).drain
+      afterRead <- strategy.peerStates.map(_.head)
     yield
-      assertEquals(afterWrite.inFlight, 0L)
-      assert(afterWrite.latencyNanos < decay.toNanos.toDouble)
+      assertEquals(afterRead.inFlight, 0L)
       assert(afterRead.latencyNanos >= decay.toNanos.toDouble)
   }
 

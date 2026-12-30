@@ -514,7 +514,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       (
         "shared-cache",
         "Shared PostgreSQL store",
-        "Share block responses across instances with the same Store name and network. Read the store directly at /replay."
+        "Share block responses across instances with the same Store name and network. Restrict /replay to trusted clients: it accepts store.put."
       ),
       (
         "backpressure",
@@ -595,6 +595,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     ErrorCodeFact("ParseError", JrpcErrors.ParseError, "jsonrpc-2.0"),
     ErrorCodeFact("InvalidRequest", JrpcErrors.InvalidRequest, "jsonrpc-2.0"),
     ErrorCodeFact("MethodNotFound", JrpcErrors.MethodNotFound, "jsonrpc-2.0"),
+    ErrorCodeFact("InvalidParams", JrpcErrors.InvalidParams, "jsonrpc-2.0"),
     ErrorCodeFact("InternalError", JrpcErrors.InternalError, "jsonrpc-2.0"),
     ErrorCodeFact("RateLimitExhausted", JrpcErrors.RateLimitExhausted, "lobster")
   )

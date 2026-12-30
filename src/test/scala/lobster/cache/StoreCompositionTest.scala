@@ -13,6 +13,7 @@ import cats.effect.testkit.TestControl
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.Stream
+import io.circe.Json
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.desc.StoreStrategyDesc
@@ -27,36 +28,27 @@ import scala.concurrent.duration.*
 class StoreCompositionTest extends CatsEffectSuite {
 
   private final class FakeStore(
-      rows: Ref[IO, Map[String, StoredResponse]],
+      rows: Ref[IO, Map[Store.Key, Store.Entry]],
       val reads: Ref[IO, Int],
       val failing: Ref[IO, Boolean],
       override val healthCheck: Check
   ) extends Remote:
-    def methods: IO[Set[String]] = rows.get.map(_.keySet)
+    def methods: IO[Set[String]] = rows.get.map(_.keySet.map(_.method))
 
-    def apply(req: RPCRequest): ResponseStream =
-      failing.get.respond {
-        case true =>
-          val error = JrpcErrors.internalError("down")
-          ResponseStream.errors(req.body.toList.map(_.id), error, ErrorSource.Transport("down"))
-        case false =>
-          req.store match
-            case Some(StoreCall.Write(response)) =>
-              rows
-                .update(_ + (req.body.values.head.method.value -> response))
-                .thenRespond(ResponseStream.empty)
-            case Some(StoreCall.Read) | None =>
-              (reads.update(_ + 1) *> IO.sleep(20.millis) *> rows.get).respond { kept =>
-                ResponseStream.concat(req.body.toList.map { call =>
-                  kept.get(call.method.value).fold(Store.miss(call.id)) { response =>
-                    ResponseStream.withId(call.id, response.entry.bytes, response.entry.bounds, None)
-                  }
-                })
-              }
-      }
+    private val delegate = Store(new StoreStrategy:
+      val healthCheck                                                    = FakeStore.this.healthCheck
+      def getAll(keys: List[Store.Key]): IO[Map[Store.Key, Store.Entry]] =
+        failing.get.ifM(
+          IO.raiseError(RuntimeException("down")),
+          reads.update(_ + 1) *> IO.sleep(20.millis) *> rows.get.map(_.filter(kv => keys.contains(kv._1)))
+        )
+      def put(key: Store.Key, response: StoredResponse): IO[Unit] =
+        failing.get.ifM(IO.raiseError(RuntimeException("down")), rows.update(_.updated(key, response.entry))))
+
+    def apply(req: RPCRequest): ResponseStream = delegate(req)
 
   private def fakeStore(health: Check = Check.always): IO[FakeStore] =
-    (IO.ref(Map.empty[String, StoredResponse]), IO.ref(0), IO.ref(false)).mapN(FakeStore(_, _, _, health))
+    (IO.ref(Map.empty[Store.Key, Store.Entry]), IO.ref(0), IO.ref(false)).mapN(FakeStore(_, _, _, health))
 
   private def cached(store: Remote, node: Remote, name: String = "cache"): Resource[IO, RemoteClient] =
     Cached.resource(node, store, 1.minute, name).map(RemoteClient(_))
@@ -239,9 +231,9 @@ class StoreCompositionTest extends CatsEffectSuite {
     yield ()
   }
 
-  test("OutlierDetection accepts a silent store write and counts a failed write") {
-    val entry = Store.Entry("""{"id":1,"result":1}""".getBytes("UTF-8"), (1, 7))
-    val write = batch(1 -> "a").copy(store = Some(StoreCall.Write(StoredResponse(entry, 1.minute.fromNow))))
+  test("OutlierDetection counts store.put successes and transport failures like any other method") {
+    val params = Json.obj("method" -> Json.fromString("a"), "ttlMs" -> Json.fromInt(60000), "result" -> Json.True)
+    val write  = CachedTest.httpRequestOf(WireRequest(RequestID.Num(1), RpcMethod("store.put"), Some(params)))
     fakeStore().flatMap { store =>
       OutlierDetection.make(store, consecutiveFailures = 1).use { guarded =>
         for
@@ -251,21 +243,26 @@ class StoreCompositionTest extends CatsEffectSuite {
           _       <- guarded(write).drain
           after   <- guarded.healthCheck.get
         yield
-          assert(healthy, "a successful write has no response")
+          assert(healthy)
           assert(!after, "a failed write must still eject the store")
       }
     }
   }
 
-  test("OutlierDetection ejects a store that fails to read, even if it still writes") {
+  test("a Switch can isolate read failures from successful writes for OutlierDetection") {
     for
       store <- fakeStore()
       reads = new Remote:
         def apply(req: RPCRequest): ResponseStream =
-          store.failing.set(req.store.contains(StoreCall.Read)).thenRespond(store(req))
+          ResponseStream.errors(
+            req.body.toList.map(_.id),
+            JrpcErrors.internalError("down"),
+            ErrorSource.Transport("down")
+          )
         override val healthCheck: Check = Check.always
       _ <- OutlierDetection.make(reads, consecutiveFailures = 3).use { guarded =>
-        cached(guarded, CountingPerRequestMock(AtomicInteger(0))).use { client =>
+        val switch = Switch.method(IndexedSeq(RpcMethod("store.put") -> store), guarded, SwitchHealthMode.AllHealthy)
+        cached(switch, CountingPerRequestMock(AtomicInteger(0))).use { client =>
           for
             _ <- List("a", "b")
               .traverse_(m => client.process(batch(1 -> m)) *> eventually(store.methods)(_.contains(m)))
@@ -277,11 +274,20 @@ class StoreCompositionTest extends CatsEffectSuite {
     yield ()
   }
 
-  test("a Switch in front of two stores reads and writes the same one") {
+  private def route(method: String, target: Remote, other: Remote): Remote =
+    val writes =
+      Switch.param("$.method", Map(method -> target), other, SwitchHealthMode.AllHealthy).fold(fail(_), identity)
+    Switch.method(
+      IndexedSeq(RpcMethod(method) -> target, RpcMethod("store.put") -> writes),
+      other,
+      SwitchHealthMode.AllHealthy
+    )
+
+  test("a Switch routes reads by method and store.put by params.method") {
     val asked = AtomicInteger(0)
     for
       (blocks, others) <- (fakeStore(), fakeStore()).tupled
-      switch = Switch.method(IndexedSeq(RpcMethod("block") -> blocks), others, SwitchHealthMode.AllHealthy)
+      switch = route("block", blocks, others)
       _ <- cached(switch, CountingPerRequestMock(asked)).use { client =>
         for
           _      <- client.process(batch(1 -> "block", 2 -> "other"))
@@ -297,7 +303,7 @@ class StoreCompositionTest extends CatsEffectSuite {
     val memory = Memory.make(StoreStrategyDesc.Memory(1024 * 1024))
     for
       store <- fakeStore()
-      switch = Switch.method(IndexedSeq(RpcMethod("hot") -> Store(memory)), store, SwitchHealthMode.AllHealthy)
+      switch = route("hot", Store(memory), store)
       _ <- cached(switch, CountingPerRequestMock(asked)).use { client =>
         for
           _      <- client.process(batch(1 -> "hot", 2 -> "cold"))
@@ -309,24 +315,23 @@ class StoreCompositionTest extends CatsEffectSuite {
     yield assertEquals(asked.get(), 2)
   }
 
-  test("a method that a MethodFilter refuses is not stored, and still goes to the node") {
+  test("a MethodFilter can make a store read-only by refusing store.put") {
     for
       store <- fakeStore()
-      filter = MethodFilter(store, MethodFilterMode.Allow, List("a"))
+      filter = MethodFilter(store, MethodFilterMode.Deny, List("store[.]put"))
       _ <- cached(filter, CountingPerRequestMock(AtomicInteger(0))).use { client =>
         for
           answer <- client.process(batch(1 -> "a", 2 -> "b"))
-          _      <- eventually(store.methods)(_.nonEmpty)
-          _      <- IO.sleep(50.millis)
+          _      <- client.process(batch(3 -> "a"))
           kept   <- store.methods
         yield
           assertEquals(answer.body.toSet, answers(1 -> "a", 2 -> "b"))
-          assertEquals(kept, Set("a"))
+          assertEquals(kept, Set.empty[String])
       }
     yield ()
   }
 
-  test("a Cache used as a store lets the calls of the other Cache through") {
+  test("a nested Cache processes requests normally without bypassing its own storage") {
     val asked = AtomicInteger(0)
     for
       store <- fakeStore()
@@ -335,8 +340,10 @@ class StoreCompositionTest extends CatsEffectSuite {
         cached(nested, CountingPerRequestMock(asked)).use { client =>
           for
             _      <- client.process(batch(1 -> "a"))
-            _      <- eventually(store.methods)(_ == Set("a"))
+            _      <- eventually(memory.strategy.getAll(List(Store.Key("a", None))))(_.nonEmpty)
             answer <- client.process(batch(2 -> "a"))
+            kept   <- store.methods
+            _ = assertEquals(kept, Set.empty[String])
           yield assertEquals(answer.body.toSet, answers(2 -> "a"))
         }
       }

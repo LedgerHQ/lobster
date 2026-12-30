@@ -413,9 +413,9 @@ Within one `Cache`, identical concurrent HTTP requests share one store lookup an
 WebSocket requests do not share in-flight calls.
 With `ttl = "0s"`, `Cache` still requires `store` but skips all store reads and writes.
 
-##### Read directly from a store
+##### Read and write through JSON-RPC
 
-For read-only access, point a frontend directly at the store. For example, add this frontend to the configuration above:
+A frontend that points directly at a store can read and replace entries. Only expose this route to trusted writers.
 
 ```toml
 [remote.frontends.replay]
@@ -425,6 +425,23 @@ remote = "memory"
 
 On a hit, the store returns the response with the caller's JSON-RPC `id`. On a miss, it returns a JSON-RPC error.
 To send misses upstream without saving the replies, use `JrpcFailover` with the store as `primary` and the node as `fallback`.
+
+`Cache` and direct callers use the same `store.put` method. For example, send these two requests separately to `/replay`:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"store.put","params":{"method":"eth_chainId","params":[],"result":"0x1","ttlMs":60000}}
+```
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"eth_chainId","params":[]}
+```
+
+`ttlMs` is a positive integer in milliseconds. Use the same method, parameters and URL query parameters for the write and the lookup.
+`store.put` returns `true` to acknowledge the request. PostgreSQL writes run asynchronously. The acknowledgment does not guarantee that the entry is available.
+Invalid parameters return `-32602`.
+
+For read-only access, put a `MethodFilter` with `mode = "Deny"` and `methods = ["store[.]put"]` before the store or cache.
+`Switch` sees `store.put` as the method. To route writes by the target method, use `ParamSwitch` with `path = "$.method"` on that branch.
 
 ##### Shared PostgreSQL store
 
@@ -468,9 +485,11 @@ writeTimeout = "2s"
 Each store has its own pool of up to `maxConns` connections per instance. Lobster starts even if PostgreSQL is unavailable.
 The store checks table access every five seconds. Until the check succeeds, `Cache` sends requests upstream.
 
-- A read that exceeds `readTimeout` counts as a miss. Each batch can return up to 16 MiB of responses and metadata.
+- A read that exceeds `readTimeout` returns a transport error for each call. `JrpcFailover` can retry these calls even with `failoverOnEmptyResult = false`.
+  Each batch can return up to 16 MiB of responses and metadata.
   The first hit alone can exceed this limit, up to 64 MiB. Each response must fit `maxResponseBufferBytes`.
 - Writes run in the background. The queue and connection wait count toward `writeTimeout` and `ttl`.
+  The store uses the database time from its last health check to calculate the expiration timestamp. Probe latency can shorten the TTL.
   Each store reserves up to 64 MiB for pending writes, including keys and metadata. It skips writes that exceed this budget.
 - Every five minutes, the store removes expired rows in batches of 10,000 for up to 30 seconds.
   The table has no size limit. Monitor disk usage.
@@ -581,7 +600,8 @@ The counter and histogram include `operation` (`get` or `set`) and `outcome`. On
 - `skipped`: the store was `unhealthy`, the entry `expired`, or the write exceeded `capacity`.
 - `error`: `timeout`, `sql`, or `other`. A canceled operation reports `canceled`.
 
-For the store hit ratio, divide `get` hits by `get` hits plus misses. The generic `layer=store` request counter treats misses as successful lookups.
+For the store hit ratio, divide `get` hits by `get` hits plus misses.
+On a miss, the store returns a JSON-RPC error. `lobster_remote_request_number` records `success=false` and `lobster_store_operation_number` records `outcome=miss`.
 
 ### Caller Identification
 

@@ -7,8 +7,6 @@ import cats.data.NonEmptyList
 import cats.effect.Deferred
 import cats.effect.IO
 import io.circe.*
-import lobster.remotes.Store
-import scala.concurrent.duration.Deadline
 import scribe.message.Message
 import scribe.output.LogOutput
 import scribe.output.TextOutput
@@ -117,30 +115,22 @@ enum Transport:
   case Http
   case Ws(session: WsSession, written: Deferred[IO, Unit])
 
-// Internal calls bypass any intermediate Cache. Only a write carries a response.
-enum StoreCall:
-  case Read
-  case Write(response: StoredResponse)
-
-final case class StoredResponse(entry: Store.Entry, expiry: Deadline)
-
-enum ResponseExpectation:
-  case Required, Optional
-
 final case class RPCRequest(
     body: WireBody,
     metadata: Map[String, String] = Map.empty,
     userAgent: UserAgent = UserAgent.Unknown,
-    transport: Transport = Transport.Http,
-    store: Option[StoreCall] = None
+    transport: Transport = Transport.Http
 ):
   lazy val byID: Map[RequestID, WireRequest] = body.values.iterator.map(req => req.id -> req).toMap
 
-  def responseExpectation: ResponseExpectation = store match
-    case Some(StoreCall.Write(_))    => ResponseExpectation.Optional
-    case Some(StoreCall.Read) | None => ResponseExpectation.Required
-
   def withBody(body: RequestBody): RPCRequest = copy(body = WireBody.Built(body))
+
+object RPCRequest:
+  // A call's identity is independent of the caller's JSON-RPC id.
+  final case class Key(method: String, params: Option[Json], metadata: Map[String, String] = Map.empty)
+
+  object Key:
+    def from(call: WireRequest, metadata: Map[String, String]): Key = Key(call.method.value, call.params, metadata)
 
 /**
  * A log entry with a human-readable message and additional structured fields

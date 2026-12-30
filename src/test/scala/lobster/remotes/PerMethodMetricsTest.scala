@@ -64,10 +64,14 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
       .map(metrics => assertEquals(MetricsProbe.histogramPoints(metrics, "lobster_remote_response_bytes"), Nil))
   }
 
-  test("a miss is an error for a backend, but not for a store") {
+  test("an empty result counts as a failed RPC on both backend and store layers") {
     val miss = new Remote:
       def apply(req: RPCRequest): ResponseStream =
-        ResponseStream.concat(req.body.toList.map(call => Store.miss(call.id)))
+        ResponseStream.errors(
+          req.body.toList.map(_.id),
+          JrpcErrors.internalError("Empty result"),
+          ErrorSource.EmptyResult
+        )
       override val healthCheck: Check = Check.always
 
     MetricsProbe
@@ -83,7 +87,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         val points = MetricsProbe.counterPoints(metrics, "lobster_remote_request_number")
         assertEquals(
           points.map(point => attr(point, "layer") -> attr(point, "success")).toSet,
-          Set("backend" -> "false", "store" -> "true")
+          Set("backend" -> "false", "store" -> "false")
         )
       }
   }

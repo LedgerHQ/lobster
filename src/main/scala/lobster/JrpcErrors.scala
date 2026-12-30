@@ -14,6 +14,7 @@ object JrpcErrors:
   val ParseError     = -32700
   val InvalidRequest = -32600
   val MethodNotFound = -32601
+  val InvalidParams  = -32602
   val InternalError  = -32603
 
   // Lobster-specific codes
@@ -27,6 +28,9 @@ object JrpcErrors:
 
   def methodNotFound(message: String): JrpcError =
     JrpcError(MethodNotFound, message, None)
+
+  def invalidParams(message: String): JrpcError =
+    JrpcError(InvalidParams, message, None)
 
   def internalError(message: String, data: Option[Json] = None): JrpcError =
     JrpcError(InternalError, message, data)

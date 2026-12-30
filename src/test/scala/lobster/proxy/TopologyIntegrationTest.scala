@@ -149,6 +149,30 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     }
   }
 
+  test("a frontend can send store.put, reject malformed puts and replay the value with a new id") {
+    val desc = LobsterDesc(
+      port = Port.fromInt(nextPort()).get,
+      remote = TopologyDesc(
+        backends = Map("db" -> memory),
+        frontends = Map("db" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("db")))
+      )
+    )
+    val args = Json.arr("latest".asJson)
+    val put  =
+      Json.obj("method" -> "eth_call".asJson, "params" -> args, "result" -> "0x42".asJson, "ttlMs" -> 60000.asJson)
+    withLobster(desc, Nil).use { (client, uri) =>
+      for
+        ack   <- postJson(client, uri, rpcCall("writer".asJson, "store.put", put))
+        batch <- postJson(client, uri, Json.arr(rpcCall(2.asJson, "store.put"), rpcCall(3.asJson, "eth_call", args)))
+      yield
+        assertEquals(ack.hcursor.get[String]("id"), Right("writer"))
+        assertEquals(ack.hcursor.get[Boolean]("result"), Right(true))
+        val replies = batch.asArray.get.map(r => r.hcursor.get[Int]("id").toOption.get -> r.hcursor).toMap
+        assertEquals(replies(2).downField("error").get[Int]("code"), Right(-32602))
+        assertEquals(replies(3).get[String]("result"), Right("0x42"))
+    }
+  }
+
   test("burst of 20 identical concurrent calls (num + escaped string IDs) returns each caller's exact id") {
     val backendPort = nextPort()
     val lobsterPort = Port.fromInt(nextPort()).get

@@ -11,9 +11,12 @@ import cats.effect.IO
 import cats.effect.Resource
 import cats.syntax.all.*
 import fs2.Chunk
+import io.circe.Json
+import io.circe.JsonObject
+import java.nio.charset.StandardCharsets.UTF_8
+import lobster.RPCRequest.Key
 import lobster.core.Singleflight
 import lobster.core.Singleflight.Result
-import lobster.remotes.Store.Key
 import lobster.response.FlightRouter
 import lobster.response.ResponseStream.Collected
 import org.typelevel.otel4s.Attribute
@@ -51,7 +54,7 @@ class Cached private (
     else
       IO.defer {
         val body    = if calls.tail.isEmpty then RequestBody.single(calls.head) else RequestBody.multiple(calls)
-        val request = RPCRequest(WireBody.Built(body), metadata, store = Some(StoreCall.Read))
+        val request = RPCRequest(WireBody.Built(body), metadata)
         store.healthCheck.get.ifM(
           store(request).collectSuccessful(bufferLimit.bytes).map(hit => hit.id.value -> hit).compile.to(Map),
           IO.pure(Map.empty)
@@ -66,14 +69,28 @@ class Cached private (
       ctx: IDContext.Found,
       metadata: Option[Chunk[Byte]]
   ): IO[Unit] =
-    if shouldStore && ctx.isValidFor(bytes.length) then
-      IO.defer {
-        val response = StoredResponse(Store.Entry(bytes, (ctx.from, ctx.to), metadata), ttl.fromNow)
-        val body     = RequestBody.single(WireRequest(ctx.value, RpcMethod(key.method), key.params))
-        val request  = RPCRequest(WireBody.Built(body), key.metadata, store = Some(StoreCall.Write(response)))
-        store.healthCheck.get.ifM(store(request).drain, IO.unit)
+    if !shouldStore || !ctx.isValidFor(bytes.length) then IO.unit
+    else
+      store.healthCheck.get.flatMap { healthy =>
+        if !healthy then IO.unit
+        else
+          val result = io.circe.jawn.parseByteArray(bytes).toOption.flatMap(_.asObject).flatMap(_("result"))
+          result.traverse_ { value =>
+            val fields = JsonObject(
+              "method" -> Json.fromString(key.method),
+              "ttlMs"  -> Json.fromLong(ttl.toMillis),
+              "result" -> value
+            )
+            val keyed = key.params.fold(fields)(params => fields.add("params", params))
+            val extra = metadata.flatMap { chunk =>
+              val suffix = new String(chunk.toArray, UTF_8).stripPrefix(",")
+              io.circe.parser.parse(s"{$suffix}").toOption.flatMap(_.asObject).flatMap(_("__metadata"))
+            }
+            val params = extra.fold(keyed)(meta => keyed.add("metadata", meta))
+            val call   = WireRequest(ctx.value, RpcMethod("store.put"), Some(Json.fromJsonObject(params)))
+            store(RPCRequest(WireBody.Built(RequestBody.single(call)), key.metadata)).drain
+          }
       }
-    else IO.unit
 
   private def writeThrough(req: RPCRequest): ResponseStream =
     if !shouldStore then inner(req)
@@ -85,10 +102,8 @@ class Cached private (
       }
 
   // Identical HTTP requests share the store lookup as well as the upstream call.
-  // A request for the store of another `Cache` is not for this one.
   override def apply(req: RPCRequest): ResponseStream =
-    if req.store.isDefined then inner(req)
-    else if req.transport == Transport.Http && hasUniqueIds(req.body.toList) then
+    if req.transport == Transport.Http && hasUniqueIds(req.body.toList) then
       handleHttpMisses(req, req.body.values, lookup = true)
     else readThenForward(req)
 

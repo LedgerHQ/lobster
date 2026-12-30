@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Share block responses across instances. Read the same store directly at /replay.
+// Share block responses across instances. Restrict /replay to trusted clients: it accepts store.put.
 @experiment(try)
 
 package config

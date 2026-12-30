@@ -44,12 +44,10 @@ class OutlierDetection private (
     child.healthCheck && stateRef.map(_.isHealthy)
 
   override def apply(req: RPCRequest): ResponseStream =
-    child(req).observeRequest(isFailure, expectation = req.responseExpectation) {
-      case RequestOutcome.Canceled => IO.unit
-      case RequestOutcome.Failed   => recordOutcome(true)
-      // Successful store writes must not mask failed reads.
-      case RequestOutcome.Succeeded(_) =>
-        IO.whenA(req.responseExpectation == ResponseExpectation.Required)(recordOutcome(false))
+    child(req).observeRequest(isFailure) {
+      case RequestOutcome.Canceled     => IO.unit
+      case RequestOutcome.Failed       => recordOutcome(true)
+      case RequestOutcome.Succeeded(_) => recordOutcome(false)
     }
 
   private def recordOutcome(failed: Boolean): IO[Unit] =

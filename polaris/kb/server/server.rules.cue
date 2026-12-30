@@ -27,6 +27,7 @@ serverChecks: {
 	"S2c: MethodNotFound (-32601) defined":     list.Contains(ErrorCodes, -32601)
 	"S2d: InternalError (-32603) defined":      list.Contains(ErrorCodes, -32603)
 	"S2e: RateLimitExhausted (-32005) defined": list.Contains(ErrorCodes, -32005)
+	"S2f: InvalidParams (-32602) defined":      list.Contains(ErrorCodes, -32602)
 
 	// @invariant: S3, all required admin endpoints are registered.
 	let AdminPaths = [for a in serverCatalog.adminEndpoints {a.path}]

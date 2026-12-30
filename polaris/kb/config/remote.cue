@@ -151,7 +151,7 @@ package config
 	store:  #Remote
 }
 
-// Keeps the responses of the #Cache remotes that have it as `store`, in the memory of the process.
+// Keeps JSON-RPC responses in process memory.
 #Memory: {
 	type:     "Memory"
 	maxBytes: int & >0

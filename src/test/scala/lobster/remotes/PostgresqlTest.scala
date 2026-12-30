@@ -266,6 +266,55 @@ class PostgresqlTest extends munit.CatsEffectSuite:
     }
   }
 
+  test("a lookup timeout between probes retries every ID even when failover on a miss is disabled") {
+    fresh.use { pg =>
+      open(pg.copy(readTimeout = 300.millis)).use { store =>
+        val calls    = AtomicInteger(0)
+        val fallback = CachedTest.CountingMock(calls, 42)
+        val client   = RemoteClient(Failover(Store(store), fallback, failoverOnEmptyResult = false))
+        val ids      = List(5, 6)
+        val body     = RequestBody.fromChunk(Chunk.from(ids.map(id => Fixtures.mkJrpcRequest(key.method, id))))
+        lock(pg.table).use { _ =>
+          for
+            healthy <- store.healthCheck.get
+            result  <- client.process(RPCRequest(WireBody.Built(body)))
+          yield
+            assert(healthy)
+            assertEquals(calls.get(), 1)
+            assertEquals(
+              result.body.toSet,
+              ids.flatMap(id => CompletedResponse.simpleMockWithID(RequestID.Num(id), 42).body).toSet
+            )
+        }
+      }
+    }
+  }
+
+  test("time spent preparing parameters before transmission cannot extend the original expiry") {
+    fresh.use { pg =>
+      open(pg).use { store =>
+        // Materializing metadata happens after acquisition and before PostgreSQL receives the statement.
+        val delayed = Chunk.from(new IndexedSeq[Byte]:
+          def length: Int         = 2
+          def apply(i: Int): Byte =
+            if i == 0 then java.util.concurrent.locks.LockSupport.parkNanos(400.millis.toNanos)
+            1.toByte)
+        for
+          start  <- IO.realTimeInstant
+          _      <- put(store, key, entry.copy(metadata = Some(delayed)), 5.seconds)
+          _      <- hit(store, key)
+          expiry <- connection.use(c =>
+            IO.blocking(Using.resource(c.createStatement()) { s =>
+              val rows = s.executeQuery(s"""SELECT expires_at FROM "${pg.table}"""")
+              rows.next()
+              rows.getTimestamp(1).toInstant
+            })
+          )
+        yield assert(!expiry.isAfter(start.plusMillis(5100)), s"$start -> $expiry")
+      }
+    }
+  }
+
   test("writes return before the lock clears and the subsecond timeout cancels queued and active writes") {
     fresh.use { pg =>
       open(pg.copy(maxConns = 1, writeTimeout = 400.millis)).use { store =>

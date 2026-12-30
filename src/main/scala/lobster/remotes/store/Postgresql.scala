@@ -19,6 +19,7 @@ import io.circe.Printer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.sql.SQLException
+import java.time.Instant
 import java.util.HexFormat
 import lobster.desc.StoreStrategyDesc
 import lobster.remotes.Store.Entry
@@ -142,8 +143,9 @@ object Postgresql:
       config  <- Resource.eval(IO.delay(poolConfig(name, desc)))
       pool    <- HikariTransactor.fromHikariConfig[IO](config)
       metrics <- Resource.eval(StoreInstruments.init(meter, tags))
+      clock   <- Resource.eval(IO.ref(Option.empty[ServerClock]))
       // All operations use one statement in autocommit mode.
-      table = Table(desc.table, Transactor.strategy.set(pool, Strategy.void), bufferLimit)
+      table = Table(desc.table, Transactor.strategy.set(pool, Strategy.void), bufferLimit, clock)
       check  <- Check.periodic(5.seconds)(report(name, "health check", table.check.timeout(ProbeTimeout)))
       budget <- Resource.eval(Semaphore[IO](WriteBudget))
       _      <- meter
@@ -198,15 +200,27 @@ object Postgresql:
     val method = if readableMethod.matches(key.method) then key.method else "other"
     s"$network:$namespace:$method:${HexFormat.of().formatHex(hash)}"
 
-  private final class Table(name: String, database: Transactor[IO], bufferLimit: ResponseBufferLimit):
+  // Pair the server time with the local monotonic clock on receipt. Probe latency can shorten
+  // a TTL, but neither clock skew between hosts nor a delayed INSERT extends it.
+  private final case class ServerClock(serverTime: Instant, received: Deadline):
+    def at(expiry: Deadline): Instant = serverTime.plusNanos((expiry - received).toNanos)
+
+  private final class Table(
+      name: String,
+      database: Transactor[IO],
+      bufferLimit: ResponseBufferLimit,
+      clock: Ref[IO, Option[ServerClock]]
+  ):
     private val table = Fragment.const0(escapeIdentifier(null, name).toString)
 
     def check: IO[Unit] =
-      sql"SELECT key, value, id_from, id_to, metadata, expires_at FROM $table LIMIT 0"
-        .query[String]
-        .option
+      sql"""SELECT clock_timestamp() WHERE NOT EXISTS (
+              SELECT key, value, id_from, id_to, metadata, expires_at FROM $table LIMIT 0
+            )"""
+        .query[Instant]
+        .unique
         .transact(database)
-        .void
+        .flatMap(time => IO.delay(ServerClock(time, Deadline.now)).flatMap(sample => clock.set(Some(sample))))
 
     // Apply the byte limit before JDBC buffers the result. Only the first hit can exceed the batch budget.
     def select(ids: List[String]): IO[Map[String, Entry]] =
@@ -223,22 +237,26 @@ object Postgresql:
 
     def upsert(id: String, response: StoredResponse, deadline: Deadline): IO[Result] =
       val Entry(bytes, (from, to), metadata) = response.entry
-      // Measure after connection acquisition. Anchor expiry before any table or row lock wait.
-      FC.delay(response.expiry.timeLeft)
-        .flatMap {
-          case ttl if ttl <= Duration.Zero  => FC.pure(Result.Expired)
-          case _ if !deadline.hasTimeLeft() => FC.pure(Result.Timeout)
-          case ttl                          =>
-            val extra = metadata.map(_.toArray)
-            sql"""INSERT INTO $table (key, value, id_from, id_to, metadata, expires_at)
-              VALUES ($id, $bytes, $from, $to, $extra, statement_timestamp() + make_interval(secs => ${ttl.toMicros / 1e6}))
+      clock.get.flatMap {
+        case None         => IO.pure(Result.Unhealthy)
+        case Some(sample) =>
+          val expiresAt = sample.at(response.expiry)
+          FC.delay(response.expiry.isOverdue())
+            .flatMap {
+              case true                         => FC.pure(Result.Expired)
+              case _ if !deadline.hasTimeLeft() => FC.pure(Result.Timeout)
+              case false                        =>
+                val extra = metadata.map(_.toArray)
+                sql"""INSERT INTO $table (key, value, id_from, id_to, metadata, expires_at)
+              SELECT $id, $bytes, $from, $to, $extra, $expiresAt WHERE $expiresAt > clock_timestamp()
               ON CONFLICT (key) DO UPDATE SET
                 value = EXCLUDED.value, id_from = EXCLUDED.id_from, id_to = EXCLUDED.id_to,
                 metadata = EXCLUDED.metadata, expires_at = EXCLUDED.expires_at
               WHERE EXCLUDED.expires_at > clock_timestamp()""".update.run
-              .map(rows => if rows == 0 then Result.Expired else Result.Stored)
-        }
-        .transact(database)
+                  .map(rows => if rows == 0 then Result.Expired else Result.Stored)
+            }
+            .transact(database)
+      }
 
     def deleteExpired: IO[Unit] =
       sql"""DELETE FROM $table WHERE ctid = ANY(ARRAY(

@@ -60,7 +60,7 @@ class PeakEwma private (
     peers.zipWithIndex.map { case (peer, idx) => s"Peer ${idx + 1}" -> peer.remote }.toMap
 
   private def dispatch(peer: PeakEwma.ObservedPeer)(req: RPCRequest): ResponseStream =
-    peer.remote(req).observeRequest(isFailure, peer.acquire, req.responseExpectation) { outcome =>
+    peer.remote(req).observeRequest(isFailure, peer.acquire) { outcome =>
       IO.monotonic.flatMap(now => peer.release(outcome, now.toNanos, decayNanos))
     }
 
