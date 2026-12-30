@@ -359,9 +359,11 @@ private[response] def recoverBetweenObjects(request: RequestBody)(
             Pull.output(frames) >> go(rest, next, ids)
       case Right(None) if phase != Phase.Idle => Pull.raiseError[IO](ResponseStream.truncated)
       // A null-ID reply can report a batch-wide error. Preserve it without guessing its target.
-      case Right(None) if answered.size < request.values.size && !answered.contains(IDContext.Absent) =>
-        recover(ResponseStream.incomplete, pending(answered)).pull.echo
-      case Right(None)                    => Pull.done
+      case Right(None) if answered.contains(IDContext.Absent) => Pull.done
+      case Right(None)                                        =>
+        pending(answered) match
+          case Nil     => Pull.done
+          case missing => recover(ResponseStream.incomplete, missing).pull.echo
       case Left(e) if phase != Phase.Idle => Pull.raiseError[IO](e)
       case Left(e)                        => recover(e, pending(answered)).pull.echo
     }

@@ -125,41 +125,75 @@ class FlightRouterTest extends CatsEffectSuite:
     case Action.Fail(t, _)  => Some(t)
     case _                  => None
 
-  test("an oversized streamed error fails only the ID rewriter before the final frame arrives") {
+  private def checkRewriteOverflow(frames: List[ResponseFrame], maxBytes: Long, pauseAfter: Int): IO[Unit] =
     val leader = Singleflight.Request("key", RequestID.Num(1))
     val other  = Singleflight.Request("key", RequestID.Num(2))
-    val frames = List(errorHeader, errorBody, errorBodyEndFragment(Some(1), afterBody = true))
 
-    def check(maxBytes: Long, pauseAfter: Int): IO[Unit] =
-      val limit          = ResponseBufferLimit.fromBytes(maxBytes).fold(fail(_), identity)
-      val (prefix, tail) = frames.splitAt(pauseAfter)
-      FlightRouter.resource[String](limit).use { router =>
-        Deferred[IO, Unit].flatMap { release =>
-          val input = Stream.emits(prefix) ++ Stream.exec(release.get) ++ Stream.emits(tail)
-          router
-            .run(List(leader, leader, other)) { targets =>
-              FlightRouter.route(targets, TestStream(input), 4096L, false, (_, _, _, _) => IO.unit, limit.bytes)
-            }
-            .use {
-              case List(Result.Fill(original), Result.Joined(_, unchanged), Result.Joined(_, rewritten)) =>
-                for
-                  failure <- rewritten.drain.attempt.timeout(3.seconds)
-                  _       <- release.complete(())
-                  first   <- TestStream.inspect(original).compile.toList
-                  same    <- TestStream.inspect(unchanged).compile.toList
-                yield
-                  assert(failure.left.exists {
-                    case e: IOException => e.getMessage.contains(s"maxResponseBufferBytes=$maxBytes")
-                    case _              => false
-                  })
-                  assertEquals(first, frames)
-                  assertEquals(same, frames)
-              case _ => fail("expected one producer and two attached callers")
-            }
-        }
+    val limit          = ResponseBufferLimit.fromBytes(maxBytes).fold(fail(_), identity)
+    val (prefix, tail) = frames.splitAt(pauseAfter)
+    FlightRouter.resource[String](limit).use { router =>
+      Deferred[IO, Unit].flatMap { release =>
+        val input = Stream.emits(prefix) ++ Stream.exec(release.get) ++ Stream.emits(tail)
+        router
+          .run(List(leader, leader, other)) { targets =>
+            FlightRouter.route(targets, TestStream(input), 4096L, false, (_, _, _, _) => IO.unit, limit.bytes)
+          }
+          .use {
+            case List(Result.Fill(original), Result.Joined(_, unchanged), Result.Joined(_, rewritten)) =>
+              for
+                failure <- rewritten.drain.attempt.timeout(3.seconds)
+                _       <- release.complete(())
+                first   <- TestStream.inspect(original).compile.toList
+                same    <- TestStream.inspect(unchanged).compile.toList
+              yield
+                assert(failure.left.exists {
+                  case e: IOException => e.getMessage.contains(s"maxResponseBufferBytes=$maxBytes")
+                  case _              => false
+                })
+                assertEquals(first, frames)
+                assertEquals(same, frames)
+            case _ => fail("expected one producer and two attached callers")
+          }
       }
+    }
 
-    check(errorHeader.byteSize - 1L, pauseAfter = 1) *> check(errorHeader.byteSize, pauseAfter = 2)
+  test("an oversized streamed error fails only the ID rewriter before the final frame arrives") {
+    val frames = List(errorHeader, errorBody, errorBodyEndFragment(Some(1), afterBody = true))
+    checkRewriteOverflow(frames, errorHeader.byteSize - 1L, 1) *> checkRewriteOverflow(frames, errorHeader.byteSize, 2)
+  }
+
+  private val pendingPrefix = """{"result":42,"""
+  private val pendingMember = """"extra":true,"""
+  private val lateId        = """"id":1}"""
+
+  private def decodeParts(parts: String*): Stream[IO, ResponseFrame] =
+    Stream.emits(parts).flatMap(s => Stream.chunk(Chunk.array(s.getBytes(UTF_8)))).through(TestStream.decode)
+
+  test("a joined caller rejects an oversized first pending frame before reading more") {
+    decodeParts(pendingPrefix, pendingMember, lateId).compile.toList.flatMap { frames =>
+      checkRewriteOverflow(frames, pendingPrefix.length - 1L, 1)
+    }
+  }
+
+  test("a joined caller bounds successive pending frames before the ID arrives") {
+    decodeParts(pendingPrefix, pendingMember, lateId).compile.toList.flatMap { frames =>
+      checkRewriteOverflow(frames, pendingPrefix.length, 2) *>
+        checkRewriteOverflow(frames, (pendingPrefix + pendingMember + lateId).length - 1L, 3)
+    }
+  }
+
+  test("rewriteId permits exact fits and streams large frames that do not need buffering") {
+    def check(max: Long, parts: String*) =
+      val limit = ResponseBufferLimit.fromBytes(max).fold(fail(_), identity)
+      decodeParts(parts*).through(rewriteId[IO](RequestID.Num(1), RequestID.Num(2), limit)).compile.toVector.map {
+        out =>
+          assertValidJsonWithId(Chunk.concat(out.map(_.bytes)).toArray, 2)
+      }
+    val large = "1," * 100
+    check((pendingPrefix + pendingMember + lateId).length, pendingPrefix, pendingMember, lateId) *>
+      check(1, s"""{"id":1,"result":[$large""", "2]}") *>
+      check(1, s"""{"result":[$large""", "2]," + lateId) *>
+      check(pendingPrefix.length, pendingPrefix, s""""extra":[$large""", "2],", lateId)
   }
 
   test("Header with known mismatched id must NOT hijack soleTarget") {
