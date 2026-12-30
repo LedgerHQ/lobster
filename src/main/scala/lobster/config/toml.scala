@@ -270,6 +270,19 @@ given Codec[StoreStrategyDesc.Memory] =
     .derived[StoreStrategyDesc.Memory]
     .emap(memory => Either.cond(memory.maxBytes >= 1, memory, "Memory needs maxBytes >= 1"))
 
+given Codec[PostgresUri] = Codec.stringCodec.emap(PostgresUri.parse)
+
+given Codec[StoreStrategyDesc.Postgresql] =
+  Codec
+    .derived[StoreStrategyDesc.Postgresql]
+    .emap: pg =>
+      if pg.network.isEmpty then Left("Postgresql needs a nonempty network")
+      else if !pg.table.matches("[A-Za-z_][A-Za-z0-9_]{0,62}") then Left("Invalid Postgresql table name")
+      else if pg.maxConns < 1 then Left("Postgresql needs maxConns >= 1")
+      else if pg.readTimeout <= Duration.Zero then Left("Postgresql needs a positive readTimeout")
+      else if pg.writeTimeout <= Duration.Zero then Left("Postgresql needs a positive writeTimeout")
+      else Right(pg)
+
 given Codec[RefreshConfig] =
   val derived = Codec.derived[RefreshConfig]
   derived.emap: refresh =>
@@ -285,7 +298,8 @@ given Codec[RemoteDesc.Backpressure] = Codec.derived
 
 given Codec[StoreStrategyDesc] =
   Codec.discriminated("type"):
-    case "Memory" => Codec.summon[StoreStrategyDesc.Memory].widen
+    case "Memory"     => Codec.summon[StoreStrategyDesc.Memory].widen
+    case "Postgresql" => Codec.summon[StoreStrategyDesc.Postgresql].widen
 
 given Codec[RemoteDesc.Store] = Codec.derived
 
@@ -431,7 +445,7 @@ private def resolve(text: String, env: Map[String, String]): Either[ConfigError,
   else
     val completions = resolved.toMap
 
-    Right(environmentVariable.replaceAllIn(text, m => completions(m.group(1))))
+    Right(environmentVariable.replaceAllIn(text, m => Regex.quoteReplacement(completions(m.group(1)))))
 
 private def parseAs[A: Codec: DefaultParams](toml: String): Either[ConfigError, A] =
   Toml.parseAs[A](toml, extensions).leftMap(ConfigError.TomlParseError.apply)

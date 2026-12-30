@@ -142,6 +142,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#OutlierDetection", classOf[RemoteDesc.OutlierDetection], Some("OutlierDetection")),
       ("#Store", classOf[RemoteDesc.Store], Some("Store")),
       ("#Memory", classOf[StoreStrategyDesc.Memory], Some("Memory")),
+      ("#Postgresql", classOf[StoreStrategyDesc.Postgresql], Some("Postgresql")),
       ("#Deny", classOf[RemoteDesc.Deny], Some("Deny")),
       ("#MethodFilter", classOf[RemoteDesc.MethodFilter], Some("MethodFilter")),
       ("#RefreshConfig", classOf[RefreshConfig], None),

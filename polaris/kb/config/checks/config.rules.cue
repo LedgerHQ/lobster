@@ -49,6 +49,7 @@ _cueConfigDefs: {
 	"#Backpressure":       cfg.#Backpressure
 	"#OutlierDetection":   cfg.#OutlierDetection
 	"#Memory":             cfg.#Memory
+	"#Postgresql":         cfg.#Postgresql
 	"#Store":              cfg.#Store
 	"#Deny":               cfg.#Deny
 	"#MethodFilter":       cfg.#MethodFilter

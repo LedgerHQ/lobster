@@ -65,6 +65,7 @@ serverCatalog: {
 		{name: "query-param-routing", cuePath: "config/query-param-routing.cue", summary: "Route by the ?mevProvider query parameter."},
 		{name: "regexp-routing", cuePath: "config/regexp-routing.cue", summary: "Regexp method routing — specific patterns must precede broader ones."},
 		{name: "rpc-error-logging", cuePath: "config/rpc-error-logging.cue", summary: "Emit structured WARN logs for selected JSON-RPC error responses."},
+		{name: "shared-cache", cuePath: "config/shared-cache.cue", summary: "Share block responses across instances. Route other methods directly to the node."},
 		{name: "simple", cuePath: "config/simple.cue", summary: "Simplest possible setup: a single endpoint behind \"/\"."},
 		{name: "solana-routing", cuePath: "config/solana-routing.cue", summary: "Route specific Solana methods to an archive node."},
 		{name: "template", cuePath: "config/template.cue", summary: "Minimal single-backend template to copy and adapt."},

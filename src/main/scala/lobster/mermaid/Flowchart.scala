@@ -258,6 +258,8 @@ object Flowchart {
 
       case RemoteDesc.Store(_, StoreStrategyDesc.Memory(maxBytes)) =>
         Context.define(desc, namedNode(s"Store 🧠 (Memory, $maxBytes bytes)"))
+      case RemoteDesc.Store(_, _: StoreStrategyDesc.Postgresql) =>
+        Context.define(desc, namedNode("Store 🗄️ (Postgresql)"))
 
       case RemoteDesc.Backpressure(childDesc, strategy, _) =>
         val label = strategy match

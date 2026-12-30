@@ -233,6 +233,19 @@ configSchemaCatalog: {
 				{name: "period", scalaType: "FiniteDuration", required: true},
 			]
 		}
+		"#Postgresql": {
+			cueDef:        "#Postgresql"
+			scalaClass:    "StoreStrategyDesc.Postgresql"
+			discriminator: "Postgresql"
+			fields: [
+				{name: "connectionUri", scalaType: "PostgresUri", required: true},
+				{name: "network", scalaType: "String", required: true},
+				{name: "table", scalaType: "String", required: true},
+				{name: "maxConns", scalaType: "Int", required: true},
+				{name: "readTimeout", scalaType: "FiniteDuration", required: true},
+				{name: "writeTimeout", scalaType: "FiniteDuration", required: true},
+			]
+		}
 		"#QueryParamBranch": {
 			cueDef:     "#QueryParamBranch"
 			scalaClass: "QueryParamBranch"
@@ -394,6 +407,6 @@ configSchemaCatalog: {
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
 		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Store", "Switch", "WsEndpoint"]
-		StoreStrategy:        ["Memory"]
+		StoreStrategy:        ["Memory", "Postgresql"]
 	}
 }

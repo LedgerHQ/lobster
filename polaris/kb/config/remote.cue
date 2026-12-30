@@ -157,7 +157,17 @@ package config
 	maxBytes: int & >0
 }
 
-#StoreStrategy: #Memory
+#Postgresql: {
+	type:          "Postgresql"
+	connectionUri: string & !=""
+	network:       string & !=""
+	table:         string & =~"^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+	maxConns:      int32 & >0
+	readTimeout:   #Duration
+	writeTimeout:  #Duration
+}
+
+#StoreStrategy: #Memory | #Postgresql
 
 #Store: {
 	type:     "Store"

@@ -355,7 +355,7 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 - **Rewrite**: `{ type = "Rewrite", name = "...", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
 - **Cache**: `{ type = "Cache", name = "...", remote = "...", store = "memory", ttl = "60s" }` — reuses successful responses and combines identical concurrent HTTP requests.
-- **Store**: `{ type = "Store", name = "memory", strategy = { type = "Memory", maxBytes = 67108864 } }` — keeps responses in the Lobster process.
+- **Store**: `Memory` keeps responses in the Lobster process. [Postgresql](#shared-postgresql-store) shares responses across instances.
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
 - **OutlierDetection**: `{ type = "OutlierDetection", name = "...", remote = "..." }`
 - **Deny**: `{ type = "Deny", name = "..." }` — as the `default` of a `Switch`, only the switch branches are allowed.
@@ -409,6 +409,55 @@ The `Memory` strategy can evict entries before their TTL expires to stay within 
 
 Identical concurrent HTTP requests share one store lookup and at most one upstream call. WebSocket requests do not share in-flight calls.
 With `ttl = "0s"`, `Cache` still requires `store` but skips all store reads and writes.
+
+##### Shared PostgreSQL store
+
+To share responses, use the same table, `network`, and `Cache` name on each instance.
+Use a different `network` for each chain. The instance that writes the response sets its expiration time.
+
+Create the table and index before you enable the store. Grant the Lobster role `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the table.
+
+```sql
+CREATE UNLOGGED TABLE lobster_cache (
+  key        TEXT PRIMARY KEY,
+  value      BYTEA NOT NULL,
+  id_from    INT NOT NULL,
+  id_to      INT NOT NULL,
+  metadata   BYTEA,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX ON lobster_cache (expires_at);
+```
+
+An unlogged table loses its contents after a database crash. Use a regular table if you need replication.
+
+Set `DATABASE_URI` to a PostgreSQL URI such as `postgresql://lobster@db.example.com:5432/lobster?sslmode=require`.
+Set `store = "db"` on your `Cache`. See [the complete example](config/shared-cache.cue) for method routing.
+
+```toml
+[remote.backends.db]
+type = "Store"
+name = "db"
+
+[remote.backends.db.strategy]
+type = "Postgresql"
+connectionUri = "${DATABASE_URI}"
+network = "evm:1"
+table = "lobster_cache"
+maxConns = 8
+readTimeout = "300ms"
+writeTimeout = "2s"
+```
+
+Each store has its own pool of up to `maxConns` connections per instance. Lobster starts even if PostgreSQL is unavailable.
+The store checks table access every five seconds. Until the check succeeds, `Cache` sends requests upstream.
+
+- A read that exceeds `readTimeout` counts as a miss. Each batch can return up to 16 MiB of responses and metadata.
+  The first hit alone can exceed this limit, up to 64 MiB. Each response must fit `maxResponseBufferBytes`.
+- Writes run in the background. The queue and connection wait count toward `writeTimeout` and `ttl`.
+  Each store reserves up to 64 MiB for pending writes, including keys and metadata. It skips writes that exceed this budget.
+- Every five minutes, the store removes expired rows in batches of 10,000 for up to 30 seconds.
+  The table has no size limit. Monitor disk usage.
 
 #### Backpressure
 

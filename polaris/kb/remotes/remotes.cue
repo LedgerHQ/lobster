@@ -252,19 +252,22 @@ remoteGuides: {
 		summary: "Stores responses for one or more Cache remotes."
 		behavior: """
 			The `Memory` strategy keeps responses in the Lobster process.
-			Each store has its own `maxBytes` budget. Caches that reference the same store share this budget.
+			Caches that reference the same memory store share its `maxBytes` budget.
+			The `Postgresql` strategy shares responses across instances through an existing table. See `config/shared-cache.cue` and the README for setup.
+			Use a different `network` for each chain. Instances must use the same cache name and network to share responses.
+			If the table is unavailable or a read times out, `Cache` sends requests upstream. Writes run in the background.
 			The key includes the cache name, method, parameters, and query metadata.
-			Each cache sets the expiration time for its entries. The store can evict entries earlier to stay within its budget.
+			Each cache sets the expiration time for its entries. Only `Memory` can evict entries early to stay within `maxBytes`.
 			"""
-		whenToUse: "Reference the same store from several caches to share memory. For separate budgets, define separate stores."
+		whenToUse: "Use `Memory` for local responses. Use `Postgresql` to share responses across Lobster instances."
 		minimalToml: """
 			[remote.backends.memory]
 			type = "Store"
 			name = "memory"
 			strategy = { type = "Memory", maxBytes = 67108864 }
 			"""
-		about:      ["src/main/scala/lobster/remotes/store/Store.scala", "src/main/scala/lobster/remotes/store/Memory.scala", "src/test/scala/lobster/cache/StoreCompositionTest.scala"]
-		reviewedAt: "2026-12-29"
+		about:      ["src/main/scala/lobster/remotes/store/Store.scala", "src/main/scala/lobster/remotes/store/Memory.scala", "src/main/scala/lobster/remotes/store/Postgresql.scala", "src/test/scala/lobster/cache/StoreCompositionTest.scala", "src/test/scala/lobster/remotes/PostgresqlTest.scala"]
+		reviewedAt: "2026-12-30"
 	}
 
 	Backpressure: {
