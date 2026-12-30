@@ -30,4 +30,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: sbom
-          path: target/*.bom.json
+          # sbt 2 writes task outputs below target/out/ rather than directly in target/.
+          path: target/**/*.bom.json

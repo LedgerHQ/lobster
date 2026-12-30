@@ -46,7 +46,7 @@ runs:
           build-${{ inputs.command }}-
 
     - name: Install sbt
-      uses: sbt/setup-sbt@v1
+      uses: sbt/setup-sbt@v1.6.1
 
     # Provides the `cue` CLI used by the `generateConfigToml` build task to
     # generate config/gen/*.toml from the CUE definitions before tests run.
