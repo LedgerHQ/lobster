@@ -1423,6 +1423,74 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
+  test("the last disconnect cancels a blocked lookup and frees the key for the next read") {
+    import cats.effect.Deferred
+    import cats.effect.testkit.TestControl
+
+    TestControl.executeEmbed(Memory.resource(cacheDesc).use { base =>
+      for
+        reading  <- Deferred[IO, Unit]
+        canceled <- Deferred[IO, Unit]
+        reads    <- IO.ref(0)
+        store = new StoreStrategy:
+          export base.healthCheck
+          export base.put
+          def getAll(keys: List[Store.Key]) = reads.getAndUpdate(_ + 1).flatMap {
+            case 0 => (reading.complete(()) *> IO.never).onCancel(canceled.complete(()).void)
+            case _ => base.getAll(keys)
+          }
+        _ <- Cached.resource(CountingMock(AtomicInteger(0), 42), Store(store), ttl, "cancel-read").use { cached =>
+          val request = httpRequestOf(mkJrpcRequest("getSlot", id = 1))
+          for
+            _ <- cached(request).drain.background.use(_ => reading.get)
+            _ <- canceled.get.timeout(2.seconds)
+            // Let the producer's abort finalizer remove the reservation in virtual time.
+            _ <- IO.sleep(1.millis)
+            _ <- cached(request).drain
+            n <- reads.get
+          yield assertEquals(n, 2)
+        }
+      yield ()
+    })
+  }
+
+  test("a batch lookup stays alive while one key still has a follower") {
+    import cats.effect.Deferred
+    import cats.effect.std.Supervisor
+    import cats.effect.testkit.TestControl
+
+    TestControl.executeEmbed(Memory.resource(cacheDesc).use { base =>
+      for
+        reading <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        reads   <- IO.ref(0)
+        store = new StoreStrategy:
+          export base.healthCheck
+          export base.put
+          def getAll(keys: List[Store.Key]) =
+            reads.update(_ + 1) *> reading.complete(()) *> release.get *> base.getAll(keys)
+        inner = CountingPerRequestMock(AtomicInteger(0))
+        _ <- (Cached.resource(inner, Store(store), ttl, "keep-read"), Supervisor[IO]).tupled.use {
+          (cached, supervisor) =>
+            val first  = mkJrpcRequest("a", id = 1)
+            val second = mkJrpcRequest("b", id = 2)
+            val batch  = httpRequestOf(RequestBody.multiple(NonEmptyList.of(first, second)))
+            for
+              leader   <- supervisor.supervise(cached(batch).drain)
+              _        <- reading.get
+              follower <- supervisor.supervise(RemoteClient(cached).process(httpRequestOf(mkJrpcRequest("b", id = 3))))
+              _        <- IO.sleep(1.millis) *> leader.cancel *> IO.sleep(1.millis)
+              _        <- release.complete(())
+              result   <- follower.joinWithNever.timeout(2.seconds)
+              n        <- reads.get
+            yield
+              assertEquals(n, 1)
+              assertEquals(result, CompletedResponse.simpleMockWithID(RequestID.Num(3), "b"))
+        }
+      yield ()
+    })
+  }
+
   test("canceling a follower during the shared store read leaves the leader running") {
     import cats.effect.Deferred
     import cats.effect.testkit.TestControl
@@ -2004,20 +2072,22 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test(
-    "single request oversized Header and BodyEnd (> maxBytes) with 0 followers and ID-last follower deliver intact and skip cache"
-  ) {
+  test("oversized Header and BodyEnd skip storage; only the rewrite budget limits the ID-last follower") {
     import cats.effect.Deferred
     import cats.effect.Ref
+    import cats.effect.std.Supervisor
+    import cats.effect.testkit.TestControl
 
-    val smallDesc = StoreStrategyDesc.Memory(maxBytes = 80L)
-    memoryStore(smallDesc).use { cache =>
+    val smallDesc         = StoreStrategyDesc.Memory(maxBytes = 80L)
+    val bigPayload        = "q" * 100
+    def expected(id: Int) =
+      CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(id), Json.fromString(bigPayload))))
+    def check(bufferLimit: ResponseBufferLimit) = TestControl.executeEmbed(memoryStore(smallDesc).use { cache =>
       for
         calls   <- Ref.of[IO, Int](0)
         started <- Deferred[IO, Unit]
         release <- Deferred[IO, Unit]
-        bigPayload = "q" * 100
-        inner      = new Remote:
+        inner = new Remote:
           override def apply(req: RPCRequest): ResponseStream = TestStream:
             val r = req.body.values.head
             Stream.eval(calls.updateAndGet(_ + 1)).flatMap { n =>
@@ -2041,36 +2111,43 @@ class CachedTest extends munit.CatsEffectSuite {
             }
           override def healthCheck: Check = Check.always
 
-        _ <- Cached
-          .resource(inner, cache, ttl, "test-single-oversized-variants", bufferLimit = limit(smallDesc.maxBytes))
-          .use { cached =>
-            val client = RemoteClient(cached)
-            for
-              // 1. Oversized Header ID-last with concurrent follower
-              f1 <- client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 1))).start
-              _  <- started.get
-              f2 <- client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 2))).start
-              _  <- IO.sleep(20.millis)
-              _  <- release.complete(())
-              r1 <- f1.joinWithNever
-              r2 <- f2.joinWithNever
-              // 2. Oversized Header with 0 followers (must miss cache -> calls == 2)
-              r3 <- client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 3)))
-              // 3. Oversized BodyEnd with 0 followers (calls == 3), followed by another call (calls == 4)
-              r4  <- client.process(httpRequestOf(mkJrpcRequest("bigEnd", id = 4)))
-              r5  <- client.process(httpRequestOf(mkJrpcRequest("bigEnd", id = 5)))
-              cnt <- calls.get
-            yield
-              assertEquals(cnt, 4)
-              List((1, r1), (2, r2), (3, r3), (4, r4), (5, r5)).foreach { case (id, res) =>
-                assertEquals(
-                  res,
-                  CompletedResponse(Status.Ok, HashSet(jsonResp(RequestID.Num(id), Json.fromString(bigPayload))))
-                )
-              }
-          }
-      yield ()
-    }
+        resource = Cached.resource(inner, cache, ttl, "test-single-oversized-variants", bufferLimit = bufferLimit)
+        follower <- (resource, Supervisor[IO]).tupled.use { (cached, supervisor) =>
+          val client = RemoteClient(cached)
+          for
+            // 1. Oversized Header ID-last with concurrent follower
+            f1 <- supervisor.supervise(client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 1))))
+            _  <- started.get
+            f2 <- supervisor.supervise(client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 2))).attempt)
+            _  <- IO.sleep(1.millis)
+            _  <- release.complete(())
+            r1 <- f1.joinWithNever
+            r2 <- f2.joinWithNever
+            // 2. Oversized Header with 0 followers (must miss cache -> calls == 2)
+            r3 <- client.process(httpRequestOf(mkJrpcRequest("bigHeader", id = 3)))
+            // 3. Oversized BodyEnd with 0 followers (calls == 3), followed by another call (calls == 4)
+            r4  <- client.process(httpRequestOf(mkJrpcRequest("bigEnd", id = 4)))
+            r5  <- client.process(httpRequestOf(mkJrpcRequest("bigEnd", id = 5)))
+            cnt <- calls.get
+          yield
+            assertEquals(cnt, 4)
+            assertEquals(r1, expected(1))
+            assertEquals(r3, expected(3))
+            assertEquals(r4, expected(4))
+            assertEquals(r5, expected(5))
+            r2
+        }
+      yield follower
+    })
+    for
+      within <- check(ResponseBufferLimit.default)
+      over   <- check(limit(smallDesc.maxBytes))
+    yield
+      assertEquals(within, Right(expected(2)))
+      assert(over.left.exists {
+        case e: java.io.IOException => e.getMessage.contains(s"maxResponseBufferBytes=${smallDesc.maxBytes}")
+        case _                      => false
+      })
   }
 
   test(

@@ -149,35 +149,29 @@ class Cached private (
       val flights = router.run(leaders.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
         val read = if lookup then readCache(jobs.map(job => byId(job.id)), req.metadata)
         else IO.pure(Map.empty[RequestID, Collected])
-        read
-          .flatMap(entries =>
-            jobs.traverse { job =>
-              entries.get(job.id) match
-                case Some(hit) =>
-                  (instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Hit, nameAttribute) *>
-                    job.complete(hit)).as(None)
-                case _ =>
-                  instruments
-                    .recordCacheOutcome(byId(job.id).method, CacheOutcome.Miss, nameAttribute)
-                    .as(Some(job))
-            }
-          )
-          .flatMap { maybeTargets =>
-            NonEmptyList.fromList(maybeTargets.toList.flatten) match
-              case None          => IO.unit
-              case Some(targets) =>
-                IO.defer(
-                  FlightRouter
-                    .route(
-                      targets,
-                      inner(reqFor(targets.map(t => byId(t.id)))),
-                      bufferLimit.bytes,
-                      shouldStore,
-                      save,
-                      maxBufferBytes = bufferLimit.bytes
-                    )
-                )
+        val misses = read.flatMap { entries =>
+          jobs.toList.traverseFilter { job =>
+            entries.get(job.id) match
+              case Some(hit) =>
+                (instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Hit, nameAttribute) *>
+                  job.complete(hit)).as(None)
+              case None =>
+                instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Miss, nameAttribute).as(Some(job))
           }
+        }
+        // During lookup every key matters. Once hits complete, only the misses keep the upstream alive.
+        FlightRouter.whileSubscribed(jobs)(misses).flatMap { remaining =>
+          remaining.flatMap(NonEmptyList.fromList).traverse_ { targets =>
+            FlightRouter.route(
+              targets,
+              inner(reqFor(targets.map(t => byId(t.id)))),
+              bufferLimit.bytes,
+              shouldStore,
+              save,
+              maxBufferBytes = bufferLimit.bytes
+            )
+          }
+        }
       }
       flights.respond { results =>
         def response(w: WireRequest, result: Result[RequestID, ResponseStream]): ResponseStream = result match
