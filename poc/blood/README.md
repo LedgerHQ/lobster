@@ -2,13 +2,19 @@
 
 This experiment compares three HTTP proxies on one machine. It uses the Scala application, the [Rust prototype](https://github.com/LedgerHQ/lobster/pull/454) and a smaller Blood prototype. All traffic stays on `127.0.0.1`.
 
-## Results
+## Linux sandbox: original k6 workload
 
-On an Apple M1 Max, Blood used the least CPU time per request and had the lowest RSS in all four scenarios. Rust handled the most requests per second in three scenarios. Blood handled the most requests per second for 1 MiB results.
+The [sandbox run](sandbox.md) uses the saturation workload from the [Rust study](https://github.com/LedgerHQ/lobster/pull/454). All three proxies use one direct endpoint and the same mock node. The Rust repository contains a separate `bench.rs` program. The published saturation table used `bench.js` on the sandbox.
+
+Blood waits for a complete upstream reply in the request handler. Other clients can wait in a queue. The same number of k6 clients does not guarantee the same number of simultaneous upstream responses. RSS alone cannot establish the memory cost of buffering versus streaming.
+
+## macOS: separate comparison with a method switch
+
+On an Apple M1 Max, Blood had the lowest RSS **after** each workload. The Go harness waits for all clients to finish before it reads RSS. These samples miss temporary allocations under load. Rust handled the most requests per second in three scenarios. Blood handled the most requests per second for 1 MiB results.
 
 Each column shows the median of three runs. [All 36 measurements](results.md) include the request counts and durations.
 
-| Scenario | Proxy | HTTP req/s | p50 (ms) | p99 (ms) | CPU (µs/req) | RSS (MiB) |
+| Scenario | Proxy | HTTP req/s | p50 (ms) | p99 (ms) | CPU (µs/req) | End RSS (MiB) |
 |---|---|---:|---:|---:|---:|---:|
 | small | Scala | 17,206.6 | 0.800 | 3.138 | 360.95 | 585.5 |
 | small | Rust | 44,184.0 | 0.332 | 0.917 | 57.97 | 13.0 |
@@ -31,9 +37,9 @@ At startup, [config.blood](src/config.blood) resolves named TOML references into
 
 The prototype accepts only HTTP POST requests with IDs. It buffers replies up to 8 MiB. The HTTP handler waits for each upstream exchange. A slow endpoint can delay other clients. The direct path passes upstream bodies through without JSON-RPC response validation.
 
-The prototype supports a subset of the Lobster configuration. It ignores extra options. It has no TLS, WebSockets, cache, coalescing, health checks, failover or telemetry. Use only the local test configuration in [bench.go](bench.go).
+The prototype supports a subset of the Lobster configuration. It ignores extra options. It has no TLS, WebSockets, cache, coalescing, health checks, failover or telemetry. Use only the local test configurations in [bench.go](bench.go) and [lobster-direct.toml](k6/lobster-direct.toml).
 
-## Reproduce the comparison
+## Reproduce the macOS comparison
 
 Use macOS, Blood 0.0.26, Clang, Go 1.25 or later, Java 21, sbt and a Rust toolchain with edition 2024 support. Start at the repository root.
 
