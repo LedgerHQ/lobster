@@ -154,7 +154,6 @@ configSchemaCatalog: {
 				{name: "telemetry", scalaType: "Telemetry$Enabled", required: false},
 				{name: "telemetryServiceName", scalaType: "Option<String>", required: false},
 				{name: "parsing", scalaType: "ParserMode", required: false},
-				{name: "tempFfPreserveRequestIdType", scalaType: "Boolean", required: false},
 				{name: "maxIncomingBatchSize", scalaType: "Int", required: false},
 				{name: "maxResponseBufferBytes", scalaType: "Long", required: false},
 				{name: "userAgents", scalaType: "List<UserAgentDesc>", required: false},

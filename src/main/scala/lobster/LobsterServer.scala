@@ -222,13 +222,12 @@ object LobsterServer {
       maxBatchSize: Int,
       oversizedBatchInstruments: OversizedBatchInstruments,
       userAgents: UserAgent.Matcher,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
       sampler: RequestSampler = RequestSampler.noop
   ): HttpRoutes[IO] =
     val dispatch =
       frontends.view
         .mapValues(frontend =>
-          branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, requestIdMode, sampler)
+          branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, sampler)
         )
         .toMap
     Kleisli: req =>
@@ -241,18 +240,14 @@ object LobsterServer {
       .get[org.http4s.headers.Upgrade]
       .exists(_.values.exists(_.name.toString.equalsIgnoreCase("websocket")))
 
-  private def rawRequestBodyDecoder(using ParserMode, RequestIdMode): EntityDecoder[IO, WireBody] =
+  private def rawRequestBodyDecoder(using ParserMode): EntityDecoder[IO, WireBody] =
     EntityDecoder.decodeBy(MediaType.application.json) { msg =>
       DecodeResult(
         msg.body.compile.to(scodec.bits.ByteVector).map { raw =>
           io.circe.jawn
             .parseByteBuffer(raw.toByteBuffer)
             .flatMap(_.as[RequestBody])
-            .map { parsed =>
-              summon[RequestIdMode] match
-                case RequestIdMode.PreserveType        => WireBody.Raw(parsed, raw)
-                case RequestIdMode.CoerceNumericString => WireBody.Built(parsed)
-            }
+            .map(WireBody.Raw(_, raw))
             .leftMap(e => InvalidMessageBodyFailure(e.getMessage, Some(e)))
         }
       )
@@ -264,11 +259,9 @@ object LobsterServer {
       maxBatchSize: Int = 1000,
       oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
       sampler: RequestSampler = RequestSampler.noop
   ): HttpRoutes[IO] =
     given ParserMode                                  = parserMode
-    given RequestIdMode                               = requestIdMode
     given requestDecoder: EntityDecoder[IO, WireBody] = rawRequestBodyDecoder
     HttpRoutes.of[IO] {
       case req if !isWsUpgrade(req) =>
@@ -320,7 +313,7 @@ object LobsterServer {
 
   // A message with a `method` and no `id` is a JSON-RPC notification: a node does not answer it
   // (for example the `ping` that @solana/web3.js sends every 5 s), so neither does Lobster.
-  private def decodeWsFrame(frame: WebSocketFrame.Text)(using ParserMode, RequestIdMode): ClientMessage =
+  private def decodeWsFrame(frame: WebSocketFrame.Text)(using ParserMode): ClientMessage =
     io.circe.jawn.parseByteBuffer(frame.data.toByteBuffer) match
       case Left(_)     => ClientMessage.Invalid(JrpcErrors.parseError("Parse error"))
       case Right(json) =>
@@ -371,7 +364,7 @@ object LobsterServer {
       userAgent: UserAgent,
       session: WsSession,
       sampler: RequestSampler
-  )(frame: WebSocketFrame.Text)(using ParserMode, RequestIdMode): IO[Unit] =
+  )(frame: WebSocketFrame.Text)(using ParserMode): IO[Unit] =
     val output = session.output
     decodeWsFrame(frame) match
       case ClientMessage.Invalid(error) => output.send(wsError(error))
@@ -408,7 +401,7 @@ object LobsterServer {
       userAgent: UserAgent,
       clients: WsClients,
       sampler: RequestSampler = RequestSampler.noop
-  )(using ParserMode, RequestIdMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
+  )(using ParserMode): Pipe[IO, WebSocketFrame, WebSocketFrame] =
     inbound =>
       Stream.resource(clients.connect(userAgent)).flatMap {
         case None =>
@@ -428,11 +421,9 @@ object LobsterServer {
       clients: WsClients,
       wsb: WebSocketBuilder2[IO],
       userAgents: UserAgent.Matcher,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
       sampler: RequestSampler = RequestSampler.noop
   ): HttpRoutes[IO] =
-    given ParserMode    = parserMode
-    given RequestIdMode = requestIdMode
+    given ParserMode = parserMode
     Kleisli: req =>
       frontends.get(req.uri.path) match
         case Some(frontend) =>
@@ -457,7 +448,6 @@ object LobsterServer {
       maxWsClients: Int = 10_000,
       maxWsInFlightPerClient: Int = 64,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,
-      requestIdMode: RequestIdMode = RequestIdMode.PreserveType,
       sampler: RequestSampler = RequestSampler.noop
   ): Resource[IO, Server] =
     for
@@ -476,10 +466,9 @@ object LobsterServer {
             maxBatchSize,
             oversizedBatchInstruments,
             userAgents,
-            requestIdMode,
             sampler
           ) <+>
-            wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, requestIdMode, sampler)).orNotFound
+            wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, sampler)).orNotFound
         }
         .build
     yield server

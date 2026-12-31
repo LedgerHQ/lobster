@@ -22,14 +22,6 @@ enum ParserMode:
   case Lenient
   case Strict
 
-enum RequestIdMode:
-  case PreserveType
-  case CoerceNumericString
-
-object RequestIdMode:
-  def fromPreserveFlag(preserve: Boolean): RequestIdMode =
-    if preserve then PreserveType else CoerceNumericString
-
 enum SwitchHealthMode:
   case AnyHealthy
   case AllHealthy
