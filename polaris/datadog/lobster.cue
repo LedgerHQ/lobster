@@ -7,11 +7,29 @@
 // @ref: $> mise run dashboards:datadog:copy lobster
 package datadog
 
-import "ledger.com/lobster/polaris/kb/server"
+import (
+	"strings"
+	"ledger.com/lobster/polaris/kb/server"
+)
 
 // @invariant: Every metric referenced in this dashboard MUST exist in serverCatalog.metrics (generated from Scala Instruments).
 // Renaming or removing a metric in Scala + running `mise run docs:gen` immediately fails `cue vet` here.
 let M = {for m in server.serverCatalog.metrics {(m.name): m.name}}
+
+// @invariant: Every catalog metric must appear in a Datadog metric query.
+// Match the full metric name between the aggregator and the tag filter.
+metricChecks: {
+	[string]: true
+	let Queries = strings.Join([
+		for group in dashboards.lobster.groups
+		for widget in group.widgets if widget.definition.requests != _|_
+		for request in widget.definition.requests if request.queries != _|_
+		for q in request.queries if q.data_source == "metrics" {q.query},
+	], "\n")
+	for name in M {
+		"\(name): used in Lobster dashboard": strings.Contains(Queries, ":\(name){")
+	}
+}
 
 // @what: Shared template-variable scopes matching Datadog tag prefixes.
 let Base = "$instance_name,$datacenter"
@@ -26,7 +44,7 @@ let Red = #Threshold & {palette: "white_on_red"}
 
 dashboards: lobster: #Dashboard & {
 	title:             "Lobster"
-	description:       "JSON-RPC proxy observability: Golden Signals, Frontend traffic & payload sizes, Backend latency & HTTP pool, Cache & Coalesce, Resilience, WebSockets, Monitors & WARN/ERROR logs. Source: lobster polaris/datadog/lobster.cue"
+	description:       "JSON-RPC proxy observability: Golden Signals, Frontend traffic & payload sizes, Backend latency & HTTP pool, Cache & Store, Resilience, WebSockets, Monitors & WARN/ERROR logs. Source: lobster polaris/datadog/lobster.cue"
 	default_timeframe: {type: "live", unit: "hour", value: 4}
 	#humanize: {
 		_header:   "Lobster Observability Dashboard"
@@ -138,7 +156,7 @@ dashboards: lobster: #Dashboard & {
 					layout: {x: 6, y: 0, width: 2, height: 2}
 					#humanize: {
 						_header:    "Cache Hit Rate %"
-						purpose:    "Share of Cache lookups served from memory without hitting upstream."
+						purpose:    "Share of Cache lookups that a store or an in-flight request serves without an additional upstream call."
 						firefight:  "Sudden drop amplifies upstream load and latency. Usually caused by cache thrashing (evictions), pod restart, or a new uncacheable query pattern."
 						check_next: "Cache Hit Rate (%) by Method."
 					}
@@ -197,7 +215,7 @@ dashboards: lobster: #Dashboard & {
 						_header:    "Request Handling Breakdown"
 						purpose:    "Stacked RPS split across backend attempts (`layer:backend`, including failover/retries), Cache hits, Coalesce deduplications, and rejections (Backpressure 429 / oversized batch)."
 						firefight:  "Shows at a glance whether a spike is hitting upstream nodes, being absorbed by Cache/Coalesce, or getting shed by protective limits."
-						check_next: "Group 4 (Cache & Coalescing) or Group 5 (Resilience)."
+						check_next: "Group 4 (Cache & Store) or Group 5 (Resilience)."
 					}
 				},
 				#Timeseries & {
@@ -486,17 +504,18 @@ dashboards: lobster: #Dashboard & {
 			]
 		},
 		{
-			title: "4. Cache — Upstream Offload Rate"
+			title: "4. Cache & Store"
 			color: "green"
 			grid:  {w: 6, h: 3}
 			#humanize: {
-				_header:   "Group 4: Cache — Upstream Offload"
-				purpose:   "Monitors the share of Cache lookups absorbed without hitting upstream nodes (cache hits + in-flight coalescing)."
+				_header:   "Group 4: Cache & Store"
+				purpose:   "Compare Cache offload with Store operations and latency. The remote filter uses each component's own name."
 				firefight: "Check here when upstream load spikes unexpectedly without a matching frontend RPS increase."
 			}
 			panels: [
 				#Timeseries & {
-					title: "Cache Offload Rate (%) by Remote"
+					title:  "Cache Offload Rate (%) by Remote"
+					layout: {x: 0, y: 0, width: 6, height: 3}
 					queries: {
 						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)} by {instance_name,datacenter,remote.name}.as_count()"
 						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method} by {instance_name,datacenter,remote.name}.as_count()"
@@ -508,13 +527,14 @@ dashboards: lobster: #Dashboard & {
 					markers:  [{label: "50% target", value: "y = 50", display_type: "ok dashed"}]
 					#humanize: {
 						_header:    "Cache Offload Rate % by Remote"
-						purpose:    "Percentage of Cache lookups answered from memory or in-flight coalescing without hitting upstream."
+						purpose:    "Percentage of Cache lookups that a store or an in-flight request serves without an additional upstream call."
 						firefight:  "A sudden drop sends all missed traffic to upstream nodes. Usually caused by a pod restart, TTL expiry, or a new uncacheable query pattern."
 						check_next: "Cache Offload Rate (%) by Method."
 					}
 				},
 				#Timeseries & {
-					title: "Cache Offload Rate (%) by Method"
+					title:  "Cache Offload Rate (%) by Method"
+					layout: {x: 6, y: 0, width: 6, height: 3}
 					queries: {
 						served: "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome IN (hit,coalesced)} by {method,remote.name}.as_count()"
 						total:  "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method} by {method,remote.name}.as_count()"
@@ -529,6 +549,30 @@ dashboards: lobster: #Dashboard & {
 						purpose:    "Per-method percentage of Cache lookups absorbed without hitting upstream (cache hit + in-flight coalescing)."
 						firefight:  "A low offload % on a supposedly cacheable method points to high-cardinality params, too-short TTL, or oversized responses larger than the store accepts."
 						check_next: "Response Size per Method."
+					}
+				},
+				#Timeseries & {
+					title: "Store Operations per Second by Outcome"
+					queries: query1: "sum:\(M.lobster_store_operation_number){\(Remote),$method} by {remote.name,strategy,operation,outcome}.as_rate()"
+					layout: {x: 0, y: 3, width: 6, height: 3}
+					#humanize: {
+						_header:    "Store Operations"
+						purpose:    "Counts each distinct lookup key per batch and each completed write attempt."
+						firefight:  "Group skipped operations by reason. Check concurrency for reads and writes, and capacity or expiry for writes."
+						check_next: "Store Latency."
+					}
+				},
+				#Timeseries & {
+					title: "Store Latency — p95 by Operation (ms)"
+					queries: query1: "p95:\(M.lobster_store_operation_duration){\(Remote)} by {remote.name,strategy,operation}"
+					formulas: [{formula: "query1 * 1000", alias: "p95"}]
+					unit:     #Millis
+					layout:   {x: 6, y: 3, width: 6, height: 3}
+					#humanize: {
+						_header:    "Store Latency"
+						purpose:    "Shows latency per key across all methods."
+						firefight:  "If latency increases, compare read and write volumes for the affected store."
+						check_next: "Store Operations per Second by Outcome."
 					}
 				},
 			]

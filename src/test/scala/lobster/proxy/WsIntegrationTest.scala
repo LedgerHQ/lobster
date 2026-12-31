@@ -168,6 +168,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
     val adminPort   = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort = Port.fromInt(portNumber.getAndIncrement()).get
     val topology    = TopologyDesc(
+      stores = Map("ws-memory" -> StoreDesc(StoreStrategyDesc.Memory(16L * 1024 * 1024))),
       backends = Map(
         "ws"   -> RemoteDesc.WsEndpoint("ws", s"ws://localhost:$wsPort/rpc", timeout = wsTimeout),
         "http" -> RemoteDesc.HttpEndpoint("http", s"http://localhost:$httpPort/rpc")
@@ -196,7 +197,7 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
                   RemoteDesc.Ref("ws"),
                   1.minute,
                   "ws-cache",
-                  RemoteDesc.Store("ws-memory", StoreStrategyDesc.Memory(16L * 1024 * 1024))
+                  "ws-memory"
                 )
               ) :+ SwitchBranch(RpcMethod("eth_gasPrice"), RemoteDesc.Ref("http")),
               default = default
@@ -481,6 +482,8 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         yield
           assert(hasId(9)(miss) && hasId(10)(hit), s"${miss.hcursor.get[Int]("id")} ${hit.hcursor.get[Int]("id")}")
           assertEquals(resultOf(hit), Some(bigPayload.asJson))
+          assertEquals(miss.hcursor.downField("__metadata").focus, None)
+          assertEquals(hit.hcursor.downField("__metadata").focus, None)
       }
     }
   }

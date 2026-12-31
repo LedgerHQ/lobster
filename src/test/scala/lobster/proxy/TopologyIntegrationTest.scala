@@ -43,7 +43,8 @@ import scala.concurrent.duration.*
  * fast/slow/mixed bursts, large multi-chunk EVM & Solana streams, and failing/cutting backends.
  */
 class TopologyIntegrationTest extends munit.CatsEffectSuite:
-  private val memory = RemoteDesc.Store("memory", StoreStrategyDesc.Memory(64L * 1024 * 1024))
+  private val memory = "memory"
+  private val stores = Map(memory -> StoreDesc(StoreStrategyDesc.Memory(64L * 1024 * 1024)))
 
   override val munitIOTimeout: Duration = 2.minutes
 
@@ -124,6 +125,47 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
       .withBodyStream(Stream.chunk(Chunk.array(body.getBytes(UTF_8))))
       .withContentType(`Content-Type`(MediaType.application.json))
 
+  test("shared cache hits preserve the upstream header across frontends for single HTTP calls only") {
+    val backendPort = nextPort()
+    val calls       = AtomicInteger(0)
+    val routes      = HttpRoutes.of[IO] { case POST -> Root =>
+      IO.delay {
+        calls.incrementAndGet()
+        okJsonResponse("""{"jsonrpc":"2.0","id":1,"result":"0x1"}""")
+      }
+    }
+    val desc = LobsterDesc(
+      port = Port.fromInt(nextPort()).get,
+      exposeUpstreamHeader = true,
+      remote = TopologyDesc(
+        stores = stores,
+        backends = Map(
+          "node"   -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
+          "cached" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 1.minute, "chain", memory),
+          "other"  -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 1.minute, "other", memory)
+        ),
+        frontends = Map(
+          "live"  -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("cached")),
+          "other" -> FrontendDesc(Uri.Path.unsafeFromString("/other"), RemoteDesc.Ref("other"))
+        )
+      )
+    )
+    withLobster(desc, List(backendPort -> routes)).use { (client, uri) =>
+      for
+        first  <- postWithOrigin(client, uri, rpcCall(1.asJson, "eth_chainId"), Some("node"))
+        hit    <- postWithOrigin(client, uri / "other", rpcCall(99.asJson, "eth_chainId"), Some("node"))
+        second <- postWithOrigin(client, uri / "other", rpcCall(1.asJson, "eth_blockNumber"), Some("node"))
+        batch  <- postJson(client, uri, Json.arr(rpcCall(2.asJson, "eth_blockNumber")))
+      yield
+        assertEquals(hit.hcursor.get[String]("result"), Right("0x1"))
+        assertEquals(hit.hcursor.get[Int]("id"), Right(99))
+        assertEquals(calls.get(), 2)
+        assertEquals(batch.hcursor.downArray.get[Int]("id"), Right(2))
+        assert(List(first, hit, second).forall(_.hcursor.downField("__metadata").focus.isEmpty))
+        assertEquals(batch.hcursor.downArray.downField("__metadata").focus, None)
+    }
+  }
+
   test("burst of 20 identical concurrent calls (num + escaped string IDs) returns each caller's exact id") {
     val backendPort = nextPort()
     val lobsterPort = Port.fromInt(nextPort()).get
@@ -145,6 +187,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         port = lobsterPort,
         adminPort = adminPort,
         remote = TopologyDesc(
+          stores = stores,
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
             "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)
@@ -200,6 +243,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         port = lobsterPort,
         adminPort = adminPort,
         remote = TopologyDesc(
+          stores = stores,
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
             "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)
@@ -283,6 +327,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         adminPort = adminPort,
         exposeUpstreamHeader = true,
         remote = TopologyDesc(
+          stores = stores,
           backends = Map(
             "primary"   -> RemoteDesc.HttpEndpoint("primary", s"http://localhost:$primaryPort"),
             "secondary" -> RemoteDesc.HttpEndpoint("secondary", s"http://localhost:$secondaryPort"),
@@ -388,6 +433,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         port = lobsterPort,
         adminPort = adminPort,
         remote = TopologyDesc(
+          stores = stores,
           backends = Map(
             "lb1"  -> RemoteDesc.HttpEndpoint("lb1", s"http://localhost:$lbPort1"),
             "lb2"  -> RemoteDesc.HttpEndpoint("lb2", s"http://localhost:$lbPort2"),
@@ -476,6 +522,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         port = lobsterPort,
         adminPort = adminPort,
         remote = TopologyDesc(
+          stores = stores,
           backends = Map(
             "btc"  -> RemoteDesc.HttpEndpoint("btc", s"http://localhost:$btcPort", version = Version.V1),
             "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("btc"), 0.seconds, "coal", memory),
@@ -547,6 +594,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         port = lobsterPort,
         adminPort = adminPort,
         remote = TopologyDesc(
+          stores = stores,
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
             "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)
@@ -618,6 +666,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         port = lobsterPort,
         adminPort = adminPort,
         remote = TopologyDesc(
+          stores = stores,
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort", timeout = Some(1.second)),
             "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)
@@ -692,6 +741,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
         port = lobsterPort,
         adminPort = adminPort,
         remote = TopologyDesc(
+          stores = stores,
           backends = Map(
             "node" -> RemoteDesc.HttpEndpoint("node", s"http://localhost:$backendPort"),
             "coal" -> RemoteDesc.Cache(RemoteDesc.Ref("node"), 0.seconds, "coal", memory)

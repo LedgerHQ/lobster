@@ -50,6 +50,7 @@ _cueConfigDefs: {
 	"#OutlierDetection":   cfg.#OutlierDetection
 	"#Memory":             cfg.#Memory
 	"#Store":              cfg.#Store
+	"#StoreBackpressure":  cfg.#StoreBackpressure
 	"#Deny":               cfg.#Deny
 	"#MethodFilter":       cfg.#MethodFilter
 	"#RefreshConfig":      cfg.#RefreshConfig

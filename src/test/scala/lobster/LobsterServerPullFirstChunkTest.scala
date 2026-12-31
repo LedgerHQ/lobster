@@ -39,6 +39,22 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
 
   private def bytes(s: String): Chunk[Byte] = Chunk.array(s.getBytes("UTF-8"))
 
+  test("HTTP sends the caller ID and the rest of the stored object as separate chunks") {
+    val json   = """{"result":"""" + ("x" * 65536) + """", "jsonrpc":"2.0"}"""
+    val stored = ("header" + json).getBytes("UTF-8")
+    val hit    =
+      ResponseStream.Materialized(Chunk.array(stored, 6, json.length), Some("node"))
+    val replay = hit.replay(RequestID.Txt("new"))
+    for
+      response <- DeferredResponse.ok(replay.encode(Shape.Single))(using jsonBytesEncoder)
+      chunks   <- response.body.chunks.compile.toList
+    yield
+      assertEquals(chunks.map(_.size), List(12, json.length - 1))
+      assertEquals(chunks.head, bytes("{\"id\":\"new\","))
+      assert(chunks.last.toArraySlice.values eq stored)
+      assertEquals(chunks.last.toArraySlice.offset, 7)
+  }
+
   test("pullFirstChunk waits for the first chunk, then streams the tail without prefetching") {
     for
       gate1    <- Deferred[IO, Unit]

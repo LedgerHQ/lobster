@@ -7,7 +7,12 @@ package lobster
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
+import lobster.desc.StoreDesc
+import lobster.desc.StoreStrategyDesc
 import lobster.desc.TopologyDesc
+import lobster.remotes.Memory
+import lobster.remotes.StoreBackpressure
+import lobster.remotes.StoreStrategy
 import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
 import scala.util.matching.Regex
@@ -26,18 +31,31 @@ final case class ResolvedFrontends(
 
 class MultiInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default) {
 
+  private def buildStore(name: String, desc: StoreDesc): Resource[IO, StoreStrategy] =
+    Resource.eval(StoreBackpressure.make(desc.backpressure)).flatMap { limit =>
+      desc.strategy match
+        case d: StoreStrategyDesc.Memory => Memory.resource(d, name = name, meter = meter, backpressure = limit)
+    }
+
   def run(desc: TopologyDesc): Eff[ResolvedFrontends] =
-    desc.frontends.toList
-      .traverse: (name, frontend) =>
-        val pattern = frontend.logRpcError.map(l => new Regex(l.method))
-        SimpleInterpreter(meter, bufferLimit)
-          .runAndInstrument(name, frontend.remote, desc.backends)
-          .map(remote => frontend -> Frontend(remote, pattern))
-      .map { built =>
-        val http = built.collect { case (fd, f) if fd.httpPath.isDefined => fd.httpPath.get -> f }.toMap
-        val ws   = built.collect { case (fd, f) if fd.wsPath.isDefined => fd.wsPath.get -> f }.toMap
-        ResolvedFrontends(http, ws)
-      }
+    val names  = desc.storeNames
+    val stores = desc.stores.toList.filter((name, _) => names.contains(name)).traverse { (name, store) =>
+      buildStore(name, store).tupleLeft(name)
+    }
+    Eff.fromResourceIO(stores).flatMap { shared =>
+      val interpreter = SimpleInterpreter(meter, bufferLimit, shared.toMap)
+      desc.frontends.toList
+        .traverse: (name, frontend) =>
+          val pattern = frontend.logRpcError.map(l => new Regex(l.method))
+          interpreter
+            .runAndInstrument(name, frontend.remote, desc.backends)
+            .map(remote => frontend -> Frontend(remote, pattern))
+        .map { built =>
+          val http = built.collect { case (fd, f) if fd.httpPath.isDefined => fd.httpPath.get -> f }.toMap
+          val ws   = built.collect { case (fd, f) if fd.wsPath.isDefined => fd.wsPath.get -> f }.toMap
+          ResolvedFrontends(http, ws)
+        }
+    }
 
   def runA(desc: TopologyDesc): Resource[IO, ResolvedFrontends] =
     run(desc).runA(Map.empty)

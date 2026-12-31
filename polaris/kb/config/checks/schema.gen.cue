@@ -39,7 +39,7 @@ configSchemaCatalog: {
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "ttl", scalaType: "FiniteDuration", required: true},
 				{name: "name", scalaType: "String", required: true},
-				{name: "store", scalaType: "RemoteDesc", required: true},
+				{name: "store", scalaType: "String", required: true},
 			]
 		}
 		"#CheckHttp": {
@@ -287,12 +287,18 @@ configSchemaCatalog: {
 			]
 		}
 		"#Store": {
-			cueDef:        "#Store"
-			scalaClass:    "RemoteDesc.Store"
-			discriminator: "Store"
+			cueDef:     "#Store"
+			scalaClass: "StoreDesc"
 			fields: [
-				{name: "name", scalaType: "String", required: true},
 				{name: "strategy", scalaType: "StoreStrategyDesc", required: true},
+				{name: "backpressure", scalaType: "Option<StoreBackpressureDesc>", required: false},
+			]
+		}
+		"#StoreBackpressure": {
+			cueDef:     "#StoreBackpressure"
+			scalaClass: "StoreBackpressureDesc"
+			fields: [
+				{name: "maxConcurrent", scalaType: "Int", required: true},
 			]
 		}
 		"#Switch": {
@@ -330,6 +336,7 @@ configSchemaCatalog: {
 			fields: [
 				{name: "backends", scalaType: "Map<String, RemoteDesc>", required: true},
 				{name: "frontends", scalaType: "Map<String, FrontendDesc>", required: true},
+				{name: "stores", scalaType: "Map<String, StoreDesc>", required: false},
 			]
 		}
 		"#UserAgent": {
@@ -392,7 +399,7 @@ configSchemaCatalog: {
 		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
-		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Store", "Switch", "WsEndpoint"]
+		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
 		StoreStrategy:        ["Memory"]
 	}
 }

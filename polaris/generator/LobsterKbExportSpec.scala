@@ -190,7 +190,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
       mfDown <- MethodFilter(down, MethodFilterMode.Allow, List("eth_.*")).healthCheck.get
       _      <- IO(assertEquals((mfUp, mfDown), (true, false)))
 
-      cache = Store(Memory.make(StoreStrategyDesc.Memory(1024L)))
+      cache = Memory.make(StoreStrategyDesc.Memory(1024L))
       caUp   <- Cached.resource(up, cache, 5.seconds, "c").use(_.healthCheck.get)
       caDown <- Cached.resource(down, cache, 5.seconds, "c").use(_.healthCheck.get)
       _      <- IO(assertEquals((caUp, caDown), (true, false)))
@@ -212,7 +212,9 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
 
   private def verifyTomlRoundTrip(tomlType: String, sampleBackendToml: String): Unit =
     val fullToml =
-      s"""|[remote.backends]
+      s"""|[remote.stores.memory]
+          |strategy = { type = "Memory", maxBytes = 1024 }
+          |[remote.backends]
           |leaf = { type = "HttpEndpoint", name = "leaf", uri = "http://localhost:8545" }
           |target = $sampleBackendToml
           |
@@ -333,7 +335,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "DelegatesToChild",
         true,
         true,
-        """{ type = "Cache", name = "c", ttl = "10s", remote = "leaf", store = { type = "Store", name = "memory", strategy = { type = "Memory", maxBytes = 1024 } } }"""
+        """{ type = "Cache", name = "c", ttl = "10s", remote = "leaf", store = "memory" }"""
       ),
       (
         "Backpressure",
@@ -354,16 +356,6 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         true,
         true,
         """{ type = "OutlierDetection", name = "guard", remote = "leaf" }"""
-      ),
-      (
-        "Store",
-        "store",
-        classOf[RemoteDesc.Store],
-        "leaf",
-        "BuiltIn",
-        true,
-        true,
-        """{ type = "Store", name = "memory", strategy = { type = "Memory", maxBytes = 1024 } }"""
       ),
       (
         "Deny",
@@ -489,7 +481,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
     case rw: RemoteDesc.Rewrite      => rw.copy(remote = inlineRefs(rw.remote, backends))
     case in: RemoteDesc.Instrumented => in.copy(remote = inlineRefs(in.remote, backends))
     case ca: RemoteDesc.Cache        =>
-      ca.copy(remote = inlineRefs(ca.remote, backends), store = inlineRefs(ca.store, backends))
+      ca.copy(remote = inlineRefs(ca.remote, backends))
     case bp: RemoteDesc.Backpressure     => bp.copy(remote = inlineRefs(bp.remote, backends))
     case od: RemoteDesc.OutlierDetection => od.copy(remote = inlineRefs(od.remote, backends))
     case mf: RemoteDesc.MethodFilter     => mf.copy(remote = inlineRefs(mf.remote, backends))

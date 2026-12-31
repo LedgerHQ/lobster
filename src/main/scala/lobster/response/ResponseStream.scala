@@ -21,7 +21,6 @@ import lobster.JrpcError
 import lobster.RequestBody
 import lobster.RequestID
 import lobster.ResponseBufferLimit
-import lobster.ResponseExpectation
 import lobster.ResponseFrame
 import lobster.Shape
 import lobster.Version
@@ -52,6 +51,8 @@ object ResponseStream:
   ):
     def upstream: Option[String] = frames.headOption.flatMap(_.upstreamName)
 
+    def materialize: Option[Materialized] = CacheBody(frameBytes(frames), id).map(Materialized(_, upstream))
+
     /**
      * Read-only: the array can be shared with replay and the original response.
      */
@@ -79,9 +80,30 @@ object ResponseStream:
   def errors(ids: List[RequestID], error: JrpcError): ResponseStream =
     errors(ids, error, ErrorSource.Lobster(error.message))
 
-  def withId(id: RequestID, bytes: Array[Byte], bounds: (Int, Int), upstream: Option[String]): ResponseStream =
-    if !IDContext.validBounds(bounds._1, bounds._2, bytes.length) then Stream.raiseError[IO](invalid)
-    else Stream.chunk(ResponseFrame.withId(bytes, bounds, id, upstream))
+  sealed trait Stored:
+    def upstream: Option[String]
+    def bodySize: Int
+    def valid: Boolean = bodySize > 2
+    // Replace only the opening brace. No stored position participates in the splice.
+    final def replay(id: RequestID): ResponseStream =
+      val token = ResponseFrame.idTokenBytes(id)
+      if !valid || bodySize.toLong + token.length + 1 > Int.MaxValue then Stream.raiseError[IO](invalid)
+      else
+        val bytes = Chunk.singleton('{'.toByte) ++ Chunk.array(token) ++ Chunk.singleton(','.toByte)
+        val ctx   = IDContext(id, 1, 1 + token.length)
+        replayWith(ResponseFrame.Header(bytes, ctx, upstream), ctx)
+
+    protected def replayWith(header: ResponseFrame.Header, ctx: IDContext.Found): ResponseStream
+
+  /**
+   * A complete JSON object without the top-level request ID.
+   */
+  final case class Materialized(bytes: Chunk[Byte], upstream: Option[String] = None) extends Stored:
+    def bodySize: Int           = bytes.size
+    override def valid: Boolean = super.valid && bytes(0) == '{' && bytes(bodySize - 1) == '}'
+
+    protected def replayWith(header: ResponseFrame.Header, ctx: IDContext.Found): ResponseStream =
+      Stream.emit(header) ++ Stream.emit(ResponseFrame.BodyEnd(bytes.drop(1), ctx))
 
   def concat(all: List[ResponseStream]): ResponseStream = Stream.emits(all).flatMap(checked)
 
@@ -185,11 +207,7 @@ object ResponseStream:
     /**
      * Pair each successful start with one outcome, even on stream failure or cancellation.
      */
-    def observeRequest(
-        isFailure: ErrorContext => Boolean,
-        start: IO[Unit] = IO.unit,
-        expectation: ResponseExpectation = ResponseExpectation.Required
-    )(
+    def observeRequest(isFailure: ErrorContext => Boolean, start: IO[Unit] = IO.unit)(
         finish: RequestOutcome => IO[Unit]
     ): ResponseStream =
       import RequestOutcome.*
@@ -202,13 +220,13 @@ object ResponseStream:
       }
       lease.respond { outcome =>
         IO.monotonic.respond { began =>
-          trackRequest(self, isFailure, expectation)(time => outcome.set(Succeeded(time - began)))
+          trackRequest(self, isFailure)(firstByte => outcome.set(Succeeded(firstByte - began)))
         }
       }
 
   // Request timing and completion
 
-  private def trackRequest(input: Value, isFailure: ErrorContext => Boolean, expectation: ResponseExpectation)(
+  private def trackRequest(input: Value, isFailure: ErrorContext => Boolean)(
       succeed: FiniteDuration => IO[Unit]
   ): Value =
     def failed(frame: ResponseFrame): Boolean = frame match
@@ -217,12 +235,9 @@ object ResponseStream:
 
     def loop(s: Value, phase: Phase, firstByte: Option[FiniteDuration]): Pull[IO, ResponseFrame, Unit] =
       s.pull.uncons.flatMap:
-        case None if phase != Phase.Idle                                              => Pull.done
-        case None if firstByte.isEmpty && expectation == ResponseExpectation.Required => Pull.done
-        case None                                                                     =>
-          // A silent write has no first byte. Measure its latency at completion.
-          Pull.eval(firstByte.fold(IO.monotonic)(IO.pure).flatMap(succeed))
-        case Some((chunk, tail)) =>
+        case None if phase == Phase.Idle => firstByte.fold(Pull.done)(t => Pull.eval(succeed(t)))
+        case None                        => Pull.done
+        case Some((chunk, tail))         =>
           val hasFailure = chunk.exists(failed)
           val next       = phase.advance(chunk)
           if hasFailure || next == Phase.Invalid then Pull.output(chunk) >> tail.pull.echo

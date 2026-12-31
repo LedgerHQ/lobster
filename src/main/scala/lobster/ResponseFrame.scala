@@ -136,32 +136,22 @@ object ResponseFrame:
   def policyErrorResponse(id: RequestID, error: JrpcError): ResponseFrame.ErrorBodyEnd =
     errorResponse(id, error, ErrorSource.Policy)
 
-  private def idTokenBytes(id: RequestID): Array[Byte] = id match
+  private[lobster] def idTokenBytes(id: RequestID): Array[Byte] = id match
     case RequestID.Num(v) => s""""id":$v""".getBytes("UTF-8")
     case RequestID.Txt(v) => s""""id":${Json.fromString(v).noSpaces}""".getBytes("UTF-8")
 
-  def spliceId(chunk: Chunk[Byte], from: Int, to: Int, id: RequestID): (Chunk[Byte], IDContext.Found) =
-    val newId   = idTokenBytes(id)
-    val patched = chunk match
-      case Chunk.ArraySlice(bytes, offset, size)
-          if to - from == newId.length && IDContext.validBounds(from, to, size) &&
-            java.util.Arrays.equals(bytes, offset + from, offset + to, newId, 0, newId.length) =>
-        chunk
-      case _ => chunk.take(from) ++ Chunk.array(newId) ++ chunk.drop(to)
-    (patched, IDContext.Found(id, from, from + newId.length))
+  private[lobster] def matchesId(chunk: Chunk[Byte], from: Int, to: Int, token: Array[Byte]): Boolean =
+    chunk match
+      case Chunk.ArraySlice(bytes, offset, size) =>
+        to - from == token.length && IDContext.validBounds(from, to, size) &&
+        java.util.Arrays.equals(bytes, offset + from, offset + to, token, 0, token.length)
+      case _ => false
 
-  /**
-   * Builds a response from raw JSON bytes by splicing `id` at the recorded `"id":value` byte
-   * `bounds`, without re-parsing the payload.
-   */
-  def withId(
-      bytes: Array[Byte],
-      bounds: (Int, Int),
-      id: RequestID,
-      upstream: Option[String] = None
-  ): Chunk[ResponseFrame] =
-    val (patched, ctx) = spliceId(Chunk.array(bytes), bounds._1, bounds._2, id)
-    Chunk(ResponseFrame.Header(Chunk.empty, IDContext.Absent, upstream), ResponseFrame.BodyEnd(patched, ctx))
+  def spliceId(chunk: Chunk[Byte], from: Int, to: Int, id: RequestID): (Chunk[Byte], IDContext.Found) =
+    val token   = idTokenBytes(id)
+    val patched =
+      if matchesId(chunk, from, to, token) then chunk else chunk.take(from) ++ Chunk.array(token) ++ chunk.drop(to)
+    (patched, IDContext.Found(id, from, from + token.length))
 
   def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
     val idJson = id match

@@ -776,8 +776,9 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
       s"""
          |[remote.backends]
          |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
-         |mem = { type = "Store", name = "mem", strategy = { type = "Memory", maxBytes = 1024 } }
          |cached = { type = "Cache", name = "cache-short", ttl = "1s", remote = "node", store = "mem" }
+         |[remote.stores.mem]
+         |strategy = { type = "Memory", maxBytes = 1024 }
          |
          |[remote.backends.router]
          |type = "Switch"
@@ -798,13 +799,29 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
       case Right(_)  => fail("Expected duplicate Cache names to be rejected")
   }
 
+  test("Cache accepts zero or at least one millisecond of TTL") {
+    def withTtl(ttl: String) = parse(s"""[remote.stores.mem]
+      |strategy = { type = "Memory", maxBytes = 1024 }
+      |[remote.backends]
+      |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
+      |blocks = { type = "Cache", name = "blocks", ttl = "$ttl", remote = "node", store = "mem" }
+      |[remote.frontends]
+      |"/" = { httpPath = "/", remote = "blocks" }
+      |""".stripMargin)
+    assert(withTtl("0s").isRight)
+    assert(withTtl("1ms").isRight)
+    assert(withTtl("500 microseconds").left.exists(_.toString.contains("ttl")))
+  }
+
   test("Parsing: an older configuration stops with a message that says what to write") {
     def toml(
         top: String = "",
-        store: String =
-          """, store = { type = "Store", name = "mem", strategy = { type = "Memory", maxBytes = 1024 } }"""
+        store: String = """, store = "mem""""
     ) =
       s"""$top
+         |[remote.stores.mem]
+         |strategy = { type = "Memory", maxBytes = 1024 }
+         |backpressure = { maxConcurrent = 10 }
          |[remote.backends]
          |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
          |blocks = { type = "Cache", name = "blocks", ttl = "1s", remote = "node"$store }
@@ -818,8 +835,15 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assert(error(toml(store = "")).contains("Cache 'blocks' needs a store"))
     assert(error(toml(top = "[cache]\nmaxBytes = 1024")).contains("Memory strategy"))
     assert(error(toml().replace("1024", "0")).contains("maxBytes >= 1"))
-    assert(error(toml().replace("""name = "mem", """, "")).contains("name"))
-    assert(error(toml(store = """, store = { type = "Store", name = "mem" }""")).contains("strategy"))
+    assert(error(toml(store = """, store = "node"""")).contains("Undefined stores"))
+    assert(error(toml().replace("maxConcurrent = 10", "maxConcurrent = 0")).contains("maxConcurrent"))
+    assert(error(toml().replace("maxConcurrent = 10", "maxConcurrent = -1")).contains("maxConcurrent"))
+    assert(
+      parse(
+        toml().replace("maxConcurrent = 10", "type = \"TokenBucket\", capacity = 10, refresh = { interval = \"1s\" }")
+      ).isLeft
+    )
+    assert(parse(toml().replace("HttpEndpoint", "Store")).isLeft)
     assert(parse(toml().replace("Memory", "Unknown")).isLeft)
     assert(parse(toml(store = """, store = { type = "Memory", maxBytes = 1024 }""")).isLeft)
   }

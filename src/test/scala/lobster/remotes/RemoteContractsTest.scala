@@ -42,5 +42,5 @@ class CachedContractTest extends RemoteContractSuite:
   protected val contractName: String                            = "Cached"
   protected def wrapRemote(inner: Remote): Resource[IO, Remote] =
     Resource
-      .eval(IO.delay(Store(Memory.make(StoreStrategyDesc.Memory(maxBytes = 1024 * 1024)))))
+      .eval(IO.delay(Memory.make(StoreStrategyDesc.Memory(maxBytes = 1024 * 1024))))
       .flatMap(cache => Cached.resource(inner, cache, ttl = 10.seconds, name = "cached-contract"))

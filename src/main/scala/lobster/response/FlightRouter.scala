@@ -37,10 +37,17 @@ final class FlightRouter[K] private (
         results.zip(requests).map {
           case (Result.Fill(s), _)               => Result.Fill(ResponseStream.wrap(s))
           case (Result.Joined(expected, s), req) =>
-            Result.Joined(expected, ResponseStream.wrap(s.through(rewriteId[IO](expected, req.meta, bufferLimit))))
+            val frames = if expected == req.meta then s else s.through(rewriteId[IO](expected, req.meta, bufferLimit))
+            Result.Joined(expected, ResponseStream.wrap(frames))
           case (Result.Bypass, _) => Result.Bypass
         }
       }
+
+  def replayDuplicates(stream: ResponseStream, id: RequestID, duplicates: List[RequestID]): ResponseStream =
+    stream.replayForDuplicates(id, duplicates, bufferLimit) {
+      val error = JrpcErrors.internalError(s"batch replay exceeded maxResponseBufferBytes=${bufferLimit.bytes}")
+      ResponseStream.errors(duplicates, error)
+    }
 
 /**
  * Total, pure Mealy state machine and fs2 [[Pipe]] scanner that demultiplexes an upstream
@@ -57,10 +64,7 @@ object FlightRouter:
       .resource[K, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame])
       .map(new FlightRouter(_, bufferLimit))
 
-  final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame]):
-    def complete(hit: ResponseStream.Collected): IO[Unit] =
-      IO.raiseUnless(hit.id.value == id)(ResponseStream.invalid) *>
-        hit.frames.traverse_(writer.publish) *> writer.complete
+  final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame])
 
   /**
    * Per-target byte/cache tracking while streaming a non-error result object.
@@ -127,10 +131,7 @@ object FlightRouter:
     case Complete(target: Target)
     case Fail(target: Target, err: Throwable)
 
-  /**
-   * Store callbacks must treat the payload as read-only. Subscribers can share its array.
-   */
-  type StoreFn = (RequestID, Array[Byte], IDContext.Found, Option[String]) => IO[Unit]
+  type StoreFn = ResponseStream.Collected => IO[Unit]
 
   private def stepResultAcc(
       t: Target,
@@ -444,7 +445,7 @@ object FlightRouter:
       case Action.Evict(t)                   => t.writer.evict
       case Action.Store(t, frames, bytes, e) =>
         e.validId(bytes, t.id).traverse_ { ctx =>
-          store(t.id, ResponseStream.cacheBytes(frames), ctx, frames.headOption.flatMap(_.upstreamName)).attempt.void
+          store(new ResponseStream.Collected(frames, ctx)).attempt.void
         }
       case Action.Publish(t, frame) => t.writer.publish(frame)
       case Action.Complete(t)       => t.writer.complete
@@ -483,9 +484,6 @@ object FlightRouter:
   // starts with the current count, so a target that went idle earlier cannot be missed.
   private def allIdle(targets: NonEmptyList[Target]): IO[Either[Throwable, Unit]] =
     targets.traverse_(t => t.writer.subscribers.find(_ == 0).compile.drain).attempt
-
-  def whileSubscribed[A](targets: NonEmptyList[Target])(work: IO[A]): IO[Option[A]] =
-    Stream.eval(work).interruptWhen(allIdle(targets)).compile.last
 
   def route(
       targets: NonEmptyList[Target],

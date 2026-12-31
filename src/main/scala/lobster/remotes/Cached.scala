@@ -12,6 +12,8 @@ import cats.effect.Resource
 import cats.syntax.all.*
 import lobster.core.Singleflight
 import lobster.core.Singleflight.Result
+import lobster.desc.RemoteDesc
+import lobster.remotes.Store.Entry
 import lobster.remotes.Store.Key
 import lobster.response.FlightRouter
 import lobster.response.ResponseStream.Collected
@@ -22,14 +24,14 @@ import scala.concurrent.duration.FiniteDuration
 /**
  * Wraps an inner [[Remote]], serving recent successful responses from a store and coalescing
  * concurrent identical HTTP misses via [[Singleflight]]:
- *   - Cache hits are served directly from the cache with caller `id` spliced (zero JSON re-parsing).
+ *   - Cache hits prepend the caller's `id` and reuse the stored JSON bytes.
  *   - On concurrent HTTP misses, [[FlightRouter]] shares one upstream response and rewrites
  *     the ID for each subscriber.
- *   - Setting `ttl <= 0` skips the storage and acts as pure in-flight request deduplication.
+ *   - Setting `ttl = 0` skips storage and only deduplicates in-flight requests.
  */
 class Cached private (
     inner: Remote,
-    private[lobster] val store: Remote,
+    private[lobster] val store: StoreStrategy,
     ttl: FiniteDuration,
     name: String,
     instruments: Instruments,
@@ -42,87 +44,59 @@ class Cached private (
   private val nameAttribute        = Attribute("remote.name", name)
   private val shouldStore: Boolean = ttl > Duration.Zero
 
-  private def readCache(
-      calls: NonEmptyList[WireRequest],
-      metadata: Map[String, String]
-  ): IO[Map[RequestID, Collected]] =
+  private def readable(entry: Store.Hit): Boolean = entry.bodySize <= bufferLimit.bytes && entry.valid
+
+  private def readCache(keys: => List[Key]): IO[Map[Key, Store.Hit]] =
     if !shouldStore then IO.pure(Map.empty)
     else
-      IO.defer {
-        val body    = if calls.tail.isEmpty then RequestBody.single(calls.head) else RequestBody.multiple(calls)
-        val request = RPCRequest(WireBody.Built(body), metadata, store = Some(StoreCall(name)))
-        store.healthCheck.get.ifM(
-          store(request).collectSuccessful(bufferLimit.bytes).map(hit => hit.id.value -> hit).compile.to(Map),
-          IO.pure(Map.empty)
+      store.healthCheck.get
+        .ifM(IO.defer(store.getAll(keys)), IO.pure(Map.empty[Key, Store.Hit]))
+        .handleErrorWith(err =>
+          warn(s"[cache $name] read failed, going upstream: ${err.getClass.getSimpleName}").as(Map.empty)
         )
-      }.handleErrorWith(err =>
-        warn(s"[cache $name] read failed, going upstream: ${err.getClass.getSimpleName}").as(Map.empty)
-      )
 
-  private def keyFor(wr: WireRequest, metadata: Map[String, String]): Key =
-    Key(name, wr.method.value, wr.params, metadata)
-
-  private def storeIfEnabled(
-      key: Key,
-      bytes: Array[Byte],
-      ctx: IDContext.Found,
-      upstream: Option[String]
-  ): IO[Unit] =
-    if shouldStore && ctx.isValidFor(bytes.length) then
-      IO.defer {
-        val response = StoredResponse(Store.Entry(bytes, (ctx.from, ctx.to), upstream), ttl.fromNow)
-        val body     = RequestBody.single(WireRequest(ctx.value, RpcMethod(key.method), key.params))
-        val request  = RPCRequest(WireBody.Built(body), key.metadata, store = Some(StoreCall(name, Some(response))))
-        store.healthCheck.get.ifM(store(request).drain, IO.unit)
+  private def save(key: Key, response: Collected): IO[Unit] =
+    IO.defer {
+      val expiry = ttl.fromNow
+      store.healthCheck.get.flatMap { healthy =>
+        if !healthy then IO.unit
+        else store.put(key, StoredResponse(response.materialize.map(Entry(_)), expiry))
       }
-    else IO.unit
+    }
 
   private def writeThrough(req: RPCRequest): ResponseStream =
     if !shouldStore then inner(req)
     else
       inner(req).tapSuccessful(bufferLimit.bytes) { hit =>
         req.body.parsed.uniqueByID.get(hit.id.value).traverse_ { wr =>
-          storeIfEnabled(keyFor(wr, req.metadata), hit.bytes, hit.id, hit.upstream).attempt.void
+          save(Key.from(wr, req.metadata), hit).attempt.void
         }
       }
 
-  // Identical HTTP requests share the store lookup as well as the upstream call.
-  // A request for the store of another `Cache` is not for this one.
+  // Each request owns its lookup. Only HTTP misses participate in singleflight.
   override def apply(req: RPCRequest): ResponseStream =
-    if req.store.isDefined then inner(req)
-    else if req.transport == Transport.Http && hasUniqueIds(req.body.toList) then
-      handleHttpMisses(req, req.body.values, lookup = true)
-    else readThenForward(req)
-
-  private def readThenForward(req: RPCRequest): ResponseStream =
-    // Duplicate caller IDs cannot correlate out-of-order replies. Use distinct IDs just for this lookup.
-    val lookups = req.body.values.zipWithIndex.map((wr, i) => wr -> wr.copy(id = RequestID.Num(i)))
-    readCache(lookups.map(_._2), req.metadata).respond { entries =>
-      val (hits, misses) = lookups.toList.partitionMap { (wr, lookup) =>
-        entries
-          .get(lookup.id)
-          .map(hit => wr -> hit.replay(wr.id, bufferLimit))
-          .toLeft(wr)
+    val lookups = req.body.toList.map(wr => wr -> Key.from(wr, req.metadata))
+    readCache(lookups.map(_._2).distinct).respond { entries =>
+      val (hits, misses) = lookups.partitionMap { (wr, key) =>
+        entries.get(key).filter(readable).map(hit => wr -> hit.response.replay(wr.id)).toLeft(wr)
       }
 
-      val cached = instruments.recordCacheOutcome(hits.map(_._1), CacheOutcome.Hit, nameAttribute).thenRespond {
+      def cached = instruments.recordCacheOutcome(hits.map(_._1), CacheOutcome.Hit, nameAttribute).thenRespond {
         ResponseStream.concat(hits.map(_._2))
       }
-      cached ++ NonEmptyList.fromList(misses).fold(ResponseStream.empty) { batch =>
-        if req.transport == Transport.Http then handleHttpMisses(req, batch, lookup = false)
-        else
+      NonEmptyList.fromList(misses) match
+        case None                                           => cached
+        case Some(batch) if req.transport == Transport.Http =>
+          val upstream = handleHttpMisses(req, batch)
+          if hits.isEmpty then upstream else ResponseStream.merge(List(cached, upstream))
+        case Some(batch) =>
           val body = if batch.tail.isEmpty then RequestBody.single(batch.head) else RequestBody.multiple(batch)
-          instruments
+          cached ++ instruments
             .recordCacheOutcome(misses, CacheOutcome.Miss, nameAttribute)
             .thenRespond(writeThrough(req.withBody(body)))
-      }
     }
 
-  private def handleHttpMisses(
-      req: RPCRequest,
-      missList: NonEmptyList[WireRequest],
-      lookup: Boolean
-  ): ResponseStream =
+  private def handleHttpMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): ResponseStream =
     val items = missList.toList
     // Duplicate JSON-RPC IDs within the same batch make response-to-request correlation ambiguous;
     // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
@@ -136,41 +110,24 @@ class Cached private (
         else req.withBody(RequestBody.multiple(wrs))
 
       val byId    = items.map(wr => wr.id -> wr).toMap
-      val keyById = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
-      def save(id: RequestID, bytes: Array[Byte], ctx: IDContext.Found, upstream: Option[String]) =
-        storeIfEnabled(keyById(id), bytes, ctx, upstream)
+      val keyById = items.map(wr => wr.id -> Key.from(wr, req.metadata)).toMap
 
       // Only one subscription per key can make progress while this batch writes an object.
       val leaders    = items.distinctBy(wr => keyById(wr.id))
       val duplicates =
         if leaders.size == items.size then Map.empty[Key, List[WireRequest]]
         else items.groupBy(wr => keyById(wr.id)).view.mapValues(_.tail).toMap
-      val flights = router.run(leaders.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
-        val read = if lookup then readCache(jobs.map(job => byId(job.id)), req.metadata)
-        else IO.pure(Map.empty[RequestID, Collected])
-        val misses = read.flatMap { entries =>
-          jobs.toList.traverseFilter { job =>
-            entries.get(job.id) match
-              case Some(hit) =>
-                (instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Hit, nameAttribute) *>
-                  job.complete(hit)).as(None)
-              case None =>
-                instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Miss, nameAttribute).as(Some(job))
-          }
-        }
-        // During lookup every key matters. Once hits complete, only the misses keep the upstream alive.
-        FlightRouter.whileSubscribed(jobs)(misses).flatMap { remaining =>
-          remaining.flatMap(NonEmptyList.fromList).traverse_ { targets =>
-            FlightRouter.route(
-              targets,
-              inner(reqFor(targets.map(t => byId(t.id)))),
-              bufferLimit.bytes,
-              shouldStore,
-              save,
-              maxBufferBytes = bufferLimit.bytes
-            )
-          }
-        }
+      val flights = router.run(leaders.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { targets =>
+        val calls = targets.map(t => byId(t.id))
+        instruments.recordCacheOutcome(calls.toList, CacheOutcome.Miss, nameAttribute) *>
+          FlightRouter.route(
+            targets,
+            inner(reqFor(calls)),
+            bufferLimit.bytes,
+            shouldStore,
+            hit => save(keyById(hit.id.value), hit),
+            maxBufferBytes = bufferLimit.bytes
+          )
       }
       flights.respond { results =>
         def response(w: WireRequest, result: Result[RequestID, ResponseStream]): ResponseStream = result match
@@ -186,20 +143,15 @@ class Cached private (
           duplicates.getOrElse(keyById(leader.id), Nil) match
             case Nil  => stream
             case rest =>
-              val ids = rest.map(_.id)
               instruments.recordCacheOutcome(rest, CacheOutcome.Coalesced, nameAttribute).thenRespond {
-                stream.replayForDuplicates(leader.id, ids, bufferLimit) {
-                  val error =
-                    JrpcErrors.internalError(s"batch replay exceeded maxResponseBufferBytes=${bufferLimit.bytes}")
-                  ResponseStream.errors(ids, error)
-                }
+                router.replayDuplicates(stream, leader.id, rest.map(_.id))
               }
         })
       }
 
   override def healthCheck: Check = inner.healthCheck
 
-  override def dependencies: Map[String, Remote] = Map("cached" -> inner, "store" -> store)
+  override def dependencies: Map[String, Remote] = Map("cached" -> inner)
 
 object Cached:
 
@@ -208,12 +160,13 @@ object Cached:
 
   def resource(
       inner: Remote,
-      store: Remote,
+      store: StoreStrategy,
       ttl: FiniteDuration,
       name: String,
       instruments: Instruments = Instruments.noop,
       bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Resource[IO, Cached] =
-    FlightRouter
-      .resource[Key](bufferLimit)
-      .map(router => new Cached(inner, store, ttl, name, instruments, bufferLimit, router))
+    for
+      _      <- Resource.eval(IO.fromEither(RemoteDesc.Cache.validateTtl(ttl).leftMap(new IllegalArgumentException(_))))
+      router <- FlightRouter.resource[Key](bufferLimit)
+    yield new Cached(inner, store, ttl, name, instruments, bufferLimit, router)

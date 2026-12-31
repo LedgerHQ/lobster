@@ -56,7 +56,6 @@ import (
 	DelegatesToChild:    "info"
 	AnyOfChildren:       "medium"
 	Configurable:        "high"
-	BuiltIn:             "high"
 	ResolvedAtBuildTime: "muted"
 }
 

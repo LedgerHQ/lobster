@@ -8,11 +8,11 @@ import cats.effect.IO
 import lobster.desc.FrontendDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.RemoteDesc
+import lobster.desc.StoreBackpressureDesc
+import lobster.desc.StoreDesc
 import lobster.desc.StoreStrategyDesc
 import lobster.desc.TopologyDesc
 import lobster.remotes.Cached
-import lobster.remotes.Instrumented
-import lobster.remotes.Layer
 import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
@@ -122,9 +122,14 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       backends = Map(
         "ep1"    -> ep1,
         "ep2"    -> ep2,
-        "mem"    -> RemoteDesc.Store("mem", StoreStrategyDesc.Memory(1024L)),
-        "cacheA" -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), ttl = 10.seconds, name = "cache-a", RemoteDesc.Ref("mem")),
-        "cacheB" -> RemoteDesc.Cache(RemoteDesc.Ref("ep2"), ttl = 60.seconds, name = "cache-b", RemoteDesc.Ref("mem"))
+        "cacheA" -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), ttl = 10.seconds, name = "cache-a", "mem"),
+        "cacheB" -> RemoteDesc.Cache(RemoteDesc.Ref("ep2"), ttl = 60.seconds, name = "cache-b", "mem")
+      ),
+      stores = Map(
+        "mem" -> StoreDesc(
+          StoreStrategyDesc.Memory(1024L),
+          Some(StoreBackpressureDesc(10))
+        )
       )
     )
 
@@ -137,32 +142,14 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("a Cache preserves wrappers and the name of the instrumented Store") {
+  test("a frontend cannot use a named store as a remote") {
     val topology = TopologyDesc(
-      frontends = Map("f" -> FrontendDesc(Uri.Path.unsafeFromString("/"), RemoteDesc.Ref("local"))),
-      backends = Map(
-        "ep1"     -> ep1,
-        "db"      -> RemoteDesc.Store("shared-memory", StoreStrategyDesc.Memory(1024L)),
-        "db-safe" -> RemoteDesc.OutlierDetection("db-safe", RemoteDesc.Ref("db")),
-        "shared"  -> RemoteDesc.Cache(RemoteDesc.Ref("ep1"), 1.hour, "shared", RemoteDesc.Ref("db-safe")),
-        "local"   -> RemoteDesc.Cache(
-          RemoteDesc.Ref("shared"),
-          5.seconds,
-          "local",
-          RemoteDesc.Store("local-memory", StoreStrategyDesc.Memory(1024L))
-        )
-      )
+      frontends = Map("f" -> FrontendDesc(Uri.Path.Root, RemoteDesc.Ref("db"))),
+      backends = Map.empty,
+      stores = Map("db" -> StoreDesc(StoreStrategyDesc.Memory(1024L)))
     )
-    MultiInterpreter(testMeter).runA(topology).use { resolved =>
-      IO {
-        val stores = resolved.http.values.toList.flatMap(f => collectCaches(f.remote)).map(_.store)
-        assertEquals(stores.map(_.getClass.getSimpleName), List("Instrumented", "OutlierDetection"))
-        val guarded = stores.flatMap(_.dependencies.get("guards"))
-        assertEquals(
-          (stores ++ guarded).collect { case db: Instrumented => (db.name, db.layer) },
-          List(("local-memory", Layer.Store), ("shared-memory", Layer.Store))
-        )
-      }
+    MultiInterpreter(testMeter).runA(topology).use(_ => IO.unit).attempt.map { result =>
+      assert(result.left.exists(_.getMessage.contains("Undefined reference: db")))
     }
   }
 }
