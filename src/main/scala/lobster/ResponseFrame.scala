@@ -309,12 +309,6 @@ package response {
           case Some((b @ ResponseFrame.Body(_, ctx: IDContext.Found), rest)) =>
             finishFound(Vector(b), ctx, streamedBytes, b.byteSize.toLong, headerEmitted, rest)
 
-          // A cache hit with the leader's original ID consists of an empty header and the stored slice.
-          case Some((ResponseFrame.BodyEnd(bytes, ctx: IDContext.Found), rest))
-              if headerEmitted && streamedBytes == 0 && ctx.value == expectedId && ctx.isValidFor(bytes.size) =>
-            val body = ResponseStream.replayBody(bytes, ctx.from, ctx.to, targetId)
-            ResponseStream.emitSeparately(body).pull.echo >> rest.drain.pull.echo
-
           case Some((end: ResponseFrame.BodyEnd, rest)) =>
             finishBodyEnd(Vector(end), end, streamedBytes, end.byteSize.toLong, headerEmitted, rest)
 

@@ -21,14 +21,17 @@ object Store:
       Key(call.method.value, call.params.filterNot(_.isNull), metadata)
 
   // Builds with the same format can read each other's entries during a rolling deployment.
-  val formatVersion: Int    = 1
+  val formatVersion: Int    = 2
   private val producer      = s"${BuildInfo.version}; sha=${BuildInfo.sha}"
   private val producerBytes = producer.getBytes(UTF_8)
 
-  final case class Entry(response: Materialized, writtenBy: String = producer):
+  sealed trait Hit:
+    def response: ResponseStream.Stored
     def valid: Boolean = response.valid
-    def bodySize: Int  = response.bytes.size
-    def weight: Long   = bodySize.toLong + response.upstream.fold(0L)(name => 2L * name.length)
+    def bodySize: Int  = response.bodySize
+
+  final case class Entry(response: Materialized, writtenBy: String = producer) extends Hit:
+    def weight: Long = bodySize.toLong + response.upstream.fold(0L)(name => 2L * name.length)
 
     // A slice into a batch must not keep the rest of the batch alive in memory.
     def compact: Entry =
@@ -42,49 +45,59 @@ object Store:
 
   object Entry:
     private val Magic          = 0x4c425354 // LBST
-    private val FixedBytes     = 7 * Integer.BYTES
+    private val FixedBytes     = 5 * Integer.BYTES
     private val MaxHeaderBytes = 64 * 1024
 
     def maxEncodedSize(bodyLimit: Long): Long = bodyLimit + MaxHeaderBytes
 
-    // Big-endian: magic, format, body size, ID start/end, producer size, upstream size (-1 = absent).
-    // The two UTF-8 strings precede the unmodified JSON. ID positions are relative to that JSON.
+    // Big-endian: magic, format, body size, producer size, upstream size (-1 = absent).
+    // The two UTF-8 strings precede a JSON object without the top-level ID.
     private def encode(entry: Entry): Option[Chunk[Byte]] =
       val response = entry.response
       val build    = if entry.writtenBy eq producer then producerBytes else entry.writtenBy.getBytes(UTF_8)
       val name     = response.upstream.map(_.getBytes(UTF_8))
       val size     = FixedBytes.toLong + build.length + name.fold(0)(_.length)
-      Option.when(entry.valid && build.nonEmpty && size <= MaxHeaderBytes && size + entry.bodySize <= Int.MaxValue) {
+      Option.when(build.nonEmpty && size <= MaxHeaderBytes && size + entry.bodySize <= Int.MaxValue && entry.valid) {
         val header = ByteBuffer.allocate(size.toInt)
         header.putInt(Magic).putInt(formatVersion).putInt(entry.bodySize)
-        header.putInt(response.bounds._1).putInt(response.bounds._2)
         header.putInt(build.length).putInt(name.fold(-1)(_.length)).put(build)
         name.foreach(bytes => header.put(bytes))
         Chunk.array(header.array()) ++ response.bytes
       }
 
-    /**
-     * Unsupported or malformed entries are misses. Never scan or copy the JSON on a hit.
-     */
+    // Unknown formats are misses. Keep a view of the original bytes for replay.
     def decode(value: Array[Byte], bodyLimit: Long): Option[Entry] =
-      val input = ByteBuffer.wrap(value)
-      if value.length < FixedBytes || input.getInt() != Magic || input.getInt() != formatVersion then None
+      header(ByteBuffer.wrap(value), bodyLimit)
+        .filter(_.encodedSize == value.length)
+        .map { h =>
+          Entry(Materialized(Chunk.array(value, h.size, h.bodySize), h.upstream), h.build)
+        }
+        .filter(_.valid)
+
+    private[remotes] final case class Header(
+        size: Int,
+        bodySize: Int,
+        upstream: Option[String],
+        build: String
+    ):
+      def encodedSize: Int = size + bodySize
+
+    private[remotes] def header(input: ByteBuffer, bodyLimit: Long): Option[Header] =
+      val available = input.remaining()
+      if available < FixedBytes || input.getInt() != Magic || input.getInt() != formatVersion then None
       else
         val bodySize  = input.getInt()
-        val from      = input.getInt()
-        val to        = input.getInt()
         val buildSize = input.getInt()
         val nameSize  = input.getInt()
         val offset    = FixedBytes.toLong + buildSize + nameSize.max(0)
-        if buildSize > 0 && nameSize >= -1 && offset <= MaxHeaderBytes && offset + bodySize == value.length &&
-          bodySize <= bodyLimit && from < to && IDContext.validBounds(from, to, bodySize)
+        if buildSize > 0 && nameSize >= -1 && offset <= MaxHeaderBytes && offset <= available && offset + bodySize <= Int.MaxValue &&
+          bodySize > 2 && bodySize <= bodyLimit
         then
           val decoder = UTF_8.newDecoder()
           try
-            val build = decoder.decode(ByteBuffer.wrap(value, FixedBytes, buildSize)).toString
-            val name  = Option.when(nameSize >= 0)(
-              decoder.decode(ByteBuffer.wrap(value, FixedBytes + buildSize, nameSize)).toString
-            )
-            Some(Entry(Materialized(Chunk.array(value, offset.toInt, bodySize), (from, to), name), build))
+            val build = decoder.decode(input.slice(input.position(), buildSize)).toString
+            val name  =
+              Option.when(nameSize >= 0)(decoder.decode(input.slice(input.position() + buildSize, nameSize)).toString)
+            Some(Header(offset.toInt, bodySize, name, build))
           catch case _: CharacterCodingException => None
         else None

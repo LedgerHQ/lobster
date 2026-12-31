@@ -51,7 +51,7 @@ object ResponseStream:
   ):
     def upstream: Option[String] = frames.headOption.flatMap(_.upstreamName)
 
-    def materialize: Materialized = Materialized(frameBytes(frames), (id.from, id.to), upstream)
+    def materialize: Option[Materialized] = CacheBody(frameBytes(frames), id).map(Materialized(_, upstream))
 
     /**
      * Read-only: the array can be shared with replay and the original response.
@@ -80,33 +80,30 @@ object ResponseStream:
   def errors(ids: List[RequestID], error: JrpcError): ResponseStream =
     errors(ids, error, ErrorSource.Lobster(error.message))
 
+  sealed trait Stored:
+    def upstream: Option[String]
+    def bodySize: Int
+    def valid: Boolean = bodySize > 2
+    // Replace only the opening brace. No stored position participates in the splice.
+    final def replay(id: RequestID): ResponseStream =
+      val token = ResponseFrame.idTokenBytes(id)
+      if !valid || bodySize.toLong + token.length + 1 > Int.MaxValue then Stream.raiseError[IO](invalid)
+      else
+        val bytes = Chunk.singleton('{'.toByte) ++ Chunk.array(token) ++ Chunk.singleton(','.toByte)
+        val ctx   = IDContext(id, 1, 1 + token.length)
+        replayWith(ResponseFrame.Header(bytes, ctx, upstream), ctx)
+
+    protected def replayWith(header: ResponseFrame.Header, ctx: IDContext.Found): ResponseStream
+
   /**
-   * One complete response. Bounds are relative to the JSON slice, even when it shares a storage buffer.
+   * A complete JSON object without the top-level request ID.
    */
-  final case class Materialized(bytes: Chunk[Byte], bounds: (Int, Int), upstream: Option[String] = None):
-    def valid: Boolean = IDContext.validBounds(bounds._1, bounds._2, bytes.size) && bounds._1 < bounds._2
+  final case class Materialized(bytes: Chunk[Byte], upstream: Option[String] = None) extends Stored:
+    def bodySize: Int           = bytes.size
+    override def valid: Boolean = super.valid && bytes(0) == '{' && bytes(bodySize - 1) == '}'
 
-    private[response] def framesFor(id: RequestID): List[ResponseFrame] =
-      ResponseFrame.Header(Chunk.empty, IDContext.Absent, upstream) :: replayBody(bytes, bounds._1, bounds._2, id)
-
-    def replay(id: RequestID): ResponseStream =
-      if valid then emitSeparately(framesFor(id)) else Stream.raiseError[IO](invalid)
-
-  // Keep the ID in its own frame so another subscriber can replace just that token.
-  private[response] def replayBody(bytes: Chunk[Byte], from: Int, to: Int, id: RequestID): List[ResponseFrame] =
-    val token = ResponseFrame.idTokenBytes(id)
-    val ctx   = IDContext(id, from, from + token.length)
-    if ResponseFrame.matchesId(bytes, from, to, token) then List(ResponseFrame.BodyEnd(bytes, ctx))
-    else
-      List(
-        ResponseFrame.Body(bytes.take(from), IDContext.Absent),
-        ResponseFrame.Body(Chunk.array(token), ctx),
-        ResponseFrame.BodyEnd(bytes.drop(to), ctx)
-      )
-
-  // The wire encoder coalesces frames in the same chunk, including batch punctuation.
-  private[response] def emitSeparately(frames: List[ResponseFrame]): Stream[fs2.Pure, ResponseFrame] =
-    Stream.emits(frames).flatMap(f => Stream.emit(f))
+    protected def replayWith(header: ResponseFrame.Header, ctx: IDContext.Found): ResponseStream =
+      Stream.emit(header) ++ Stream.emit(ResponseFrame.BodyEnd(bytes.drop(1), ctx))
 
   def concat(all: List[ResponseStream]): ResponseStream = Stream.emits(all).flatMap(checked)
 

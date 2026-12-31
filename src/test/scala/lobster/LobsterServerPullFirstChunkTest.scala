@@ -39,24 +39,20 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
 
   private def bytes(s: String): Chunk[Byte] = Chunk.array(s.getBytes("UTF-8"))
 
-  test("HTTP sends a cached prefix, replacement ID and suffix as separate chunks backed by the stored value") {
-    val prefix = """{"result":"""" + ("x" * 65536) + "\","
-    val suffix = """, "jsonrpc":"2.0"}"""
-    val json   = prefix + "\"id\":7" + suffix
+  test("HTTP sends the caller ID and the rest of the stored object as separate chunks") {
+    val json   = """{"result":"""" + ("x" * 65536) + """", "jsonrpc":"2.0"}"""
     val stored = ("header" + json).getBytes("UTF-8")
     val hit    =
-      ResponseStream.Materialized(Chunk.array(stored, 6, json.length), (prefix.length, prefix.length + 6), Some("node"))
+      ResponseStream.Materialized(Chunk.array(stored, 6, json.length), Some("node"))
     val replay = hit.replay(RequestID.Txt("new"))
     for
       response <- DeferredResponse.ok(replay.encode(Shape.Single))(using jsonBytesEncoder)
       chunks   <- response.body.chunks.compile.toList
     yield
-      assertEquals(chunks.map(_.size), List(prefix.length, 10, suffix.length))
-      assert(chunks.head.toArraySlice.values eq stored)
-      assertEquals(chunks.head.toArraySlice.offset, 6)
-      assertEquals(chunks(1), bytes("\"id\":\"new\""))
+      assertEquals(chunks.map(_.size), List(12, json.length - 1))
+      assertEquals(chunks.head, bytes("{\"id\":\"new\","))
       assert(chunks.last.toArraySlice.values eq stored)
-      assertEquals(chunks.last.toArraySlice.offset, 6 + prefix.length + 6)
+      assertEquals(chunks.last.toArraySlice.offset, 7)
   }
 
   test("pullFirstChunk waits for the first chunk, then streams the tail without prefetching") {

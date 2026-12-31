@@ -46,11 +46,15 @@ final class Memory private (
             val ttl    = stored.expiry.timeLeft.toNanos
             if ttl <= 0 then Result.Skipped("expired")
             else
-              val weight = Memory.weight(key, stored.entry)
-              if weight > capacity || weight > Int.MaxValue then Result.Skipped("capacity")
-              else
-                entries.put(key, Memory.Expiring(stored.entry.compact, Duration.ofNanos(ttl), weight.toInt))
-                Result.Stored
+              stored.entry match
+                case None        => Result.Skipped("invalid")
+                case Some(entry) =>
+                  val weight = Memory.weight(key, entry)
+                  if weight > capacity || weight > Int.MaxValue then Result.Skipped("capacity")
+                  else if !entry.valid then Result.Skipped("invalid")
+                  else
+                    entries.put(key, Memory.Expiring(entry.compact, Duration.ofNanos(ttl), weight.toInt))
+                    Result.Stored
           }
       })
     }

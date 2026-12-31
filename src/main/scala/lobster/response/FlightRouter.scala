@@ -22,10 +22,13 @@ import lobster.core.Singleflight.Result
  * Each subscriber receives an opaque response with its own request ID.
  */
 final class FlightRouter[K] private (
-    flights: Singleflight[K, RequestID, ResponseFrame],
+    flights: Singleflight[K, RequestID, FlightRouter.Item],
     bufferLimit: ResponseBufferLimit
 ):
-  def run(requests: List[Singleflight.Request[K, RequestID]])(
+  def run(
+      requests: List[Singleflight.Request[K, RequestID]],
+      duplicates: Map[K, List[RequestID]] = Map.empty[K, List[RequestID]]
+  )(
       produce: NonEmptyList[FlightRouter.Target] => IO[Unit]
   ): Resource[IO, List[Result[RequestID, ResponseStream]]] =
     flights
@@ -35,12 +38,36 @@ final class FlightRouter[K] private (
       }
       .map { results =>
         results.zip(requests).map {
-          case (Result.Fill(s), _)               => Result.Fill(ResponseStream.wrap(s))
+          case (Result.Fill(s), req) =>
+            Result.Fill(subscribe(s, req.meta, req.meta, duplicates.getOrElse(req.key, Nil)))
           case (Result.Joined(expected, s), req) =>
-            Result.Joined(expected, ResponseStream.wrap(s.through(rewriteId[IO](expected, req.meta, bufferLimit))))
+            Result.Joined(expected, subscribe(s, expected, req.meta, duplicates.getOrElse(req.key, Nil)))
           case (Result.Bypass, _) => Result.Bypass
         }
       }
+
+  // All subscribers share the ID-free hit and replay it with their own IDs.
+  private def subscribe(
+      items: Stream[IO, FlightRouter.Item],
+      expected: RequestID,
+      id: RequestID,
+      duplicates: List[RequestID]
+  ): ResponseStream =
+    ResponseStream.wrap(items.pull.uncons1.flatMap {
+      case Some((hit: ResponseStream.Stored, _)) =>
+        ResponseStream.raw(ResponseStream.concat((id :: duplicates).map(hit.replay))).pull.echo
+      case Some((first: ResponseFrame, tail)) =>
+        val frames = Stream.emit(first) ++ tail.collect { case frame: ResponseFrame => frame }
+        val live   = if expected == id then frames else frames.through(rewriteId[IO](expected, id, bufferLimit))
+        ResponseStream.raw(replayDuplicates(ResponseStream.wrap(live), id, duplicates)).pull.echo
+      case None => Pull.done
+    }.stream)
+
+  def replayDuplicates(stream: ResponseStream, id: RequestID, duplicates: List[RequestID]): ResponseStream =
+    stream.replayForDuplicates(id, duplicates, bufferLimit) {
+      val error = JrpcErrors.internalError(s"batch replay exceeded maxResponseBufferBytes=${bufferLimit.bytes}")
+      ResponseStream.errors(duplicates, error)
+    }
 
 /**
  * Total, pure Mealy state machine and fs2 [[Pipe]] scanner that demultiplexes an upstream
@@ -52,14 +79,15 @@ final class FlightRouter[K] private (
  */
 object FlightRouter:
 
+  private[response] type Item = ResponseFrame | ResponseStream.Stored
+
   def resource[K](bufferLimit: ResponseBufferLimit): Resource[IO, FlightRouter[K]] =
     Singleflight
-      .resource[K, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame])
+      .resource[K, RequestID, Item](ReplayTopic.create[Item])
       .map(new FlightRouter(_, bufferLimit))
 
-  final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame]):
-    def complete(response: ResponseStream.Materialized): IO[Unit] =
-      response.framesFor(id).traverse_(writer.publish) *> writer.complete
+  final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[Item]):
+    def complete(response: ResponseStream.Stored): IO[Unit] = writer.publish(response) *> writer.complete
 
   /**
    * Per-target byte/cache tracking while streaming a non-error result object.

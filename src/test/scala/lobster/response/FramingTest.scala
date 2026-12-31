@@ -157,15 +157,21 @@ class FramingTest extends munit.CatsEffectSuite:
     }
   }
 
-  test("a cache hit with the same ID reuses the stored bytes") {
-    val ctx = Fixtures.idContextOf(bytes, id)
-    val hit = ResponseStream.Materialized(Chunk.array(bytes), (ctx.from, ctx.to)).replay(id)
-    hit.encode(Shape.Single).compile.lastOrError.map(chunk => assert(chunk.toArraySlice.values eq bytes))
+  private val stored = """{"jsonrpc":"2.0","result":42}""".getBytes("UTF-8")
+
+  test("cache fills reject shifted, partial and nested ID slices before removal") {
+    val json = """{"result":{"id":7},"id":72}""".getBytes("UTF-8")
+    val from = json.length - 8
+    val to   = json.length - 1
+    List((11, 17), (from - 1, to), (from + 1, to), (from, to - 1), (from, to + 1)).foreach { (start, stop) =>
+      val ctx = IDContext(RequestID.Num(72), start, stop)
+      val hit = new ResponseStream.Collected(Vector(ResponseFrame.BodyEnd(Chunk.array(json), ctx)), ctx)
+      assertEquals(hit.materialize, None)
+    }
   }
 
   test("a replay interrupted after the prefix cannot count as a successful response") {
-    val ctx       = Fixtures.idContextOf(bytes, id)
-    val hit       = ResponseStream.Materialized(Chunk.array(bytes), (ctx.from, ctx.to), Some("node"))
+    val hit       = ResponseStream.Materialized(Chunk.array(stored), Some("node"))
     val replay    = hit.replay(RequestID.Num(99))
     val truncated = TestStream(TestStream.inspect(replay).takeThrough(_.bytes.isEmpty))
     for
@@ -174,22 +180,21 @@ class FramingTest extends munit.CatsEffectSuite:
       ended <- truncated.encode(Shape.Single).compile.drain.attempt
       full  <- replay.collectSuccessful(1024).compile.lastOrError
     yield
-      assertEquals(first, Chunk.array(bytes, 0, ctx.from))
+      assertEquals(new String(first.toArray, "UTF-8"), "{\"id\":99,")
       assertEquals(saved, Nil)
       assert(ended.isLeft)
       assertEquals(full.upstream, Some("node"))
-      assertEquals(full.id, IDContext(RequestID.Num(99), ctx.from, ctx.from + 7))
+      assertEquals(full.id, IDContext(RequestID.Num(99), 1, 8))
   }
 
-  test("batch replay shares both slices when the first subscriber keeps the original ID") {
-    val ctx   = Fixtures.idContextOf(bytes, id)
-    val hit   = ResponseStream.Materialized(Chunk.array(bytes), (ctx.from, ctx.to))
+  test("batch replay shares the same stored bytes after each ID") {
+    val hit   = ResponseStream.Materialized(Chunk.array(stored))
     val batch =
       hit.replay(id).replayForDuplicates(id, List(RequestID.Num(99)), ResponseBufferLimit.default)(ResponseStream.empty)
     batch.encode(Shape.Multiple).compile.toList.map { parts =>
-      val shared = parts.map(_.toArraySlice).filter(_.values eq bytes)
-      assertEquals(shared.map(_.size), List(bytes.length, ctx.from, bytes.length - ctx.to))
-      val original = new String(bytes, "UTF-8")
+      val shared = parts.map(_.toArraySlice).filter(_.values eq stored)
+      assertEquals(shared.map(_.size), List(stored.length - 1, stored.length - 1))
+      val original = """{"id":1,"jsonrpc":"2.0","result":42}"""
       val changed  = original.replace("\"id\":1", "\"id\":99")
       assertEquals(new String(Chunk.concat(parts).toArray, "UTF-8"), s"[$original,$changed]")
     }

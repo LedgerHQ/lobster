@@ -426,7 +426,9 @@ All caches that reference the same store share entries. The cache that writes an
 On a cache hit, `X-Lobster-Upstream` identifies the original endpoint if the server enables the header.
 Each `Cache` still needs a unique `name` for metrics.
 The `Memory` strategy can evict entries before their TTL expires to stay within `maxBytes`.
-`Cache` skips errors, null results, and responses larger than `maxResponseBufferBytes`. On a hit, it replaces the ID without a JSON parse.
+`Cache` skips errors, null results, and responses larger than `maxResponseBufferBytes`.
+The cache removes the top-level `id` before storage. On a hit, it inserts the caller's `id` first without a JSON parse.
+Nested `id` fields in `result` stay intact.
 
 Within one `Cache`, identical concurrent HTTP requests share one store lookup and at most one upstream call.
 WebSocket requests do not share in-flight calls.
@@ -542,9 +544,9 @@ These metrics count operations that reach the storage strategy. The cache counte
 
 The counter and histogram include `operation` (`get` or `set`) and `outcome`. Only the counter includes `method` and the optional `reason`:
 
-- `get`: `hit` or `miss`. A miss means the strategy omitted the key (`not_returned`) or the stored ID bounds were `invalid`.
+- `get`: `hit` or `miss`. A miss means the strategy omitted the key (`not_returned`) or returned an invalid entry (`invalid`).
 - `set`: `success` after the store accepts the entry.
-- `skipped`: all slots were busy (`concurrency`), the entry `expired`, or the write exceeded `capacity`.
+- `skipped`: all slots were busy (`concurrency`), the entry was `invalid` or `expired`, or the write exceeded `capacity`.
 - `error`: the operation failed (`other`). A canceled operation reports `canceled`.
 
 For the store hit ratio, divide `get` hits by `get` hits plus misses.

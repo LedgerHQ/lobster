@@ -8,7 +8,6 @@ package remotes
 import cats.effect.IO
 import cats.effect.Outcome
 import cats.syntax.all.*
-import lobster.remotes.Store.Entry
 import lobster.remotes.Store.Key
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
@@ -45,7 +44,7 @@ private[remotes] final class StoreInstruments private (
     }
 
   // One observation per distinct lookup. All keys in a batch share the same elapsed time.
-  def read(keys: List[Key])(run: IO[Either[Result.Skipped, Map[Key, Entry]]]): IO[Map[Key, Entry]] =
+  def read[A <: Store.Hit](keys: List[Key])(run: IO[Either[Result.Skipped, Map[Key, A]]]): IO[Map[Key, A]] =
     IO.monotonic.flatMap { start =>
       observe(start, run) { (outcome, seconds) =>
         val lookup = outcome.flatten

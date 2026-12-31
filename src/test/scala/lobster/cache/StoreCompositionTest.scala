@@ -87,8 +87,8 @@ class StoreCompositionTest extends CatsEffectSuite:
   }
 
   test("Memory skips expired writes and entries whose upstream name exceeds the store budget") {
-    val bytes    = """{"id":1,"result":1}""".getBytes("UTF-8")
-    val response = ResponseStream.Materialized(Chunk.array(bytes), (1, 7))
+    val bytes    = """{"result":1}""".getBytes("UTF-8")
+    val response = ResponseStream.Materialized(Chunk.array(bytes))
     val entry    = Store.Entry(response)
     val key      = Store.Key("a", None)
     Memory.resource(StoreStrategyDesc.Memory(bytes.length.toLong)).use { memory =>
@@ -126,7 +126,7 @@ class StoreCompositionTest extends CatsEffectSuite:
     }
   }
 
-  test("Cache passes the original response array and upstream name through backpressure to the store") {
+  test("Cache retains the ID-free array and upstream name through backpressure") {
     val bytes = """{"jsonrpc":"2.0", "result": {"value": 42}, "id":1}""".getBytes("UTF-8")
     val node  = new Remote:
       override val healthCheck: Check            = Check.always
@@ -148,12 +148,12 @@ class StoreCompositionTest extends CatsEffectSuite:
               .toList
             replay <- client.process(batch(42 -> "a"))
           yield
-            assert(entry.response.bytes.toArraySlice.values eq bytes)
+            val saved = entry.response.bytes.toArraySlice
+            assertEquals(new String(saved.toArray, "UTF-8"), """{"jsonrpc":"2.0", "result": {"value": 42}}""")
             assertEquals(entry.response.upstream, Some("node"))
-            assertEquals(parts.size, 3)
-            assert(parts.head.toArraySlice.values eq bytes)
-            assertEquals(new String(parts(1).toArray, "UTF-8"), "\"id\":42")
-            assert(parts.last.toArraySlice.values eq bytes)
+            assertEquals(parts.size, 2)
+            assertEquals(new String(parts.head.toArray, "UTF-8"), "{\"id\":42,")
+            assert(parts.last.toArraySlice.values eq saved.values)
             assertEquals(replay.body.head.hcursor.get[Int]("id"), Right(42))
             assertEquals(replay.body.head.hcursor.downField("result").get[Int]("value"), Right(42))
         }
@@ -170,8 +170,8 @@ class StoreCompositionTest extends CatsEffectSuite:
         .collectSuccessful(1024)
         .compile
         .toList
-        .map(_.head.materialize)
-      _ = assert(first.bytes.toArraySlice.values eq bytes)
+        .map(_.head.materialize.getOrElse(fail("invalid first response")))
+      _ = assertEquals(new String(first.bytes.toArray, "UTF-8"), """{"result":1}""")
       _     <- store.put(key, StoredResponse(Store.Entry(first), 1.minute.fromNow))
       saved <- store.getAll(List(key)).map(_(key).response.bytes.toArraySlice)
     yield

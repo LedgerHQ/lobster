@@ -24,7 +24,7 @@ import scala.concurrent.duration.FiniteDuration
 /**
  * Wraps an inner [[Remote]], serving recent successful responses from a store and coalescing
  * concurrent identical HTTP misses via [[Singleflight]]:
- *   - Cache hits are served directly from the cache with caller `id` spliced (zero JSON re-parsing).
+ *   - Cache hits prepend the caller's `id` and reuse the stored JSON bytes.
  *   - On concurrent HTTP misses, [[FlightRouter]] shares one upstream response and rewrites
  *     the ID for each subscriber.
  *   - Setting `ttl = 0` skips storage and only deduplicates in-flight requests.
@@ -44,13 +44,13 @@ class Cached private (
   private val nameAttribute        = Attribute("remote.name", name)
   private val shouldStore: Boolean = ttl > Duration.Zero
 
-  private def readable(entry: Entry): Boolean = entry.valid && entry.bodySize <= bufferLimit.bytes
+  private def readable(entry: Store.Hit): Boolean = entry.bodySize <= bufferLimit.bytes && entry.valid
 
-  private def readCache(keys: => List[Key]): IO[Map[Key, Entry]] =
+  private def readCache(keys: => List[Key]): IO[Map[Key, Store.Hit]] =
     if !shouldStore then IO.pure(Map.empty)
     else
       store.healthCheck.get
-        .ifM(IO.defer(store.getAll(keys)), IO.pure(Map.empty[Key, Entry]))
+        .ifM(IO.defer(store.getAll(keys)), IO.pure(Map.empty[Key, Store.Hit]))
         .handleErrorWith(err =>
           warn(s"[cache $name] read failed, going upstream: ${err.getClass.getSimpleName}").as(Map.empty)
         )
@@ -60,7 +60,7 @@ class Cached private (
       val expiry = ttl.fromNow
       store.healthCheck.get.flatMap { healthy =>
         if !healthy then IO.unit
-        else store.put(key, StoredResponse(Entry(response.materialize), expiry))
+        else store.put(key, StoredResponse(response.materialize.map(Entry(_)), expiry))
       }
     }
 
@@ -124,9 +124,10 @@ class Cached private (
       val duplicates =
         if leaders.size == items.size then Map.empty[Key, List[WireRequest]]
         else items.groupBy(wr => keyById(wr.id)).view.mapValues(_.tail).toMap
-      val flights = router.run(leaders.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { jobs =>
+      val duplicateIds = duplicates.view.mapValues(_.map(_.id)).toMap
+      val flights = router.run(leaders.map(wr => Singleflight.Request(keyById(wr.id), wr.id)), duplicateIds) { jobs =>
         val read = if lookup then readCache(jobs.toList.map(job => keyById(job.id)))
-        else IO.pure(Map.empty[Key, Entry])
+        else IO.pure(Map.empty[Key, Store.Hit])
         val misses = read.flatMap { entries =>
           jobs.toList.traverseFilter { job =>
             entries.get(keyById(job.id)).filter(readable) match
@@ -158,21 +159,18 @@ class Cached private (
             instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute).thenRespond(stream)
           case Result.Bypass =>
             instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute).thenRespond {
-              writeThrough(reqFor(NonEmptyList.one(w)))
+              router.replayDuplicates(
+                writeThrough(reqFor(NonEmptyList.one(w))),
+                w.id,
+                duplicateIds.getOrElse(keyById(w.id), Nil)
+              )
             }
         ResponseStream.merge(leaders.zip(results).map { (leader, result) =>
           val stream = response(leader, result)
           duplicates.getOrElse(keyById(leader.id), Nil) match
             case Nil  => stream
             case rest =>
-              val ids = rest.map(_.id)
-              instruments.recordCacheOutcome(rest, CacheOutcome.Coalesced, nameAttribute).thenRespond {
-                stream.replayForDuplicates(leader.id, ids, bufferLimit) {
-                  val error =
-                    JrpcErrors.internalError(s"batch replay exceeded maxResponseBufferBytes=${bufferLimit.bytes}")
-                  ResponseStream.errors(ids, error)
-                }
-              }
+              instruments.recordCacheOutcome(rest, CacheOutcome.Coalesced, nameAttribute).thenRespond(stream)
         })
       }
 

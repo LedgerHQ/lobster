@@ -119,13 +119,12 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("WebSocket replay accepts an ID-last entry at the configured limit") {
-    val bytes  = """{"result":42,"id":0}""".getBytes("UTF-8")
-    val size   = bytes.length
-    val offset = size - 7
-    val store  = Memory.make(cacheDesc)
-    val calls  = AtomicInteger(0)
-    val cache  = Cached.resource(CountingMock(calls, 0), store, ttl, "lookup", bufferLimit = limit(size))
+  test("WebSocket replay inserts the caller ID at the configured limit") {
+    val bytes = """{"result":42}""".getBytes("UTF-8")
+    val size  = bytes.length + 7
+    val store = Memory.make(cacheDesc)
+    val calls = AtomicInteger(0)
+    val cache = Cached.resource(CountingMock(calls, 0), store, ttl, "lookup", bufferLimit = limit(size))
     (WsSession.make(), cache).tupled.use { (session, cached) =>
       for
         written <- IO.deferred[Unit]
@@ -133,7 +132,7 @@ class CachedTest extends munit.CatsEffectSuite {
         _ <- store.put(
           Store.Key.from(req.body.values.head, req.metadata),
           StoredResponse(
-            Store.Entry(ResponseStream.Materialized(Chunk.array(bytes), (offset, offset + 6))),
+            Store.Entry(ResponseStream.Materialized(Chunk.array(bytes))),
             ttl.fromNow
           )
         )
@@ -142,7 +141,7 @@ class CachedTest extends munit.CatsEffectSuite {
         assertEquals(calls.get(), 0)
         assertEquals(
           replies,
-          List(ResponseStream.Completion.Success(IDContext(RequestID.Num(9), offset, offset + 6), size.toLong))
+          List(ResponseStream.Completion.Success(IDContext(RequestID.Num(9), 1, 7), size.toLong))
         )
     }
   }
@@ -514,7 +513,7 @@ class CachedTest extends munit.CatsEffectSuite {
         yield
           assertEquals(counter.get(), 1)
           assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":42}""")
-          assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":42}""")
+          assertEquals(r2, """{"id":2,"jsonrpc":"2.0","result":42}""")
       }
     }
   }
@@ -1348,7 +1347,7 @@ class CachedTest extends munit.CatsEffectSuite {
     new StoreStrategy:
       export base.healthCheck
       export base.put
-      def getAll(keys: List[Store.Key]): IO[Map[Store.Key, Store.Entry]] =
+      def getAll(keys: List[Store.Key]): IO[Map[Store.Key, Store.Hit]] =
         first.getAndSet(false).ifM(IO.raiseError(RuntimeException("read failed")), base.getAll(keys))
   }
 
@@ -1570,11 +1569,9 @@ class CachedTest extends munit.CatsEffectSuite {
         getCalls      <- Ref.of[IO, Int](0)
         upstreamCalls <- Ref.of[IO, Int](0)
         reading       <- Deferred[IO, Unit]
-        populatedBytes = jsonResp(RequestID.Num(0), 99.asJson).noSpaces.getBytes("UTF-8")
-        populatedCtx   = Fixtures.idContextOf(populatedBytes, RequestID.Num(0))
-        entry          = Store
-          .Entry(ResponseStream.Materialized(Chunk.array(populatedBytes), (populatedCtx.from, populatedCtx.to)))
-        customCache = new StoreStrategy:
+        populatedBytes = """{"jsonrpc":"2.0","result":99}""".getBytes("UTF-8")
+        entry          = Store.Entry(ResponseStream.Materialized(Chunk.array(populatedBytes)))
+        customCache    = new StoreStrategy:
           export baseCache.healthCheck
           export baseCache.put
           def getAll(keys: List[Store.Key]) =
@@ -2703,11 +2700,11 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("an entry with invalid ID bounds counts as a miss") {
+  test("an empty cache body counts as a miss") {
     val store = Memory.make(cacheDesc)
     val calls = AtomicInteger(0)
     val req   = httpRequestOf(mkJrpcRequest("eth_blockNumber", 1))
-    val entry = Store.Entry(ResponseStream.Materialized(Chunk.empty, (1, 7)))
+    val entry = Store.Entry(ResponseStream.Materialized(Chunk.empty))
     Cached.resource(CountingMock(calls, 42), store, ttl, "lookup").use { cached =>
       for
         _      <- store.put(Store.Key.from(req.body.values.head, req.metadata), StoredResponse(entry, ttl.fromNow))
@@ -2757,7 +2754,7 @@ class CachedTest extends munit.CatsEffectSuite {
           }.toArray,
           "UTF-8"
         )
-        assertEquals(payload, """{"jsonrpc":"2.0","id":99,"result":"0x42"}""")
+        assertEquals(payload, """{"id":99,"jsonrpc":"2.0","result":"0x42"}""")
     }
   }
 

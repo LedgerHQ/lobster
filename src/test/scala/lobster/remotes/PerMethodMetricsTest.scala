@@ -267,7 +267,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
       .collect { meter =>
         Memory.resource(StoreStrategyDesc.Memory(1024), name = "shared", meter = meter).use { memory =>
           val key       = Store.Key("a", None)
-          val response  = ResponseStream.Materialized(Chunk.array("""{"id":1,"result":1}""".getBytes("UTF-8")), (1, 7))
+          val response  = ResponseStream.Materialized(Chunk.array("""{"result":1}""".getBytes("UTF-8")))
           val entry     = Store.Entry(response)
           val oversized = Store.Entry(response.copy(bytes = Chunk.array(new Array[Byte](1025))))
           for
