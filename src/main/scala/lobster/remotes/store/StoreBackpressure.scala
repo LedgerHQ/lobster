@@ -14,10 +14,7 @@ import lobster.remotes.StoreInstruments.Result
 /**
  * One slot per batch read or write. An asynchronous writer owns its slot until completion.
  */
-final class StoreBackpressure private (
-    val permit: Resource[IO, Boolean],
-    private[remotes] val continuation: Resource[IO, Unit]
-):
+final class StoreBackpressure private (val permit: Resource[IO, Boolean]):
   private[lobster] def read[A](run: IO[A]): IO[Either[Result.Skipped, A]] =
     permit.use {
       case true  => run.map(Right(_))
@@ -26,16 +23,12 @@ final class StoreBackpressure private (
 
 object StoreBackpressure:
   private[remotes] val saturated: Result.Skipped = Result.Skipped("concurrency")
-  val unlimited: StoreBackpressure               = StoreBackpressure(Resource.pure(true), Resource.unit)
+  val unlimited: StoreBackpressure               = StoreBackpressure(Resource.pure(true))
 
   def make(desc: Option[StoreBackpressureDesc]): IO[StoreBackpressure] = desc match
     case None        => IO.pure(unlimited)
     case Some(limit) =>
       IO.fromEither(limit.validate.left.map(new IllegalArgumentException(_))) *>
         Semaphore[IO](limit.maxConcurrent.toLong).map { slots =>
-          // A response already in progress cannot fall back upstream. Wait for its next read slot.
-          StoreBackpressure(
-            Resource.make(slots.tryAcquire)(acquired => IO.whenA(acquired)(slots.release)),
-            slots.permit
-          )
+          StoreBackpressure(Resource.make(slots.tryAcquire)(acquired => IO.whenA(acquired)(slots.release)))
         }

@@ -81,7 +81,7 @@ class PostgresqlTest extends munit.CatsEffectSuite:
   private def put(store: StoreStrategy, k: Key, value: Entry = entry, ttl: FiniteDuration = 1.minute): IO[Unit] =
     IO.defer(store.put(k, StoredResponse(value, ttl.fromNow)))
 
-  private def hit(store: StoreStrategy, k: Key): IO[Store.Hit] =
+  private def hit(store: Postgresql, k: Key): IO[Entry] =
     eventually(store.getAll(List(k)))(_.contains(k)).map(_(k))
 
   test("store metrics follow the queued write through SQL completion, timeout and failure") {
@@ -211,13 +211,10 @@ class PostgresqlTest extends munit.CatsEffectSuite:
         val suffix = parts.last.toArraySlice
         assert(suffix.offset > 1) // The stored header precedes the JSON in the same BYTEA.
         assertEquals(new String(parts.head.toArray, UTF_8), "{\"id\":99,")
-        saved match
-          case e: Entry =>
-            assertEquals(
-              new String(e.response.bytes.toArray, UTF_8),
-              """{"jsonrpc":"2.0", "result": {"label":"é", "value": 1.00}}"""
-            )
-          case _: Store.PagedHit => fail("small response was paged")
+        assertEquals(
+          new String(saved.response.bytes.toArray, UTF_8),
+          """{"jsonrpc":"2.0", "result": {"label":"é", "value": 1.00}}"""
+        )
         assertEquals(saved.response.upstream, Some("node"))
         assertEquals(replay.upstream, saved.response.upstream)
         assertEquals(
@@ -227,70 +224,61 @@ class PostgresqlTest extends munit.CatsEffectSuite:
     }
   }
 
-  test("a slow cache hit releases the only connection and finishes the old generation after replacement") {
+  test("a large hit releases the only slot and connection before the client consumes the body") {
     val json    = "{\"result\":\"" + ("x" * (3 * 1024 * 1024)) + "\"}"
     val large   = Entry(ResponseStream.Materialized(Chunk.array(json.getBytes(UTF_8))))
     val request = CachedTest.httpRequestOf(Fixtures.mkJrpcRequest(key.method, 99))
-    fresh.use { pg =>
-      open(pg.copy(maxConns = 1)).use { store =>
-        Cached.resource(Deny, store, 1.minute, "cache").use { cache =>
-          for
-            _     <- put(store, key, large)
-            _     <- hit(store, key)
-            parts <- cache(request)
-              .encode(Shape.Single)
-              .zipWithIndex
-              .evalTap {
-                case (chunk, 1L) =>
-                  assert(chunk.size <= 1024 * 1024, s"first chunk: ${chunk.size}")
-                  (put(store, key) *> eventually(store.getAll(List(key)))(_.get(key).contains(entry)))
-                    .timeout(3.seconds)
-                    .void
-                case _ => IO.unit
-              }
-              .map(_._1)
-              .compile
-              .toList
-          yield assertEquals(new String(Chunk.concat(parts).toArray, UTF_8), "{\"id\":99," + json.drop(1))
-        }
+    val limited = for
+      pg    <- fresh
+      limit <- Resource.eval(StoreBackpressure.make(Some(StoreBackpressureDesc(1))))
+      store <- Postgresql.resource("db", pg.copy(maxConns = 1), backpressure = limit)
+      _     <- Resource.eval(eventually(store.healthCheck.get)(identity))
+    yield store
+    limited.use { store =>
+      Cached.resource(Deny, store, 1.minute, "cache").use { cache =>
+        for
+          _     <- put(store, key, large)
+          _     <- hit(store, key)
+          parts <- cache(request)
+            .encode(Shape.Single)
+            .zipWithIndex
+            .evalTap {
+              case (_, 0L) =>
+                (put(store, key) *> eventually(store.getAll(List(key)))(_.get(key).contains(entry)))
+                  .timeout(3.seconds)
+                  .void
+              case _ => IO.unit
+            }
+            .map(_._1)
+            .compile
+            .toList
+        yield assertEquals(new String(Chunk.concat(parts).toArray, UTF_8), "{\"id\":99," + json.drop(1))
       }
     }
   }
 
-  test("losing the next page after HTTP output starts fails the response without a second upstream reply") {
-    val calls   = AtomicInteger(0)
-    val large   = sizedEntry(2 * 1024 * 1024)
-    val request = CachedTest.httpRequestOf(Fixtures.mkJrpcRequest(key.method, 123))
+  test("a response larger than 1 MiB occupies one row with the complete encoded entry") {
+    val large = sizedEntry(2 * 1024 * 1024)
     fresh.use { pg =>
-      open(pg.copy(maxConns = 1)).use { store =>
-        Cached.resource(CachedTest.CountingMock(calls, 42), store, 1.minute, "cache").use { cache =>
-          for
-            _     <- put(store, key, large)
-            _     <- hit(store, key)
-            parts <- cache(request)
-              .encode(Shape.Single)
-              .zipWithIndex
-              .evalTap {
-                case (_, 1L) =>
-                  connection.use(c =>
-                    run(c, s"""UPDATE "${pg.table}" SET expires_at = now() WHERE key NOT LIKE '%:%'""")
-                  ) *> store.cleanUp
-                case _ => IO.unit
-              }
-              .attempt
-              .compile
-              .toList
-            _ <- put(store, key)
-            _ <- eventually(store.getAll(List(key)))(_.get(key).contains(entry))
-          yield
-            assertEquals(parts.map(_.isRight), List(true, true, false))
-            assertEquals(calls.get(), 0)
-        }
+      open(pg).use { store =>
+        for
+          _     <- put(store, key, large)
+          found <- hit(store, key)
+          _     <- connection.use { c =>
+            IO.blocking(Using.resource(c.createStatement()) { s =>
+              val rows = s.executeQuery(s"""SELECT value FROM "${pg.table}"""")
+              assert(rows.next())
+              val value = rows.getBytes(1)
+              assert(!rows.next(), "expected one row per cache key")
+              assertEquals(Entry.decode(value, large.bodySize.toLong), Some(large))
+            })
+          }
+        yield assertEquals(found, large)
       }
     }
   }
 
-  test("a batch replays a paged hit twice with independent IDs and a one-byte last page") {
+  test("a batch replays one large hit twice with independent IDs") {
     val large  = sizedEntry(1024 * 1024 + 1)
     val suffix = new String(large.response.bytes.drop(1).toArray, UTF_8)
     val ids    = List(99, 123)
@@ -302,7 +290,7 @@ class PostgresqlTest extends munit.CatsEffectSuite:
           stored <- hit(store, key)
           parts  <- cache(RPCRequest(WireBody.Built(body))).encode(Shape.Multiple).compile.toList
         yield
-          assert(stored.isInstanceOf[Store.PagedHit])
+          assertEquals(stored, large)
           assertEquals(
             new String(Chunk.concat(parts).toArray, UTF_8),
             ids.map(i => s"""{"id":$i,$suffix""").mkString("[", ",", "]")
@@ -311,7 +299,7 @@ class PostgresqlTest extends munit.CatsEffectSuite:
     }
   }
 
-  test("failure to insert a continuation page rolls back the replacement and all its pages") {
+  test("a rejected large replacement preserves the previous entry and releases the write slot") {
     fresh.use { pg =>
       val limited = for
         limit <- Resource.eval(StoreBackpressure.make(Some(StoreBackpressureDesc(1))))
@@ -323,21 +311,12 @@ class PostgresqlTest extends munit.CatsEffectSuite:
           _ <- put(store, key)
           _ <- hit(store, key)
           _ <- connection.use(c =>
-            run(c, s"""ALTER TABLE "${pg.table}" ADD CONSTRAINT reject_second CHECK (key NOT LIKE '%/2')""")
+            run(c, s"""ALTER TABLE "${pg.table}" ADD CONSTRAINT small_only CHECK (octet_length(value) < 1024)""")
           )
           _ <- put(store, key, sizedEntry(3 * 1024 * 1024))
           // The single admission slot prevents the read until the background writer finishes.
           saved <- hit(store, key)
-          rows  <- connection.use { c =>
-            IO.blocking(Using.resource(c.createStatement()) { s =>
-              val rs = s.executeQuery(s"""SELECT count(*) FROM "${pg.table}"""")
-              rs.next()
-              rs.getInt(1)
-            })
-          }
-        yield
-          assertEquals(saved, entry)
-          assertEquals(rows, 1)
+        yield assertEquals(saved, entry)
       }
     }
   }

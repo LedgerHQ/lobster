@@ -170,55 +170,6 @@ class FramingTest extends munit.CatsEffectSuite:
     }
   }
 
-  test("paged replay inserts an ID once at every byte boundary, including one byte per page") {
-    val target   = RequestID.Txt("é")
-    val expected = """{"id":"é","jsonrpc":"2.0","result":42}"""
-    (1 to stored.length).toList.traverse_ { size =>
-      val pages = Stream.chunk(Chunk.array(stored)).chunkN(size)
-      val hit   = ResponseStream.Paged(stored.length, Some("node"), pages)
-      hit.replay(target).collectSuccessful(1024).compile.lastOrError.map { saved =>
-        assertEquals(new String(saved.bytes, "UTF-8"), expected)
-        assertEquals(saved.upstream, Some("node"))
-        assertEquals(saved.id, IDContext(target, 1, 1 + "\"id\":\"é\"".getBytes("UTF-8").length))
-      }
-    }
-  }
-
-  test("paged replay preserves UTF-8 byte positions, escapes and whitespace on each subscription") {
-    val original = """{"result":["é\"x",{"id":7}]  }""".getBytes("UTF-8")
-    val pages    = Stream.chunk(Chunk.array(original)).chunkN(1)
-    val replay   = ResponseStream.Paged(original.length, None, pages).replay(id)
-    val expected = """{"id":1,"result":["é\"x",{"id":7}]  }"""
-    for
-      _    <- replay.encode(Shape.Single).take(1).compile.drain
-      both <- ResponseStream.merge(List(replay, replay)).collectSuccessful(1024).compile.toList
-    yield assertEquals(both.map(r => new String(r.bytes, "UTF-8")), List(expected, expected))
-  }
-
-  test("paged replay rejects broken opening and closing braces") {
-    List("[\"result\":42}", "{\"result\":42]").traverse_ { json =>
-      val pages = Stream.emits(json.getBytes("UTF-8")).chunkN(3)
-      val hit   = ResponseStream.Paged(json.length, None, pages)
-      hit.replay(id).completions.attempt.compile.toList.map { events =>
-        assertEquals(events.map(_.isLeft), List(true), json)
-      }
-    }
-  }
-
-  test("paged replay pulls only requested pages and never completes a truncated object") {
-    for
-      pulls <- IO.ref(0)
-      pages = Stream.chunk(Chunk.array(stored)).chunkN(4).evalTap(_ => pulls.update(_ + 1))
-      hit   = ResponseStream.Paged(stored.length, None, pages)
-      _      <- hit.replay(id).encode(Shape.Single).take(1).compile.drain
-      count  <- pulls.get
-      events <- hit.copy(pages = pages.take(2)).replay(id).completions.attempt.compile.toList
-    yield
-      assertEquals(count, 1)
-      assertEquals(events.size, 1)
-      assert(events.head.isLeft)
-  }
-
   test("a replay interrupted after the prefix cannot count as a successful response") {
     val hit       = ResponseStream.Materialized(Chunk.array(stored), Some("node"))
     val replay    = hit.replay(RequestID.Num(99))

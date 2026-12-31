@@ -105,31 +105,6 @@ object ResponseStream:
     protected def replayWith(header: ResponseFrame.Header, ctx: IDContext.Found): ResponseStream =
       Stream.emit(header) ++ Stream.emit(ResponseFrame.BodyEnd(bytes.drop(1), ctx))
 
-  /**
-   * Each subscriber pulls its own pages and prepends its own ID once.
-   */
-  final case class Paged(
-      bodySize: Int,
-      upstream: Option[String],
-      pages: Stream[IO, Chunk[Byte]]
-  ) extends Stored:
-    protected def replayWith(header: ResponseFrame.Header, ctx: IDContext.Found): ResponseStream =
-      def loop(rest: Stream[IO, Chunk[Byte]], remaining: Int): Pull[IO, ResponseFrame, Unit] =
-        rest.pull.uncons1.flatMap {
-          case None                                                     => Pull.raiseError[IO](truncated)
-          case Some((page, _)) if page.isEmpty || page.size > remaining => Pull.raiseError[IO](invalid)
-          case Some((page, tail))                                       =>
-            val first = remaining == bodySize
-            val last  = page.size == remaining
-            if (first && page(0) != '{') || (last && page(page.size - 1) != '}') then Pull.raiseError[IO](invalid)
-            else
-              val body  = if first then page.drop(1) else page
-              val start = if first then Pull.output1(header) else Pull.done
-              if last then start >> Pull.output1(ResponseFrame.BodyEnd(body, ctx))
-              else start >> Pull.output1(ResponseFrame.Body(body, ctx)) >> loop(tail, remaining - page.size)
-        }
-      loop(pages, bodySize).stream
-
   def concat(all: List[ResponseStream]): ResponseStream = Stream.emits(all).flatMap(checked)
 
   def merge(all: List[ResponseStream]): ResponseStream = all match

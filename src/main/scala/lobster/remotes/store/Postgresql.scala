@@ -14,12 +14,10 @@ import cats.effect.std.Semaphore
 import cats.effect.std.Supervisor
 import cats.syntax.all.*
 import com.zaxxer.hikari.HikariConfig
-import fs2.Chunk
 import io.circe.Json
 import io.circe.JsonNumber
 import io.circe.Printer
 import io.circe.numbers.BiggerDecimal
-import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.sql.SQLException
@@ -27,8 +25,6 @@ import java.time.Instant
 import java.util.HexFormat
 import java.util.concurrent.TimeoutException
 import lobster.desc.StoreStrategyDesc
-import lobster.remotes.PostgresqlPages.Row
-import lobster.remotes.PostgresqlPages.Write
 import lobster.remotes.Store.Entry
 import lobster.remotes.Store.Key
 import lobster.remotes.StoreInstruments.Result
@@ -58,12 +54,11 @@ final class Postgresql private (
     writers: Semaphore[IO],
     lastWarning: Ref[IO, Option[FiniteDuration]],
     metrics: StoreInstruments,
-    backpressure: StoreBackpressure,
-    pageBytes: Int
+    backpressure: StoreBackpressure
 ) extends StoreStrategy:
   import Postgresql.*
 
-  def getAll(keys: List[Key]): IO[Map[Key, Store.Hit]] =
+  def getAll(keys: List[Key]): IO[Map[Key, Entry]] =
     if keys.isEmpty then IO.pure(Map.empty)
     else
       IO.defer {
@@ -74,7 +69,7 @@ final class Postgresql private (
                 .read(IO.defer {
                   val indexed = keys.map(k => rowKey(desc.network, name, k) -> k)
                   val lookup  = indexed.toMap
-                  table.select(indexed.map(_._1), readPage).map(_.map((id, entry) => lookup(id) -> entry))
+                  table.select(indexed.map(_._1)).map(_.map((id, entry) => lookup(id) -> entry))
                 })
                 .timeoutAndForget(desc.readTimeout),
               IO.raiseError(Unavailable)
@@ -85,12 +80,6 @@ final class Postgresql private (
             case error       => new RuntimeException(describe(error))
           }
       }
-
-  private def readPage(key: String, size: Int): IO[Chunk[Byte]] =
-    backpressure.continuation
-      .use(_ => table.page(key, size))
-      .timeoutAndForget(desc.readTimeout)
-      .adaptError { case error => new IOException(s"PostgreSQL cache page unavailable: ${describe(error)}") }
 
   def put(key: Key, response: => StoredResponse): IO[Unit] =
     metrics.startWrite(key.method).flatMap { write =>
@@ -121,25 +110,21 @@ final class Postgresql private (
         else
           val deadline = desc.writeTimeout.fromNow
           val expiry   = stored.expiry
-          stored.entry.flatMap(entry => entry.encode.map(bytes => (bodySize = entry.bodySize, encoded = bytes))) match
-            case None                      => Resource.pure(Left(Result.Skipped("invalid")))
-            case Some((bodySize, encoded)) =>
+          stored.entry.flatMap(_.encode) match
+            case None          => Resource.pure(Left(Result.Skipped("invalid")))
+            case Some(encoded) =>
               val id     = rowKey(desc.network, name, key)
-              val weight = (encoded.size.toLong + 2L * id.length + PostgresqlPages.overhead(bodySize, pageBytes))
-                .max(MinWriteBytes)
+              val weight = (encoded.size.toLong + 2L * id.length).max(MinWriteBytes)
               Resource.make(budget.tryAcquireN(weight))(reserved => IO.whenA(reserved)(budget.releaseN(weight))).map {
                 case false => Left(Result.Skipped("capacity"))
                 // Own only the admitted bytes while waiting for a writer, even for a slice of a batch.
                 case true =>
-                  Right(
-                    IO.delay(PostgresqlPages.split(id, encoded, bodySize, pageBytes))
-                      .flatMap(upsert(_, expiry, deadline))
-                  )
+                  Right(IO.delay(Row(id, encoded.toArray)).flatMap(upsert(_, expiry, deadline)))
               }
     }
 
   // Keep reservations until JDBC completes cancellation.
-  private def upsert(row: Write, expiry: Deadline, deadline: Deadline): IO[Result] = IO.defer {
+  private def upsert(row: Row, expiry: Deadline, deadline: Deadline): IO[Result] = IO.defer {
     val remaining = deadline.timeLeft
     if remaining <= Duration.Zero then IO.pure(Timeout)
     else writers.permit.use(_ => table.upsert(row, expiry, deadline)).timeout(remaining)
@@ -158,6 +143,8 @@ final class Postgresql private (
       .flatMap(IO.whenA(_)(warn(s"[$name] PostgreSQL write failed: ${describe(error)}")))
 
 object Postgresql:
+  private final case class Row(key: String, value: Array[Byte])
+
   private case object Unavailable
       extends IllegalStateException("PostgreSQL store unavailable")
       with scala.util.control.NoStackTrace
@@ -180,16 +167,6 @@ object Postgresql:
   def resource(
       name: String,
       desc: StoreStrategyDesc.Postgresql,
-      bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default,
-      meter: Meter[IO] = Meter.noop[IO],
-      backpressure: StoreBackpressure = StoreBackpressure.unlimited
-  ): Resource[IO, Postgresql] =
-    withPageSize(name, desc, 1024 * 1024, bufferLimit, meter, backpressure)
-
-  private[remotes] def withPageSize(
-      name: String,
-      desc: StoreStrategyDesc.Postgresql,
-      pageBytes: Int,
       bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default,
       meter: Meter[IO] = Meter.noop[IO],
       backpressure: StoreBackpressure = StoreBackpressure.unlimited
@@ -226,8 +203,7 @@ object Postgresql:
         writers,
         warning,
         metrics,
-        backpressure,
-        pageBytes
+        backpressure
       )
       cleanup = check.get.ifM(report(name, "cleanup", store.cleanUp).void, IO.unit)
       _ <- Resource.eval(supervisor.supervise((IO.sleep(5.minutes) *> cleanup).foreverM))
@@ -294,7 +270,7 @@ object Postgresql:
       clock: Ref[IO, Option[ServerClock]]
   ):
     private val table         = Fragment.const0(escapeIdentifier(null, name).toString)
-    private val maxValueBytes = Entry.maxEncodedSize(bufferLimit.bytes) + PostgresqlPages.Prefix
+    private val maxValueBytes = Entry.maxEncodedSize(bufferLimit.bytes)
 
     def check: IO[Unit] =
       sql"""SELECT clock_timestamp() WHERE NOT EXISTS (
@@ -306,7 +282,7 @@ object Postgresql:
         .flatMap(time => IO.delay(ServerClock(time, Deadline.now)).flatMap(sample => clock.set(Some(sample))))
 
     // Apply the byte limit before JDBC buffers the result. Only the first hit can exceed the batch budget.
-    def select(ids: List[String], read: (String, Int) => IO[Chunk[Byte]]): IO[Map[String, Store.Hit]] =
+    def select(ids: List[String]): IO[Map[String, Entry]] =
       sql"""SELECT key, value FROM (
                SELECT key, value, row_number() OVER (ORDER BY n) AS position,
                  sum(octet_length(value)) OVER (ORDER BY n) AS total
@@ -317,25 +293,10 @@ object Postgresql:
         .to[List]
         .transact(database)
         .map { rows =>
-          // SQL bounds the initial fetch. Charge the full size of each paged response in request order.
-          rows
-            .foldLeft((0L, Map.empty[String, Store.Hit])) { case ((used, hits), row) =>
-              val lookup   = PostgresqlPages.lookup(row.value, bufferLimit.bytes, WriteBudget)(read)
-              val total    = used + lookup.size
-              val admitted = used == 0 || total <= MaxReadBytes
-              (total, if admitted then lookup.hit.fold(hits)(hit => hits.updated(row.key, hit)) else hits)
-            }
-            ._2
+          rows.iterator.flatMap(row => Entry.decode(row.value, bufferLimit.bytes).map(row.key -> _)).toMap
         }
 
-    def page(key: String, size: Int): IO[Chunk[Byte]] =
-      sql"SELECT value FROM $table WHERE key = $key AND octet_length(value) = $size"
-        .query[Array[Byte]]
-        .unique
-        .transact(database)
-        .map(bytes => Chunk.array(bytes))
-
-    def upsert(write: Write, expiry: Deadline, deadline: Deadline): IO[Result] =
+    def upsert(row: Row, expiry: Deadline, deadline: Deadline): IO[Result] =
       clock.get.flatMap {
         case None         => IO.pure(Unhealthy)
         case Some(sample) =>
@@ -345,19 +306,11 @@ object Postgresql:
               case true                         => FC.pure(Expired)
               case _ if !deadline.hasTimeLeft() => FC.pure(Timeout)
               case false                        =>
-                val row     = write.head
-                val publish = sql"""INSERT INTO $table (key, value, expires_at)
+                sql"""INSERT INTO $table (key, value, expires_at)
               SELECT ${row.key}, ${row.value}, $expiresAt WHERE $expiresAt > clock_timestamp()
               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at
-               WHERE EXCLUDED.expires_at > clock_timestamp()"""
-                // One statement publishes all pages or none. Keep old generations through TTL plus a reader grace period.
-                val statement = if write.tail.isEmpty then publish
-                else
-                  val values = write.tail.map(p => fr"(${p.key}, ${p.value})").intercalate(fr",")
-                  sql"""WITH saved AS ($publish RETURNING 1)
-                      INSERT INTO $table (key, value, expires_at)
-                      SELECT p.k, p.v, ${expiresAt.plusSeconds(300)} FROM (VALUES $values) AS p(k,v) CROSS JOIN saved"""
-                statement.update.run.map(rows => if rows == 0 then Expired else Result.Stored)
+               WHERE EXCLUDED.expires_at > clock_timestamp()""".update.run
+                  .map(rows => if rows == 0 then Expired else Result.Stored)
             }
             .transact(database)
       }

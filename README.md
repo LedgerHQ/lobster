@@ -472,13 +472,13 @@ If your table has separate ID or upstream columns, create a new table with the s
 Set `table` to the new name on each upgraded instance. Keep the old table until all older instances stop.
 The new cache starts empty.
 
-For stored JSON bodies up to 1 MiB, `value` contains a binary header and the response without the top-level `id`.
+Each cache entry occupies one row. The `BYTEA` column `value` contains a binary header and the complete response without the top-level `id`.
 The header records the format version, body size, Lobster version, Git SHA, and optional upstream name.
 Cache format 2 has no ID offsets. Entries from format 1 count as cache misses.
 
-For larger bodies, one SQL statement writes all pages atomically. The lookup row contains a generation ID, the header, and the first 1 MiB of JSON.
-Each subsequent row uses `<generation>/<page number>` as its key. This lets a reader finish the same response after another writer replaces the lookup row.
-Each reader fetches subsequent pages on demand. The store returns the connection to the pool after each query, before it sends the page.
+One query reads the distinct keys in a batch. Lobster loads each hit into memory before it sends the response.
+The store releases the connection and the concurrency slot before the client consumes the body.
+Slow clients can therefore retain large responses in memory after the slot becomes available.
 
 Different builds can share entries with the same format version.
 If Lobster cannot read the header or does not support the format version, it treats that entry as a cache miss.
@@ -505,19 +505,17 @@ The `maxConcurrent` limit includes queued writes and operations that wait for a 
 Each operation keeps its slot until the database call finishes or cancellation completes.
 The store checks table access every five seconds. Until the check succeeds, `Cache` sends requests upstream.
 
-- If the initial lookup exceeds `readTimeout`, `Cache` sends the calls upstream.
-  Each subsequent page has its own `readTimeout`. If a page is missing or a read fails after output starts, Lobster interrupts the response.
+- If the lookup exceeds `readTimeout`, `Cache` sends the calls upstream.
   Each batch can return up to 16 MiB of encoded values, including headers.
   The first hit alone can exceed this limit, up to 64 MiB. Each JSON body must fit `maxResponseBufferBytes`.
 - Writes run in the background. The queue and connection wait count toward `writeTimeout` and `ttl`.
   The store uses the database time from its last health check to calculate the expiration timestamp. Probe latency can shorten the TTL.
   Each store reserves up to 64 MiB for pending writes, including keys and encoded values. It skips writes that exceed this budget.
 - Every five minutes, the store removes expired rows in batches of 10,000 for up to 30 seconds.
-  Subsequent pages expire five minutes after the original TTL, even after a replacement. Cleanup can interrupt readers after this period.
   The table has no size limit. Monitor disk usage.
 
-To compare whole values with 256 KiB and 1 MiB pages, run `sbt 'Test/runMain lobster.remotes.PostgresqlReadBenchmark'`.
-The benchmark uses local PostgreSQL and measures the first chunk and total duration at the HTTP body encoder. It excludes network delivery.
+To measure cache hits with one or eight clients, run `sbt 'Test/runMain lobster.remotes.PostgresqlReadBenchmark'`.
+The benchmark uses local PostgreSQL and measures latency at the HTTP body encoder, allocations, and heap usage under load. It excludes network delivery.
 
 #### Backpressure
 

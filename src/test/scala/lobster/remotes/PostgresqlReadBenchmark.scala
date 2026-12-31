@@ -24,18 +24,13 @@ import scala.util.Using
  * Warm, local hits through Cached and the HTTP body encoder. No network client or upstream fallback.
  */
 object PostgresqlReadBenchmark extends IOApp.Simple:
-  private[remotes] final case class Mode(name: String, pageBytes: Int, id: Int):
-    val requests                   = keys.map(k => CachedTest.httpRequestOf(Fixtures.mkJrpcRequest(k.method, id)))
-    def expected(bytes: Int): Long = bytes.toLong + s""""id":$id,""".length
+  private val samples           = 30
+  private val warmups           = 6
+  private val keys              = List.tabulate(8)(i => Store.Key(s"eth_chainId_$i", None))
+  private val id                = 99
+  private[remotes] val requests = keys.map(k => CachedTest.httpRequestOf(Fixtures.mkJrpcRequest(k.method, id)))
+  private[remotes] def expected(bytes: Int): Long = bytes.toLong + s""""id":$id,""".length
 
-  private val samples        = 30
-  private val warmups        = 6
-  private val keys           = List.tabulate(8)(i => Store.Key(s"eth_chainId_$i", None))
-  private[remotes] val modes = List(
-    Mode("whole", Int.MaxValue, 99),
-    Mode("256KiB", 262144, 99),
-    Mode("1MiB", 1048576, 99)
-  )
   private val noFallback = new Remote:
     override val healthCheck: Check            = Check.always
     def apply(req: RPCRequest): ResponseStream = throw new IllegalStateException("benchmark cache miss")
@@ -52,11 +47,11 @@ object PostgresqlReadBenchmark extends IOApp.Simple:
     end.getBytes(UTF_8).copyToArray(data, bytes - end.length)
     Store.Entry(ResponseStream.Materialized(Chunk.array(data)))
 
-  private[remotes] def client(port: Int, mode: Mode, seed: Option[Store.Entry]): Resource[IO, Cached] =
+  private[remotes] def client(port: Int, seed: Option[Store.Entry]): Resource[IO, Cached] =
     val uri  = PostgresUri.parse(s"postgresql://postgres@localhost:$port/postgres").fold(sys.error, identity)
     val desc = StoreStrategyDesc.Postgresql(uri, "evm:1", "bench", 4, 10.seconds, 10.seconds)
     for
-      store <- Postgresql.withPageSize(mode.name, desc, mode.pageBytes)
+      store <- Postgresql.resource("bench", desc)
       _     <- Resource.eval((IO.sleep(5.millis) *> store.healthCheck.get).iterateUntil(identity).timeout(10.seconds))
       _     <- Resource.eval(seed.traverse_ { value =>
         keys.traverse_ { key =>
@@ -67,7 +62,7 @@ object PostgresqlReadBenchmark extends IOApp.Simple:
               .void
         }
       })
-      cache <- Cached.resource(noFallback, store, 10.minutes, mode.name)
+      cache <- Cached.resource(noFallback, store, 10.minutes, "bench")
     yield cache
 
   private[remotes] final case class Sample(first: Long, total: Long, largest: Int)
@@ -79,7 +74,7 @@ object PostgresqlReadBenchmark extends IOApp.Simple:
     bean.getTotalThreadAllocatedBytes
   }
 
-  private[remotes] def measure(cache: Cached, mode: Mode, bytes: Int, request: RPCRequest): IO[Sample] =
+  private[remotes] def measure(cache: Cached, bytes: Int, request: RPCRequest): IO[Sample] =
     for
       start             <- IO.monotonic
       first             <- IO.ref(Option.empty[Long])
@@ -94,41 +89,30 @@ object PostgresqlReadBenchmark extends IOApp.Simple:
         .fold((0L, 0)) { case ((n, max), (part, _)) => (n + part.size, max.max(part.size)) }
       stop    <- IO.monotonic
       latency <- first.get
-      _       <- IO.raiseWhen(length != mode.expected(bytes))(new IllegalStateException(s"unexpected size $length"))
-      _       <- IO.raiseWhen(mode.pageBytes >= bytes && largest != bytes - 1)(
+      _       <- IO.raiseWhen(length != expected(bytes))(new IllegalStateException(s"unexpected size $length"))
+      _       <- IO.raiseWhen(largest != bytes - 1)(
         new IllegalStateException("whole replay was split")
       )
     yield Sample(latency.getOrElse(sys.error("empty response")), (stop - start).toNanos, largest)
 
-  private[remotes] def report(label: String, size: Int, mode: Mode, data: List[Sample], kib: Double): IO[Unit] =
+  private[remotes] def report(label: String, size: Int, data: List[Sample], kib: Double): IO[Unit] =
     def ms(metric: Sample => Long, p: Double): Double =
       data.map(metric).sorted.apply(math.ceil(p * data.size).toInt - 1) / 1e6
     IO.println(
-      f"BENCH $label $size%9d ${mode.name}%7s ${ms(_.first, .5)}%8.3f ${ms(_.first, .95)}%8.3f ${ms(_.total, .5)}%8.3f ${ms(_.total, .95)}%8.3f ${data.map(_.largest).max}%9d $kib%10.1f n=${data.size}"
+      f"BENCH $label $size%9d ${ms(_.first, .5)}%8.3f ${ms(_.first, .95)}%8.3f ${ms(_.total, .5)}%8.3f ${ms(_.total, .95)}%8.3f ${data.map(_.largest).max}%9d $kib%10.1f n=${data.size}"
     )
 
-  private def compare(pg: EmbeddedPostgres, size: Int): IO[Unit] =
-    val value = entry(size)
-    modes.traverse(mode => client(pg.getPort, mode, Some(value)).map(mode -> _)).use { clients =>
-      // Rotate order so one mode does not systematically pay warmup or GC costs.
-      (0 until (warmups + samples)).toList
-        .traverse { round =>
-          val offset = round % clients.size
-          (clients.drop(offset) ++ clients.take(offset)).traverse { (mode, cache) =>
-            for
-              before <- allocated
-              sample <- measure(cache, mode, size, mode.requests.head)
-              after  <- allocated
-            yield (mode, sample, after - before)
-          }
-        }
-        .flatMap { runs =>
-          modes.traverse_ { mode =>
-            val data = runs.drop(warmups).flatten.collect { case (`mode`, sample, count) => sample -> count }
-            report("single", size, mode, data.map(_._1), data.map(_._2).sum.toDouble / samples / 1024)
-          }
-        }
-    } *> modes.traverse_(mode => PostgresqlReadLoad.fork(pg.getPort, mode, size))
+  private def benchmark(pg: EmbeddedPostgres, size: Int): IO[Unit] =
+    client(pg.getPort, Some(entry(size))).use { cache =>
+      val sample = measure(cache, size, requests.head)
+      for
+        _      <- sample.replicateA(warmups)
+        before <- allocated
+        data   <- sample.replicateA(samples)
+        after  <- allocated
+        _      <- report("single", size, data, (after - before).toDouble / samples / 1024)
+      yield ()
+    } *> PostgresqlReadLoad.fork(pg.getPort, size)
 
   def run: IO[Unit] =
     Resource.make(IO.blocking(EmbeddedPostgres.builder().setPort(0).start()))(pg => IO.blocking(pg.close())).use { pg =>
@@ -141,7 +125,7 @@ object PostgresqlReadBenchmark extends IOApp.Simple:
           )
         }
       } *> IO.println(
-        "BENCH load bytes mode first_p50_ms first_p95_ms total_p50_ms total_p95_ms largest_bytes allocated_mean_KiB"
+        "BENCH load bytes first_p50_ms first_p95_ms total_p50_ms total_p95_ms largest_bytes allocated_mean_KiB"
       ) *>
-        List(4096, 1024 * 1024, 16 * 1024 * 1024).traverse_(size => IO.defer(compare(pg, size)))
+        List(4096, 1024 * 1024, 16 * 1024 * 1024).traverse_(size => IO.defer(benchmark(pg, size)))
     }
