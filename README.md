@@ -415,6 +415,10 @@ cached_node = { type = "Cache", name = "cached_node", remote = "node", store = "
 
 **Migration:** Move each store from `remote.backends` to `remote.stores`. Use its former `name` as the table key.
 Remove the `name` and `type` fields from the store. Remove direct routes to the store.
+If the new key differs from the old backend key, update every `Cache.store` reference to that store.
+For example, `[remote.backends.mem]` with `name = "shared-memory"` becomes `[remote.stores.shared-memory]`.
+In each affected `Cache`, change `store = "mem"` to `store = "shared-memory"`.
+
 If the store used a token bucket, remove it. Choose a concurrency limit separately.
 For older configurations, move `maxBytes` from `[cache]` to the `Memory` strategy. Then remove `[cache]`.
 If you used the previous default, set `maxBytes = 67108864` (64 MiB). Add `store = "memory"` to each `Cache` that can share responses.
