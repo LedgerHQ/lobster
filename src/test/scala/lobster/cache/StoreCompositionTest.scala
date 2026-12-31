@@ -179,21 +179,23 @@ class StoreCompositionTest extends CatsEffectSuite:
       assertEquals(saved.toList, first.bytes.toList)
   }
 
-  test("identical concurrent requests share a single read and write") {
+  test("identical concurrent misses read independently but share one upstream call and one write") {
     val asked = AtomicInteger(0)
     val base  = memory
     TestControl.executeEmbed(for
       calls <- IO.ref(List.empty[String])
       store = new StoreStrategy:
         export base.healthCheck
-        def getAll(keys: List[Store.Key]) = calls.update("get" :: _) *> IO.sleep(20.millis) *> base.getAll(keys)
-        def put(key: Store.Key, response: => StoredResponse) = calls.update("put" :: _) *> base.put(key, response)
+        def getAll(keys: List[Store.Key]) = calls.update("get" :: _) *> base.getAll(keys)
+        // Keep the miss in flight until all requests have joined in virtual time.
+        def put(key: Store.Key, response: => StoredResponse) =
+          IO.sleep(20.millis) *> calls.update("put" :: _) *> base.put(key, response)
       _ <- cached(store, CountingPerRequestMock(asked)).use { client =>
         List.range(0, 50).parTraverse_(id => client.process(batch(id -> "a")))
       }
       operations <- calls.get
     yield
-      assertEquals(operations.reverse, List("get", "put"))
+      assertEquals(operations.reverse, List.fill(50)("get") :+ "put")
       assertEquals(asked.get(), 1))
   }
 

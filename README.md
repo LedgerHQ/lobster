@@ -430,7 +430,9 @@ The `Memory` strategy can evict entries before their TTL expires to stay within 
 The cache removes the top-level `id` before storage. On a hit, it inserts the caller's `id` first without a JSON parse.
 Nested `id` fields in `result` stay intact.
 
-Within one `Cache`, identical concurrent HTTP requests share one store lookup and at most one upstream call.
+Each request reads the store independently. A batch looks up each distinct key once.
+On a hit, `Cache` returns the stored response directly.
+On a miss, identical HTTP calls within one `Cache` can share an in-flight upstream request.
 WebSocket requests do not share in-flight calls.
 The cache TTL must be zero or at least 1 ms.
 With `ttl = "0s"`, `Cache` still requires `store` but skips all store reads and writes.

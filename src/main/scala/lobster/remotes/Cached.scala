@@ -73,41 +73,34 @@ class Cached private (
         }
       }
 
-  // Identical HTTP requests share the store lookup as well as the upstream call.
+  // Each request owns its lookup. Only HTTP misses participate in singleflight.
   override def apply(req: RPCRequest): ResponseStream =
-    if req.transport == Transport.Http && hasUniqueIds(req.body.toList) then
-      handleHttpMisses(req, req.body.values, lookup = true)
-    else readThenForward(req)
-
-  private def readThenForward(req: RPCRequest): ResponseStream =
     val lookups = req.body.toList.map(wr => wr -> Key.from(wr, req.metadata))
     readCache(lookups.map(_._2).distinct).respond { entries =>
       val (hits, misses) = lookups.partitionMap { (wr, key) =>
         entries.get(key).filter(readable).map(hit => wr -> hit.response.replay(wr.id)).toLeft(wr)
       }
 
-      val cached = instruments.recordCacheOutcome(hits.map(_._1), CacheOutcome.Hit, nameAttribute).thenRespond {
+      def cached = instruments.recordCacheOutcome(hits.map(_._1), CacheOutcome.Hit, nameAttribute).thenRespond {
         ResponseStream.concat(hits.map(_._2))
       }
-      cached ++ NonEmptyList.fromList(misses).fold(ResponseStream.empty) { batch =>
-        if req.transport == Transport.Http then handleHttpMisses(req, batch, lookup = false)
-        else
+      NonEmptyList.fromList(misses) match
+        case None                                           => cached
+        case Some(batch) if req.transport == Transport.Http =>
+          val upstream = handleHttpMisses(req, batch)
+          if hits.isEmpty then upstream else ResponseStream.merge(List(cached, upstream))
+        case Some(batch) =>
           val body = if batch.tail.isEmpty then RequestBody.single(batch.head) else RequestBody.multiple(batch)
-          instruments
+          cached ++ instruments
             .recordCacheOutcome(misses, CacheOutcome.Miss, nameAttribute)
             .thenRespond(writeThrough(req.withBody(body)))
-      }
     }
 
-  private def handleHttpMisses(
-      req: RPCRequest,
-      missList: NonEmptyList[WireRequest],
-      lookup: Boolean
-  ): ResponseStream =
+  private def handleHttpMisses(req: RPCRequest, missList: NonEmptyList[WireRequest]): ResponseStream =
     val items = missList.toList
     // Duplicate JSON-RPC IDs within the same batch make response-to-request correlation ambiguous;
     // bypass coalescing for the batch and let writeThrough filter out duplicate IDs from caching.
-    if !lookup && !hasUniqueIds(items) then
+    if !hasUniqueIds(items) then
       val batchReq = if missList.size == req.body.values.size then req else req.withBody(RequestBody.multiple(missList))
       instruments.recordCacheOutcome(items, CacheOutcome.Miss, nameAttribute).thenRespond(writeThrough(batchReq))
     else
@@ -124,33 +117,17 @@ class Cached private (
       val duplicates =
         if leaders.size == items.size then Map.empty[Key, List[WireRequest]]
         else items.groupBy(wr => keyById(wr.id)).view.mapValues(_.tail).toMap
-      val duplicateIds = duplicates.view.mapValues(_.map(_.id)).toMap
-      val flights = router.run(leaders.map(wr => Singleflight.Request(keyById(wr.id), wr.id)), duplicateIds) { jobs =>
-        val read = if lookup then readCache(jobs.toList.map(job => keyById(job.id)))
-        else IO.pure(Map.empty[Key, Store.Hit])
-        val misses = read.flatMap { entries =>
-          jobs.toList.traverseFilter { job =>
-            entries.get(keyById(job.id)).filter(readable) match
-              case Some(hit) =>
-                (instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Hit, nameAttribute) *>
-                  job.complete(hit.response)).as(None)
-              case None =>
-                instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Miss, nameAttribute).as(Some(job))
-          }
-        }
-        // During lookup every key matters. Once hits complete, only the misses keep the upstream alive.
-        FlightRouter.whileSubscribed(jobs)(misses).flatMap { remaining =>
-          remaining.flatMap(NonEmptyList.fromList).traverse_ { targets =>
-            FlightRouter.route(
-              targets,
-              inner(reqFor(targets.map(t => byId(t.id)))),
-              bufferLimit.bytes,
-              shouldStore,
-              hit => save(keyById(hit.id.value), hit),
-              maxBufferBytes = bufferLimit.bytes
-            )
-          }
-        }
+      val flights = router.run(leaders.map(wr => Singleflight.Request(keyById(wr.id), wr.id))) { targets =>
+        val calls = targets.map(t => byId(t.id))
+        instruments.recordCacheOutcome(calls.toList, CacheOutcome.Miss, nameAttribute) *>
+          FlightRouter.route(
+            targets,
+            inner(reqFor(calls)),
+            bufferLimit.bytes,
+            shouldStore,
+            hit => save(keyById(hit.id.value), hit),
+            maxBufferBytes = bufferLimit.bytes
+          )
       }
       flights.respond { results =>
         def response(w: WireRequest, result: Result[RequestID, ResponseStream]): ResponseStream = result match
@@ -159,18 +136,16 @@ class Cached private (
             instruments.recordCacheOutcome(w.method, CacheOutcome.Coalesced, nameAttribute).thenRespond(stream)
           case Result.Bypass =>
             instruments.recordCacheOutcome(w.method, CacheOutcome.Miss, nameAttribute).thenRespond {
-              router.replayDuplicates(
-                writeThrough(reqFor(NonEmptyList.one(w))),
-                w.id,
-                duplicateIds.getOrElse(keyById(w.id), Nil)
-              )
+              writeThrough(reqFor(NonEmptyList.one(w)))
             }
         ResponseStream.merge(leaders.zip(results).map { (leader, result) =>
           val stream = response(leader, result)
           duplicates.getOrElse(keyById(leader.id), Nil) match
             case Nil  => stream
             case rest =>
-              instruments.recordCacheOutcome(rest, CacheOutcome.Coalesced, nameAttribute).thenRespond(stream)
+              instruments.recordCacheOutcome(rest, CacheOutcome.Coalesced, nameAttribute).thenRespond {
+                router.replayDuplicates(stream, leader.id, rest.map(_.id))
+              }
         })
       }
 

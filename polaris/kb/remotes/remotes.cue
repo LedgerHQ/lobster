@@ -237,7 +237,9 @@ remoteGuides: {
 			Caches that reference the same store share responses. The cache that writes a response sets its expiration time with `ttl`.
 			Use separate stores if the same call can produce different answers on different upstreams.
 			If the store fails, `Cache` sends the calls upstream. A failed write does not change the client response.
-			Identical concurrent HTTP requests share one lookup and at most one upstream call.
+			Each request reads the store independently. A batch looks up each distinct key once.
+			On a hit, `Cache` returns the stored response directly.
+			On a miss, identical HTTP calls within one `Cache` can share an in-flight upstream request.
 			Each caller receives its own JSON-RPC `id`.
 			With `ttl = "0s"`, `Cache` skips store reads and writes but still combines concurrent HTTP requests.
 			`Cache` records `lobster_remote_cache_hit_number` with `outcome` (`hit`, `coalesced`, or `miss`).

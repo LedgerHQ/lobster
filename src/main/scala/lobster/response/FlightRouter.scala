@@ -22,13 +22,10 @@ import lobster.core.Singleflight.Result
  * Each subscriber receives an opaque response with its own request ID.
  */
 final class FlightRouter[K] private (
-    flights: Singleflight[K, RequestID, FlightRouter.Item],
+    flights: Singleflight[K, RequestID, ResponseFrame],
     bufferLimit: ResponseBufferLimit
 ):
-  def run(
-      requests: List[Singleflight.Request[K, RequestID]],
-      duplicates: Map[K, List[RequestID]] = Map.empty[K, List[RequestID]]
-  )(
+  def run(requests: List[Singleflight.Request[K, RequestID]])(
       produce: NonEmptyList[FlightRouter.Target] => IO[Unit]
   ): Resource[IO, List[Result[RequestID, ResponseStream]]] =
     flights
@@ -38,30 +35,13 @@ final class FlightRouter[K] private (
       }
       .map { results =>
         results.zip(requests).map {
-          case (Result.Fill(s), req) =>
-            Result.Fill(subscribe(s, req.meta, req.meta, duplicates.getOrElse(req.key, Nil)))
+          case (Result.Fill(s), _)               => Result.Fill(ResponseStream.wrap(s))
           case (Result.Joined(expected, s), req) =>
-            Result.Joined(expected, subscribe(s, expected, req.meta, duplicates.getOrElse(req.key, Nil)))
+            val frames = if expected == req.meta then s else s.through(rewriteId[IO](expected, req.meta, bufferLimit))
+            Result.Joined(expected, ResponseStream.wrap(frames))
           case (Result.Bypass, _) => Result.Bypass
         }
       }
-
-  // All subscribers share the ID-free hit and replay it with their own IDs.
-  private def subscribe(
-      items: Stream[IO, FlightRouter.Item],
-      expected: RequestID,
-      id: RequestID,
-      duplicates: List[RequestID]
-  ): ResponseStream =
-    ResponseStream.wrap(items.pull.uncons1.flatMap {
-      case Some((hit: ResponseStream.Stored, _)) =>
-        ResponseStream.raw(ResponseStream.concat((id :: duplicates).map(hit.replay))).pull.echo
-      case Some((first: ResponseFrame, tail)) =>
-        val frames = Stream.emit(first) ++ tail.collect { case frame: ResponseFrame => frame }
-        val live   = if expected == id then frames else frames.through(rewriteId[IO](expected, id, bufferLimit))
-        ResponseStream.raw(replayDuplicates(ResponseStream.wrap(live), id, duplicates)).pull.echo
-      case None => Pull.done
-    }.stream)
 
   def replayDuplicates(stream: ResponseStream, id: RequestID, duplicates: List[RequestID]): ResponseStream =
     stream.replayForDuplicates(id, duplicates, bufferLimit) {
@@ -79,15 +59,12 @@ final class FlightRouter[K] private (
  */
 object FlightRouter:
 
-  private[response] type Item = ResponseFrame | ResponseStream.Stored
-
   def resource[K](bufferLimit: ResponseBufferLimit): Resource[IO, FlightRouter[K]] =
     Singleflight
-      .resource[K, RequestID, Item](ReplayTopic.create[Item])
+      .resource[K, RequestID, ResponseFrame](ReplayTopic.create[ResponseFrame])
       .map(new FlightRouter(_, bufferLimit))
 
-  final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[Item]):
-    def complete(response: ResponseStream.Stored): IO[Unit] = writer.publish(response) *> writer.complete
+  final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame])
 
   /**
    * Per-target byte/cache tracking while streaming a non-error result object.
@@ -507,9 +484,6 @@ object FlightRouter:
   // starts with the current count, so a target that went idle earlier cannot be missed.
   private def allIdle(targets: NonEmptyList[Target]): IO[Either[Throwable, Unit]] =
     targets.traverse_(t => t.writer.subscribers.find(_ == 0).compile.drain).attempt
-
-  def whileSubscribed[A](targets: NonEmptyList[Target])(work: IO[A]): IO[Option[A]] =
-    Stream.eval(work).interruptWhen(allIdle(targets)).compile.last
 
   def route(
       targets: NonEmptyList[Target],

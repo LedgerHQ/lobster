@@ -228,29 +228,33 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("a batch served from cache takes a single lookup") {
+  test("a batch reads each distinct key once in first occurrence order, cold or warm") {
     Memory.resource(cacheDesc).use { underlying =>
       val lookups = AtomicInteger(0)
       val spy     = new StoreStrategy:
         export underlying.healthCheck
         export underlying.put
-        def getAll(keys: List[Store.Key]) = IO.delay(lookups.incrementAndGet()) *> underlying.getAll(keys)
+        def getAll(keys: List[Store.Key]) = IO.delay {
+          assertEquals(keys.map(_.method), List("method_2", "method_1"))
+          lookups.incrementAndGet()
+        } *> underlying.getAll(keys)
 
       val counter = AtomicInteger(0)
       val batch   = httpRequestOf(
-        RequestBody.multiple(NonEmptyList.of(1, 2, 3).map(i => mkJrpcRequest(s"method_$i", id = i)))
+        RequestBody.multiple(
+          NonEmptyList.of(mkJrpcRequest("method_2", 1), mkJrpcRequest("method_1", 2), mkJrpcRequest("method_2", 3))
+        )
       )
 
       Cached.resource(CountingPerRequestMock(counter), spy, ttl, "test").use { cached =>
         val client = RemoteClient(cached)
         for
           _   <- client.process(batch)
-          _   <- IO.delay(lookups.set(0))
           res <- client.process(batch)
         yield
-          assertEquals(counter.get(), 3)
+          assertEquals(counter.get(), 2)
           assertEquals(res.body.size, 3)
-          assertEquals(lookups.get(), 1)
+          assertEquals(lookups.get(), 2)
       }
     }
   }
@@ -1461,7 +1465,7 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("the last disconnect cancels a blocked lookup and frees the key for the next read") {
+  test("a disconnect cancels the request's blocked lookup") {
     import cats.effect.Deferred
     import cats.effect.testkit.TestControl
 
@@ -1482,8 +1486,6 @@ class CachedTest extends munit.CatsEffectSuite {
           for
             _ <- cached(request).drain.background.use(_ => reading.get)
             _ <- canceled.get.timeout(2.seconds)
-            // Let the producer's abort finalizer remove the reservation in virtual time.
-            _ <- IO.sleep(1.millis)
             _ <- cached(request).drain
             n <- reads.get
           yield assertEquals(n, 2)
@@ -1492,21 +1494,23 @@ class CachedTest extends munit.CatsEffectSuite {
     })
   }
 
-  test("a batch lookup stays alive while one key still has a follower") {
+  test("canceling a batch cancels its lookup even when another request reads an overlapping key") {
     import cats.effect.Deferred
     import cats.effect.std.Supervisor
     import cats.effect.testkit.TestControl
 
     TestControl.executeEmbed(Memory.resource(cacheDesc).use { base =>
       for
-        reading <- Deferred[IO, Unit]
-        release <- Deferred[IO, Unit]
-        reads   <- IO.ref(0)
+        reading    <- Deferred[IO, Unit]
+        release    <- Deferred[IO, Unit]
+        canceled   <- Deferred[IO, Unit]
+        secondRead <- Deferred[IO, Unit]
         store = new StoreStrategy:
           export base.healthCheck
           export base.put
           def getAll(keys: List[Store.Key]) =
-            reads.update(_ + 1) *> reading.complete(()) *> release.get *> base.getAll(keys)
+            if keys.size == 2 then (reading.complete(()) *> IO.never).onCancel(canceled.complete(()).void)
+            else secondRead.complete(()) *> release.get *> base.getAll(keys)
         inner = CountingPerRequestMock(AtomicInteger(0))
         _ <- (Cached.resource(inner, store, ttl, "keep-read"), Supervisor[IO]).tupled.use { (cached, supervisor) =>
           val first  = mkJrpcRequest("a", id = 1)
@@ -1516,30 +1520,31 @@ class CachedTest extends munit.CatsEffectSuite {
             leader   <- supervisor.supervise(cached(batch).drain)
             _        <- reading.get
             follower <- supervisor.supervise(RemoteClient(cached).process(httpRequestOf(mkJrpcRequest("b", id = 3))))
-            _        <- IO.sleep(1.millis) *> leader.cancel *> IO.sleep(1.millis)
+            _        <- secondRead.get.timeout(2.seconds)
+            _        <- leader.cancel
+            _        <- canceled.get.timeout(2.seconds)
             _        <- release.complete(())
             result   <- follower.joinWithNever.timeout(2.seconds)
-            n        <- reads.get
-          yield
-            assertEquals(n, 1)
-            assertEquals(result, CompletedResponse.simpleMockWithID(RequestID.Num(3), "b"))
+          yield assertEquals(result, CompletedResponse.simpleMockWithID(RequestID.Num(3), "b"))
         }
       yield ()
     })
   }
 
-  test("canceling a follower during the shared store read leaves the leader running") {
+  test("canceling a second lookup leaves the first lookup running") {
     import cats.effect.Deferred
     import cats.effect.testkit.TestControl
 
     TestControl.executeEmbed(Memory.resource(cacheDesc).use { baseCache =>
       for
-        reading <- Deferred[IO, Unit]
-        release <- Deferred[IO, Unit]
+        reading    <- Deferred[IO, Unit]
+        release    <- Deferred[IO, Unit]
+        secondRead <- Deferred[IO, Unit]
         customCache = new StoreStrategy:
           export baseCache.healthCheck
           export baseCache.put
-          def getAll(keys: List[Store.Key]) = reading.complete(()) *> release.get *> baseCache.getAll(keys)
+          def getAll(keys: List[Store.Key]) =
+            reading.complete(()).ifM(IO.unit, secondRead.complete(()).void) *> release.get *> baseCache.getAll(keys)
 
         inner = CountingMock(AtomicInteger(0), 42)
         _ <- Cached.resource(inner, customCache, ttl, "test-read-follower-cancel").use { cached =>
@@ -1548,18 +1553,17 @@ class CachedTest extends munit.CatsEffectSuite {
             fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
             _         <- reading.get
             fFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
-            // Virtual time only advances once the follower is waiting for the leader.
-            _       <- IO.sleep(1.millis)
-            _       <- fFollower.cancel
-            _       <- release.complete(())
-            rLeader <- fLeader.joinWithNever.timeout(2.seconds)
+            _         <- secondRead.get.timeout(2.seconds)
+            _         <- fFollower.cancel
+            _         <- release.complete(())
+            rLeader   <- fLeader.joinWithNever.timeout(2.seconds)
           yield assertEquals(rLeader, CompletedResponse.simpleMockWithID(RequestID.Num(1), 42))
         }
       yield ()
     })
   }
 
-  test("a follower joining during a store hit gets its own ID from the same read") {
+  test("a hit completes independently while another read of the same key is blocked") {
     import cats.effect.Deferred
     import cats.effect.Ref
     import cats.effect.testkit.TestControl
@@ -1569,13 +1573,20 @@ class CachedTest extends munit.CatsEffectSuite {
         getCalls      <- Ref.of[IO, Int](0)
         upstreamCalls <- Ref.of[IO, Int](0)
         reading       <- Deferred[IO, Unit]
+        release       <- Deferred[IO, Unit]
         populatedBytes = """{"jsonrpc":"2.0","result":99}""".getBytes("UTF-8")
         entry          = Store.Entry(ResponseStream.Materialized(Chunk.array(populatedBytes)))
         customCache    = new StoreStrategy:
           export baseCache.healthCheck
           export baseCache.put
           def getAll(keys: List[Store.Key]) =
-            getCalls.update(_ + 1) *> reading.complete(()) *> IO.sleep(1.millis).as(Map(keys.head -> entry))
+            getCalls
+              .getAndUpdate(_ + 1)
+              .flatMap {
+                case 0 => reading.complete(()) *> release.get
+                case _ => IO.unit
+              }
+              .as(Map(keys.head -> entry))
 
         inner = new Remote:
           override def apply(req: RPCRequest): ResponseStream = TestStream:
@@ -1587,13 +1598,13 @@ class CachedTest extends munit.CatsEffectSuite {
           for
             fLeader   <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 1))).start
             _         <- reading.get
-            fFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).start
+            rFollower <- client.process(httpRequestOf(mkJrpcRequest("getSlot", id = 2))).timeout(2.seconds)
+            _         <- release.complete(())
             rLeader   <- fLeader.joinWithNever.timeout(2.seconds)
-            rFollower <- fFollower.joinWithNever.timeout(2.seconds)
             uCalls    <- upstreamCalls.get
             reads     <- getCalls.get
           yield
-            assertEquals(reads, 1)
+            assertEquals(reads, 2)
             assertEquals(uCalls, 0)
             assertEquals(rLeader, CompletedResponse.simpleMockWithID(RequestID.Num(1), 99))
             assertEquals(rFollower, CompletedResponse.simpleMockWithID(RequestID.Num(2), 99))

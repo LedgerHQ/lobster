@@ -26,13 +26,13 @@ import scala.util.Random
 
 class FlightRouterTest extends CatsEffectSuite:
 
-  private val noopWriter: FlightWriter[Item] = new FlightWriter[Item]:
-    def publish(a: Item): IO[Unit]     = IO.unit
-    def evict: IO[Unit]                = IO.unit
-    def complete: IO[Unit]             = IO.unit
-    def fail(err: Throwable): IO[Unit] = IO.unit
-    def abort: IO[Unit]                = IO.unit
-    def subscribers: Stream[IO, Int]   = Stream.empty
+  private val noopWriter: FlightWriter[ResponseFrame] = new FlightWriter[ResponseFrame]:
+    def publish(a: ResponseFrame): IO[Unit] = IO.unit
+    def evict: IO[Unit]                     = IO.unit
+    def complete: IO[Unit]                  = IO.unit
+    def fail(err: Throwable): IO[Unit]      = IO.unit
+    def abort: IO[Unit]                     = IO.unit
+    def subscribers: Stream[IO, Int]        = Stream.empty
 
   private def targetFor(id: Int): Target =
     Target(RequestID.Num(id), noopWriter)
@@ -488,15 +488,13 @@ class FlightRouterTest extends CatsEffectSuite:
     yield
       def closeOnce(ev: WriterEvent): IO[Unit] =
         closed.getAndSet(true).flatMap(already => if already then IO.unit else log.update(_ :+ ev))
-      val writer = new FlightWriter[Item]:
-        def publish(a: Item): IO[Unit] = a match
-          case f: ResponseFrame         => log.update(_ :+ WriterEvent.Published(f))
-          case _: ResponseStream.Stored => IO.raiseError(new IOException("unexpected cache hit"))
-        def evict: IO[Unit]                = log.update(_ :+ WriterEvent.Evicted)
-        def complete: IO[Unit]             = closeOnce(WriterEvent.Completed)
-        def fail(err: Throwable): IO[Unit] = closeOnce(WriterEvent.Failed(err))
-        def abort: IO[Unit]                = closeOnce(WriterEvent.Aborted)
-        def subscribers: Stream[IO, Int]   = subs.discrete
+      val writer = new FlightWriter[ResponseFrame]:
+        def publish(a: ResponseFrame): IO[Unit] = log.update(_ :+ WriterEvent.Published(a))
+        def evict: IO[Unit]                     = log.update(_ :+ WriterEvent.Evicted)
+        def complete: IO[Unit]                  = closeOnce(WriterEvent.Completed)
+        def fail(err: Throwable): IO[Unit]      = closeOnce(WriterEvent.Failed(err))
+        def abort: IO[Unit]                     = closeOnce(WriterEvent.Aborted)
+        def subscribers: Stream[IO, Int]        = subs.discrete
       (Target(RequestID.Num(id), writer), log)
 
   test("an ID-first result over the routing limit streams at every input split") {
@@ -891,13 +889,13 @@ class FlightRouterTest extends CatsEffectSuite:
       gate    <- Deferred[IO, Unit]
       aborted <- Ref.of[IO, Int](0)
       mkWriter = (sig: SignallingRef[IO, Int]) =>
-        new FlightWriter[Item]:
-          def publish(a: Item): IO[Unit]     = IO.unit
-          def evict: IO[Unit]                = IO.unit
-          def complete: IO[Unit]             = IO.unit
-          def fail(err: Throwable): IO[Unit] = IO.unit
-          def abort: IO[Unit]                = aborted.update(_ + 1)
-          def subscribers: Stream[IO, Int]   = sig.discrete
+        new FlightWriter[ResponseFrame]:
+          def publish(a: ResponseFrame): IO[Unit] = IO.unit
+          def evict: IO[Unit]                     = IO.unit
+          def complete: IO[Unit]                  = IO.unit
+          def fail(err: Throwable): IO[Unit]      = IO.unit
+          def abort: IO[Unit]                     = aborted.update(_ + 1)
+          def subscribers: Stream[IO, Int]        = sig.discrete
       w1       = Target(RequestID.Num(1), mkWriter(sub1))
       w2       = Target(RequestID.Num(2), mkWriter(sub2))
       upstream = Stream.exec(gate.complete(()) *> IO.never)
