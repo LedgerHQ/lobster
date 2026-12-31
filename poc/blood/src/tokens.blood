@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+@derive(Copy, Eq)
+enum Expect { FirstKey, Key, Colon, Value, NextKey, FirstItem, Item, NextItem }
+
+@derive(Copy, Eq)
+enum Token { Idle, Key, String, Number, True, False, Null }
+
+@derive(Copy, Eq)
+enum Member { Other, Id, Version, Result, Error, Code }
+
+// Offsets are relative to the opening brace, independent of read boundaries.
+@derive(Copy)
+struct Span { start: u64 = 0, end: u64 = 0 }
+
+struct Tokens {
+    stack: Vec<Expect> = [],
+    token: Token = .Idle,
+    member: Member = .Other,
+    scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
+    escaped: bool = false,
+    matched: u64 = 0,
+    in_error: bool = false,
+    ready: bool = false,
+    success: bool = false,
+    id: Span = Span {},
+    offset: u64 = 0,
+}
+
+fn Tokens.begin(mut t: Tokens) {
+    t.stack.push(.FirstKey)
+    t.member = .Other
+    t.ready = false
+    t.success = false
+    t.id = Span {}
+    t.offset = 1
+}
+
+fn Tokens.key(t: Tokens) -> Member {
+    let name = t.scratch.view_of()
+    if t.stack.len() == 1 {
+        if std.bytes.eq(name, b"id") { return .Id }
+        if std.bytes.eq(name, b"jsonrpc") { return .Version }
+        if std.bytes.eq(name, b"result") { return .Result }
+        if std.bytes.eq(name, b"error") { return .Error }
+    } else if t.in_error && t.stack.len() == 2 && std.bytes.eq(name, b"code") {
+        return .Code
+    }
+    .Other
+}
+
+fn Tokens.elide(t: Tokens) -> bool {
+    t.token == .String && (t.member == .Result || t.member == .Error)
+}
+
+// Reuse the remaining quote/backslash positions across adjacent strings in
+// one read. No mask or borrowed bytes survive the end of the read.
+struct StringStops { base: u64 = 0, bits: u64 = 0 }
+
+@inline(always)
+fn StringStops.next(mut stops: StringStops, data: [u8], from: u64) -> u64 {
+    let i = from
+    if stops.bits != 0 && i - stops.base < 64 {
+        let rest = stops.bits >> (i - stops.base)
+        if rest != 0 { return i + rest.trailing_zeros() }
+        i = stops.base + 64
+    }
+    if data.len() - i >= 64 {
+        stops.base = i
+        stops.bits = std.bytes.mask64_2(data, i, 34, 92)
+        if stops.bits != 0 { return i + stops.bits.trailing_zeros() }
+        i += 64
+    }
+    // Long uninterrupted strings benefit from the wider library loop.
+    std.bytes.find_byte2(data, i, data.len(), 34, 92)
+}
+
+@inline(always)
+fn Tokens.string_part(mut t: Tokens, data: [u8], start: u64, mut stops: StringStops) -> u64 {
+    if t.token == .String || t.stack.len() > 2 || (t.stack.len() == 2 && !t.in_error) {
+        let at = start
+        if t.escaped { t.escaped = false; at += 1 }
+        while at < data.len() {
+            let hit = stops.next(data, at)
+            if hit == data.len() { return hit }
+            if data[hit] == 34 {
+                if t.member == .Id { t.id.end = t.offset + (hit - start) + 1 }
+                t.token = .Idle
+                return hit + 1
+            }
+            if hit + 1 == data.len() { t.escaped = true; return data.len() }
+            at = hit + 2
+        }
+        return at
+    }
+    // Only envelope keys and error members need their names captured.
+    // Eight bytes distinguish every RPC field from longer names.
+    let i = start
+    while i < data.len() {
+        let c = data[i]
+        i += 1
+        if t.escaped {
+            t.escaped = false
+        } else if c == 92 {
+            t.escaped = true
+            continue
+        } else if c == 34 {
+            t.member = t.key()
+            t.token = .Idle
+            break
+        }
+        if t.scratch.len() < 8 { t.scratch.push_byte(c) }
+    }
+    i
+}
+
+fn Tokens.result(mut t: Tokens) {
+    if t.member == .Result {
+        t.ready = true
+        t.success = true
+    }
+}
+
+fn Tokens.literal(mut t: Tokens, c: u8, target: [u8]) -> bool {
+    if c != target[t.matched] { return false }
+    t.matched += 1
+    if t.matched == target.len() {
+        if t.token != .Null { t.result() }
+        t.token = .Idle
+    }
+    true
+}
+
+// Return to the envelope only at a root member, a read boundary or an error.
+// Nested tokens have no ID offset to publish until we reach the root again.
+fn Tokens.step(mut t: Tokens, data: [u8], i: u64) -> u64 {
+    let stops = StringStops {}
+    if t.stack.len() == 1 { return t.advance(data, i, mut stops) }
+    let at = i
+    while at < data.len() {
+        at = t.advance(data, at, mut stops)
+        if at == 0 || t.stack.len() == 1 { return at }
+    }
+    at
+}
+
+@inline(always)
+fn Tokens.advance(mut t: Tokens, data: [u8], i: u64, mut stops: StringStops) -> u64 {
+    let c = data[i]
+    match t.token {
+        .Key | .String => return t.string_part(data, i, mut stops),
+        .True => return if t.literal(c, b"true") { i + 1 } else { 0 },
+        .False => return if t.literal(c, b"false") { i + 1 } else { 0 },
+        .Null => return if t.literal(c, b"null") { i + 1 } else { 0 },
+        .Number => {
+            if (c >= 48 && c <= 57) || c == 45 || c == 43 || c == 46 || c == 101 || c == 69 {
+                if t.member == .Code && t.scratch.len() < 21 { t.scratch.push_byte(c) }
+                return i + 1
+            }
+            if t.member == .Code {
+                let code = t.scratch.to_str() ?? ""
+                let value: Option<i64> = try std.num.parse_i64(code)
+                if value.is_some() { t.ready = true }
+            }
+            if t.member == .Id { t.id.end = t.offset }
+            t.result()
+            t.token = .Idle
+            // The delimiter belongs to the container.
+        },
+        .Idle => (),
+    }
+    if space(c) { return i + 1 }
+    let depth = t.stack.len()
+    let top = depth - 1
+    let state = t.stack[top]
+    if (c == 125 && (state == .FirstKey || state == .NextKey)) ||
+       (c == 93 && (state == .FirstItem || state == .NextItem)) {
+        let _ = t.stack.pop() ?? return 0
+        if depth == 2 { t.in_error = false }
+        return i + 1
+    }
+    match state {
+        .FirstKey | .Key => {
+            if c != 34 { return 0 }
+            if depth == 1 || (depth == 2 && t.in_error) { t.scratch.clear() }
+            t.token = .Key
+            t.stack[top] = .Colon
+            return i + 1
+        },
+        .Colon => {
+            if c != 58 { return 0 }
+            t.stack[top] = .Value
+            return i + 1
+        },
+        .NextKey | .NextItem => {
+            if c != 44 { return 0 }
+            t.stack[top] = if state == .NextKey { .Key } else { .Item }
+            return i + 1
+        },
+        .FirstItem | .Item => { t.member = .Other; t.stack[top] = .NextItem },
+        .Value => { t.stack[top] = .NextKey },
+    }
+    if t.member == .Id { t.id.start = t.offset }
+    t.matched = 1
+    if c == 123 || c == 91 {
+        t.result()
+        if depth == 1 { t.in_error = c == 123 && t.member == .Error }
+        t.member = .Other
+        t.stack.push(if c == 123 { .FirstKey } else { .FirstItem })
+    } else if c == 34 {
+        t.result()
+        t.token = .String
+    } else if c == 116 { t.token = .True }
+    else if c == 102 { t.token = .False }
+    else if c == 110 { t.token = .Null }
+    else if c == 45 || (c >= 48 && c <= 57) {
+        t.token = .Number
+        if t.member == .Code { t.scratch.clear(); t.scratch.push_byte(c) }
+    } else { return 0 }
+    i + 1
+}

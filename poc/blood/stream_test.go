@@ -3,6 +3,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +18,9 @@ import (
 	"testing"
 	"time"
 )
+
+var proxyBinary = flag.String("proxy", "./lobster-blood", "proxy executable for network tests")
+var roundRobin = flag.Bool("round-robin", false, "run network tests with round-robin connection acceptance")
 
 // These tests require the release binary. They do not run during k6 measurements.
 func startProxy(t *testing.T, full, archive http.HandlerFunc) string {
@@ -39,7 +44,11 @@ func startWithTopology(t *testing.T, configTemplate string, full, archive http.H
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("./lobster-blood", path)
+	args := []string{path}
+	if *roundRobin {
+		args = []string{"--round-robin", path}
+	}
+	cmd := exec.Command(*proxyBinary, args...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -90,7 +99,9 @@ func TestDirectEndpoint(t *testing.T) {
 		}
 		data, err := io.ReadAll(res.Body)
 		res.Body.Close()
-		if err != nil || res.StatusCode != tc.status || (tc.status == 200 && string(data) != reply) {
+		var got, want bytes.Buffer
+		if err != nil || res.StatusCode != tc.status || (tc.status == 200 &&
+			(json.Compact(&got, data) != nil || json.Compact(&want, []byte(reply)) != nil || got.String() != want.String())) {
 			t.Fatalf("unexpected response: %d %q (%v)", res.StatusCode, data, err)
 		}
 	}
@@ -270,6 +281,50 @@ func TestMergeBetweenObjects(t *testing.T) {
 	}
 }
 
+func TestMergeBeforeHeader(t *testing.T) {
+	// A has started an object but has no result yet. B must be able to finish
+	// before A receives the rest of its header.
+	const header = `{"jsonrpc":"2.0","id":1,"result":`
+	const other = `{"jsonrpc":"2.0","id":2,"result":"ready"}`
+	started := make(chan struct{})
+	release := make(chan struct{})
+	full := func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, header)
+		w.(http.Flusher).Flush()
+		close(started)
+		select {
+		case <-release:
+			io.WriteString(w, `{"nested":[true,null]}}`)
+		case <-r.Context().Done():
+		}
+	}
+	archive := func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-started:
+			io.WriteString(w, other)
+		case <-r.Context().Done():
+		}
+	}
+	url := startProxy(t, full, archive)
+	s := workload("split", "eth_call", "eth_getLogs")
+	res, err := client.Post(url, "application/json", strings.NewReader(s.request))
+	if err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	first := make([]byte, len(other)+1)
+	_, err = io.ReadFull(res.Body, first)
+	close(release)
+	if err != nil || string(first) != "["+other {
+		t.Fatalf("incomplete header blocked the ready group: %q (%v)", first, err)
+	}
+	tail, err := io.ReadAll(res.Body)
+	if err != nil || string(tail) != ","+header+`{"nested":[true,null]}}]` {
+		t.Fatalf("unexpected tail %q (%v)", tail, err)
+	}
+}
+
 func TestTruncatedResponse(t *testing.T) {
 	var calls atomic.Int32
 	broken := func(w http.ResponseWriter, _ *http.Request) {
@@ -288,13 +343,228 @@ func TestTruncatedResponse(t *testing.T) {
 		if err != nil {
 			continue // The proxy can abort before it sends the headers.
 		}
-		_, err = io.ReadAll(resp.Body)
+		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if err == nil && resp.StatusCode == 200 {
-			t.Fatalf("%s: clean EOF on a truncated response", s.name)
+		if err == nil && resp.StatusCode == 200 && json.Valid(body) {
+			t.Fatalf("%s: accepted a truncated object: %s", s.name, body)
 		}
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("expected one upstream attempt per request, got %d", calls.Load())
+	}
+}
+
+func withRouter(node string) string {
+	return topology[:strings.Index(topology, "[remote.backends.router]")] +
+		"[remote.backends.router]\nname = \"router\"\n" + node + "\n" +
+		topology[strings.Index(topology, "[remote.frontends]"):]
+}
+
+func unexpected(w http.ResponseWriter, r *http.Request) { http.Error(w, "unexpected route", 500) }
+
+func postRPC(url, request string) (string, error) {
+	res, err := client.Post(url, "application/json", strings.NewReader(request))
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != 200 || !json.Valid(body) {
+		return "", fmt.Errorf("HTTP %d: %q (%v)", res.StatusCode, body, err)
+	}
+	return string(body), nil
+}
+
+func rpc(t *testing.T, url, request string, expected ...string) {
+	t.Helper()
+	body, err := postRPC(url, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range expected {
+		if !strings.Contains(body, want) {
+			t.Fatalf("response %s lacks %q", body, want)
+		}
+	}
+}
+
+func TestComposedRouting(t *testing.T) {
+	cfg := withRouter(`type = "QueryParamSwitch"
+key = "network"
+default = {type = "Deny"}
+remotes = [{value = "main", remote = "rewrite"}]
+[remote.backends.rewrite]
+type = "Rewrite"
+mapping = {old = "eth_call"}
+remote = {type = "Instrumented", name = "wrapped", remote = "filter"}
+[remote.backends.filter]
+type = "MethodFilter"
+mode = "Allow"
+methods = ["eth_(call|getCode)"]
+remote = {type = "Switch", routing = "Regexp", remotes = [{name = "eth_.*", remote = "full"}, {name = "eth_call", remote = "archive"}], default = "archive"}`)
+	var count atomic.Int32
+	url := startWithTopology(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		data, _ := io.ReadAll(r.Body)
+		var req call
+		if json.Unmarshal(data, &req) != nil || req.Method != "eth_call" || string(req.ID) != "1" ||
+			!bytes.Contains(data, []byte(`"method":"old"`)) {
+			t.Errorf("unexpected forwarded request: %s", data)
+		}
+		io.WriteString(w, `{"id":1,"jsonrpc":"2.0","result":"ok"}`)
+	}, unexpected)
+	one := `{"id":1,"method":"old","params":[{"method":"old"}]}`
+	rpc(t, url, one, `"code":-32601`)
+	rpc(t, url+"?network=test&network=main", "["+one+`,{"id":2,"method":"eth_callMany"}]`,
+		`"result":"ok"`, `"code":-32601`, `Method not found: eth_callMany`)
+	if count.Load() != 1 {
+		t.Fatalf("forwarded %d requests", count.Load())
+	}
+}
+
+func TestVersionAuthAndOrigin(t *testing.T) {
+	cfg := strings.Replace(topology, `name = "full"`, `name = "full", version = "V1", authToken = "fixture", path = "/rpc"`, 1)
+	cfg = strings.Replace(cfg, `httpPath = "/"`, `httpPath = "/", exposeMetadata = true`, 1)
+	url := startWithTopology(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/rpc" || r.Header.Get("Authorization") != "Basic fixture" {
+			t.Errorf("wrong path or auth")
+		}
+		io.WriteString(w, `{"result":{"id":3},"id":1,"error":null}`)
+	}, unexpected)
+	rpc(t, url, `{"method":"a","id":1}`, `"jsonrpc":"2.0"`, `"__lobster_origin"`, `"full"`, `"result":{"id":3}`)
+}
+
+func TestCacheMissesAndID(t *testing.T) {
+	cfg := withRouter(`type = "Cache"
+ttl = "60s"
+remote = "full"`)
+	var calls atomic.Int32
+	url := startWithTopology(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		data, _ := io.ReadAll(r.Body)
+		var req call
+		if err := json.Unmarshal(data, &req); err != nil {
+			t.Errorf("expected only one cache miss: %s", data)
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","result":{"id":1,"method":"%s"},"id":%s}`, req.Method, req.ID)
+	}, unexpected)
+	rpc(t, url+"?k=v&a", `{"id":1,"method":"a"}`, `"id":1`)
+	rpc(t, url+"?a=&k=v", `{"id":"new","method":"a"}`, `"id":"new"`, `"result":{"id":1`)
+	rpc(t, url+"?a&k=v", `[{"id":11,"method":"a"},{"id":12,"method":"b"}]`, `"id":11`, `"id":12`, `"method":"b"`)
+	rpc(t, url, `{"id":2,"method":"a"}`, `"id":2`)
+	if calls.Load() != 3 {
+		t.Fatalf("expected three upstream calls, got %d", calls.Load())
+	}
+}
+
+func TestSingleFlight(t *testing.T) {
+	cfg := withRouter(`type = "Coalesce"
+remote = "full"`)
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	url := startWithTopology(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		var req call
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		calls.Add(1)
+		started <- struct{}{}
+		select {
+		case <-release:
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"id":7}}`, req.ID)
+		case <-r.Context().Done():
+		}
+	}, unexpected)
+	done := make(chan error, 4)
+	send := func(id, params string) {
+		got, err := postRPC(url, `{"method":"getSlot","params":`+params+`,"id":`+id+`}`)
+		if err == nil && (!strings.Contains(got, `"id":`+id) || !strings.Contains(got, `"result":{"id":7}`)) {
+			err = fmt.Errorf("bad response for %s: %s", id, got)
+		}
+		done <- err
+	}
+	go send("1", "[1]")
+	go send("4", "[2]")
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("distinct parameters did not reach two upstream calls")
+		}
+	}
+	go send("2", "[1]")
+	go send(`"req-3"`, "[1]")
+	time.Sleep(75 * time.Millisecond)
+	close(release)
+	for range 4 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected one upstream call per parameter set, got %d", calls.Load())
+	}
+}
+
+func TestRecoveryBetweenObjects(t *testing.T) {
+	url := startProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `[{"jsonrpc":"2.0","id":1,"result":"ok"},`)
+		w.(http.Flusher).Flush()
+		io.WriteString(w, `!`)
+	}, unexpected)
+	got, err := postRPC(url, `[{"id":1,"method":"a"},{"id":2,"method":"a"}]`)
+	if err != nil || strings.Count(got, `"id":1`) != 1 || strings.Count(got, `"id":2`) != 1 ||
+		!strings.Contains(got, `"result":"ok"`) || strings.Count(got, `-32603`) != 1 {
+		t.Fatalf("unexpected recovery: %s (%v)", got, err)
+	}
+}
+
+func TestHTTPError(t *testing.T) {
+	url := startProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(503)
+	}, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(429)
+		io.WriteString(w, `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"node"}}`)
+	})
+	rpc(t, url, `{"id":1,"method":"a"}`, `"id":1`, `-32603`, `Upstream returned 503`)
+	rpc(t, url, `{"id":2,"method":"eth_getLogs"}`, `"id":2`, `-32000`, `"node"`)
+}
+
+func TestAtomicBucket(t *testing.T) {
+	cfg := withRouter(`type = "Backpressure"
+strategy = {type = "TokenBucket", capacity = 5, refresh = {interval = "1h"}}
+remote = "full"`)
+	var calls atomic.Int32
+	url := startWithTopology(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var batch []call
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+			t.Error(err)
+			return
+		}
+		var out []string
+		for _, c := range batch {
+			out = append(out, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":1}`, c.ID))
+		}
+		io.WriteString(w, "["+strings.Join(out, ",")+"]")
+	}, unexpected)
+	for i, n := range []int{3, 3, 2, 1} {
+		var batch []string
+		for j := range n {
+			batch = append(batch, fmt.Sprintf(`{"id":%d,"method":"m"}`, j))
+		}
+		body, err := postRPC(url, "["+strings.Join(batch, ",")+"]")
+		if err != nil || strings.Count(body, `"id":`) != n ||
+			(i%2 == 0 && strings.Count(body, `"result":1`) != n) ||
+			(i%2 == 1 && (strings.Count(body, "-32005") != n || !strings.Contains(body, `"limit":5`))) {
+			t.Fatalf("step %d: %s (%v)", i, body, err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected two whole batches upstream, got %d", calls.Load())
 	}
 }

@@ -18,6 +18,13 @@ name = "router"
     "$base$router"
 }
 
+fn planned(cfg: Config, move req: Request) -> Plan {
+    let state = routing(cfg, 0)
+    let p = Plan { batch: req.batch }
+    dispatch(cfg.nodes, cfg.frontends[0].root, move req, Metadata {}, 0, mut state, mut p)
+    move p
+}
+
 test "Switch resolves exact names, shares a leaf and denies unknown methods" {
     let cfg = config(fixture(r#"
 type = "Switch"
@@ -25,12 +32,12 @@ default = "blocked"
 remotes = [{ name = "eth_call", remote = "a" }, { name = "eth_chainId", remote = "a" }]
 "#))?
     assert cfg.nodes.len() == 3
-    let turns = Vec.filled<u64>(cfg.nodes.len(), 0)
     let root = cfg.frontends[0].root
-    let a = route(cfg.nodes, root, "eth_call", mut turns)
+    let .Switch { branches } = cfg.nodes[root] else { assert false; return }
+    let a = branches.select("eth_call")
     assert cfg.nodes[a] is .Endpoint { .. }
-    assert route(cfg.nodes, root, "eth_chainId", mut turns) == a
-    assert cfg.nodes[route(cfg.nodes, root, "eth_callX", mut turns)] is .Deny
+    assert branches.select("eth_chainId") == a
+    assert cfg.nodes[branches.select("eth_callX")] is .Deny
 }
 
 test "a weighted round robin cycle returns to the first endpoint" {
@@ -39,12 +46,13 @@ type = "LoadBalancer"
 strategy = { type = "WeightedRoundRobin" }
 remotes = [{ remote = "a", weight = 2 }, { remote = "b", weight = 1 }]
 "#))?
-    let turns = Vec.filled<u64>(cfg.nodes.len(), 0)
+    let state = routing(cfg, 0)
     let root = cfg.frontends[0].root
-    let a = route(cfg.nodes, root, "", mut turns)
-    assert route(cfg.nodes, root, "", mut turns) == a
-    assert route(cfg.nodes, root, "", mut turns) != a
-    assert route(cfg.nodes, root, "", mut turns) == a
+    let .Balance { choices, total } = cfg.nodes[root] else { assert false; return }
+    let a = state.pick(root, choices, total) ?? 99
+    assert (state.pick(root, choices, total) ?? 99) == a
+    assert (state.pick(root, choices, total) ?? 99) != a
+    assert (state.pick(root, choices, total) ?? 99) == a
 }
 
 fn rejected(text: str) -> bool fails { toml.Error } {
@@ -62,7 +70,9 @@ test "bad references, cycles and unsupported routing fail at startup" {
     assert !rejected(valid)?
     assert rejected(valid.replace("default = 'a'", "default = 'router'"))?
     assert rejected(valid.replace("default = 'a'", "default = 'missing'"))?
-    assert rejected("$valid\nrouting = 'Regexp'")?
+    assert rejected("$valid\nrouting = 'Prefix'")?
+    let invalid = valid.replace("[]", "[{name='(',remote='a'}]")
+    assert rejected("$invalid\nrouting = 'Regexp'")?
     assert rejected("$valid\nrouting = 1")?
     assert rejected(valid.replace("Size = 2", "Size = '2'"))?
     assert rejected(valid.replace("127.0.0.1:18081", "localhost:18081"))?
@@ -86,7 +96,7 @@ test "method selection ignores nested keys and preserves opaque ids and params" 
     assert !req.batch
     assert req.calls[0].method == "eth_call"
     assert req.calls[0].raw == text
-    assert denied(req.calls[0].id) == r#"{"jsonrpc":"2.0","id":"a\"b","error":{"code":-32601,"message":"Method not found"}}"#
+    assert denied(req.calls[0].id, "eth_call") == r#"{"jsonrpc":"2.0","id":"a\"b","error":{"code":-32601,"message":"Method not found: eth_call"}}"#
 }
 
 test "batch boundaries and large integer ids" {
@@ -122,8 +132,8 @@ remotes = [{ name = "eth_call", remote = "a" }]
 "#))?
 }
 
-fn check_rejections(cfg: Config, turns: std.sync.Mutex<Vec<u64>>, handle: http.ServerHandle,
-                    queue: std.sync.Channel<Job>) fails { std.Malformed } {
+fn check_rejections(cfg: Config, turns: std.sync.Mutex<Shared>, handle: http.ServerHandle,
+                    queue: std.sync.Channel<Job>) needs { std.sys.Clock } fails { std.Malformed } {
     let one = r#"{"jsonrpc":"2.0","method":"eth_call","id":1}"#
     let blocked = r#"{"jsonrpc":"2.0","method":"other","id":"abc"}"#
     provide { OwnedReads, Proxy(cfg, turns, handle, queue) } {
@@ -133,7 +143,7 @@ fn check_rejections(cfg: Config, turns: std.sync.Mutex<Vec<u64>>, handle: http.S
         assert http.call_exchange(http.TestReq.post("/").body_json("[$one,$one,$one]")).status == 413
         let reply = http.call_exchange(http.TestReq.post("/").body_json(blocked))
         assert reply.status == 200
-        assert reply.body_text()? == denied("\"abc\"")
+        assert reply.body_text()? == denied("\"abc\"", "other")
         assert queue.len() == 0
     }
 }
@@ -149,6 +159,55 @@ test "invalid requests and denied methods never reach the endpoint" {
         let queue = std.sync.Channel.new<Job>(QUEUE_LIMIT)
         defer queue.close_drain { move job => job.release() }
         check_rejections(cfg, turns, handle, queue)?
+    }
+}
+
+test "reactors share one ephemeral port and close their listeners independently" {
+    provide { std.sys.Host, std.os.Libc } {
+        let listeners = shared_listeners(0, 2)?
+        defer close_listeners(move listeners)
+        let port = {
+            let first = listeners.pop_linear()?
+            defer std.sys.Net.close_quiet(move first)
+            std.sys.Net.local_port(first)?
+        }
+        let second = listeners.pop_linear()?
+        defer std.sys.Net.close_quiet(move second)
+        assert port != 0 && std.sys.Net.local_port(second)? == port
+    }
+}
+
+fn try_accept(order: AcceptOrder, index: u64, listener: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    provide { RoundRobinAccept(order, index) } {
+        let fd = std.sys.Net.accept_nonblocking(listener) catch {
+            err => { if err.kind is .WouldBlock { return false }; fail err },
+        }
+        std.sys.Net.close_quiet(move fd)
+        true
+    }
+}
+
+test "round robin advances only after an accept and wraps to the first reactor" {
+    provide { std.sys.Host, std.os.Libc } {
+        let listeners = shared_listeners(0, 2)?
+        defer close_listeners(move listeners)
+        let a = listeners.pop_linear()?
+        defer std.sys.Net.close_quiet(move a)
+        let b = listeners.pop_linear()?
+        defer std.sys.Net.close_quiet(move b)
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(a)?)
+        let order = AcceptOrder { width: 2, next: std.sync.Atomic.new<u64>(0) }
+        assert !try_accept(order, 0, a)?
+        for _ in 0..2 {
+            let first = std.sys.Net.connect(addr, .None)?
+            defer std.sys.Net.close_quiet(move first)
+            let second = std.sys.Net.connect(addr, .None)?
+            defer std.sys.Net.close_quiet(move second)
+            assert !try_accept(order, 1, b)?
+            assert try_accept(order, 0, a)?
+            assert !try_accept(order, 0, a)?
+            assert try_accept(order, 1, b)?
+        }
     }
 }
 
@@ -176,7 +235,7 @@ test "a homogeneous batch uses one upstream request and validates a fragmented r
     let body = r#"[{"jsonrpc":"2.0","method":"eth_call","id":1},{"jsonrpc":"2.0","method":"eth_call","id":2}]"#
     let answer = r#"[{"jsonrpc":"2.0","id":2,"result":"ok"},{"jsonrpc":"2.0","id":1,"result":null}]"#
     let request = parse(body, 2)?
-    let p = plan(cfg.nodes, request, [0, 0])
+    let p = planned(cfg, move request)
     assert p.groups.len() == 1 && p.groups[0].body == body
     for cut in 0..answer.len() {
         let f = Frames { batch: true, pending: p.groups[0].ids.clone() }
@@ -189,11 +248,13 @@ test "a homogeneous batch uses one upstream request and validates a fragmented r
 
 fn Frames.collect(mut f: Frames, data: [u8], done: bool, mut out: std.bytes.Bytes) -> http.PullStep {
     let pieces: Vec<Piece> = []
-    let continuation = f.phase == .Inside
-    let step = f.scan(data, done, .Elements, mut pieces)
+    let continuation = f.phase == .Inside && f.tokens.ready
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(data)
+    let step = f.feed(mut buf, done, .Elements, mut pieces)
     for piece in pieces {
         if !continuation && !out.is_empty() { out.push_str(",") }
-        out.push_bytes(data[piece.start..piece.end])
+        out.push_bytes(buf.view_of()[piece.start..piece.end])
         continuation = !piece.complete
     }
     step
@@ -204,8 +265,8 @@ test "a mixed batch merges local errors and upstream responses" {
     let body = r#"[{"jsonrpc":"2.0","method":"other","id":1},{"jsonrpc":"2.0","method":"eth_call","id":2}]"#
     let answer = r#"{"jsonrpc":"2.0","id":2,"result":[{"s":"a\"b][\\"}]}"#
     let r = parse(body, 2)?
-    let p = plan(cfg.nodes, r, [1, 0])
-    assert p.groups.len() == 1 && p.errors == denied("1")
+    let p = planned(cfg, move r)
+    assert p.groups.len() == 1 && p.local == denied("1", "other")
     let f = Frames { batch: false, pending: p.groups[0].ids.clone() }
     let out = std.bytes.Bytes.new()
     for i in 0..answer.len() {
@@ -218,10 +279,83 @@ test "a mixed batch merges local errors and upstream responses" {
 test "truncation, wrong IDs, extra documents and malformed envelopes abort" {
     let ok = r#"{"id":1,"jsonrpc":"2.0","result":true}"#
     for data in ["", "{\"id\":1,", "$ok$ok", "[$ok]", ok.replace(":1", ":2"),
-                 ok.replace("result", "other"), ok.replace("true", "[}")] {
+                 ok.replace("jsonrpc", "other"), ok.replace("true", "[}")] {
         let f = Frames { batch: false, pending: ["1"] }
         let pieces: Vec<Piece> = []
         assert f.scan(data, true, .Elements, mut pieces) == .Abort
+    }
+}
+
+test "nested tokens are checked across every cut, including error data" {
+    let base = r#"{"jsonrpc":"2.0","id":1,"result":VALUE}"#
+    for value in [r#"[{"x":truX}]"#, "[fals]", "[nulX]", "[?]", "[1,,2]", "[1:2]",
+                  r#"{"k"::0}"#, r#"{"k":,"v":1}"#, r#"{"code":-1,"data":[trux]}"#] {
+        let data = base.replace("VALUE", value)
+        for cut in 0..data.len() {
+            let f = Frames { batch: false, pending: ["1"] }
+            let pieces: Vec<Piece> = []
+            let step = f.scan(data[0..cut], false, .Original, mut pieces)
+            assert step == .Abort || f.scan(data[cut..data.len()], true, .Original, mut pieces) == .Abort
+        }
+    }
+}
+
+test "quoted delimiters and escapes across SIMD blocks preserve the envelope and ID offsets" {
+    let pad = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let body = r#"{"k\"":[{"id":5,"s":"PAD\\\"}],:[{PAD\\"},-12345.67e+89],"tail":true}"#.replace("PAD", pad)
+    let id = r#""r\"\\7""#
+    for result in [body.clone(), r#""PAD\\\"}]PAD\\end""#.replace("PAD", pad)] {
+        let text = "{\"result\":$result,\"id\":$id,\"jsonrpc\":\"2.0\"}"
+        for cut in 0..text.len() {
+            let f = Frames { batch: false, pending: [id.clone()] }
+            let out = std.bytes.Bytes.new()
+            assert f.collect(text[0..cut], false, mut out) == .More
+            assert f.collect(text[cut..text.len()], true, mut out) == .Done
+            assert std.bytes.eq(out.view_of(), text)
+            assert text[f.tokens.id.start..f.tokens.id.end] == id
+            assert f.header.len() < 64
+        }
+    }
+}
+
+test "long nested strings cannot hide invalid syntax after their closing quote" {
+    let pad = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    for suffix in [",]", " 1]", ",truX]", "}", ",{\"k\":false,}]", ",\"unfinished]"] {
+        let data = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[\"$pad$pad\"$suffix}"
+        for cut in 0..data.len() {
+            let f = Frames { batch: false, pending: ["1"] }
+            let pieces: Vec<Piece> = []
+            let first = f.scan(data[0..cut], false, .Original, mut pieces)
+            assert first == .Abort || f.scan(data[cut..data.len()], true, .Original, mut pieces) == .Abort
+        }
+    }
+}
+
+test "deep results and null error with a result match the Rust scanner" {
+    let deep = std.bytes.Bytes.new()
+    for _i in 0..500 { deep.push_str("{\"a\":") }
+    deep.push_str(r#"[null,true,false,-12.3e+4,{"id":2,"result":"a\"b\\c"}]"#)
+    for _i in 0..500 { deep.push_str("}") }
+    let value = deep.to_str()?
+    let data = r#"{"error":null,"result":VALUE,"id":1,"jsonrpc":"2.0"}"#.replace("VALUE", value)
+    let f = Frames { batch: false, pending: ["1"] }
+    let out = std.bytes.Bytes.new()
+    for i in 0..data.len() {
+        assert f.collect(data[i..i + 1], false, mut out) == .More
+    }
+    assert f.collect(b"", true, mut out) == .Done
+    assert std.bytes.eq(out.view_of(), data)
+}
+
+test "split output starts at a non-null result or the integer error code" {
+    for head in [r#"{"id":1,"jsonrpc":"2.0","result":"#, r#"{"id":1,"jsonrpc":"2.0","error":{"data":{"code":9},"code":-32"#] {
+        let f = Frames { batch: false, pending: ["1"] }
+        let out = std.bytes.Bytes.new()
+        assert f.collect(head, false, mut out) == .More
+        assert out.is_empty()
+        let next = if head.byte(head.len() - 1) == 58 { r#""abc"# } else { r#"603,"message":"abc"# }
+        assert f.collect(next, false, mut out) == .More
+        assert std.bytes.eq(out.view_of(), "$head$next")
     }
 }
 
@@ -235,4 +369,139 @@ test "split group strips only the outer brackets across every boundary" {
         assert f.collect(data[cut..data.len()], true, mut out) == .Done
         assert std.bytes.eq(out.view_of(), inner)
     }
+}
+
+test "whitespace with no expected reply produces no objects" {
+    for text in ["", "   \n\t "] {
+        let f = Frames { batch: false, pending: [] }
+        let out = std.bytes.Bytes.new()
+        assert f.collect(text, true, mut out) == .Done && out.is_empty()
+    }
+}
+
+test "success, node error, null, missing result and escaped string IDs at small chunk sizes" {
+    let id = r#""test-123""#
+    let base = r#"{"id":"test-123","extra":"ignored","jsonrpc":"2.0""#
+    let good = r#","result":{"id":7,"list":[true,null]}}"#
+    for tail in [good.clone(), r#","error":{"code":-1}}"#, r#","result":null}"#, "}"] {
+        let text = "$base$tail"
+        for size in 1..4 {
+            let f = Frames { batch: false, pending: [id.clone()] }
+            let out = std.bytes.Bytes.new()
+            let offset: u64 = 0
+            while offset < text.len() {
+                let end = std.num.min(offset + size, text.len())
+                assert f.collect(text[offset..end], false, mut out) == .More
+                offset = end
+            }
+            assert f.collect(b"", true, mut out) == .Done
+            assert f.tokens.success == (tail == good)
+            assert text[f.tokens.id.start..f.tokens.id.end] == id
+            assert std.bytes.eq(out.view_of(), text)
+        }
+    }
+}
+
+test "concatenated and array responses have identical object boundaries" {
+    let a = r#"{"id":1,"result":"a","jsonrpc":"2.0"}"#
+    let b = r#"{"id":2,"result":"b","jsonrpc":"2.0"}"#
+    for text in ["$a$b", "$a \t $b", "[$a,$b]"] {
+        for cut in 0..text.len() {
+            let f = Frames { batch: true, pending: ["1", "2"] }
+            let out = std.bytes.Bytes.new()
+            assert f.collect(text[0..cut], false, mut out) == .More
+            assert f.collect(text[cut..text.len()], true, mut out) == .Done
+            assert std.bytes.eq(out.view_of(), "$a,$b")
+        }
+    }
+}
+
+test "large string result streams before closing quote and does not fill the header" {
+    let f = Frames { batch: false, pending: ["1"] }
+    let out = std.bytes.Bytes.new()
+    let start = r#"{"jsonrpc":"2.0","id":1,"result":"abc"#
+    assert f.collect(start, false, mut out) == .More
+    assert out.len() == start.len()
+    let chunk = Vec.filled<u8>(32768, 65)
+    for _i in 0..4 { assert f.collect(chunk.view_of(), false, mut out) == .More }
+    assert out.len() == start.len() + 131072
+    assert f.collect(b"\"}", true, mut out) == .Done
+    assert f.header.len() < 64
+}
+
+test "weighted selection normalizes weights and skips unavailable children" {
+    let cfg = config(fixture(r#"
+type = "LoadBalancer"
+remotes = [{remote="a",weight=10},{remote="b",weight=20},{remote="blocked",weight=30}]
+"#))?
+    let root = cfg.frontends[0].root
+    let .Balance { choices, total } = cfg.nodes[root] else { assert false; return }
+    assert total == 6
+    let r = routing(cfg, 0)
+    for pass in 0..2 {
+        let counts = Vec.filled<u64>(3, 0)
+        let n = if pass == 0 { 60u64 } else { 40u64 }
+        for _i in 0..n {
+            let chosen = r.pick(root, choices, total) ?? 99
+            assert chosen < 3
+            counts[chosen] += 1
+        }
+        assert counts[0] == 10 && counts[2] == 30
+        assert counts[1] == n - 40
+        r.healthy[1] = false
+        r.refresh(cfg.nodes)
+    }
+}
+
+test "fallback consults primary health before dispatch" {
+    let cfg = config(fixture("type='FallBack'\nprimary='a'\nfallback='b'"))?
+    let r = routing(cfg, 0)
+    for i in 0..2 {
+        let req = parse(r#"{"id":1,"method":"m"}"#, 1)?
+        let p = Plan { batch: false }
+        dispatch(cfg.nodes, cfg.frontends[0].root, move req, Metadata {}, 0, mut r, mut p)
+        assert p.groups.len() == 1 && p.groups[0].target == i
+        r.healthy[0] = false
+        r.refresh(cfg.nodes)
+    }
+}
+
+test "deny filter rejects full names before forwarding a one-element array" {
+    let cfg = config(fixture("type='MethodFilter'\nmode='Deny'\nmethods=['debug_.*','admin_.*']\nremote='a'"))?
+    let body = r#"[{"id":1,"method":"eth_call"},{"id":2,"method":"debug_trace"},{"id":3,"method":"admin_peers"}]"#
+    let p = planned(cfg, parse(body, 3)?)
+    assert p.groups.len() == 1 && p.groups[0].batch && p.groups[0].ids.len() == 1
+    assert p.local == "${denied("2", "debug_trace")},${denied("3", "admin_peers")}"
+}
+
+test "bucket refill keeps cadence and rejected batches consume nothing" {
+    let c = Counter { tokens: 5, next: 500 }
+    assert c.acquire(5, 500, 0, 3)
+    assert !c.acquire(5, 500, 100, 3)
+    assert c.acquire(5, 500, 200, 2)
+    assert !c.acquire(5, 500, 499, 1)
+    assert c.acquire(5, 500, 500, 5)
+    assert c.acquire(5, 500, 1750, 5) && c.next == 2000
+    assert duration_ms("500ms")? == 500 && duration_ms("5m")? == 300000
+    assert duration_ms("1h")? == 3600000 && duration_ms("60s")? == 60000
+}
+
+test "cache observes byte limits, TTL, raw params and duplicate IDs" {
+    let body = r#"{"id":1,"jsonrpc":"2.0","result":true}"#
+    let req = parse(r#"{"id":1,"method":"m","params":[1]}"#, 1)?
+    let key = StoreKey { node: 0, key: req.calls[0].key(Metadata {}), ttl: 10 }
+    let s = Store { limit: body.len() }
+    let id = Span { start: 6, end: 7 }
+    s.put(key, "$body ", id, 0)
+    assert s.entries.is_empty()
+    s.put(key, body, id, 0)
+    let p = Plan { batch: false }
+    assert s.lookup(req.clone(), 0, 10, Metadata {}, 9, mut p).calls.is_empty()
+    let other = parse(r#"{"id":1,"method":"m","params":[ 1 ]}"#, 1)?
+    assert s.lookup(move other, 0, 10, Metadata {}, 9, mut p).calls.len() == 1
+    let dup = Request { batch: true, calls: [req.calls[0].clone(), req.calls[0].clone()] }
+    let bypass = s.lookup(move dup, 0, 10, Metadata {}, 9, mut p)
+    assert bypass.calls.len() == 2 && bypass.calls[0].stores.is_empty()
+    assert s.lookup(move req, 0, 10, Metadata {}, 10, mut p).calls.len() == 1
+    assert s.used == 0
 }

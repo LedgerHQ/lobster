@@ -16,14 +16,40 @@ struct Input {
     next: u64 = 0,
 }
 
+struct Listener {
+    key: str,
+    id: str,
+    sink: std.sync.Sink<Fragment>,
+    server: http.ServerHandle,
+}
+
+fn Listener.release(move l: Listener) {
+    // A full queue cannot accept an Abort marker. Closing it lets the
+    // receiving reactor abort once it has drained the accepted fragments.
+    l.sink.close()
+    l.sink.release()
+    l.server.wake()
+    l.server.release()
+}
+
 struct Job {
     request: http.ClientRequest,
     frames: Frames,
     sink: std.sync.Sink<Fragment>,
     server: http.ServerHandle,
+    flights: Vec<str>,
+    listeners: Vec<Listener>,
+    stores: Map<str, Vec<StoreKey>>,
+    limit: u64,
+    origin: str,
+    offset: u64 = 0,
+    recorded: std.bytes.Bytes = std.bytes.Bytes.new(),
+    oversized: bool = false,
+    status: u16 = 200,
 }
 
 fn Job.release(move job: Job) {
+    Vec.drain_with<Listener>(move job.listeners) { move l => l.release() }
     job.sink.release()
     job.server.release()
 }
@@ -34,28 +60,129 @@ fn Job.send(job: Job, move part: Fragment) -> bool {
     true
 }
 
-fn run_group(mut job: Job) -> bool needs { http.Client } {
+// Seal the flight before the first public byte. Later callers start a new
+// upstream request. Never wait on a subscriber while holding the registry.
+fn Job.seal(mut job: Job, shared: std.sync.Mutex<Shared>) {
+    if job.flights.is_empty() { return }
+    shared.with { mut s =>
+        for key in job.flights {
+            let _ = s.routes.open.remove(key)
+            let i: u64 = 0
+            while i < s.listeners.len_linear() {
+                if s.listeners[i].key != key { i += 1; continue }
+                let l = s.listeners.swap_remove(i) ?? break
+                job.listeners.push_linear(move l)
+            }
+        }
+    }
+    job.flights.clear()
+}
+
+fn fragment(move buf: std.bytes.Bytes, complete: bool) -> Fragment {
+    let piece = Piece { start: 0, end: buf.len(), complete, id: Span {}, success: false }
+    Fragment { bytes: std.bytes.Bytes.into_vec(move buf), pieces: [piece], step: .More }
+}
+
+// ID offsets are relative to the original object. The value may straddle
+// reads or come after a streaming result, including after a nested "id".
+fn patched(bytes: [u8], offset: u64, piece: Piece, id: str, v1: bool, origin: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let start: u64 = 0
+    if offset == 0 && v1 { out.push_str("{\"jsonrpc\":\"2.0\","); start = 1 }
+    let end = if piece.complete && piece.success && !origin.is_empty() { bytes.len() - 1 } else { bytes.len() }
+    let span = piece.id
+    if !id.is_empty() && span.start > 0 && span.start < offset + end && (span.end == 0 || span.end > offset) {
+        if span.start >= offset {
+            out.push_bytes(bytes[start..span.start - offset])
+            out.push_str(id)
+        }
+        start = if span.end == 0 { end } else { span.end - offset }
+    }
+    out.push_bytes(bytes[start..end])
+    if end < bytes.len() { out.push_str(origin); out.push_str("}") }
+    move out
+}
+
+fn Job.record(mut job: Job, data: [u8], piece: Piece, shared: std.sync.Mutex<Shared>) needs { std.sys.Clock } {
+    if job.stores.is_empty() || !piece.success { return }
+    if job.recorded.len() + data.len() > job.limit { job.oversized = true }
+    if !job.oversized { job.recorded.push_bytes(data) }
+    if !piece.complete { return }
+    defer { job.recorded.clear(); job.oversized = false }
+    if job.oversized || piece.id.end <= piece.id.start { return }
+    let body = job.recorded.to_str() ?? return
+    let shift = if job.frames.v1 { 16u64 } else { 0u64 }
+    let id = Span { start: piece.id.start + shift, end: piece.id.end + shift }
+    if id.end > body.len() { return }
+    let keys = job.stores.remove(body[id.start..id.end]) ?? return
+    let now = now_ms()
+    shared.with { mut s =>
+        for key in keys { s.routes.caches[key.node].put(key, body, id, now) }
+    }
+}
+
+fn Job.emit(mut job: Job, data: [u8], piece: Piece, shared: std.sync.Mutex<Shared>) -> bool needs { std.sys.Clock } {
+    job.seal(shared)
+    let i: u64 = 0
+    while i < job.listeners.len_linear() {
+        let part = patched(data, job.offset, piece, job.listeners[i].id, job.frames.v1, job.origin)
+        if !part.is_empty() && job.listeners[i].sink.try_send(fragment(move part, piece.complete)) is .Err(_) {
+            let l = job.listeners.swap_remove(i) ?? return false
+            l.release()
+            continue
+        }
+        job.listeners[i].server.wake()
+        i += 1
+    }
+    let buf = patched(data, job.offset, piece, "", job.frames.v1, job.origin)
+    job.record(buf.view_of(), piece, shared)
+    job.offset = if piece.complete { 0 } else { job.offset + data.len() }
+    job.send(fragment(move buf, piece.complete)) || job.listeners.len_linear() > 0
+}
+
+fn run_group(mut job: Job, shared: std.sync.Mutex<Shared>) -> bool needs { http.Client, std.sys.Clock } {
     let opened = http.Client.open(job.request) ?? return false
     let (status, _, body) = opened.into_parts()
     defer { let _ = try http.Client.close_body(move body) }
-    if status != 200 { return false }
+    job.status = status
     loop {
         let chunk = http.Client.read_body(mut body, CHUNK) ?? return false
         let pieces: Vec<Piece> = []
-        let step = job.frames.scan(chunk.data.view_of(), chunk.done, .Elements, mut pieces)
-        if step == .Abort { return false }
-        if !pieces.is_empty() || chunk.done {
-            if !job.send(Fragment { bytes: move chunk.data, pieces, step }) { return true }
+        let buf = std.bytes.Bytes.from_vec(move chunk.data)
+        let step = job.frames.feed(mut buf, chunk.done, .Elements, mut pieces)
+        for piece in pieces {
+            if !job.emit(buf.view_of()[piece.start..piece.end], piece, shared) { return false }
         }
+        if step == .Abort { return false }
         if chunk.done { return true }
     }
 }
 
-fn worker(queue: std.sync.Channel<Job>) needs { http.Client } {
+fn worker(queue: std.sync.Channel<Job>, shared: std.sync.Mutex<Shared>) needs { http.Client, std.sys.Clock } {
     loop {
         let job = queue.recv() ?? return
         defer job.release()
-        if !run_group(mut job) { let _ = job.send(Fragment { step: .Abort }) }
+        let ok = run_group(mut job, shared)
+        job.seal(shared)
+        let interrupted = job.offset > 0 || (job.frames.phase == .Inside && job.frames.tokens.ready)
+        if !ok && !interrupted {
+            let message = if job.status >= 300 { "Upstream returned ${job.status}" } else { "Lobster upstream call failed" }
+            for id in job.frames.pending {
+                let out = std.bytes.Bytes.new()
+                out.push_str(internal_error(id, message))
+                let _ = job.send(fragment(move out, true))
+                for i in 0..job.listeners.len_linear() {
+                    let other = std.bytes.Bytes.new()
+                    other.push_str(internal_error(job.listeners[i].id, message))
+                    let _ = job.listeners[i].sink.try_send(fragment(move other, true))
+                }
+            }
+        }
+        let step = if interrupted { http.PullStep.Abort } else { http.PullStep.Done }
+        for i in 0..job.listeners.len_linear() {
+            let _ = job.listeners[i].sink.try_send(Fragment { step })
+        }
+        let _ = job.send(Fragment { step })
     }
 }
 
@@ -65,6 +192,8 @@ struct Split {
     active: Option<u64> = .None,
     cursor: u64 = 0,
     prefix: str,
+    batch: bool,
+    local: str,
     sent: u64 = 0,
 }
 
@@ -104,6 +233,13 @@ fn Input.emit(mut input: Input, mut out: std.bytes.Bytes) -> bool {
 // Rotate after each complete object. A partial object owns the output even
 // while its upstream is idle. No new comma is sent until the next object starts.
 fn Split.pull(mut s: Split, mut out: std.bytes.Bytes) -> http.PullStep {
+    if !s.local.is_empty() {
+        out.push_str(s.prefix)
+        out.push_str(s.local)
+        s.local = ""
+        s.prefix = ","
+        return .More
+    }
     let checked: u64 = 0
     while checked < s.inputs.len_linear() {
         let i = s.active ?? (s.cursor % s.inputs.len_linear())
@@ -134,24 +270,38 @@ fn Split.pull(mut s: Split, mut out: std.bytes.Bytes) -> http.PullStep {
             .Abort => return .Abort,
         }
     }
-    if s.inputs.len_linear() == 0 { out.push_str("]"); return .Done }
+    if s.inputs.len_linear() == 0 {
+        if s.batch { out.push_str("]") }
+        return .Done
+    }
     .Wait
 }
 
-fn submit(nodes: Vec<Remote>, p: Plan, key: u64, server: http.ServerHandle,
-          queue: std.sync.Channel<Job>, mut splits: Vec<Split>) -> http.Outcome {
-    if queue.len() + p.groups.len() > QUEUE_LIMIT { return .Reply(http.Response.status(503)) }
-    let prefix = if p.errors.is_empty() { "[" } else { "[${p.errors}," }
-    let s = Split { key, prefix, inputs: Vec.new_linear<Input>() }
+fn submit(cfg: Config, p: Plan, key: u64, server: http.ServerHandle,
+          queue: std.sync.Channel<Job>, mut splits: Vec<Split>, mut state: Shared) -> http.Outcome {
+    if queue.len() + p.groups.len() > QUEUE_LIMIT {
+        for g in p.groups { for flight in g.flights { let _ = state.routes.open.remove(flight) } }
+        return .Reply(http.Response.status(503))
+    }
+    let prefix = if p.batch { "[" } else { "" }
+    let s = Split { key, prefix, batch: p.batch, local: p.local.clone(), inputs: Vec.new_linear<Input>() }
     for g in p.groups {
-        let .Endpoint { uri } = nodes[g.target] else {
+        if !g.follow.is_empty() {
+            let ch = std.sync.Channel.new<Fragment>(64)
+            state.listeners.push_linear(Listener { key: g.follow.clone(), id: g.ids[0].clone(), sink: ch.sink(), server: server.share() })
+            s.inputs.push_linear(Input { channel: move ch })
+            continue
+        }
+        let .Endpoint { dest } = cfg.nodes[g.target] else {
             s.release()
             return .Reply(http.Response.status(500))
         }
+        let request = post(dest, g.body.clone()) ?? { s.release(); return .Reply(http.Response.status(500)) }
         let ch = std.sync.Channel.new<Fragment>(2)
         let job = Job {
-            request: post(uri, g.body.clone()),
-            frames: Frames { batch: g.ids.len() > 1, pending: g.ids.clone() },
+            request, flights: g.flights.clone(), listeners: Vec.new_linear<Listener>(),
+            stores: g.stores.clone(), limit: cfg.max_bytes, origin: dest.origin.clone(),
+            frames: Frames { batch: g.batch, pending: g.ids.clone(), v1: dest.v1 },
             sink: ch.sink(), server: server.share(),
         }
         s.inputs.push_linear(Input { channel: move ch })

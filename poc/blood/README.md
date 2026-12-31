@@ -8,7 +8,7 @@ The [staging run](sandbox.md#solana-staging) sends read-only JSON-RPC calls thro
 
 The first run stopped on Blood `large` after three failed HTTP checks and 29 dropped iterations. All 12,160 HTTP checks passed on the second run. For `large`, Blood used 28.5 MiB of sampled peak RSS, Rust 47.5 MiB and Scala 371.2 MiB. The p99 latency was 179.7 ms for Blood, 97.5 ms for Rust and 106.4 ms for Scala.
 
-## Linux sandbox: original k6 workload
+## Linux sandbox: original k6 workload (historical builds)
 
 The [sandbox run](sandbox.md) uses the saturation workload from the [Rust study](https://github.com/LedgerHQ/lobster/pull/454). All three proxies use one direct endpoint and the same mock node. The Rust repository contains a separate `bench.rs` program. The published saturation table used `bench.js` on the sandbox.
 
@@ -16,9 +16,11 @@ For 1 MiB responses, Rust handled 6,337 requests/s, Blood 5,114 and Scala 3,752.
 
 ## Proxy behavior
 
-At startup, [config.blood](src/config.blood) resolves named TOML references into a graph. It rejects cycles and missing references. Frontends select a root by HTTP path. Each switch selects a child by exact JSON-RPC method. All reactors share the weighted round robin counters.
+At startup, [config.blood](src/config.blood) resolves named TOML references into a graph. It rejects cycles and missing references. Frontends select a root by HTTP path. The [dispatcher](src/dispatch.blood) supports exact and regular expression matches, query parameters, method filters, rewrites, weighted balancing and fallback. Reactors share routing state, rate limits, [cache entries](src/cache.blood) and in-flight requests for coalescing.
 
-The [server](src/main.blood) uses up to 32 HTTP reactors on one loopback port (`SO_REUSEPORT`). The CPU count and available task carriers limit the reactor count. The package uses `std.os.Libc` for the CPU count. Each reactor owns its sockets and its upstream connection pool. One host can use all 64 idle slots in that pool.
+The [server](src/main.blood) shares one loopback TCP listener across up to 32 HTTP reactors. The CPU count and available task carriers limit the reactor count. Each reactor owns the connections it accepts and its upstream connection pool. One host can use all 64 idle slots in that pool.
+
+By default, any reactor can accept the next connection. The experimental command `./lobster-blood --round-robin config.toml` gives each reactor one turn per cycle. Only a successful accept advances the turn. Keep-alive requests stay on the same reactor. If the next reactor is busy, new connections wait and other reactors can wake repeatedly.
 
 [Request handling](src/rpc.blood) validates the complete request before dispatch. If the frontend points directly to an endpoint, the proxy forwards the original body and skips the balancer lock. Otherwise, it groups calls by endpoint and returns `-32601` with the original ID for each denied call.
 
@@ -37,11 +39,11 @@ For a [split batch](src/split.blood), up to four workers read the upstream respo
 
 Each worker records the object boundaries in each chunk. The proxy can keep one additional chunk per group while it sends the objects. After each complete object, the proxy checks the other groups in turn. A partial object keeps its place until its closing brace arrives. A slow backend can still delay other groups during that interval. The proxy copies partial ranges and reuses whole buffers where possible. `Pull` closes the client connection after the response.
 
-The [decoder](src/response.blood) tracks nesting, quoted strings and escapes across reads. It checks the version, result or error field, and IDs. It compares IDs as raw JSON tokens. It treats nested payloads as opaque and does not validate their full JSON grammar.
+The [scanner](src/tokens.blood) tracks nested objects, arrays, strings and escapes across reads. The [decoder](src/response.blood) checks the compact response envelope and matches IDs against pending calls. These checks cover a subset of the JSON grammar.
 
-A truncated response or a missing ID aborts the stream. The proxy cannot change the HTTP status after it sends the headers. It never retries partial submissions.
+Between objects, the proxy can return JSON-RPC errors for pending IDs. If an object ends prematurely after output starts, the proxy aborts the stream. It cannot change the HTTP status after it sends the headers.
 
-Limits: 8 MiB per upstream response and per merged stream, 64 KiB per envelope, 5 seconds per upstream request. The prototype accepts HTTP POST requests with IDs. It supports a subset of the Lobster configuration and ignores extra options. It has no WebSockets, cache, coalescing, health checks, failover or telemetry.
+Limits: 8 MiB per upstream response and per merged stream, 64 KiB per envelope, 5 seconds per upstream request. The prototype accepts HTTP POST requests with IDs. It supports a subset of the Lobster configuration and ignores extra options. It has no WebSockets, periodic health probes, JSON-RPC failover or telemetry.
 
 The listener only accepts local HTTP connections. Upstreams must use `http://127.0.0.1:<port>` or the exact Solana staging URL above. Blood 0.0.26 ships an [unaudited TLS 1.3 implementation](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/http/README.md). Do not use this prototype in production.
 
@@ -90,6 +92,7 @@ blood test --engine native
 blood --frozen build --release -o ./lobster-blood
 go vet bench.go bench_test.go stream_test.go
 go test -race bench.go bench_test.go stream_test.go
+go test -race bench.go bench_test.go stream_test.go -round-robin
 ```
 
 3. Run one proxy at a time. Each command prints CSV to standard output.

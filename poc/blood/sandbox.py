@@ -19,6 +19,12 @@ INPUTS = {
     "mock-rpc-linux": "82c0615c1dc9e29601a735dff475c976a84b39b4dfbc23165f9cfeb3450de4c7",
 }
 CASES = [("small", 64), ("medium", 64), ("large", 32), ("batch10", 64), ("mixed", 64)]
+FEATURES = {
+    "cache": 'type = "Cache"\nttl = "60s"\nremote = "mock"',
+    "coalesce": 'type = "Coalesce"\nremote = "mock"',
+    "routing": ('type = "Switch"\nrouting = "Regexp"\n'
+                'remotes = [{name = "eth_.*", remote = "mock"}]\ndefault = {type = "Deny"}'),
+}
 SOLANA_INPUTS = {
     "bench-solana.js": "eacfdda0638b2154d9d6a4304a355177c30e478d9f6227cb693779d213a5c97b",
     "lobster-solana.toml": "65c900685670ae91c213db5d0c20b543875baf24572eb7c7fe193b7b7d44ab81",
@@ -149,11 +155,14 @@ def measure(harness, output, proxy, scenario, load, seconds, *, staging=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new directory for logs and k6 summaries")
-    parser.add_argument("--solana-staging", action="store_true",
-                        help="send live requests to the Solana staging node at up to 150 HTTP requests/s")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--solana-staging", action="store_true",
+                      help="send live requests to the Solana staging node at up to 150 HTTP requests/s")
+    mode.add_argument("--feature", choices=FEATURES,
+                      help="run the small workload through one extra remote in front of the local mock")
     parser.add_argument("--harness", type=Path, default=Path.home() / "bench-harness")
     parser.add_argument("--rust", type=Path, default=Path.home() / "lobster-rust-poc/target/release/lobster-rs")
-    parser.add_argument("--scala", type=Path, default=Path.home() / "lobster-bench/target/lobster-uber.jar")
+    parser.add_argument("--scala", type=Path, help="optional historical comparison JAR")
     parser.add_argument("--blood", type=Path, default=Path.cwd() / "lobster-blood")
     args = parser.parse_args()
     staging = args.solana_staging
@@ -169,13 +178,21 @@ def main():
            else ["-Xms2g", "-Xmx4g", "-XX:+AlwaysPreTouch"])
     proxies = {
         "rust": [args.rust.resolve(strict=True)],
-        "scala": ["java", *jvm, "-jar", args.scala.resolve(strict=True)],
         "blood": [args.blood.resolve(strict=True)],
     }
+    if args.scala:
+        proxies["scala"] = ["java", *jvm, "-jar", args.scala.resolve(strict=True)]
     args.output.mkdir()
     mock = [args.harness / "mock-rpc-linux", "-addr", "127.0.0.1:19900"]
     config = args.harness / ("lobster-solana.toml" if staging else "lobster-direct.toml")
     cases = SOLANA_RATES if staging else CASES
+    if args.feature:
+        base = config.read_text()
+        assert base.count('remote = "mock"') == 1
+        config = args.output / f"{args.feature}.toml"
+        config.write_text(base.replace('remote = "mock"', 'remote = "feature"') +
+                          '\n[remote.backends.feature]\nname = "feature"\n' + FEATURES[args.feature] + "\n")
+        cases = [("small", 64)]
     columns = "target_req_s,requests,req_s,avg_ms" if staging else "vus,requests,req_s"
     with nullcontext() if staging else server(mock, 19900, args.output / "mock.log"):
         print(f"proxy,scenario,{columns},p50_ms,p99_ms,cores,max_sample_mib,end_mib,lifetime_hwm_mib", flush=True)

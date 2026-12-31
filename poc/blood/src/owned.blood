@@ -24,6 +24,21 @@ fn transfer_reads(mut actions: Vec<http.PipeAction>, mut held: Map<u64, std.byte
     // A connection can close between step and dispatch. Its callback never runs.
     if !held.is_empty() { discard_reads(mut held) }
     for i in 0..actions.len() {
+        // Bodyless replies and dial errors normally bypass pipe_chunk.
+        // Finish the existing flight with an empty read so its pending IDs
+        // get JSON-RPC errors without submitting the request again.
+        if actions[i] is .OpenFailed { conn, meta, .. } {
+            actions[i] = .OpenedHead { conn, meta, status: 200, headers: http.ClientHeaders.new(),
+                                       head_only: false, minor: 1, has_body: true }
+            actions.push(.Chunk { conn, meta, flight: http.FlightId.new(conn.raw()), chunk: [], done: true, minor: 1 })
+            continue
+        }
+        if actions[i] is .OpenedHead { conn, meta, status, minor, has_body, .. } && !has_body {
+            actions[i] = .OpenedHead { conn, meta, status, headers: http.ClientHeaders.new(),
+                                       head_only: false, minor, has_body: true }
+            actions.push(.Chunk { conn, meta, flight: http.FlightId.new(conn.raw()), chunk: [], done: true, minor })
+            continue
+        }
         let .Chunk { conn, .. } = actions[i] else { continue }
         let action = std.mem.replace<http.PipeAction>(mut actions[i], .Abort { conn })
         let .Chunk { meta, flight, chunk, done, minor, .. } = move action else { continue }

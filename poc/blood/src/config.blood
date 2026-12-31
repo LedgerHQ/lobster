@@ -2,24 +2,43 @@
 namespace lobster
 
 struct Frontend { path: str, root: u64 }
+struct Destination { uri: str, auth: str, v1: bool, origin: str }
+struct Pattern { matcher: regex.Matcher, target: u64 }
+struct Branches {
+    exact: Map<str, u64> = Map.new<str, u64>(),
+    patterns: Vec<Pattern> = [],
+    fallback: u64,
+    health: str,
+}
 @derive(Copy)
 struct Weighted { end: u64, target: u64 }
 enum Remote {
-    Endpoint { uri: str },
+    Endpoint { dest: Destination },
     Deny,
-    Switch { cases: Map<str, u64>, fallback: u64 },
+    Switch { branches: Branches },
+    Query { key: str, branches: Branches },
+    Filter { allow: bool, methods: Vec<regex.Matcher>, inner: u64 },
+    Rewrite { mapping: Map<str, str>, inner: u64 },
+    Fallback { primary: u64, fallback: u64 },
     Balance { choices: Vec<Weighted>, total: u64 },
+    Bucket { capacity: u64, interval: u64, inner: u64 },
+    Cache { ttl: u64, inner: u64 },
+    Coalesce { inner: u64 },
 }
 
 struct Config {
     port: u16,
     limit: u64,
+    max_bytes: u64,
     frontends: Vec<Frontend>,
     nodes: Vec<Remote>,
 }
 
 // References are resolved once. Children precede their parents in nodes.
 struct Builder {
+    offline: bool,
+    expose: bool = false,
+    depth: u64 = 0,
     nodes: Vec<Remote> = [],
     done: Map<str, u64> = Map.new<str, u64>(),
     visiting: Set<str> = Set.new<str>(),
@@ -32,54 +51,153 @@ fn resolve(backends: toml.Value, key: str, mut graph: Builder) -> u64 fails { Co
     if graph.done.lookup(key) is .Some(index) { return index }
     if graph.visiting.len() >= 64 || !graph.visiting.insert(key.clone()) { fail ConfigError { field: "cycle or depth: $key" } }
     let desc = backends.get_table(key) ?? fail ConfigError { field: "backend: $key" }
-    let node = compile_remote(backends, desc, mut graph)?
-    let index = graph.nodes.len()
-    graph.nodes.push(move node)
+    let index = compile_node(backends, desc, mut graph)?
     let _ = graph.visiting.remove(key)
     graph.done.insert(key.clone(), index)
     index
 }
 
+fn child(backends: toml.Value, desc: toml.Value, field: str, mut graph: Builder) -> u64 fails { ConfigError } {
+    if desc.get_str(field) is .Some(key) { return resolve(backends, key, mut graph)? }
+    let inline = desc.get_table(field) ?? fail ConfigError { field: "remote: $field" }
+    compile_node(backends, inline, mut graph)?
+}
+
+fn compile_node(backends: toml.Value, desc: toml.Value, mut graph: Builder) -> u64 fails { ConfigError } {
+    if graph.depth >= 64 { fail ConfigError { field: "remote depth" } }
+    graph.depth += 1
+    defer { graph.depth -= 1 }
+    let kind = desc.get_str("type") ?? ""
+    if kind == "Ref" {
+        let name = desc.get_str("name") ?? fail ConfigError { field: "Ref.name" }
+        return resolve(backends, name, mut graph)?
+    }
+    if kind == "Instrumented" { return child(backends, desc, "remote", mut graph)? }
+    let node = compile_remote(backends, desc, mut graph)?
+    let index = graph.nodes.len()
+    graph.nodes.push(move node)
+    index
+}
+
+fn duration_ms(text: str) -> u64 fails { ConfigError } {
+    let s = text.trim()
+    let unit = if s.ends_with("ms") { 1u64 } else if s.ends_with("s") { 1000u64 }
+               else if s.ends_with("m") { 60000u64 } else if s.ends_with("h") { 3600000u64 }
+               else { fail ConfigError { field: "duration: $text" } }
+    let end = s.len() - (if unit == 1 { 2u64 } else { 1u64 })
+    let n = std.num.parse_u64(s[0..end].trim()) ?? fail ConfigError { field: "duration: $text" }
+    if n > (std.u64.MAX / 2) / unit { fail ConfigError { field: "duration overflow" } }
+    n * unit
+}
+
+fn compile_pattern(text: str) -> regex.Matcher fails { ConfigError } {
+    regex.Matcher.compile(text, regex.CompileOptions {}) ?? fail ConfigError { field: "regexp: $text" }
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let r = x % y; x = y; y = r }
+    x
+}
+
+fn local_uri(uri: str) -> bool {
+    let prefix = "http://127.0.0.1:"
+    if !uri.starts_with(prefix) { return false }
+    let port = std.num.parse_u64(uri[prefix.len()..uri.len()]) ?? 0
+    port > 0 && port <= 65535 && uri == "$prefix$port"
+}
+
 fn compile_remote(backends: toml.Value, desc: toml.Value, mut graph: Builder) -> Remote fails { ConfigError } {
     let kind = desc.get_str("type") ?? fail ConfigError { field: "type" }
-    let _ = desc.get_str("name") ?? fail ConfigError { field: "name" }
     if kind == "Deny" { return .Deny }
     if kind == "HttpEndpoint" {
+        let name = desc.get_str("name") ?? fail ConfigError { field: "name" }
         let uri = desc.get_str("uri") ?? fail ConfigError { field: "uri" }
-        // The staging benchmark is the only non-loopback configuration.
-        if uri == "https://solana.coin.ledger-test.com" { return .Endpoint { uri } }
-        let prefix = "http://127.0.0.1:"
-        if !uri.starts_with(prefix) { fail ConfigError { field: "loopback uri" } }
-        let port = std.num.parse_u64(uri[prefix.len()..uri.len()]) ?? 0
-        if port == 0 || port > 65535 || uri != "$prefix$port" { fail ConfigError { field: "uri port" } }
-        return .Endpoint { uri }
+        let path = desc.get_str("path") ?? ""
+        if !path.is_empty() && !path.starts_with("/") { fail ConfigError { field: "path" } }
+        if !uri.starts_with("http://") && !uri.starts_with("https://") { fail ConfigError { field: "uri" } }
+        if !graph.offline && !local_uri(uri) && uri != "https://solana.coin.ledger-test.com" {
+            fail ConfigError { field: "loopback uri" }
+        }
+        let auth = desc.get_str("authToken") ?? ""
+        if auth.contains("\r") || auth.contains("\n") { fail ConfigError { field: "authToken" } }
+        let version = desc.get_str("version") ?? "V2"
+        let origin = if graph.expose { ",\"__metadata\":{\"__lobster_origin\":${std.json.encode(name)}}" } else { "" }
+        return .Endpoint { dest: Destination { uri: "$uri$path", auth, v1: version == "V1" || version == "v1", origin } }
+    }
+    if kind == "FallBack" {
+        let primary = child(backends, desc, "primary", mut graph)?
+        return .Fallback { primary, fallback: child(backends, desc, "fallback", mut graph)? }
+    }
+    if kind == "MethodFilter" {
+        let mode = desc.get_str("mode") ?? ""
+        if mode != "Allow" && mode != "Deny" { fail ConfigError { field: "mode" } }
+        let items = desc.get_array("methods") ?? fail ConfigError { field: "methods" }
+        let methods: Vec<regex.Matcher> = []
+        for item in items {
+            let .Str { v } = item else { fail ConfigError { field: "method pattern" } }
+            methods.push(compile_pattern(v)?)
+        }
+        return .Filter { allow: mode == "Allow", methods, inner: child(backends, desc, "remote", mut graph)? }
+    }
+    if kind == "Rewrite" {
+        let table = desc.get_table("mapping") ?? fail ConfigError { field: "mapping" }
+        let .Table(entries) = table else { fail ConfigError { field: "mapping" } }
+        let mapping = Map.new<str, str>()
+        for entry in entries {
+            let .Str { v } = entry.value else { fail ConfigError { field: "mapping value" } }
+            mapping.insert(entry.key.clone(), v.clone())
+        }
+        return .Rewrite { mapping, inner: child(backends, desc, "remote", mut graph)? }
+    }
+    if kind == "Cache" || kind == "Coalesce" || kind == "Backpressure" {
+        let inner = child(backends, desc, "remote", mut graph)?
+        if kind == "Coalesce" { return .Coalesce { inner } }
+        if kind == "Cache" { return .Cache { ttl: duration_ms(desc.get_str("ttl") ?? "")?, inner } }
+        let strategy = desc.get_table("strategy") ?? fail ConfigError { field: "strategy" }
+        let capacity = strategy.get_int("capacity") ?? -1
+        if (strategy.get_str("type") ?? "") != "TokenBucket" || capacity < 0 { fail ConfigError { field: "TokenBucket" } }
+        let refresh = strategy.get_table("refresh") ?? fail ConfigError { field: "refresh" }
+        let interval = duration_ms(refresh.get_str("interval") ?? "")?
+        if interval == 0 { fail ConfigError { field: "interval" } }
+        return .Bucket { capacity: capacity.to_u64(), interval, inner }
     }
     let items = desc.get_array("remotes") ?? fail ConfigError { field: "$kind.remotes" }
-    if kind == "Switch" {
-        if desc.get("routing").is_some() && (desc.get_str("routing") ?? "") != "Exact" {
-            fail ConfigError { field: "routing" }
-        }
-        let cases = Map.new<str, u64>()
+    if kind == "Switch" || kind == "QueryParamSwitch" {
+        let query = kind == "QueryParamSwitch"
+        let routing = if desc.get("routing").is_some() { desc.get_str("routing") ?? "" } else { "Exact" }
+        if routing != "Exact" && (query || routing != "Regexp") { fail ConfigError { field: "routing" } }
+        let health = desc.get_str("healthMode") ?? "AlwaysEnabled"
+        if health != "AnyHealthy" && health != "AllHealthy" && health != "AlwaysEnabled" { fail ConfigError { field: "healthMode" } }
+        let branches = Branches { fallback: 0, health }
         for item in items {
-            let name = item.get_str("name") ?? fail ConfigError { field: "method" }
-            if cases.contains(name) { fail ConfigError { field: "duplicate method: $name" } }
-            let child = item.get_str("remote") ?? fail ConfigError { field: "remote" }
-            cases.insert(move name, resolve(backends, child, mut graph)?)
+            let name = item.get_str(if query { "value" } else { "name" }) ?? fail ConfigError { field: "branch" }
+            let target = child(backends, item, "remote", mut graph)?
+            if routing == "Regexp" { branches.patterns.push(Pattern { matcher: compile_pattern(name)?, target }) }
+            else { branches.exact.insert(move name, target) }
         }
-        let other = desc.get_str("default") ?? fail ConfigError { field: "default" }
-        return .Switch { cases, fallback: resolve(backends, other, mut graph)? }
+        branches.fallback = child(backends, desc, "default", mut graph)?
+        if query { return .Query { key: desc.get_str("key") ?? fail ConfigError { field: "key" }, branches } }
+        return .Switch { branches }
     }
-    if kind == "LoadBalancer" && !items.is_empty() {
-        let strategy = desc.get_table("strategy") ?? fail ConfigError { field: "strategy" }
-        if (strategy.get_str("type") ?? "") != "WeightedRoundRobin" { fail ConfigError { field: "strategy.type" } }
+    if kind == "LoadBalancer" {
         let choices: Vec<Weighted> = []
         let total: u64 = 0
+        let divisor: u64 = 0
         for item in items {
             let weight = item.get_int("weight") ?? fail ConfigError { field: "weight" }
-            if weight <= 0 || weight.to_u64() > std.u64.MAX - total { fail ConfigError { field: "weight" } }
-            total += weight.to_u64()
-            let child = item.get_str("remote") ?? fail ConfigError { field: "remote" }
-            choices.push(Weighted { end: total, target: resolve(backends, child, mut graph)? })
+            if weight < 0 { fail ConfigError { field: "weight" } }
+            let target = child(backends, item, "remote", mut graph)?
+            if weight == 0 { continue }
+            divisor = gcd(divisor, weight.to_u64())
+            choices.push(Weighted { end: weight.to_u64(), target })
+        }
+        for choice in mut choices {
+            let weight = choice.end / divisor
+            if weight > std.u64.MAX - total { fail ConfigError { field: "weight" } }
+            total += weight
+            choice.end = total
         }
         return .Balance { choices, total }
     }
@@ -87,44 +205,39 @@ fn compile_remote(backends: toml.Value, desc: toml.Value, mut graph: Builder) ->
 }
 
 fn config(text: str) -> Config fails { toml.Error, ConfigError } {
+    compile_config(text, false)?
+}
+
+fn compile_config(text: str, offline: bool) -> Config fails { toml.Error, ConfigError } {
     let doc = toml.parse(text)?
-    let port = doc.get_int("port") ?? 0
+    let port = doc.get_int("port") ?? 8082
     let limit = if doc.get("maxIncomingBatchSize").is_some() {
         doc.get_int("maxIncomingBatchSize") ?? fail ConfigError { field: "maxIncomingBatchSize" }
-    } else { 1000 }
+    } else { 100 }
+    let capacity = if doc.get_table("cache") is .Some(cache) { cache.get_int("maxBytes") ?? 67108864 } else { 67108864 }
+    if capacity < 0 { fail ConfigError { field: "cache.maxBytes" } }
     if port < 1 || port > 65535 || limit < 1 { fail ConfigError { field: "port or maxIncomingBatchSize" } }
-    if (doc.get_str("host") ?? "") != "127.0.0.1" { fail ConfigError { field: "host" } }
+    if !offline && (doc.get_str("host") ?? "127.0.0.1") != "127.0.0.1" { fail ConfigError { field: "host" } }
     let remote = doc.get_table("remote") ?? fail ConfigError { field: "remote" }
-    let backends = remote.get_table("backends") ?? fail ConfigError { field: "backends" }
+    let backends = remote.get_table("backends") ?? toml.Value.Table([])
     let routes = remote.get_table("frontends") ?? fail ConfigError { field: "frontends" }
     let .Table(entries) = routes else { fail ConfigError { field: "frontends" } }
     if entries.is_empty() { fail ConfigError { field: "frontends" } }
-    let graph = Builder {}
+    let graph = Builder { offline }
     let frontends: Vec<Frontend> = []
     for entry in entries {
-        let path = entry.value.get_str("httpPath") ?? fail ConfigError { field: "httpPath" }
-        let key = entry.value.get_str("remote") ?? fail ConfigError { field: "remote" }
-        frontends.push(Frontend { path, root: resolve(backends, key, mut graph)? })
+        let .Some(path) = entry.value.get_str("httpPath") else { continue }
+        graph.done.clear()
+        graph.expose = entry.value.get_bool("exposeMetadata") ?? false
+        frontends.push(Frontend { path, root: child(backends, entry.value, "remote", mut graph)? })
     }
-    Config { port: port.to_u16(), limit: limit.to_u64(), frontends, nodes: graph.nodes }
+    if frontends.is_empty() { fail ConfigError { field: "httpPath" } }
+    Config { port: port.to_u16(), limit: limit.to_u64(), max_bytes: capacity.to_u64(), frontends, nodes: graph.nodes }
 }
 
-fn route(nodes: Vec<Remote>, root: u64, method: str, mut turns: Vec<u64>) -> u64 {
-    let index = root
-    loop {
-        match nodes[index] {
-            .Endpoint { .. } | .Deny => return index,
-            .Switch { cases, fallback } => index = cases.lookup(method) ?? fallback,
-            .Balance { choices, total } => {
-                let turn = turns[index]
-                turns[index] = (turn + 1) % total
-                for choice in choices {
-                    if turn < choice.end {
-                        index = choice.target
-                        break
-                    }
-                }
-            },
-        }
+fn Branches.select(b: Branches, method: str) -> u64 {
+    for pattern in b.patterns {
+        if pattern.matcher.matches(method) { return pattern.target }
     }
+    b.exact.lookup(method) ?? b.fallback
 }
