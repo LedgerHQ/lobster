@@ -1,0 +1,18 @@
+host = "127.0.0.1"
+port = 18082
+adminHost = "127.0.0.1"
+adminPort = 18182
+log = "WARN"
+telemetry = "No"
+
+[remote]
+[remote.backends]
+[remote.backends.solana]
+name = "solana-stg"
+type = "HttpEndpoint"
+uri = "https://solana.coin.ledger-test.com"
+
+[remote.frontends]
+[remote.frontends."/"]
+httpPath = "/"
+remote = "solana"

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+struct Metadata {
+    values: Map<str, str> = Map.new<str, str>(),
+    canonical: str = "",
+}
+
+// Like the reference's BTreeMap: raw query bytes, last value wins, stable key order.
+fn metadata(query: str) -> Metadata {
+    let m = Metadata {}
+    if query.is_empty() { return move m }
+    for pair in query.split("&") {
+        if pair.is_empty() { continue }
+        let i: u64 = 0
+        while i < pair.len() && pair.byte(i) != 61 { i += 1 }
+        let value = if i == pair.len() { "" } else { pair[i + 1..pair.len()] }
+        m.values.insert(pair[0..i].clone(), value.clone())
+    }
+    let keys = m.values.keys_view().to_vec()
+    keys.sort()
+    for key in keys {
+        let value = m.values.lookup(key) ?? ""
+        m.canonical.push("${key.len()}:$key${value.len()}:$value")
+    }
+    move m
+}
+
+@derive(Copy)
+struct Counter { turn: u64 = 0, tokens: u64 = 0, next: u64 = 0 }
+struct Routing {
+    counters: Vec<Counter> = [],
+    healthy: Vec<bool> = [],
+    caches: Vec<Store> = [],
+    open: Set<str> = Set.new<str>(),
+}
+
+fn Branches.available(b: Branches, health: Vec<bool>) -> bool {
+    if b.health == "AlwaysEnabled" { return true }
+    let any = b.health == "AnyHealthy"
+    for target in b.exact.values_view() { if health[target] == any { return any } }
+    for pat in b.patterns { if health[pat.target] == any { return any } }
+    health[b.fallback]
+}
+
+// HTTP endpoints have Check::Always in the reference interpreter.
+fn Routing.refresh(mut r: Routing, nodes: Vec<Remote>) {
+    for i in 0..nodes.len() {
+        let up = match nodes[i] {
+            .Endpoint { .. } | .Deny => r.healthy[i],
+            .Switch { branches } | .Query { branches, .. } => branches.available(r.healthy),
+            .Fallback { primary, fallback } => r.healthy[primary] || r.healthy[fallback],
+            .Balance { choices, .. } => {
+                for choice in choices { if r.healthy[choice.target] { break true } } else { false }
+            },
+            .Bucket { inner, .. } | .Cache { inner, .. } | .Filter { inner, .. } |
+            .Rewrite { inner, .. } | .Coalesce { inner } => r.healthy[inner],
+        }
+        r.healthy[i] = up
+    }
+}
+
+fn routing(cfg: Config, now: u64) -> Routing {
+    let r = Routing { healthy: Vec.filled<bool>(cfg.nodes.len(), true) }
+    for node in cfg.nodes {
+        let counter = Counter {}
+        if node is .Bucket { capacity, interval, .. } {
+            counter.tokens = capacity
+            counter.next = now + interval
+        }
+        r.counters.push(counter)
+        r.caches.push(Store { limit: cfg.max_bytes })
+    }
+    r.refresh(cfg.nodes)
+    move r
+}
+
+fn Routing.pick(mut r: Routing, index: u64, choices: Vec<Weighted>, total: u64) -> Option<u64> {
+    if total == 0 || !r.healthy[index] { return .None }
+    let turn = r.counters[index].turn
+    // Skip the entire remaining weight of an unavailable endpoint.
+    for _pass in 0..2 {
+        for choice in choices {
+            if turn >= choice.end { continue }
+            if r.healthy[choice.target] {
+                r.counters[index].turn = (turn + 1) % total
+                return .Some(choice.target)
+            }
+            turn = choice.end
+        }
+        turn = 0
+    }
+    .None
+}
+
+fn Counter.acquire(mut c: Counter, capacity: u64, interval: u64, now: u64, cost: u64) -> bool {
+    if now >= c.next {
+        c.next = now + interval - (now - c.next) % interval
+        c.tokens = capacity
+    }
+    if c.tokens < cost { return false }
+    c.tokens -= cost
+    true
+}
+
+fn limited(id: str, capacity: u64, next: u64, now: u64) -> str {
+    let reset = next / 1000
+    let retry = reset - now / 1000
+    let data = "{\"limit\":$capacity,\"resetAt\":$reset,\"retryAfter\":$retry}"
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32005,\"message\":\"Lobster rate limit exhausted\",\"data\":$data}}"
+}
+
+struct Partition { target: u64, calls: Vec<Call> = [] }
+
+// Group at each switch, before traversing stateful children. Two paths to
+// the same HTTP endpoint can have different cache and admission policies.
+fn dispatch(nodes: Vec<Remote>, index: u64, move req: Request, meta: Metadata, now: u64,
+            mut state: Routing, mut p: Plan) {
+    match nodes[index] {
+        .Endpoint { .. } => p.forward(index, req),
+        .Deny => {
+            for c in req.calls { p.reply(denied(c.id, c.method)) }
+        },
+        .Switch { branches } => {
+            if !req.batch {
+                let target = branches.select(req.calls[0].method)
+                dispatch(nodes, target, move req, meta, now, mut state, mut p)
+                return
+            }
+            let groups: Vec<Partition> = []
+            let by_target = Map.new<u64, u64>()
+            for c in req.calls {
+                let target = branches.select(c.method)
+                let i = by_target.lookup(target) ?? groups.len()
+                if i == groups.len() {
+                    by_target.insert(target, i)
+                    groups.push(Partition { target })
+                }
+                groups[i].calls.push(c.clone())
+            }
+            for g in mut groups {
+                let sub = Request { batch: g.calls.len() > 1, calls: std.mem.take(mut g.calls) }
+                dispatch(nodes, g.target, move sub, meta, now, mut state, mut p)
+            }
+        },
+        .Query { key, branches } => {
+            let target = if meta.values.lookup(key) is .Some(v) { branches.select(v) } else { branches.fallback }
+            dispatch(nodes, target, move req, meta, now, mut state, mut p)
+        },
+        .Fallback { primary, fallback } => {
+            let target = if state.healthy[primary] { primary } else { fallback }
+            dispatch(nodes, target, move req, meta, now, mut state, mut p)
+        },
+        .Balance { choices, total } => {
+            if state.pick(index, choices, total) is .Some(target) {
+                dispatch(nodes, target, move req, meta, now, mut state, mut p)
+            } else {
+                for c in req.calls { p.reply(internal_error(c.id, "No remote available")) }
+            }
+        },
+        .Filter { allow, methods, inner } => {
+            let accepted = Request { batch: req.batch, calls: [] }
+            for c in req.calls {
+                let matched = for pattern in methods { if pattern.matches(c.method) { break true } } else { false }
+                if matched == allow { accepted.calls.push(c.clone()) }
+                else { p.reply(denied(c.id, c.method)) }
+            }
+            if !accepted.calls.is_empty() { dispatch(nodes, inner, move accepted, meta, now, mut state, mut p) }
+        },
+        .Rewrite { mapping, inner } => {
+            for c in mut req.calls {
+                if mapping.lookup(c.method) is .Some(name) { c.method = name; c.raw = c.render() }
+            }
+            dispatch(nodes, inner, move req, meta, now, mut state, mut p)
+        },
+        .Bucket { capacity, interval, inner } => {
+            if state.counters[index].acquire(capacity, interval, now, req.calls.len()) {
+                dispatch(nodes, inner, move req, meta, now, mut state, mut p)
+            } else {
+                for c in req.calls { p.reply(limited(c.id, capacity, state.counters[index].next, now)) }
+            }
+        },
+        .Cache { inner, ttl } => {
+            let misses = state.caches[index].lookup(move req, index, ttl, meta, now, mut p)
+            if !misses.calls.is_empty() { dispatch(nodes, inner, move misses, meta, now, mut state, mut p) }
+        },
+        .Coalesce { inner } => {
+            if req.batch { dispatch(nodes, inner, move req, meta, now, mut state, mut p); return }
+            let key = "$index:${req.calls[0].key(meta)}"
+            if state.open.contains(key) {
+                p.groups.push(Group { target: index, batch: false, ids: [req.calls[0].id.clone()], follow: key })
+                return
+            }
+            let before = p.groups.len()
+            dispatch(nodes, inner, move req, meta, now, mut state, mut p)
+            if p.groups.len() > before && p.groups[before].follow.is_empty() {
+                let _ = state.open.insert(key.clone())
+                p.groups[before].flights.push(move key)
+            }
+        },
+    }
+}

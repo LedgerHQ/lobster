@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+struct Shared { routes: Routing, listeners: Vec<Listener> }
+
+fn now_ms() -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.wall().ns / 1000000i64).to_u64()
+}
+
+fn new_turns(cfg: Config) -> std.sync.Mutex<Shared> needs { std.sys.Clock } {
+    std.sync.Mutex.new(Shared { routes: routing(cfg, now_ms()), listeners: Vec.new_linear<Listener>() })
+}
+
+fn release_turns(move state: std.sync.Mutex<Shared>) {
+    let shared = std.sync.Mutex.into_inner(move state)
+    Vec.drain_with<Listener>(move shared.listeners) { move listener => listener.release() }
+}
+
+fn drop_splits(move splits: std.sync.Mutex<Vec<Split>>) {
+    Vec.drain_with<Split>(std.sync.Mutex.into_inner(move splits)) { move s => s.release() }
+}
+
+fn drop_pipes(move pipes: std.sync.Mutex<Map<u64, Frames>>) {
+    let _ = std.sync.Mutex.into_inner(move pipes)
+}
+
+layer Proxy(cfg: Config, turns: std.sync.Mutex<Shared>, server: http.ServerHandle,
+            queue: std.sync.Channel<Job>): http.Exchange needs { Reads, std.sys.Clock } {
+    let pipes: std.sync.Mutex<Map<u64, Frames>> = std.sync.Mutex.new(Map.new<u64, Frames>())
+    defer drop_pipes(move pipes)
+    let splits: std.sync.Mutex<Vec<Split>> = std.sync.Mutex.new(Vec.new_linear<Split>())
+    defer drop_splits(move splits)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..cfg.frontends.len() {
+            b.add(.Post, cfg.frontends[i].path, i.to_u32())?
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(response) { return .Reply(move response) }
+        let root = cfg.frontends[meta.route_id.to_u64()].root
+        let request = try { parse(req.body_bytes(), cfg.limit)? } catch {
+            TooManyCalls {} => return .Reply(http.Response.status(413)),
+            InvalidRequest {} | std.json.Bad { .. } | std.Malformed { .. } => return .Reply(http.Response.status(400)),
+        }
+        let key = meta.conn_id.raw()
+        // A terminal endpoint has no mutable routing state. Forward the
+        // validated request verbatim without regrouping or locking other shards.
+        if cfg.nodes[root] is .Endpoint { dest } && !dest.v1 && dest.origin.is_empty() {
+            let ids: Vec<str> = []
+            for item in request.calls { ids.push(item.id.clone()) }
+            let text = std.text.from_utf8_slice(req.body_bytes()) ?? return .Reply(http.Response.status(400))
+            let upstream = post(dest, move text) ?? return .Reply(http.Response.status(500))
+            let frames = Frames { batch: request.batch, pending: move ids }
+            pipes.with { mut active => active.insert(key, move frames) }
+            return .Pipe { upstream, flight: http.FlightId.new(key) }
+        }
+        let meta_query = metadata(std.text.from_utf8_slice(req.query()) ?? "")
+        let now = now_ms()
+        turns.with { mut state =>
+            let p = Plan { batch: request.batch }
+            dispatch(cfg.nodes, root, move request, meta_query, now, mut state.routes, mut p)
+            if p.groups.is_empty() {
+                let out = std.bytes.Bytes.new()
+                if p.batch { out.push_str("[") }
+                out.push_str(p.local)
+                if p.batch { out.push_str("]") }
+                return http.Outcome.Reply(json(200, std.bytes.Bytes.into_vec(move out)))
+            }
+            if p.groups.len() == 1 && p.local.is_empty() && p.groups[0].batch == p.batch &&
+               p.groups[0].stores.is_empty() && p.groups[0].flights.is_empty() &&
+               cfg.nodes[p.groups[0].target] is .Endpoint { dest } && !dest.v1 && dest.origin.is_empty() {
+                let upstream = post(dest, std.mem.take(mut p.groups[0].body)) ?? return http.Outcome.Reply(http.Response.status(500))
+                pipes.with { mut active =>
+                    active.insert(key, Frames { batch: p.batch, pending: p.groups[0].ids.clone() })
+                }
+                return http.Outcome.Pipe { upstream, flight: http.FlightId.new(key) }
+            }
+            splits.with { mut active => submit(cfg, p, key, server, queue, mut active, mut state) }
+        }
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        pipes.with { mut active =>
+            let i = active.index_of(meta.conn_id.raw()) ?? return
+            let values = active.values_view_mut()
+            values[i].status = head.status
+            head = http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok()
+        }
+    }
+
+    fn pipe_chunk(_meta: http.RequestMeta, flight: http.FlightId, data: [u8], done: bool, mut out: std.bytes.Bytes) -> http.PullStep {
+        if data.is_empty() && Reads.take_read(flight) is .Some(buf) {
+            out.zeroize()
+            out = move buf
+        } else {
+            out.push_bytes(data)
+        }
+        pipes.with { mut active =>
+            let i = active.index_of(flight.raw()) ?? return http.PullStep.Abort
+            let values = active.values_view_mut()
+            let step = values[i].pipe(mut out, done)
+            if step != .More { let _ = active.remove(flight.raw()) }
+            step
+        }
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        splits.with { mut active =>
+            for i in 0..active.len_linear() {
+                if active[i].key == flight.raw() { break active[i].pull(mut out) }
+            } else { http.PullStep.Abort }
+        }
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        let key = meta.conn_id.raw()
+        pipes.with { mut active => let _ = active.remove(key) }
+        splits.with { mut active =>
+            for i in 0..active.len_linear() {
+                if active[i].key == key {
+                    if (try active.swap_remove(i)) is .Ok(s) { s.release() }
+                    break
+                }
+            }
+        }
+    }
+}
+
+fn run_server(move srv: http.BoundServer, handle: http.ServerHandle, cfg: Config,
+              turns: std.sync.Mutex<Shared>, queue: std.sync.Channel<Job>, pipe: http.PipeConfig) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+{
+    provide { http.PipeLane.Live(pipe), OwnedReads, CaptureReads, Proxy(cfg, turns, handle, queue),
+              http.Ticker.None, http.SseHub.None, http.WorkerLane.None } {
+        try { srv.run()?; "" } catch {
+            std.sys.IoError { kind, .. } => "server: $kind",
+            http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } |
+            http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } |
+            http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => "invalid routes",
+        }
+    }
+}
+
+fn close_listeners(move listeners: Vec<std.os.Fd>) needs { std.sys.Net } {
+    for fd in move listeners { std.sys.Net.close_quiet(move fd) }
+}
+
+// Each BoundServer closes its own descriptor. Duplicates share the same
+// non-blocking accept queue, while accepted sockets stay on their reactor.
+fn shared_listeners(port: u16, count: u64) -> Vec<std.os.Fd>
+    needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError, std.os.Errno }
+{
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let listeners = Vec.new_linear<std.os.Fd>()
+    errdefer close_listeners(move listeners)
+    let dup_cloexec: i32 = if std.os.linux() { 1030 } else { 67 }
+    for _ in 1..count {
+        let raw = std.os.Libc.fcntl(listener.borrow().raw_fd(), dup_cloexec, 3)?
+        listeners.push_linear(std.os.from_raw(raw))
+    }
+    listeners.push_linear(move listener)
+    move listeners
+}
+
+struct AcceptOrder { width: u64, next: std.sync.Atomic<u64> }
+
+// Benchmark only: the listener is level-triggered. Other reactors can wake
+// repeatedly while a connection waits for the designated reactor to accept.
+layer RoundRobinAccept(order: AcceptOrder, index: u64): std.sys.Net needs { std.sys.Net } {
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        if order.next.load(.Acquire) != index { fail std.sys.io_of(std.os.EAGAIN, "") }
+        let fd = std.sys.Net.accept_nonblocking(listener)?
+        // Each index belongs to exactly one reactor. Only that reactor advances the turn.
+        order.next.store((index + 1) % order.width, .Release)
+        move fd
+    }
+    ..
+}
+
+struct Servers {
+    listeners: Vec<std.os.Fd>,
+    handles: Vec<http.ServerHandle>,
+    error: str = "",
+}
+
+fn stop(all: std.sync.Mutex<Servers>, error: str) {
+    all.with { mut state =>
+        if state.error.is_empty() { state.error = error.clone() }
+        for i in 0..state.handles.len_linear() { state.handles[i].shutdown() }
+    }
+}
+
+fn shard(cfg: Config, turns: std.sync.Mutex<Shared>, queue: std.sync.Channel<Job>,
+         client: http.ClientReactorConfig, all: std.sync.Mutex<Servers>, order: AcceptOrder, index: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+{
+    let .Ok(listener) = all.with { mut state => try state.listeners.pop_linear() } else {
+        stop(all, "missing reactor listener")
+        return
+    }
+    let config = http.ServerConfig { port: cfg.port, max_conns: 512 }
+    let (srv, handle) = http.BoundServer.from_listener(move listener, .Tcp { addr: config.addr, port: cfg.port }, move config)
+    defer handle.release()
+    let ready = all.with { mut state =>
+        state.handles.push_linear(handle.share())
+        state.error.is_empty()
+    }
+    if !ready { srv.close(); return }
+    let pipe = http.PipeConfig { client, max_in_flight: 512 }
+    let error = if order.width == 0 {
+        run_server(move srv, handle, cfg, turns, queue, pipe)
+    } else {
+        provide { RoundRobinAccept(order, index) } {
+            run_server(move srv, handle, cfg, turns, queue, pipe)
+        }
+    }
+    stop(all, error)
+}
+
+fn serve(cfg: Config, turns: std.sync.Mutex<Shared>, queue: std.sync.Channel<Job>,
+         client: http.ClientReactorConfig, all: std.sync.Mutex<Servers>, order: AcceptOrder, count: u64, workers: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, http.Client }
+{
+    if workers == 0 && count == 1 {
+        defer queue.close()
+        shard(cfg, turns, queue, client, all, order, 0)
+        return
+    }
+    scope {
+        let task = fork {
+            if workers > 0 { worker(queue, turns) } else { shard(cfg, turns, queue, client, all, order, count - 1) }
+        }
+        if workers > 0 { serve(cfg, turns, queue, client, all, order, count, workers - 1) }
+        else { serve(cfg, turns, queue, client, all, order, count - 1, 0) }
+        task.join_ok()
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.os.Errno, std.Malformed, toml.Error, ConfigError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let args = std.os.args()
+        let offline = args.len() == 2 && args[0] == "--check"
+        let round_robin = args.len() == 2 && args[0] == "--round-robin"
+        if args.len() != 1 && !offline && !round_robin {
+            std.sys.Stdio.eprintln("usage: lobster-blood [--check|--round-robin] config.toml")
+            fail ConfigError { field: "arguments" }
+        }
+        let text = std.sys.Fs.read_text(args[args.len() - 1])?
+        let cfg = try { if offline { compile_config(text, true)? } else { config(text)? } } catch {
+            ConfigError { field } => {
+                std.sys.Stdio.eprintln("Invalid or unsupported configuration: $field")
+                fail ConfigError { field }
+            },
+            _ => ?,
+        }
+        if offline { return }
+        let client = http.ClientReactorConfig {
+            allow_http: true, allow_private_ips: true, read_chunk_bytes: 65536,
+            // A single reactor can receive the whole burst.
+            // Let one origin use the existing idle pool without growing its total.
+            max_idle_per_host: http.CLIENT_REACTOR_DEFAULT_IDLE_TOTAL,
+            max_stream_body_bytes: .Some(RESPONSE_LIMIT),
+        }
+        let turns = new_turns(cfg)
+        defer release_turns(move turns)
+        let queue = std.sync.Channel.new<Job>(QUEUE_LIMIT)
+        defer queue.close_drain { move job => job.release() }
+        let threads = std.tasks.Tasks.carrier_limit()
+        if threads < 4 { fail ConfigError { field: "at least four task carriers required" } }
+        let workers = std.num.min(4u64, threads - 2)
+        let cpus = provide { std.os.Libc } { std.os.cpu_count() }
+        let count = std.num.min(std.num.min(32u64, cpus), threads - workers - 1)
+        let listeners = provide { std.os.Libc } { shared_listeners(cfg.port, count)? }
+        let all = std.sync.Mutex.new(Servers { listeners, handles: Vec.new_linear<http.ServerHandle>() })
+        let order = AcceptOrder { width: if round_robin { count } else { 0 }, next: std.sync.Atomic.new<u64>(0) }
+        provide { http.Client.Reactor(client) } {
+            serve(cfg, turns, queue, client, all, order, count, workers)
+        }
+        let state = std.sync.Mutex.into_inner(move all)
+        close_listeners(move state.listeners)
+        Vec.drain_with<http.ServerHandle>(move state.handles) { move handle => handle.release() }
+        if !state.error.is_empty() {
+            std.sys.Stdio.eprintln(state.error)
+            fail ConfigError { field: state.error }
+        }
+    }
+}

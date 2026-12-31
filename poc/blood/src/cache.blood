@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+struct StoreKey { node: u64, key: str, ttl: u64 }
+struct Entry { body: str, id: Span, expires: u64, position: u64 }
+struct Store {
+    limit: u64,
+    used: u64 = 0,
+    first: u64 = 0,
+    next: u64 = 0,
+    order: Map<u64, str> = Map.new<u64, str>(),
+    entries: Map<str, Entry> = Map.new<str, Entry>(),
+}
+
+fn Call.key(c: Call, meta: Metadata) -> str {
+    "${c.method.len()}:${c.method}${c.params.len()}:${c.params}${meta.canonical}"
+}
+
+fn Store.remove(mut s: Store, key: str) {
+    if s.entries.remove(key) is .Some(old) {
+        s.used -= old.body.len()
+        let _ = s.order.remove(old.position)
+    }
+}
+
+fn Store.put(mut s: Store, key: StoreKey, body: str, id: Span, now: u64) {
+    if body.len() > s.limit || id.start >= id.end || id.end > body.len() || key.ttl == 0 { return }
+    s.remove(key.key)
+    while s.used + body.len() > s.limit {
+        if s.order.lookup(s.first) is .Some(victim) { s.remove(victim) }
+        s.first += 1
+    }
+    s.used += body.len()
+    s.order.insert(s.next, key.key.clone())
+    s.entries.insert(key.key.clone(), Entry { body: body.clone(), id, expires: now + key.ttl, position: s.next })
+    s.next += 1
+}
+
+fn Store.lookup(mut s: Store, move req: Request, node: u64, ttl: u64, meta: Metadata,
+                now: u64, mut p: Plan) -> Request {
+    if s.limit == 0 || ttl == 0 { return move req }
+    if req.batch {
+        let seen = Set.new<str>()
+        for c in req.calls { if !seen.insert(c.id.clone()) { return move req } }
+    }
+    let misses: Vec<Call> = []
+    for c in req.calls {
+        let key = c.key(meta)
+        if (try s.entries.index_of(key)) is .Ok(i) {
+            let entries = s.entries.values_view()
+            if entries[i].expires > now {
+                let id = entries[i].id
+                let body = entries[i].body
+                p.reply("${body[0..id.start]}${c.id}${body[id.end..body.len()]}")
+                continue
+            }
+            s.remove(key)
+        }
+        let miss = c.clone()
+        miss.stores.push(StoreKey { node, ttl, key })
+        misses.push(move miss)
+    }
+    Request { batch: misses.len() > 1, calls: move misses }
+}

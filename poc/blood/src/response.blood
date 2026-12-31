@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+// Keep a compact envelope alongside the incremental token scanner.
+@derive(Copy, Eq)
+enum Phase { Start, Object, Inside, Separator, End }
+
+@derive(Copy, Eq)
+enum Output { Original, Elements }
+
+// Byte ranges into a single upstream read. Only the closing brace of an
+// outer response releases the group for interleaving.
+@derive(Copy)
+struct Piece { start: u64, end: u64, complete: bool, id: Span, success: bool }
+
+struct Frames {
+    batch: bool,
+    array: bool = false,
+    started: bool = false,
+    partial: bool = false,
+    status: u16 = 200,
+    pending: Vec<str>,
+    phase: Phase = .Start,
+    tokens: Tokens = Tokens {},
+    held: std.bytes.Bytes = std.bytes.Bytes.new(),
+    emit: u64 = 0,
+    v1: bool = false,
+    header: std.bytes.Bytes = std.bytes.Bytes.new(),
+    total: u64 = 0,
+}
+
+fn Frames.complete(mut f: Frames) -> bool fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(f.header.view_of())
+    if !f.v1 && doc.field("jsonrpc")?.as_str()? != "2.0" { return false }
+    let error = doc.get_field("error")?
+    let has_error = if error is .Some(e) { !std.bytes.eq(e.raw()?, b"null") } else { false }
+    if f.tokens.success && has_error { return false }
+    let field = doc.field("id")?
+    let raw = field.raw()?
+    for i in 0..f.pending.len() {
+        if std.bytes.eq(raw, f.pending[i]) || (field.kind()? == .Str && std.json.encode(field.as_str()?) == f.pending[i]) {
+            let _ = f.pending.swap_remove(i) ?? return false
+            return true
+        }
+    }
+    false
+}
+
+fn space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+// Keep a split header private until the result starts, an error code arrives,
+// or the object ends. Most reads never need to move or copy a prefix.
+fn Frames.feed(mut f: Frames, mut buf: std.bytes.Bytes, done: bool, mode: Output,
+               mut pieces: Vec<Piece>) -> http.PullStep {
+    let step = f.scan(buf.view_of(), done, mode, mut pieces)
+    if step == .Abort {
+        // Discard an uncommitted malformed suffix, keeping complete objects
+        // from this same read, including their previously buffered prefixes.
+        if pieces.is_empty() { buf.clear(); return .Abort }
+        f.emit = pieces[pieces.len() - 1].end
+    }
+    if f.emit == 0 {
+        if f.held.len() + buf.len() > 65536 { return .Abort }
+        f.held.push_bytes(buf.view_of())
+        buf.clear()
+        return step
+    }
+    if f.held.is_empty() && f.emit == buf.len() { return step }
+    let offset = f.held.len()
+    let tail = std.bytes.Bytes.new()
+    if f.emit < buf.len() {
+        if step != .Abort {
+            if buf.len() - f.emit > 65536 { return .Abort }
+            tail.push_bytes(buf.view_of()[f.emit..buf.len()])
+        }
+        buf.truncate(f.emit)
+    }
+    if offset > 0 {
+        f.held.push_bytes(buf.view_of())
+        buf = std.mem.replace(mut f.held, std.bytes.Bytes.new())
+        for i in 0..pieces.len() {
+            if i > 0 { pieces[i].start += offset }
+            pieces[i].end += offset
+        }
+    }
+    f.held = move tail
+    step
+}
+
+// Borrow the payload. Only split batches need an index of object boundaries.
+fn Frames.scan(mut f: Frames, data: [u8], done: bool, mode: Output, mut pieces: Vec<Piece>) -> http.PullStep {
+    f.total += data.len()
+    if f.total > RESPONSE_LIMIT { return .Abort }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < data.len() {
+        let c = data[i]
+        if f.phase != .Inside {
+            if space(c) { i += 1; continue }
+            if f.phase == .Start && f.batch && c == 91 {
+                f.array = true
+                f.phase = .Object
+            } else if (f.phase == .Object || f.phase == .Start ||
+                       (f.phase == .End && f.batch && !f.array)) && c == 123 {
+                start = i
+                f.phase = .Inside
+                f.tokens.begin()
+                f.header.clear()
+                f.header.push_str("{")
+            } else if f.phase == .Separator && c == 44 {
+                f.phase = .Object
+            } else if f.phase == .Separator && c == 93 {
+                f.phase = .End
+            } else { return .Abort }
+            i += 1
+            continue
+        }
+        let depth = f.tokens.stack.len()
+        let omit = f.tokens.elide()
+        let next = f.tokens.step(data, i)
+        if next <= i { return .Abort }
+        f.tokens.offset += next - i
+        if depth == 1 && !omit {
+            if f.header.len() + next - i > 65536 { return .Abort }
+            f.header.push_bytes(data[i..next])
+        } else if f.tokens.stack.len() == 1 && !f.tokens.elide() {
+            // A whole nested value or string may finish in this step. Only
+            // its closing delimiter belongs in the compact envelope.
+            if f.header.len() == 65536 { return .Abort }
+            f.header.push_byte(data[next - 1])
+        }
+        i = next
+        if f.tokens.stack.is_empty() {
+            if !(f.complete() ?? false) { return .Abort }
+            if mode == .Elements {
+                pieces.push(Piece { start, end: i, complete: true, id: f.tokens.id, success: f.tokens.success })
+            }
+            f.phase = if f.array { .Separator } else { .End }
+        }
+    }
+    if done && ((f.phase != .End && f.phase != .Start) || !f.pending.is_empty()) { return .Abort }
+    f.emit = data.len()
+    if f.phase == .Inside && !f.tokens.ready { f.emit = start }
+    else if mode == .Elements && f.phase == .Inside && start < data.len() {
+        pieces.push(Piece { start, end: data.len(), complete: false, id: f.tokens.id, success: f.tokens.success })
+    }
+    if done { .Done } else { .More }
+}
+
+// Keep the direct upstream buffer when its wire framing already matches.
+// Recovery is possible only between objects, before a header has escaped.
+fn Frames.pipe(mut f: Frames, mut out: std.bytes.Bytes, done: bool) -> http.PullStep {
+    let pieces: Vec<Piece> = []
+    let mode = if f.batch { Output.Elements } else { Output.Original }
+    let step = f.feed(mut out, done, mode, mut pieces)
+    let opened = f.started
+    let continuing = f.partial
+    for piece in pieces { f.started = true; f.partial = !piece.complete }
+    if step == .Abort && (f.partial || (f.phase == .Inside && f.tokens.ready) || f.pending.is_empty()) { return .Abort }
+    if !f.batch && step != .Abort { return step }
+    if f.array && step != .Abort && f.total == out.len() && done { return step }
+    let wire = std.bytes.Bytes.new()
+    for piece in pieces {
+        if f.batch && !continuing { wire.push_str(if opened { "," } else { "[" }) }
+        wire.push_bytes(out.view_of()[piece.start..piece.end])
+        continuing = !piece.complete
+        opened = true
+    }
+    if step == .Abort {
+        let message = if f.status >= 300 { "Upstream returned ${f.status}" } else { "Lobster upstream call failed" }
+        for id in f.pending {
+            if f.batch { wire.push_str(if opened { "," } else { "[" }) }
+            wire.push_str(internal_error(id, message))
+            opened = true
+        }
+    }
+    if f.batch && (done || step == .Abort) { wire.push_str("]") }
+    out = move wire
+    if step == .Abort { .Done } else { step }
+}

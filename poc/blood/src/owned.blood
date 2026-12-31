@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+// Blood 0.0.26 gives PipeLane ownership of each read, but Exchange.pipe_chunk
+// receives only a borrow. Hand the buffer across those two hooks on the same
+// reactor turn. Keep the original event (including done) for flow control.
+service Reads {
+    fn capture(mut actions: Vec<http.PipeAction>)
+    fn take_read(flight: http.FlightId) -> Option<std.bytes.Bytes>
+}
+
+fn discard_reads(mut held: Map<u64, std.bytes.Bytes>) {
+    let buffers = held.values_view_mut()
+    for buf in mut buffers { buf.zeroize() }
+    held.clear()
+}
+
+fn release_reads(move slot: std.sync.Mutex<Map<u64, std.bytes.Bytes>>) {
+    let held = std.sync.Mutex.into_inner(move slot)
+    discard_reads(mut held)
+}
+
+fn transfer_reads(mut actions: Vec<http.PipeAction>, mut held: Map<u64, std.bytes.Bytes>) {
+    // A connection can close between step and dispatch. Its callback never runs.
+    if !held.is_empty() { discard_reads(mut held) }
+    for i in 0..actions.len() {
+        // Bodyless replies and dial errors normally bypass pipe_chunk.
+        // Finish the existing flight with an empty read so its pending IDs
+        // get JSON-RPC errors without submitting the request again.
+        if actions[i] is .OpenFailed { conn, meta, .. } {
+            actions[i] = .OpenedHead { conn, meta, status: 200, headers: http.ClientHeaders.new(),
+                                       head_only: false, minor: 1, has_body: true }
+            actions.push(.Chunk { conn, meta, flight: http.FlightId.new(conn.raw()), chunk: [], done: true, minor: 1 })
+            continue
+        }
+        if actions[i] is .OpenedHead { conn, meta, status, minor, has_body, .. } && !has_body {
+            actions[i] = .OpenedHead { conn, meta, status, headers: http.ClientHeaders.new(),
+                                       head_only: false, minor, has_body: true }
+            actions.push(.Chunk { conn, meta, flight: http.FlightId.new(conn.raw()), chunk: [], done: true, minor })
+            continue
+        }
+        let .Chunk { conn, .. } = actions[i] else { continue }
+        let action = std.mem.replace<http.PipeAction>(mut actions[i], .Abort { conn })
+        let .Chunk { meta, flight, chunk, done, minor, .. } = move action else { continue }
+        // Live issues just one read per connection per turn. If this changes,
+        // leave additional reads on the normal borrowed path.
+        if !chunk.is_empty() && !held.contains(flight.raw()) {
+            held.insert(flight.raw(), std.bytes.Bytes.from_vec(std.mem.take(mut chunk)))
+        }
+        actions[i] = .Chunk { conn, meta, flight, chunk, done, minor }
+    }
+}
+
+layer OwnedReads: Reads {
+    let slot: std.sync.Mutex<Map<u64, std.bytes.Bytes>> = std.sync.Mutex.new(Map.new<u64, std.bytes.Bytes>())
+    defer release_reads(move slot)
+
+    fn capture(mut actions: Vec<http.PipeAction>) {
+        slot.with { mut held => transfer_reads(mut actions, mut held) }
+    }
+
+    fn take_read(flight: http.FlightId) -> Option<std.bytes.Bytes> {
+        slot.with { mut held => held.remove(flight.raw()) }
+    }
+}
+
+layer CaptureReads: http.PipeLane needs { http.PipeLane, Reads } {
+    fn step(id: u64, mut poll: std.sys.Poller, ready: [std.sys.PollEvent], now: u64,
+            mut out: Vec<http.PipeAction>) -> bool {
+        let more = http.PipeLane.step(id, mut poll, ready, now, mut out)
+        Reads.capture(mut out)
+        more
+    }
+    ..
+}
