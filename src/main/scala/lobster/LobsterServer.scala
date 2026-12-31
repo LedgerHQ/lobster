@@ -30,6 +30,7 @@ import org.http4s.headers.`Content-Type`
 import org.http4s.server.Server
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
+import org.typelevel.ci.CIString
 import org.typelevel.otel4s.metrics.Counter
 import org.typelevel.otel4s.metrics.Meter
 import scala.io.Source
@@ -216,18 +217,48 @@ object LobsterServer {
     .streamEncoder[IO, Chunk[Byte]]
     .withContentType(`Content-Type`(MediaType.application.json))
 
+  private val upstreamHeader = CIString("X-Lobster-Upstream")
+
+  private def httpResponse(response: ResponseStream, shape: Shape, exposeUpstreamHeader: Boolean)(
+      onComplete: Resource.ExitCase => IO[Unit]
+  ): IO[Response[IO]] =
+    def send(stream: ResponseStream) =
+      DeferredResponse.ok(stream.encode(shape).onFinalizeCase(onComplete))(using jsonBytesEncoder)
+
+    if !exposeUpstreamHeader || shape != Shape.Single then send(response)
+    else
+      // DeferredResponse pulls the first chunk before it commits headers. Never wait for the tail.
+      IO.ref(Option.empty[String]).flatMap { selected =>
+        send(response.observeFirstUpstream(name => selected.set(Some(name)))).flatMap { result =>
+          selected.get.map {
+            case Some(name) if name.nonEmpty && name.forall(c => c >= '!' && c <= '~') =>
+              result.putHeaders(Header.Raw(upstreamHeader, name))
+            case _ => result
+          }
+        }
+      }
+
   def routes(
       frontends: Map[Uri.Path, Frontend],
       parserMode: ParserMode,
       maxBatchSize: Int,
       oversizedBatchInstruments: OversizedBatchInstruments,
       userAgents: UserAgent.Matcher,
-      sampler: RequestSampler = RequestSampler.noop
+      sampler: RequestSampler = RequestSampler.noop,
+      exposeUpstreamHeader: Boolean = false
   ): HttpRoutes[IO] =
     val dispatch =
       frontends.view
         .mapValues(frontend =>
-          branch(frontend, parserMode, maxBatchSize, oversizedBatchInstruments, userAgents, sampler)
+          branch(
+            frontend,
+            parserMode,
+            maxBatchSize,
+            oversizedBatchInstruments,
+            userAgents,
+            sampler,
+            exposeUpstreamHeader
+          )
         )
         .toMap
     Kleisli: req =>
@@ -259,7 +290,8 @@ object LobsterServer {
       maxBatchSize: Int = 1000,
       oversizedBatchInstruments: OversizedBatchInstruments = OversizedBatchInstruments.noop,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,
-      sampler: RequestSampler = RequestSampler.noop
+      sampler: RequestSampler = RequestSampler.noop,
+      exposeUpstreamHeader: Boolean = false
   ): HttpRoutes[IO] =
     given ParserMode                                  = parserMode
     given requestDecoder: EntityDecoder[IO, WireBody] = rawRequestBodyDecoder
@@ -295,11 +327,9 @@ object LobsterServer {
                   .recoverBetweenObjects(request)((e, pending) =>
                     onErrorEmitFailure(uri, request, userAgent, pending)(e)
                   )
-                  .encode(request.shape)
-                  .onFinalizeCase(logBodyCompleted(uri, request, userAgent))
                 sampler.record(request) *>
                   logRequestBodyDebug(uri, request, userAgent) *>
-                  DeferredResponse.ok(body)(using jsonBytesEncoder)
+                  httpResponse(body, request.shape, exposeUpstreamHeader)(logBodyCompleted(uri, request, userAgent))
           }
     }
 
@@ -448,7 +478,8 @@ object LobsterServer {
       maxWsClients: Int = 10_000,
       maxWsInFlightPerClient: Int = 64,
       userAgents: UserAgent.Matcher = UserAgent.Matcher.empty,
-      sampler: RequestSampler = RequestSampler.noop
+      sampler: RequestSampler = RequestSampler.noop,
+      exposeUpstreamHeader: Boolean = false
   ): Resource[IO, Server] =
     for
       oversizedBatchInstruments <- Resource.eval(OversizedBatchInstruments.init(meter))
@@ -466,7 +497,8 @@ object LobsterServer {
             maxBatchSize,
             oversizedBatchInstruments,
             userAgents,
-            sampler
+            sampler,
+            exposeUpstreamHeader
           ) <+>
             wsRoutes(frontends.ws, parserMode, clients, wsb, userAgents, sampler)).orNotFound
         }

@@ -31,7 +31,7 @@ class MultiInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Resp
       .traverse: (name, frontend) =>
         val pattern = frontend.logRpcError.map(l => new Regex(l.method))
         SimpleInterpreter(meter, bufferLimit)
-          .runAndInstrument(name, frontend.remote, desc.backends, frontend.exposeMetadata)
+          .runAndInstrument(name, frontend.remote, desc.backends)
           .map(remote => frontend -> Frontend(remote, pattern))
       .map { built =>
         val http = built.collect { case (fd, f) if fd.httpPath.isDefined => fd.httpPath.get -> f }.toMap

@@ -5,7 +5,6 @@
 package lobster
 package remotes
 
-import fs2.Chunk
 import io.circe.Json
 
 /**
@@ -27,7 +26,7 @@ final class Store(val strategy: StoreStrategy) extends Remote:
           ResponseStream.concat(calls.map { (call, k) =>
             found.get(k) match
               case Some(entry) if IDContext.validBounds(entry.bounds._1, entry.bounds._2, entry.bytes.length) =>
-                ResponseStream.withId(call.id, entry.bytes, entry.bounds, entry.metadata)
+                ResponseStream.withId(call.id, entry.bytes, entry.bounds, entry.upstream)
               case _ => miss(call.id)
           })
         }
@@ -42,4 +41,4 @@ object Store:
       params: Option[Json],
       metadata: Map[String, String] = Map.empty
   )
-  final case class Entry(bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]] = None)
+  final case class Entry(bytes: Array[Byte], bounds: (Int, Int), upstream: Option[String] = None)

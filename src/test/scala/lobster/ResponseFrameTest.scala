@@ -140,25 +140,24 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
     assertEquals(bytesOf(out1B), """{"jsonrpc":"2.0","result":1,"id":7}""")
   }
 
-  test("rewriteId handles empty chunks, BodyEnd metadata, and escaped string IDs") {
+  test("rewriteId preserves the upstream across empty chunks and escaped string IDs") {
     val body = """{"jsonrpc":"2.0","id":1,"result":"ok"}""".getBytes("UTF-8")
     val ctx  = Fixtures.idContextOf(body, RequestID.Num(1))
-    val meta = Chunk.array(""", "__meta": 1""".getBytes("UTF-8"))
 
     val frames = List(
-      ResponseFrame.Header(Chunk.empty, IDContext.Pending),
+      ResponseFrame.Header(Chunk.empty, IDContext.Pending, Some("node")),
       ResponseFrame.Body(Chunk.empty, IDContext.Pending),
       ResponseFrame.Body(Chunk.array(body), IDContext.Pending),
       ResponseFrame.Body(Chunk.empty, IDContext.Pending),
-      ResponseFrame.BodyEnd(Chunk.empty, ctx, Some(meta))
+      ResponseFrame.BodyEnd(Chunk.empty, ctx)
     )
     val special = RequestID.Txt("""a"b\c""")
     val out     = runRewrite(frames, RequestID.Num(1), special).toTry.get
     assertEquals(bytesOf(out), """{"jsonrpc":"2.0","id":"a\"b\\c","result":"ok"}""")
+    assertEquals(out.head.upstreamName, Some("node"))
     out.last match
-      case ResponseFrame.BodyEnd(_, outCtx: IDContext.Found, outMeta) =>
+      case ResponseFrame.BodyEnd(_, outCtx: IDContext.Found) =>
         assertEquals(outCtx.value, special)
-        assertEquals(outMeta, Some(meta))
       case other => fail(s"expected BodyEnd, got $other")
   }
 
@@ -262,8 +261,8 @@ class ResponseFrameTest extends munit.CatsEffectSuite:
       assertEquals(bytesOf(firstThree), """{"jsonrpc":"2.0","result":[1,2,3,4,5,6""")
       assertEquals(bytesOf(full), """{"jsonrpc":"2.0","result":[1,2,3,4,5,6],"id":"f-99"}""")
       full.last match
-        case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) => assertEquals(ctx.value, RequestID.Txt("f-99"))
-        case other                                             => fail(s"expected BodyEnd, got $other")
+        case ResponseFrame.BodyEnd(_, ctx: IDContext.Found) => assertEquals(ctx.value, RequestID.Txt("f-99"))
+        case other                                          => fail(s"expected BodyEnd, got $other")
   }
 
   test("rewriteId streams ID-last string result in O(1) before BodyEnd arrives (via streams.decode)") {

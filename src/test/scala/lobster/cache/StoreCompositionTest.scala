@@ -11,7 +11,6 @@ import cats.effect.Ref
 import cats.effect.Resource
 import cats.effect.testkit.TestControl
 import cats.syntax.all.*
-import fs2.Chunk
 import fs2.Stream
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
@@ -95,15 +94,15 @@ class StoreCompositionTest extends CatsEffectSuite {
       assertEquals(kept, Set.empty[String])
   }
 
-  test("Memory skips expired writes and entries whose metadata exceeds the store budget") {
+  test("Memory skips expired writes and entries whose upstream name exceeds the store budget") {
     val bytes = """{"id":1,"result":1}""".getBytes("UTF-8")
     val entry = Store.Entry(bytes, (1, 7))
     val key   = Store.Key("cache", "a", None)
     Memory.resource(StoreStrategyDesc.Memory(bytes.length.toLong)).use { memory =>
       for
-        _ <- memory.put(key, StoredResponse(entry, 1.minute.fromNow))
-        _ <- memory.put(key, StoredResponse(entry.copy(metadata = Some(Chunk.singleton(1.toByte))), 1.minute.fromNow))
-        _ <- memory.put(key, StoredResponse(entry.copy(bytes = bytes.clone()), (-1).second.fromNow))
+        _     <- memory.put(key, StoredResponse(entry, 1.minute.fromNow))
+        _     <- memory.put(key, StoredResponse(entry.copy(upstream = Some("node")), 1.minute.fromNow))
+        _     <- memory.put(key, StoredResponse(entry.copy(bytes = bytes.clone()), (-1).second.fromNow))
         found <- memory.getAll(List(key))
       yield assertEquals(found.get(key), Some(entry))
     }

@@ -72,10 +72,10 @@ object ErrorContext:
           false
 
 enum ResponseFrame:
-  case Header(chunk: Chunk[Byte], id: IDContext)
+  case Header(chunk: Chunk[Byte], id: IDContext, upstream: Option[String] = None)
   case Body(chunk: Chunk[Byte], id: IDContext)
-  case BodyEnd(chunk: Chunk[Byte], id: IDContext.Final, metadata: Option[Chunk[Byte]] = None)
-  case ErrorHeader(chunk: Chunk[Byte], error: ErrorContext)
+  case BodyEnd(chunk: Chunk[Byte], id: IDContext.Final)
+  case ErrorHeader(chunk: Chunk[Byte], error: ErrorContext, upstream: Option[String] = None)
   case ErrorBody(chunk: Chunk[Byte], error: ErrorContext)
   case ErrorBodyEnd(chunk: Chunk[Byte], id: IDContext.Final, error: ErrorContext)
 
@@ -84,22 +84,27 @@ enum ResponseFrame:
     case _                                               => false
 
   def bytes: Chunk[Byte] = this match
-    case Header(chunk, _)          => chunk
+    case Header(chunk, _, _)       => chunk
     case Body(chunk, _)            => chunk
-    case BodyEnd(chunk, _, _)      => chunk
-    case ErrorHeader(chunk, _)     => chunk
+    case BodyEnd(chunk, _)         => chunk
+    case ErrorHeader(chunk, _, _)  => chunk
     case ErrorBody(chunk, _)       => chunk
     case ErrorBodyEnd(chunk, _, _) => chunk
 
   def byteSize: Int = bytes.size
+
+  private[lobster] def upstreamName: Option[String] = this match
+    case Header(_, _, name)      => name
+    case ErrorHeader(_, _, name) => name
+    case _                       => None
 
   /**
    * Returns `Some(ctx)` iff this frame is a [[ResponseFrame.Header]] carrying an [[IDContext.Found]]
    * matching `expectedId` whose byte span lies entirely within this frame.
    */
   def validHeaderId(expectedId: RequestID): Option[IDContext.Found] = this match
-    case Header(h, ctx: IDContext.Found) if ctx.value == expectedId && ctx.isValidFor(h.size) => Some(ctx)
-    case _                                                                                    => None
+    case Header(h, ctx: IDContext.Found, _) if ctx.value == expectedId && ctx.isValidFor(h.size) => Some(ctx)
+    case _                                                                                       => None
 
 object ResponseFrame:
 
@@ -153,10 +158,10 @@ object ResponseFrame:
       bytes: Array[Byte],
       bounds: (Int, Int),
       id: RequestID,
-      metadata: Option[Chunk[Byte]] = None
+      upstream: Option[String] = None
   ): Chunk[ResponseFrame] =
     val (patched, ctx) = spliceId(Chunk.array(bytes), bounds._1, bounds._2, id)
-    Chunk(ResponseFrame.Header(Chunk.empty, IDContext.Absent), ResponseFrame.BodyEnd(patched, ctx, metadata))
+    Chunk(ResponseFrame.Header(Chunk.empty, IDContext.Absent, upstream), ResponseFrame.BodyEnd(patched, ctx))
 
   def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =
     val idJson = id match
@@ -208,8 +213,8 @@ package response {
         s.pull.uncons1.flatMap:
           case Some((ResponseFrame.Body(b, _), rest)) =>
             Pull.output1(ResponseFrame.Body(b, ctx)) >> streamTail(rest, ctx)
-          case Some((ResponseFrame.BodyEnd(e, _, meta), rest)) =>
-            Pull.output1(ResponseFrame.BodyEnd(e, ctx, meta)) >> streamTail(rest, ctx)
+          case Some((ResponseFrame.BodyEnd(e, _), rest)) =>
+            Pull.output1(ResponseFrame.BodyEnd(e, ctx)) >> streamTail(rest, ctx)
           case Some((ResponseFrame.ErrorBodyEnd(e, _, err), rest)) =>
             Pull.output1(ResponseFrame.ErrorBodyEnd(e, ctx, err)) >> streamTail(rest, ctx)
           case Some((f, rest)) =>
@@ -249,7 +254,7 @@ package response {
           case Some((patched, newCtx)) =>
             val out =
               if headerEmitted then Pull.output1(ResponseFrame.Body(patched, newCtx))
-              else Pull.output1(ResponseFrame.Header(patched, newCtx))
+              else Pull.output1(ResponseFrame.Header(patched, newCtx, all.headOption.flatMap(_.upstreamName)))
             out >> streamTail(rest, newCtx)
           case None =>
             Pull.raiseError[F](new IOException("cached upstream response has invalid id bounds"))
@@ -265,12 +270,12 @@ package response {
         spliceBuffered(all, baseOffset, bufferedBytes, end.id) match
           case Some((patched, newCtx)) =>
             val out =
-              if headerEmitted then Pull.output1(ResponseFrame.BodyEnd(patched, newCtx, end.metadata))
+              if headerEmitted then Pull.output1(ResponseFrame.BodyEnd(patched, newCtx))
               else
                 Pull.output(
                   Chunk(
-                    ResponseFrame.Header(Chunk.empty, IDContext.Absent),
-                    ResponseFrame.BodyEnd(patched, newCtx, end.metadata)
+                    ResponseFrame.Header(Chunk.empty, IDContext.Absent, all.headOption.flatMap(_.upstreamName)),
+                    ResponseFrame.BodyEnd(patched, newCtx)
                   )
                 )
             out >> rest.drain.pull.echo
@@ -286,7 +291,10 @@ package response {
       ): Pull[F, ResponseFrame, Unit] =
         spliceBuffered(all, baseOffset, bufferedBytes, errEnd.id) match
           case Some((patched, newCtx)) =>
-            Pull.output1(ResponseFrame.ErrorBodyEnd(patched, newCtx, errEnd.error)) >>
+            val header = all.headOption match
+              case Some(h: ResponseFrame.ErrorHeader) => Pull.output1(h.copy(chunk = Chunk.empty))
+              case _                                  => Pull.done
+            header >> Pull.output1(ResponseFrame.ErrorBodyEnd(patched, newCtx, errEnd.error)) >>
               rest.drain.pull.echo
           case None if errEnd.id == IDContext.Absent =>
             Stream.emits(all).pull.echo >> rest.drain.pull.echo
@@ -300,12 +308,12 @@ package response {
       ): Pull[F, ResponseFrame, Unit] =
         s.pull.uncons1.flatMap:
           case Some(
-                (f @ (ResponseFrame.Header(_, IDContext.Absent) | ResponseFrame.Body(_, IDContext.Absent)), rest)
+                (f @ (ResponseFrame.Header(_, IDContext.Absent, _) | ResponseFrame.Body(_, IDContext.Absent)), rest)
               ) =>
             val nextHeaderEmitted = headerEmitted || f.isInstanceOf[ResponseFrame.Header]
             Pull.output1(f) >> streaming(rest, streamedBytes + f.byteSize.toLong, nextHeaderEmitted)
 
-          case Some((h @ ResponseFrame.Header(_, ctx: IDContext.Found), rest)) =>
+          case Some((h @ ResponseFrame.Header(_, ctx: IDContext.Found, _), rest)) =>
             finishFound(Vector(h), ctx, streamedBytes, h.byteSize.toLong, headerEmitted, rest)
 
           case Some((b @ ResponseFrame.Body(_, ctx: IDContext.Found), rest)) =>

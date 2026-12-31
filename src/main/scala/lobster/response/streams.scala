@@ -48,27 +48,22 @@ private def patchV1(frame: ResponseFrame): ResponseFrame =
     case IDContext.Absent   => IDContext.Absent
   def upstream(err: ErrorContext) = err.source == ErrorSource.Node || err.source == ErrorSource.EmptyResult
   frame match
-    case ResponseFrame.Header(chunk, id)                            => ResponseFrame.Header(prepend(chunk), shiftId(id))
-    case ResponseFrame.Body(chunk, id)                              => ResponseFrame.Body(chunk, shiftId(id))
-    case e @ ResponseFrame.ErrorHeader(chunk, err) if upstream(err) => e.copy(chunk = prepend(chunk))
-    case end: ResponseFrame.BodyEnd                                 => end.copy(id = shiftFinal(end.id))
-    case end @ ResponseFrame.ErrorBodyEnd(_, _, err) if upstream(err) => end.copy(id = shiftFinal(end.id))
-    case other                                                        => other
+    case h: ResponseFrame.Header       => h.copy(chunk = prepend(h.chunk), id = shiftId(h.id))
+    case ResponseFrame.Body(chunk, id) => ResponseFrame.Body(chunk, shiftId(id))
+    case e @ ResponseFrame.ErrorHeader(chunk, err, _) if upstream(err) => e.copy(chunk = prepend(chunk))
+    case end: ResponseFrame.BodyEnd                                    => end.copy(id = shiftFinal(end.id))
+    case end @ ResponseFrame.ErrorBodyEnd(_, _, err) if upstream(err)  => end.copy(id = shiftFinal(end.id))
+    case other                                                         => other
 
 private[response] def decodeResponse(
     version: Version,
-    metadata: Option[Chunk[Byte]],
+    upstream: Option[String],
     bufferLimit: ResponseBufferLimit
 ): Pipe[IO, Byte, ResponseFrame] =
   bytes =>
-    val decoded = bytes.through(decodeWithLimit(bufferLimit))
-    val patched = if version == Version.V1 then decoded.map(patchV1) else decoded
-    metadata.fold(patched) { meta =>
-      patched.map {
-        case end: ResponseFrame.BodyEnd => end.copy(metadata = Some(meta))
-        case f                          => f
-      }
-    }
+    // Each consumption needs its own mutable ScanSession.
+    val decoded = Stream.suspend(decodeOnce(bytes, bufferLimit, upstream))
+    if version == Version.V1 then decoded.map(patchV1) else decoded
 
 /**
  * Reads the top-level members of a JSON-RPC response: `id` (with its byte range), `result` and `error`.
@@ -100,13 +95,14 @@ private[lobster] def responseMember(
 /**
  * fs2 [[Pipe]] that incrementally scans a raw byte stream and emits [[ResponseFrame]]s.
  */
-private[response] def decode: Pipe[IO, Byte, ResponseFrame] = decodeWithLimit(ResponseBufferLimit.default)
+private[response] def decode: Pipe[IO, Byte, ResponseFrame] =
+  decodeResponse(Version.V2, None, ResponseBufferLimit.default)
 
-private def decodeWithLimit(bufferLimit: ResponseBufferLimit): Pipe[IO, Byte, ResponseFrame] = input =>
-  // A mutable ScanSession belongs to one consumption, even when the same stream is replayed.
-  Stream.suspend(decodeOnce(input, bufferLimit))
-
-private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit): Stream[IO, ResponseFrame] =
+private def decodeOnce(
+    input: Stream[IO, Byte],
+    bufferLimit: ResponseBufferLimit,
+    upstream: Option[String]
+): Stream[IO, ResponseFrame] =
   def isHeaderPassed(acc: Acc): Boolean = acc.resultState == ResultState.NonNull
 
   // Determines the ID state for a mid-object Header/Body frame:
@@ -236,13 +232,13 @@ private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit
               val overLimit = pending.size.toLong + remaining.size > bufferLimit.bytes
               val header    = ResponseStream.appendBytes(pending, remaining)
               if isHeaderPassed(cont.acc) || isStringResultStarted(cont, header) then
-                emitAnd(out, ResponseFrame.Header(header, idContextOf(cont))) >>
+                emitAnd(out, ResponseFrame.Header(header, idContextOf(cont), upstream)) >>
                   go(tail, StreamState.Body, resetChunkOffset(cont))
               // error.data can precede code. Stream it once the prefix no longer fits;
               // ErrorBodyEnd still carries the final code and message.
               else if cont.acc.errorNonNull && (cont.acc.errorCode.isDefined || overLimit) then
                 val err = ErrorContext(ErrorSource.Node, cont.acc.errorCode, cont.acc.errorMessage)
-                emitAnd(out, ResponseFrame.ErrorHeader(header, err)) >>
+                emitAnd(out, ResponseFrame.ErrorHeader(header, err, upstream)) >>
                   go(tail, StreamState.ErrorBody(err), resetChunkOffset(cont))
               else if overLimit then
                 emit(out) >> Pull.raiseError[IO](
@@ -275,8 +271,6 @@ private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit
               )
 
             // Object complete, header mode — emit Header + BodyEnd (or ErrorHeader + ErrorBodyEnd).
-            // BodyEnd always carries at least the closing `}` so that wireBytes can inject
-            // metadata uniformly without needing to know whether the response fit in one chunk.
             case (StreamState.Header(pending), CutResult.Done(objectStartAt, objectEndAt, acc)) =>
               val slice = head.drop((scannerStartAt + objectStartAt).toInt).take(objectStartAt.until(objectEndAt))
               if isHeaderPassed(acc) then
@@ -290,7 +284,7 @@ private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit
                   scannerStartAt + objectEndAt,
                   StreamState.Header(Chunk.empty),
                   initialState,
-                  out :+ ResponseFrame.Header(headerChunk, headerId) :+
+                  out :+ ResponseFrame.Header(headerChunk, headerId, upstream) :+
                     ResponseFrame.BodyEnd(bodyEndChunk, acc.id)
                 )
               else if acc.resultState == ResultState.Null || acc.errorNonNull then
@@ -302,7 +296,7 @@ private def decodeOnce(input: Stream[IO, Byte], bufferLimit: ResponseBufferLimit
                   scannerStartAt + objectEndAt,
                   StreamState.Header(Chunk.empty),
                   initialState,
-                  out :+ ResponseFrame.ErrorHeader(headerChunk, err) :+ ResponseFrame.ErrorBodyEnd(
+                  out :+ ResponseFrame.ErrorHeader(headerChunk, err, upstream) :+ ResponseFrame.ErrorBodyEnd(
                     bodyEndChunk,
                     acc.id,
                     err
@@ -352,9 +346,9 @@ private[response] def recoverBetweenObjects(request: RequestBody)(
           case Phase.Invalid => Pull.raiseError[IO](ResponseStream.invalid)
           case next          =>
             val ids = frames.foldLeft(answered) {
-              case (acc, ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)) => ctx :: acc
-              case (acc, ResponseFrame.ErrorBodyEnd(_, ctx, _))             => ctx :: acc
-              case (acc, _)                                                 => acc
+              case (acc, ResponseFrame.BodyEnd(_, ctx: IDContext.Found)) => ctx :: acc
+              case (acc, ResponseFrame.ErrorBodyEnd(_, ctx, _))          => ctx :: acc
+              case (acc, _)                                              => acc
             }
             Pull.output(frames) >> go(rest, next, ids)
       case Right(None) if phase != Phase.Idle => Pull.raiseError[IO](ResponseStream.truncated)
@@ -368,22 +362,10 @@ private[response] def recoverBetweenObjects(request: RequestBody)(
 
   frames => go(frames, Phase.Idle, Nil).stream
 
-private val open         = Chunk.array("[".getBytes("UTF-8"))
-private val comma        = Chunk.array(",".getBytes("UTF-8"))
-private val close        = Chunk.array("]".getBytes("UTF-8"))
-private val emptyArray   = Chunk.array("[]".getBytes("UTF-8"))
-private val closingBrace = Chunk.array("}".getBytes("UTF-8"))
-
-/**
- * Serialises a [[ResponseFrame]] to the bytes that go on the wire.
- *
- * For [[ResponseFrame.BodyEnd]] frames that carry a [[ResponseFrame.BodyEnd.metadata]] payload the
- * closing `}` is stripped, the metadata bytes are appended, and the object is re-closed. All other
- * frames are emitted verbatim via [[ResponseFrame.bytes]].
- */
-private def wireBytes(frame: ResponseFrame): Chunk[Byte] = frame match
-  case ResponseFrame.BodyEnd(chunk, _, Some(meta)) => chunk.dropRight(1) ++ meta ++ closingBrace
-  case f                                           => f.bytes
+private val open       = Chunk.array("[".getBytes("UTF-8"))
+private val comma      = Chunk.array(",".getBytes("UTF-8"))
+private val close      = Chunk.array("]".getBytes("UTF-8"))
+private val emptyArray = Chunk.array("[]".getBytes("UTF-8"))
 
 /**
  * fs2 [[Pipe]] that encodes a [[ResponseFrame]] stream into a raw byte stream.
@@ -413,7 +395,7 @@ private[response] def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]]
     else
       val frame       = chunk(idx)
       val withComma   = if pendingComma then comma :: parts else parts
-      val bytes       = wireBytes(frame)
+      val bytes       = frame.bytes
       val nextParts   = if bytes.nonEmpty then bytes :: withComma else withComma
       val nextPending = frame match
         case _: ResponseFrame.BodyEnd | _: ResponseFrame.ErrorBodyEnd => true
@@ -426,8 +408,8 @@ private[response] def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]]
         frames.chunks
           .collect:
             case chunk if chunk.nonEmpty =>
-              if chunk.size == 1 then wireBytes(chunk(0))
-              else chunk.foldLeft(Chunk.empty[Byte])((acc, frame) => ResponseStream.appendBytes(acc, wireBytes(frame)))
+              if chunk.size == 1 then chunk(0).bytes
+              else chunk.foldLeft(Chunk.empty[Byte])((acc, frame) => ResponseStream.appendBytes(acc, frame.bytes))
           .filter(_.nonEmpty)
 
     case Shape.Multiple =>

@@ -31,6 +31,7 @@ import org.http4s.dsl.io.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.`Content-Type`
+import org.typelevel.ci.CIString
 import org.typelevel.otel4s.metrics.Meter
 import org.typelevel.otel4s.sdk.testkit.metrics.MetricsTestkit
 import scala.concurrent.duration.*
@@ -38,7 +39,7 @@ import scala.concurrent.duration.*
 /**
  * End-to-end HTTP integration tests exercising composed Lobster topologies across all major
  * remotes (Cache, Failover, FallBack, LoadBalancer, Switch, QueryParamSwitch,
- * MethodFilter, Rewrite, Deny, Backpressure, V1/V2 HttpEndpoint, exposeMetadata) under
+ * MethodFilter, Rewrite, Deny, Backpressure, V1/V2 HttpEndpoint, upstream headers) under
  * fast/slow/mixed bursts, large multi-chunk EVM & Solana streams, and failing/cutting backends.
  */
 class TopologyIntegrationTest extends munit.CatsEffectSuite:
@@ -66,8 +67,15 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     for
       _       <- backends.traverse_((p, r) => startBackend(p, r))
       remotes <- MultiInterpreter(meter).runA(desc.remote)
-      _       <- LobsterServer.multiEntrypoint(desc.host, desc.port, remotes, desc.parsing, meter)
-      client  <- EmberClientBuilder.default[IO].withMaxTotal(200).withMaxPerKey(_ => 200).build
+      _       <- LobsterServer.multiEntrypoint(
+        desc.host,
+        desc.port,
+        remotes,
+        desc.parsing,
+        meter,
+        exposeUpstreamHeader = desc.exposeUpstreamHeader
+      )
+      client <- EmberClientBuilder.default[IO].withMaxTotal(200).withMaxPerKey(_ => 200).build
     yield (client, Uri.unsafeFromString(s"http://localhost:${desc.port.value}/"))
 
   private def awaitJoined(testkit: MetricsTestkit[IO], method: String): IO[Unit] =
@@ -85,6 +93,9 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     loop.timeout(5.seconds)
 
   private def postJson(client: Client[IO], uri: Uri, body: Json): IO[Json] =
+    postWithOrigin(client, uri, body, None)
+
+  private def postWithOrigin(client: Client[IO], uri: Uri, body: Json, expected: Option[String]): IO[Json] =
     client
       .run(
         Request[IO](Method.POST, uri)
@@ -93,6 +104,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
       )
       .use { resp =>
         resp.bodyText.compile.string.flatMap { text =>
+          assertEquals(resp.headers.get(CIString("X-Lobster-Upstream")).map(_.head.value), expected)
           io.circe.parser.parse(text) match
             case Right(j) => IO.pure(j)
             case Left(e)  =>
@@ -226,7 +238,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     yield ()
   }
 
-  test("stack #1: Switch -> (Cache -> Failover, Deny) with exposeMetadata and heterogeneous batch") {
+  test("stack #1: only single upstream responses expose the winning endpoint, including cache hits") {
     val primaryPort   = nextPort()
     val secondaryPort = nextPort()
     val archivePort   = nextPort()
@@ -269,6 +281,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
       desc = LobsterDesc(
         port = lobsterPort,
         adminPort = adminPort,
+        exposeUpstreamHeader = true,
         remote = TopologyDesc(
           backends = Map(
             "primary"   -> RemoteDesc.HttpEndpoint("primary", s"http://localhost:$primaryPort"),
@@ -288,8 +301,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
           frontends = Map(
             "/" -> FrontendDesc(
               httpPath = Some(Uri.Path.Root),
-              remote = RemoteDesc.Ref("router"),
-              exposeMetadata = true
+              remote = RemoteDesc.Ref("router")
             )
           )
         )
@@ -301,17 +313,17 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
       ).use { (client, uri) =>
         for
           // 1. Burst on getSlot -> primary errors -> Failover to secondary -> Cache
-          f1 <- postJson(client, uri, rpcCall(1.asJson, "getSlot")).start
+          f1 <- postWithOrigin(client, uri, rpcCall(1.asJson, "getSlot"), Some("secondary")).start
           _  <- started.get
-          f2 <- postJson(client, uri, rpcCall(2.asJson, "getSlot")).start
-          f3 <- postJson(client, uri, rpcCall("three".asJson, "getSlot")).start
+          f2 <- postWithOrigin(client, uri, rpcCall(2.asJson, "getSlot"), Some("secondary")).start
+          f3 <- postWithOrigin(client, uri, rpcCall("three".asJson, "getSlot"), Some("secondary")).start
           _  <- IO.sleep(60.millis)
           _  <- release.complete(())
           r1 <- f1.joinWithNever
           r2 <- f2.joinWithNever
           r3 <- f3.joinWithNever
           // 2. Subsequent call hits Cache without touching backends
-          r4 <- postJson(client, uri, rpcCall(4.asJson, "getSlot"))
+          r4 <- postWithOrigin(client, uri, rpcCall(4.asJson, "getSlot"), Some("secondary"))
           // 3. Denied method rejected by Deny with -32601
           denied <- postJson(client, uri, rpcCall(5.asJson, "admin_shutdown"))
           // 4. Heterogeneous batch routed across cached getSlot + archive getBlock + denied method
@@ -332,13 +344,11 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
           List((1.asJson, r1), (2.asJson, r2), ("three".asJson, r3), (4.asJson, r4)).foreach { (expId, res) =>
             assertEquals(res.hcursor.downField("id").focus, Some(expId))
             assertEquals(res.hcursor.get[String]("result"), Right("from-secondary"))
-            assertEquals(
-              res.hcursor.downField("__metadata").downField("__lobster_origin").as[String],
-              Right("secondary")
-            )
+            assertEquals(res.hcursor.downField("__metadata").focus, None)
           }
           assertEquals(denied.hcursor.downField("error").get[Int]("code"), Right(-32601))
           val byId = batch.asArray.get.map(j => j.hcursor.get[Int]("id").toOption.get -> j).toMap
+          assert(byId.values.forall(_.hcursor.downField("__metadata").focus.isEmpty))
           assertEquals(byId(10).hcursor.get[String]("result"), Right("from-secondary"))
           assertEquals(byId(11).hcursor.get[String]("result"), Right("from-archive"))
           assertEquals(byId(12).hcursor.downField("error").get[Int]("code"), Right(-32601))

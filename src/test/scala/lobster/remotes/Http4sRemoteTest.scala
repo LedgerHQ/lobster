@@ -25,8 +25,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
   def sut(
       server: HttpRoutes[IO],
       version: Version = Version.V2,
-      name: String = "test",
-      exposeMetadata: Boolean = false
+      name: String = "test"
   ): ResourceIO[List[ResponseFrame]] = {
     val port = portNumber.getAndIncrement()
     for {
@@ -37,8 +36,7 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
         Uri.unsafeFromString(s"http://localhost:$port"),
         Check.always,
         version,
-        name = name,
-        exposeMetadata = exposeMetadata
+        name = name
       )
       request = RPCRequest(
         body = WireBody.Built(RequestBody.single(WireRequest(RequestID.Num(1), RpcMethod("getblockcount"), None)))
@@ -130,8 +128,8 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("sets __lobster_origin to the remote name on successful responses") {
-    sut(Http4sRemoteTest.okJrpc, name = "eth-mainnet", exposeMetadata = true).use { frames =>
+  test("the endpoint name stays outside the JSON-RPC body") {
+    sut(Http4sRemoteTest.okJrpc, name = "eth-mainnet").use { frames =>
       Stream
         .emits[IO, ResponseFrame](frames)
         .through(encode(Shape.Single))
@@ -142,19 +140,15 @@ class HttpRemoteTest extends munit.CatsEffectSuite {
         .flatMap { out =>
           IO {
             val json = io.circe.parser.parse(out).fold(e => fail(s"invalid JSON: $e\n$out"), identity)
-            assertEquals(
-              json.hcursor.downField("__metadata").get[String]("__lobster_origin"),
-              Right("eth-mainnet")
-            )
-            // original result field still present and correct
+            assertEquals(frames.head.upstreamName, Some("eth-mainnet"))
+            assertEquals(json.hcursor.downField("__metadata").focus, None)
             assertEquals(json.hcursor.get[Int]("result"), Right(42))
           }
         }
     }
   }
 
-  test("__lobster_origin is not present when BodyEnd carries no metadata") {
-    // frames produced by decode + no injectOriginMetadata pipe (metadata = None by default)
+  test("a standalone response body is unchanged") {
     val raw    = """{"jsonrpc":"2.0","id":1,"result":99}""".getBytes("UTF-8")
     val frames = List[ResponseFrame](ResponseFrame.BodyEnd(fs2.Chunk.array(raw), IDContext.Absent))
     Stream

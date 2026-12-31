@@ -677,7 +677,8 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         "telemetry"              -> Json.fromString(defaults.telemetry.toString),
         "parsing"                -> Json.fromString(defaults.parsing.toString),
         "maxIncomingBatchSize"   -> Json.fromInt(defaults.maxIncomingBatchSize),
-        "maxResponseBufferBytes" -> Json.fromLong(defaults.maxResponseBufferBytes.bytes)
+        "maxResponseBufferBytes" -> Json.fromLong(defaults.maxResponseBufferBytes.bytes),
+        "exposeUpstreamHeader"   -> Json.fromBoolean(defaults.exposeUpstreamHeader)
       ),
       "errorCodes" -> Json.fromValues(
         errors.map(e =>
@@ -779,6 +780,7 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
        |\t\tparsing:              ${q(defaults.parsing.toString)}
        |\t\tmaxIncomingBatchSize: ${defaults.maxIncomingBatchSize}
        |\t\tmaxResponseBufferBytes: ${defaults.maxResponseBufferBytes.bytes}
+       |\t\texposeUpstreamHeader: ${defaults.exposeUpstreamHeader}
        |\t}
        |\terrorCodes: [
        |$errorsBlock

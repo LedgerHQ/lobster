@@ -53,6 +53,7 @@ import (
 								["`parsing`", "`\(D.parsing)`", "Request parser mode (`Strict` or `Lenient`)."],
 								["`maxIncomingBatchSize`", "`\(D.maxIncomingBatchSize)`", "Maximum calls per incoming JSON-RPC batch."],
 								["`maxResponseBufferBytes`", "`\(D.maxResponseBufferBytes)`", "Maximum bytes to buffer per JSON-RPC response for decoding, failover, caching and batch routing."],
+								["`exposeUpstreamHeader`", "`\(D.exposeUpstreamHeader)`", "Include the endpoint name in `X-Lobster-Upstream` for single HTTP responses on all frontends."],
 							]
 						}
 					}, {
