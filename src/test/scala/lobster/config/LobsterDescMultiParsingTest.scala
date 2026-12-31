@@ -821,7 +821,7 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
       s"""$top
          |[remote.stores.mem]
          |strategy = { type = "Memory", maxBytes = 1024 }
-         |backpressure = { type = "TokenBucket", capacity = 10, refresh = { interval = "1s" } }
+         |backpressure = { maxConcurrent = 10 }
          |[remote.backends]
          |node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
          |blocks = { type = "Cache", name = "blocks", ttl = "1s", remote = "node"$store }
@@ -836,8 +836,13 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assert(error(toml(top = "[cache]\nmaxBytes = 1024")).contains("Memory strategy"))
     assert(error(toml().replace("1024", "0")).contains("maxBytes >= 1"))
     assert(error(toml(store = """, store = "node"""")).contains("Undefined stores"))
-    assert(error(toml().replace("capacity = 10", "capacity = 0")).contains("capacity"))
-    assert(error(toml().replace("interval = \"1s\"", "interval = \"0s\"")).contains("interval"))
+    assert(error(toml().replace("maxConcurrent = 10", "maxConcurrent = 0")).contains("maxConcurrent"))
+    assert(error(toml().replace("maxConcurrent = 10", "maxConcurrent = -1")).contains("maxConcurrent"))
+    assert(
+      parse(
+        toml().replace("maxConcurrent = 10", "type = \"TokenBucket\", capacity = 10, refresh = { interval = \"1s\" }")
+      ).isLeft
+    )
     assert(parse(toml().replace("HttpEndpoint", "Store")).isLeft)
     assert(parse(toml().replace("Memory", "Unknown")).isLeft)
     assert(parse(toml(store = """, store = { type = "Memory", maxBytes = 1024 }""")).isLeft)

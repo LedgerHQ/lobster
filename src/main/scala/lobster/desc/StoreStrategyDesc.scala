@@ -4,7 +4,11 @@
 
 package lobster.desc
 
-final case class StoreDesc(strategy: StoreStrategyDesc, backpressure: Option[BackpressureStrategyDesc] = None)
+final case class StoreBackpressureDesc(maxConcurrent: Int):
+  def validate: Either[String, StoreBackpressureDesc] =
+    Either.cond(maxConcurrent > 0, this, "Store backpressure needs maxConcurrent >= 1")
+
+final case class StoreDesc(strategy: StoreStrategyDesc, backpressure: Option[StoreBackpressureDesc] = None)
 
 sealed trait StoreStrategyDesc
 

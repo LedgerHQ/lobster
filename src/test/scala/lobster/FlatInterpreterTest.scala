@@ -5,16 +5,14 @@
 package lobster
 
 import cats.effect.IO
-import lobster.desc.BackpressureStrategyDesc
 import lobster.desc.FrontendDesc
 import lobster.desc.HealthCheckDesc
-import lobster.desc.RefreshConfig
 import lobster.desc.RemoteDesc
+import lobster.desc.StoreBackpressureDesc
 import lobster.desc.StoreDesc
 import lobster.desc.StoreStrategyDesc
 import lobster.desc.TopologyDesc
 import lobster.remotes.Cached
-import lobster.remotes.StoreBackpressure
 import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
@@ -130,7 +128,7 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       stores = Map(
         "mem" -> StoreDesc(
           StoreStrategyDesc.Memory(1024L),
-          Some(BackpressureStrategyDesc.TokenBucket(10, RefreshConfig(1.second)))
+          Some(StoreBackpressureDesc(10))
         )
       )
     )
@@ -139,7 +137,6 @@ class FlatInterpreterTest extends munit.CatsEffectSuite {
       IO {
         val caches = resolved.http.values.toList.flatMap(f => collectCaches(f.remote))
         assertEquals(caches.size, 2)
-        assert(caches.head.store.isInstanceOf[StoreBackpressure])
         assert(caches.head.store eq caches(1).store, "Expected both caches to share one Store")
       }
     }

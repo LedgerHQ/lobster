@@ -10,8 +10,6 @@ import cats.syntax.all.*
 import lobster.desc.StoreDesc
 import lobster.desc.StoreStrategyDesc
 import lobster.desc.TopologyDesc
-import lobster.remotes.BackpressureInstruments
-import lobster.remotes.BackpressureStrategy
 import lobster.remotes.Memory
 import lobster.remotes.StoreBackpressure
 import lobster.remotes.StoreStrategy
@@ -34,16 +32,10 @@ final case class ResolvedFrontends(
 class MultiInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default) {
 
   private def buildStore(name: String, desc: StoreDesc): Resource[IO, StoreStrategy] =
-    val storage: Resource[IO, StoreStrategy] = desc.strategy match
-      case d: StoreStrategyDesc.Memory => Memory.resource(d, name = name, meter = meter)
-    desc.backpressure match
-      case None    => storage
-      case Some(d) =>
-        for
-          store       <- storage
-          limiter     <- BackpressureStrategy.resource(d, name, meter)
-          instruments <- Resource.eval(BackpressureInstruments.init(name, meter))
-        yield StoreBackpressure(store, limiter, instruments)
+    Resource.eval(StoreBackpressure.make(desc.backpressure)).flatMap { limit =>
+      desc.strategy match
+        case d: StoreStrategyDesc.Memory => Memory.resource(d, name = name, meter = meter, backpressure = limit)
+    }
 
   def run(desc: TopologyDesc): Eff[ResolvedFrontends] =
     val names  = desc.storeNames

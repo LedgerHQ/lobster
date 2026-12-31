@@ -232,8 +232,8 @@ remoteGuides: {
 			The `store` field names a store in `remote.stores`. Only caches can use stores.
 			The key includes the method, parameters, and query metadata. The cache reuses the response bytes with each caller's ID.
 			`Memory` keeps entries in one process.
-			An optional `backpressure` strategy limits reads and writes together. Each distinct key in a batch costs one token. Each write costs one token.
-			If the quota runs out, the cache sends misses upstream and skips rejected writes.
+			The optional `backpressure.maxConcurrent` limit applies to all caches that use the store in one process.
+			Each batch read and each write uses one slot. If all slots are busy, the cache sends requests upstream and skips writes.
 			Caches that reference the same store share responses. The cache that writes a response sets its expiration time with `ttl`.
 			Use separate stores if the same call can produce different answers on different upstreams.
 			If the store fails, `Cache` sends the calls upstream. A failed write does not change the client response.
@@ -253,7 +253,7 @@ remoteGuides: {
 
 			[remote.stores.memory]
 			strategy = { type = "Memory", maxBytes = 67108864 }
-			backpressure = { type = "TokenBucket", capacity = 10000, refresh = { interval = "1s" } }
+			backpressure = { maxConcurrent = 64 }
 			"""
 		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/response/FlightRouter.scala", "src/main/scala/lobster/remotes/store/StoreStrategy.scala", "src/main/scala/lobster/remotes/store/Memory.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
 		reviewedAt: "2026-12-31"

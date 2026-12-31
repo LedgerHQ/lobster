@@ -6,7 +6,6 @@ package lobster.desc
 
 import java.time.LocalTime
 import java.time.ZoneId
-import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
 
 /**
@@ -25,14 +24,7 @@ case class RefreshConfig(
 /**
  * Pluggable, config-level description of a backpressure strategy (discriminated by `type` in TOML).
  */
-sealed trait BackpressureStrategyDesc:
-  def validate: Either[String, Unit]
+sealed trait BackpressureStrategyDesc
 
 object BackpressureStrategyDesc:
-  case class TokenBucket(capacity: Long, refresh: RefreshConfig) extends BackpressureStrategyDesc:
-    def validate: Either[String, Unit] =
-      Either.cond(
-        capacity > 0 && refresh.interval > Duration.Zero,
-        (),
-        "TokenBucket needs a positive capacity and refresh interval"
-      )
+  case class TokenBucket(capacity: Long, refresh: RefreshConfig) extends BackpressureStrategyDesc

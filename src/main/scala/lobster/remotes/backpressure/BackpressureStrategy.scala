@@ -6,10 +6,7 @@ package lobster
 package remotes
 
 import cats.effect.IO
-import cats.effect.ResourceIO
 import java.time.Instant
-import lobster.desc.BackpressureStrategyDesc
-import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.FiniteDuration
 
 /**
@@ -36,7 +33,7 @@ enum Admission:
   case Rejected(rateLimit: RateLimitInfo)
 
 /**
- * Pluggable admission policy for a remote or a store.
+ * Pluggable admission policy guarding a [[Backpressure]] remote.
  *
  * Implementations decide, per incoming request, whether it may proceed. The baseline
  * implementation is [[TokenBucket]]; new algorithms can be added without touching the
@@ -47,8 +44,3 @@ trait BackpressureStrategy:
    * Attempt to admit a request costing `cost` token units (one per JSON-RPC call).
    */
   def acquire(cost: Long): IO[Admission]
-
-object BackpressureStrategy:
-  def resource(desc: BackpressureStrategyDesc, name: String, meter: Meter[IO]): ResourceIO[BackpressureStrategy] =
-    desc match
-      case d: BackpressureStrategyDesc.TokenBucket => TokenBucket.resource(d.capacity, d.refresh, name, meter)

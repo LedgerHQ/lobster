@@ -406,7 +406,7 @@ If the store fails or becomes unhealthy, `Cache` sends requests upstream. A fail
 ```toml
 [remote.stores.memory]
 strategy = { type = "Memory", maxBytes = 1073741824 }
-backpressure = { type = "TokenBucket", capacity = 10000, refresh = { interval = "1s" } }
+backpressure = { maxConcurrent = 64 }
 
 [remote.backends]
 node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
@@ -414,7 +414,8 @@ cached_node = { type = "Cache", name = "cached_node", remote = "node", store = "
 ```
 
 **Migration:** Move each store from `remote.backends` to `remote.stores`. Use its former `name` as the table key.
-Remove the store's `name` and `type` fields. Move its token bucket to `backpressure` and remove direct routes to the store.
+Remove the `name` and `type` fields from the store. Remove direct routes to the store.
+If the store used a token bucket, remove it. Choose a concurrency limit separately.
 For older configurations, move `maxBytes` from `[cache]` to the `Memory` strategy. Then remove `[cache]`.
 If you used the previous default, set `maxBytes = 67108864` (64 MiB). Add `store = "memory"` to each `Cache` that can share responses.
 If two upstreams can give different answers to the same call, use separate stores.
@@ -434,10 +435,12 @@ With `ttl = "0s"`, `Cache` still requires `store` but skips all store reads and 
 
 ##### Store backpressure
 
-The optional `backpressure` field sets one quota per store per process. All caches that use the store share this quota.
-Each batch read costs one token per distinct key. Each write costs one token.
-If the bucket cannot cover the entire read, `Cache` sends the batch upstream. A rejected write leaves the client response unchanged.
-The limiter counts skipped operations in `lobster_backpressure_rejected_number` with `scope=store`, the store name and the original method.
+The optional `backpressure.maxConcurrent` field limits concurrent operations per store in each process. The value must be a positive integer.
+All caches that use the store share the limit. Each batch read uses one slot, regardless of the number of keys.
+Each write uses one slot until it finishes. Without this field, only the limits of the strategy apply.
+
+If all slots are busy, `Cache` sends the request upstream immediately and skips writes until a slot becomes available.
+The client receives the upstream response. The store reports `outcome=skipped` and `reason=concurrency` in `lobster_store_operation_number`.
 
 #### Backpressure
 
@@ -514,7 +517,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 | `lobster_remote_response_bytes` | histogram | `method` | Distribution of JSON-RPC response sizes in bytes (`frontend` layer only; 7 compact buckets up to 8 MiB) |
 | `lobster_remote_cache_hit_number` | counter | `method`, `outcome` | `Cache` lookups, split by `outcome` (`hit`, `coalesced`, `miss`) |
 | `lobster_backpressure_tokens_available` | gauge | — | Tokens left in a `Backpressure` bucket |
-| `lobster_backpressure_rejected_number` | counter | `method`, `scope` | Rejected calls (`remote`) or skipped store operations (`store`) |
+| `lobster_backpressure_rejected_number` | counter | `method` | JSON-RPC calls rejected by `Backpressure` |
 | `lobster_remote_http_ttfb` | histogram | — | Time to first byte from the remote |
 | `lobster_remote_http_inflight` | upDownCounter | — | Connections checked out of the pool |
 | `lobster_ws_clients` | gauge | `user_agent.name` | Connected WebSocket clients |
@@ -525,7 +528,7 @@ Each metric counts one thing only. Per-method traffic is a sum of disjoint parts
 
 - `lobster_remote_request_number` counts calls that a remote answered.
 - `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from the store), `coalesced` (shared an in-flight request), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
-- Filter `lobster_backpressure_rejected_number` by `scope=remote` to count rejected calls. A skipped store operation can still yield a successful response.
+- `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
 
 #### Store metrics
 
@@ -541,7 +544,7 @@ The counter and histogram include `operation` (`get` or `set`) and `outcome`. On
 
 - `get`: `hit` or `miss`. A miss means the strategy omitted the key (`not_returned`) or the stored ID bounds were `invalid`.
 - `set`: `success` after the store accepts the entry.
-- `skipped`: the entry `expired` or the write exceeded `capacity`.
+- `skipped`: all slots were busy (`concurrency`), the entry `expired`, or the write exceeded `capacity`.
 - `error`: the operation failed (`other`). A canceled operation reports `canceled`.
 
 For the store hit ratio, divide `get` hits by `get` hits plus misses.

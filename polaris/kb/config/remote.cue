@@ -159,9 +159,13 @@ package config
 
 #StoreStrategy: #Memory
 
+#StoreBackpressure: {
+	maxConcurrent: int32 & >0
+}
+
 #Store: {
 	strategy:      #StoreStrategy
-	backpressure?: #BackpressureStrategy
+	backpressure?: #StoreBackpressure
 }
 
 // Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side

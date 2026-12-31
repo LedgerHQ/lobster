@@ -45,11 +45,12 @@ private[remotes] final class StoreInstruments private (
     }
 
   // One observation per distinct lookup. All keys in a batch share the same elapsed time.
-  def read(keys: List[Key])(run: IO[Map[Key, Entry]]): IO[Map[Key, Entry]] =
+  def read(keys: List[Key])(run: IO[Either[Result.Skipped, Map[Key, Entry]]]): IO[Map[Key, Entry]] =
     IO.monotonic.flatMap { start =>
       observe(start, run) { (outcome, seconds) =>
+        val lookup = outcome.flatten
         keys.traverse_ { key =>
-          val result = outcome.fold(
+          val result = lookup.fold(
             identity,
             entries =>
               entries.get(key) match
@@ -59,7 +60,7 @@ private[remotes] final class StoreInstruments private (
           )
           record(get, methodTag(key.method), result, seconds)
         }
-      }
+      }.map(_.getOrElse(Map.empty))
     }
 
   def startWrite(method: String): IO[Write] =

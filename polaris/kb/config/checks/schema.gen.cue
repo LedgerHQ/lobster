@@ -291,7 +291,14 @@ configSchemaCatalog: {
 			scalaClass: "StoreDesc"
 			fields: [
 				{name: "strategy", scalaType: "StoreStrategyDesc", required: true},
-				{name: "backpressure", scalaType: "Option<BackpressureStrategyDesc>", required: false},
+				{name: "backpressure", scalaType: "Option<StoreBackpressureDesc>", required: false},
+			]
+		}
+		"#StoreBackpressure": {
+			cueDef:     "#StoreBackpressure"
+			scalaClass: "StoreBackpressureDesc"
+			fields: [
+				{name: "maxConcurrent", scalaType: "Int", required: true},
 			]
 		}
 		"#Switch": {

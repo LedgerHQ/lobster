@@ -21,27 +21,37 @@ import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.metrics.Meter
 
-final class Memory private (entries: Cache[Key, Memory.Expiring], capacity: Long, metrics: StoreInstruments)
-    extends StoreStrategy:
+final class Memory private (
+    entries: Cache[Key, Memory.Expiring],
+    capacity: Long,
+    metrics: StoreInstruments,
+    backpressure: StoreBackpressure
+) extends StoreStrategy:
   val healthCheck: Check = Check.always
 
   def getAll(keys: List[Key]): IO[Map[Key, Entry]] =
-    metrics.read(keys)(
-      IO.delay(keys.iterator.flatMap(key => Option(entries.getIfPresent(key)).map(key -> _.entry)).toMap)
-    )
+    metrics.read(keys) {
+      backpressure.read(
+        IO.delay(keys.iterator.flatMap(key => Option(entries.getIfPresent(key)).map(key -> _.entry)).toMap)
+      )
+    }
 
   def put(key: Key, response: => StoredResponse): IO[Unit] =
     metrics.startWrite(key.method).flatMap { write =>
-      write(IO.delay {
-        val stored = response
-        val ttl    = stored.expiry.timeLeft.toNanos
-        if ttl <= 0 then Result.Skipped("expired")
-        else
-          val weight = Memory.weight(key, stored.entry)
-          if weight > capacity || weight > Int.MaxValue then Result.Skipped("capacity")
-          else
-            entries.put(key, Memory.Expiring(stored.entry, Duration.ofNanos(ttl), weight.toInt))
-            Result.Stored
+      write(backpressure.permit.use {
+        case false => IO.pure(StoreBackpressure.saturated)
+        case true  =>
+          IO.delay {
+            val stored = response
+            val ttl    = stored.expiry.timeLeft.toNanos
+            if ttl <= 0 then Result.Skipped("expired")
+            else
+              val weight = Memory.weight(key, stored.entry)
+              if weight > capacity || weight > Int.MaxValue then Result.Skipped("capacity")
+              else
+                entries.put(key, Memory.Expiring(stored.entry, Duration.ofNanos(ttl), weight.toInt))
+                Result.Stored
+          }
       })
     }
 
@@ -59,15 +69,21 @@ object Memory:
       desc: StoreStrategyDesc.Memory,
       ticker: Ticker = Ticker.systemTicker(),
       name: String = "memory",
-      meter: Meter[IO] = Meter.noop[IO]
+      meter: Meter[IO] = Meter.noop[IO],
+      backpressure: StoreBackpressure = StoreBackpressure.unlimited
   ): Resource[IO, Memory] =
     val tags = Attributes(Attribute("remote.name", name), Attribute("strategy", "memory"))
-    Resource.eval(StoreInstruments.init(meter, tags).map(metrics => build(desc, ticker, metrics)))
+    Resource.eval(StoreInstruments.init(meter, tags).map(metrics => build(desc, ticker, metrics, backpressure)))
 
   def make(desc: StoreStrategyDesc.Memory, ticker: Ticker = Ticker.systemTicker()): Memory =
-    build(desc, ticker, StoreInstruments.noop)
+    build(desc, ticker, StoreInstruments.noop, StoreBackpressure.unlimited)
 
-  private def build(desc: StoreStrategyDesc.Memory, ticker: Ticker, metrics: StoreInstruments): Memory =
+  private def build(
+      desc: StoreStrategyDesc.Memory,
+      ticker: Ticker,
+      metrics: StoreInstruments,
+      backpressure: StoreBackpressure
+  ): Memory =
     Memory(
       Caffeine
         .newBuilder()
@@ -77,5 +93,6 @@ object Memory:
         .weigher(weigher)
         .build[Key, Expiring](),
       desc.maxBytes,
-      metrics
+      metrics,
+      backpressure
     )

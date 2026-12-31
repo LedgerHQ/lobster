@@ -14,6 +14,7 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import lobster.Fixtures.*
 import lobster.MetricsProbe.Point
+import lobster.desc.StoreBackpressureDesc
 import lobster.desc.StoreStrategyDesc
 import lobster.remotes.PerMethodMetricsTest.*
 import org.typelevel.otel4s.Attributes
@@ -203,7 +204,6 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         val points = MetricsProbe.counterPoints(metrics, "lobster_backpressure_rejected_number")
         assertEquals(countByMethod(points), Map("eth_blockNumber" -> 3L, "eth_getBalance" -> 1L))
         assertEquals(points.map(attr(_, "remote.name")).distinct, List("guard"))
-        assertEquals(points.map(attr(_, "scope")).distinct, List("remote"))
         // The total still equals the token cost of the batch.
         assertEquals(points.map(_.value).sum, 4L)
       }
@@ -212,17 +212,25 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
   test("store rejections count keys and writes by method without evaluating the rejected payload") {
     MetricsProbe
       .collect { meter =>
-        BackpressureInstruments.init("shared", meter).flatMap { instruments =>
-          val guarded = StoreBackpressure(Memory.make(StoreStrategyDesc.Memory(1024)), alwaysRejects, instruments)
-          val key     = Store.Key("a", None)
-          guarded.getAll(List(key, Store.Key("b", None))) *> guarded.put(key, fail("rejected payload evaluated"))
+        StoreBackpressure.make(Some(StoreBackpressureDesc(1))).flatMap { limit =>
+          Memory.resource(StoreStrategyDesc.Memory(1024), name = "shared", meter = meter, backpressure = limit).use {
+            guarded =>
+              val key = Store.Key("a", None)
+              limit.permit.use { _ =>
+                guarded.getAll(List(key, Store.Key("b", None))) *> guarded.put(key, fail("rejected payload evaluated"))
+              }
+          }
         }
       }
       .map { metrics =>
-        val points = MetricsProbe.counterPoints(metrics, "lobster_backpressure_rejected_number")
-        assertEquals(countByMethod(points), Map("a" -> 2L, "b" -> 1L))
+        assertEquals(MetricsProbe.counterPoints(metrics, "lobster_backpressure_rejected_number"), Nil)
+        val points = MetricsProbe.counterPoints(metrics, "lobster_store_operation_number")
+        assertEquals(
+          points.map(p => (attr(p, "method"), attr(p, "operation"), p.value)).toSet,
+          Set(("a", "get", 1L), ("b", "get", 1L), ("a", "set", 1L))
+        )
         assertEquals(points.map(attr(_, "remote.name")).distinct, List("shared"))
-        assertEquals(points.map(attr(_, "scope")).distinct, List("store"))
+        assert(points.forall(p => attr(p, "outcome") == "skipped" && attr(p, "reason") == "concurrency"))
       }
   }
 

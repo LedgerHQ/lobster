@@ -10,10 +10,11 @@ import cats.effect.IO
 import cats.effect.Resource
 import cats.effect.testkit.TestControl
 import cats.syntax.all.*
+import fs2.Chunk
 import fs2.Stream
 import io.circe.Json
-import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
+import lobster.desc.StoreBackpressureDesc
 import lobster.desc.StoreStrategyDesc
 import lobster.remotes.*
 import lobster.remotes.CachedTest.CountingPerRequestMock
@@ -21,8 +22,8 @@ import munit.CatsEffectSuite
 import scala.concurrent.duration.*
 
 class StoreCompositionTest extends CatsEffectSuite:
-  private def memory   = Memory.make(StoreStrategyDesc.Memory(1024))
-  private val rejected = Admission.Rejected(RateLimitInfo(1, 0, Instant.EPOCH, 1.second))
+  private def memory     = Memory.make(StoreStrategyDesc.Memory(1024))
+  private def singleSlot = StoreBackpressure.make(Some(StoreBackpressureDesc(1)))
 
   private def cached(store: StoreStrategy, node: Remote): Resource[IO, RemoteClient] =
     Cached.resource(node, store, 1.minute, "cache").map(RemoteClient(_))
@@ -34,59 +35,55 @@ class StoreCompositionTest extends CatsEffectSuite:
   private def answers(calls: (Int, String)*): Set[Json] =
     calls.map((id, method) => CompletedResponse.simpleMockWithID(RequestID.Num(id), method).body.head).toSet
 
-  test("a batch spends one token per distinct key and one per write; rejected writes leave the answer intact") {
+  test("a saturated store bypasses warm reads and writes without changing the batch response") {
     val asked = AtomicInteger(0)
-    val store = memory
-    for
-      costs <- IO.ref(List.empty[Long])
-      strategy = new BackpressureStrategy:
-        def acquire(cost: Long): IO[Admission] = costs.modify { previous =>
-          (cost :: previous, if previous.isEmpty then Admission.Admitted else rejected)
+    singleSlot.flatMap { limit =>
+      Memory.resource(StoreStrategyDesc.Memory(1024), backpressure = limit).use { store =>
+        cached(store, CountingPerRequestMock(asked)).use { client =>
+          for
+            _      <- client.process(batch(0 -> "a"))
+            answer <- limit.permit
+              .use { admitted =>
+                assert(admitted)
+                client.process(batch(1 -> "a", 2 -> "b", 3 -> "a"))
+              }
+              .timeout(2.seconds)
+            found <- store.getAll(List(Store.Key("a", None), Store.Key("b", None)))
+          yield
+            assertEquals(answer.body.toSet, answers(1 -> "a", 2 -> "b", 3 -> "a"))
+            assertEquals(asked.get(), 3)
+            assertEquals(found.keySet, Set(Store.Key("a", None)))
         }
-      answer <- cached(StoreBackpressure(store, strategy), CountingPerRequestMock(asked)).use { client =>
-        client.process(batch(1 -> "a", 2 -> "b", 3 -> "a"))
       }
-      charges <- costs.get
-      kept    <- store.getAll(List(Store.Key("a", None), Store.Key("b", None)))
-    yield
-      assertEquals(charges.reverse, List(2L, 1L, 1L))
-      assertEquals(answer.body.toSet, answers(1 -> "a", 2 -> "b", 3 -> "a"))
-      assertEquals(asked.get(), 2)
-      assert(kept.isEmpty)
+    }
   }
 
-  test("rejected reads skip storage and go upstream, even on a warm key") {
-    val store   = memory
-    val limiter = new BackpressureStrategy:
-      def acquire(cost: Long): IO[Admission] = IO.pure(rejected)
-    val asked = AtomicInteger(0)
+  test("admission releases the slot after failure and cancellation and never releases a refused slot") {
     for
-      _     <- cached(store, CountingPerRequestMock(asked)).use(_.process(batch(1 -> "a")))
-      reply <- cached(StoreBackpressure(store, limiter), CountingPerRequestMock(asked)).use(_.process(batch(2 -> "a")))
+      limit     <- singleSlot
+      _         <- limit.read(IO.raiseError[Unit](new IllegalStateException)).attempt
+      result    <- limit.read(limit.read(IO.unit) *> limit.read(IO.unit))
+      _         <- limit.read(IO.canceled).background.use(_.flatMap(outcome => IO(assert(outcome.isCanceled))))
+      recovered <- limit.read(IO.unit)
     yield
-      assertEquals(reply.body.toSet, answers(2 -> "a"))
-      assertEquals(asked.get(), 2)
+      assert(result.exists(_.isLeft))
+      assertEquals(recovered, Right(()))
   }
 
   test("time spent in write admission counts against the original TTL") {
-    val store = memory
+    val store   = memory
+    val delayed = new StoreStrategy:
+      export store.getAll
+      export store.healthCheck
+      def put(key: Store.Key, response: => StoredResponse) = IO.sleep(50.millis) *> store.put(key, response)
     for
-      attempts <- IO.ref(0)
-      limiter = new BackpressureStrategy:
-        def acquire(cost: Long): IO[Admission] = attempts.getAndUpdate(_ + 1).flatMap {
-          case 0 => IO.pure(Admission.Admitted)
-          case _ => IO.sleep(50.millis).as(Admission.Admitted)
-        }
       _ <- Cached
-        .resource(CountingPerRequestMock(AtomicInteger(0)), StoreBackpressure(store, limiter), 10.millis, "cache")
+        .resource(CountingPerRequestMock(AtomicInteger(0)), delayed, 10.millis, "cache")
         .use { cache =>
           cache(batch(1 -> "a")).drain
         }
-      count <- attempts.get
       found <- store.getAll(List(Store.Key("a", None)))
-    yield
-      assertEquals(count, 2)
-      assert(found.isEmpty)
+    yield assert(found.isEmpty)
   }
 
   test("Memory skips expired writes and entries whose upstream name exceeds the store budget") {
@@ -134,35 +131,40 @@ class StoreCompositionTest extends CatsEffectSuite:
       override val healthCheck: Check            = Check.always
       def apply(req: RPCRequest): ResponseStream =
         ResponseStream.decode(Stream.chunk(Chunk.array(bytes)), Version.V2, Some("node"))
-    val store   = memory
-    val limiter = new BackpressureStrategy:
-      def acquire(cost: Long): IO[Admission] = IO.pure(Admission.Admitted)
     val key = Store.Key("a", None)
-    cached(StoreBackpressure(store, limiter), node).use { client =>
-      for
-        _      <- client.process(batch(1 -> "a"))
-        entry  <- store.getAll(List(key)).map(_(key))
-        replay <- client.process(batch(42 -> "a"))
-      yield
-        assert(entry.bytes eq bytes)
-        assertEquals(entry.upstream, Some("node"))
-        assertEquals(replay.body.head.hcursor.get[Int]("id"), Right(42))
-        assertEquals(replay.body.head.hcursor.downField("result").get[Int]("value"), Right(42))
-    }
+    Resource
+      .eval(singleSlot)
+      .flatMap(limit => Memory.resource(StoreStrategyDesc.Memory(1024), backpressure = limit))
+      .use { store =>
+        cached(store, node).use { client =>
+          for
+            _      <- client.process(batch(1 -> "a"))
+            entry  <- store.getAll(List(key)).map(_(key))
+            replay <- client.process(batch(42 -> "a"))
+          yield
+            assert(entry.bytes eq bytes)
+            assertEquals(entry.upstream, Some("node"))
+            assertEquals(replay.body.head.hcursor.get[Int]("id"), Right(42))
+            assertEquals(replay.body.head.hcursor.downField("result").get[Int]("value"), Right(42))
+        }
+      }
   }
 
-  test("identical concurrent requests share the read and the write quota") {
+  test("identical concurrent requests share a single read and write") {
     val asked = AtomicInteger(0)
+    val base  = memory
     TestControl.executeEmbed(for
-      costs <- IO.ref(List.empty[Long])
-      limiter = new BackpressureStrategy:
-        def acquire(cost: Long): IO[Admission] = costs.update(cost :: _) *> IO.sleep(20.millis).as(Admission.Admitted)
-      _ <- cached(StoreBackpressure(memory, limiter), CountingPerRequestMock(asked)).use { client =>
+      calls <- IO.ref(List.empty[String])
+      store = new StoreStrategy:
+        export base.healthCheck
+        def getAll(keys: List[Store.Key]) = calls.update("get" :: _) *> IO.sleep(20.millis) *> base.getAll(keys)
+        def put(key: Store.Key, response: => StoredResponse) = calls.update("put" :: _) *> base.put(key, response)
+      _ <- cached(store, CountingPerRequestMock(asked)).use { client =>
         List.range(0, 50).parTraverse_(id => client.process(batch(id -> "a")))
       }
-      charges <- costs.get
+      operations <- calls.get
     yield
-      assertEquals(charges, List(1L, 1L))
+      assertEquals(operations.reverse, List("get", "put"))
       assertEquals(asked.get(), 1))
   }
 
@@ -190,19 +192,17 @@ class StoreCompositionTest extends CatsEffectSuite:
     yield ()
   }
 
-  test("an unhealthy store spends no quota and does not affect the upstream answer") {
-    val down = new StoreStrategy:
-      val healthCheck                                      = Check.never
-      def getAll(keys: List[Store.Key])                    = IO.pure(Map.empty[Store.Key, Store.Entry])
-      def put(key: Store.Key, response: => StoredResponse) = IO.unit
+  test("an unhealthy store receives no operations and does not affect the upstream answer") {
     for
-      costs <- IO.ref(0L)
-      limiter = new BackpressureStrategy:
-        def acquire(cost: Long): IO[Admission] = costs.update(_ + cost).as(Admission.Admitted)
-      answer <- cached(StoreBackpressure(down, limiter), CountingPerRequestMock(AtomicInteger(0)))
+      calls <- IO.ref(0)
+      down = new StoreStrategy:
+        val healthCheck                                      = Check.never
+        def getAll(keys: List[Store.Key])                    = calls.update(_ + 1).as(Map.empty[Store.Key, Store.Entry])
+        def put(key: Store.Key, response: => StoredResponse) = calls.update(_ + 1)
+      answer <- cached(down, CountingPerRequestMock(AtomicInteger(0)))
         .use(_.process(batch(1 -> "a")))
-      spent <- costs.get
+      count <- calls.get
     yield
-      assertEquals(spent, 0L)
+      assertEquals(count, 0)
       assertEquals(answer.body.toSet, answers(1 -> "a"))
   }

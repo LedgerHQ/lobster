@@ -197,7 +197,7 @@ dashboards: lobster: #Dashboard & {
 						upstream:     "sum:\(M.lobster_remote_request_number){\(BackendRemote)}.as_rate()"
 						cache_hit:    "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:hit}.as_rate()"
 						coalesced:    "sum:\(M.lobster_remote_cache_hit_number){\(Remote),$method,outcome:coalesced}.as_rate()"
-						backpressure: "sum:\(M.lobster_backpressure_rejected_number){\(Remote),$method,scope:remote}.as_rate()"
+						backpressure: "sum:\(M.lobster_backpressure_rejected_number){\(Remote),$method}.as_rate()"
 						oversized:    "sum:\(M.lobster_incoming_batch_rejected_number){\(Base),$method}.as_rate()"
 					}
 					formulas: [
@@ -558,7 +558,7 @@ dashboards: lobster: #Dashboard & {
 					#humanize: {
 						_header:    "Store Operations"
 						purpose:    "Counts each distinct lookup key per batch and each completed write attempt."
-						firefight:  "For skipped writes, group the counter by reason to identify expired entries or capacity limits."
+						firefight:  "Group skipped operations by reason. Check concurrency for reads and writes, and capacity or expiry for writes."
 						check_next: "Store Latency."
 					}
 				},
@@ -615,7 +615,7 @@ dashboards: lobster: #Dashboard & {
 				},
 				#Timeseries & {
 					title: "Backpressure Rejected Calls"
-					queries: query1: "sum:\(M.lobster_backpressure_rejected_number){\(Remote),$method,scope:remote} by {remote.name,method,datacenter,instance_name}.as_count()"
+					queries: query1: "sum:\(M.lobster_backpressure_rejected_number){\(Remote),$method} by {remote.name,method,datacenter,instance_name}.as_count()"
 					formulas: [{formula: "query1", alias: "rejected"}]
 					display:  "bars"
 					palette:  "orange"

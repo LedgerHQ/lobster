@@ -17,7 +17,7 @@ examples: "cached": lobster.#LobsterConfig & {
 	remote: {
 		stores: memory: {
 			strategy:     {type: "Memory", maxBytes: 1073741824}
-			backpressure: {type: "TokenBucket", capacity: 10000, refresh: interval: "1s"}
+			backpressure: {maxConcurrent: 64}
 		}
 		backends: {
 			node:        {type: "HttpEndpoint", name: "node", uri: "http://node:8545"}

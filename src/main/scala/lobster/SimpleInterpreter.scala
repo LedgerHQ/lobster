@@ -11,6 +11,7 @@ import cats.syntax.all.*
 import io.circe.syntax.*
 import lobster.*
 import lobster.circe.given
+import lobster.desc.BackpressureStrategyDesc
 import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.LoadBalancerStrategyDesc
@@ -258,8 +259,11 @@ class SimpleInterpreter(
 
       case remote: RemoteDesc.Backpressure =>
         next(remote.remote).flatMap { child =>
+          val strategyRes = remote.strategy match
+            case d: BackpressureStrategyDesc.TokenBucket =>
+              TokenBucket.resource(d.capacity, d.refresh, remote.name, meter)
           for
-            strategy    <- Eff.fromResourceIO(BackpressureStrategy.resource(remote.strategy, remote.name, meter))
+            strategy    <- Eff.fromResourceIO(strategyRes)
             instruments <- Eff.fromIO(BackpressureInstruments.init(remote.name, meter))
           yield new Backpressure(child, strategy, instruments)
         }

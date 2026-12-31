@@ -289,9 +289,9 @@ given Codec[StoreStrategyDesc] =
   Codec.discriminated("type"):
     case "Memory" => Codec.summon[StoreStrategyDesc.Memory].widen
 
-given Codec[StoreDesc] = Codec.derived[StoreDesc].emap { store =>
-  store.backpressure.traverse_(_.validate).as(store)
-}
+given Codec[StoreBackpressureDesc] = Codec.derived[StoreBackpressureDesc].emap(_.validate)
+
+given Codec[StoreDesc] = Codec.derived
 
 given Codec[RemoteDesc.OutlierDetection] =
   Codec
