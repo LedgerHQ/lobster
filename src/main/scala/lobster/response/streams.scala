@@ -379,6 +379,12 @@ private val emptyArray = Chunk.array("[]".getBytes("UTF-8"))
  */
 private[response] def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]] =
 
+  // A replay pairs the caller's ID with a shared body slice. Keep the slice intact on the wire.
+  // The decoder's usual Header + closing brace can still be joined as one contiguous view.
+  def hasSeparateBody(chunk: Chunk[ResponseFrame]): Boolean =
+    chunk.size == 2 && chunk(0).isInstanceOf[ResponseFrame.Header] && chunk(0).byteSize > 0 &&
+      chunk(1).isInstanceOf[ResponseFrame.BodyEnd] && chunk(1).byteSize > 1
+
   def concatReversed(parts: List[Chunk[Byte]]): Chunk[Byte] = parts match
     case Nil         => Chunk.empty
     case only :: Nil => only
@@ -405,18 +411,22 @@ private[response] def encode(shape: Shape): Pipe[IO, ResponseFrame, Chunk[Byte]]
   shape match
     case Shape.Single =>
       frames =>
-        frames.chunks
-          .collect:
-            case chunk if chunk.nonEmpty =>
-              if chunk.size == 1 then chunk(0).bytes
-              else chunk.foldLeft(Chunk.empty[Byte])((acc, frame) => ResponseStream.appendBytes(acc, frame.bytes))
-          .filter(_.nonEmpty)
+        frames.mapChunks { chunk =>
+          if hasSeparateBody(chunk) then chunk.map(_.bytes)
+          else
+            val bytes = if chunk.size == 1 then chunk(0).bytes
+            else chunk.foldLeft(Chunk.empty[Byte])((acc, frame) => ResponseStream.appendBytes(acc, frame.bytes))
+            if bytes.isEmpty then Chunk.empty else Chunk.singleton(bytes)
+        }
 
     case Shape.Multiple =>
       def go(s: Stream[IO, ResponseFrame], opened: Boolean, pendingComma: Boolean): Pull[IO, Chunk[Byte], Unit] =
         s.pull.uncons.flatMap:
           case Some((chunk, rest)) if chunk.isEmpty =>
             go(rest, opened, pendingComma)
+          case Some((chunk, rest)) if hasSeparateBody(chunk) =>
+            val prefix = if !opened then open else if pendingComma then comma else Chunk.empty
+            Pull.output(Chunk(prefix ++ chunk(0).bytes, chunk(1).bytes)) >> go(rest, opened = true, pendingComma = true)
           case Some((chunk, rest)) =>
             val initial            = if opened then Nil else open :: Nil
             val (encoded, pending) = collectMultiple(chunk, 0, pendingComma, initial)
