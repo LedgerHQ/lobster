@@ -6,11 +6,36 @@ This experiment compares three HTTP proxies on one machine. It uses the Scala ap
 
 The [sandbox run](sandbox.md) uses the saturation workload from the [Rust study](https://github.com/LedgerHQ/lobster/pull/454). All three proxies use one direct endpoint and the same mock node. The Rust repository contains a separate `bench.rs` program. The published saturation table used `bench.js` on the sandbox.
 
-Blood waits for a complete upstream reply in the request handler. Other clients can wait in a queue. The same number of k6 clients does not guarantee the same number of simultaneous upstream responses. RSS alone cannot establish the memory cost of buffering versus streaming.
+For 1 MiB responses, Rust handled 6,579 requests/s, Blood 5,378 and Scala 3,901. Blood had the highest p99 for this workload and for `mixed`. The [sandbox report](sandbox.md) separates the new comparison from the earlier run with a synchronous handler. Both runs use the same k6 script. The `mixed` scenario selects a request type at random. All calls still go to one endpoint.
 
-## macOS: separate comparison with a method switch
+## Proxy behavior
 
-On an Apple M1 Max, Blood had the lowest RSS **after** each workload. The Go harness waits for all clients to finish before it reads RSS. These samples miss temporary allocations under load. Rust handled the most requests per second in three scenarios. Blood handled the most requests per second for 1 MiB results.
+At startup, [config.blood](src/config.blood) resolves named TOML references into a graph. It rejects cycles and missing references. Frontends select a root by HTTP path. Each switch selects a child by exact JSON-RPC method. All reactors share the weighted round robin counters.
+
+The [server](src/main.blood) uses up to 16 HTTP reactors on one loopback port (`SO_REUSEPORT`). Each reactor owns its sockets and its own upstream connection pool. [Request handling](src/rpc.blood) validates the complete request before dispatch. It groups calls by endpoint and returns `-32601` with the original ID for each denied call.
+
+```text
+POST → parse → route
+  one endpoint   → PipeLane → check response fragments → client
+  split batch    → bounded queue → workers → per-group channels → Pull → client
+  all denied     → local JSON-RPC errors
+```
+
+For one endpoint, the reactor reads more upstream data as the downstream queue drains. This path supports HTTP/1.1 keep-alive. The [Blood gateway example](https://github.com/anomalyco/blood/tree/v0.0.26/examples/llm-gateway) also uses `PipeLane.Live`. We return `Outcome.Pipe` on the reactor because worker responses close the connection in Blood 0.0.26.
+
+For a [split batch](src/split.blood), up to four workers read the upstream responses in parallel. The queue holds 128 jobs. If the queue cannot accept all groups, the proxy returns 503. Each group has room for two 32 KiB chunks in its channel.
+
+The first group with data can start immediately. The proxy finishes that group before it sends another. This preserves whole objects but can delay ready replies behind a slow group. `Pull` closes the client connection after the response.
+
+The [decoder](src/response.blood) tracks nesting, quoted strings and escapes across reads. It checks the version, result or error field, and IDs. It compares IDs as raw JSON tokens. It treats nested payloads as opaque and does not validate their full JSON grammar.
+
+A truncated response or a missing ID aborts the stream. The proxy cannot change the HTTP status after it sends the headers. It never retries partial submissions.
+
+Limits: 8 MiB per upstream response and per merged stream, 64 KiB per envelope, 5 seconds per upstream request. The prototype accepts HTTP POST requests with IDs. It supports a subset of the Lobster configuration and ignores extra options. It has no TLS, WebSockets, cache, coalescing, health checks, failover or telemetry. Use only the local configurations in [bench.go](bench.go) and [lobster-direct.toml](k6/lobster-direct.toml).
+
+## Historical macOS comparison with a method switch
+
+These results used the **buffered** prototype at `4c8ccf01` on an Apple M1 Max. The Go harness waits for all clients to finish before it reads RSS. These samples miss temporary allocations under load.
 
 Each column shows the median of three runs. [All 36 measurements](results.md) include the request counts and durations.
 
@@ -29,17 +54,7 @@ Each column shows the median of three runs. [All 36 measurements](results.md) in
 | batch10 | Rust | 38,843.3 | 0.366 | 1.110 | 65.48 | 20.5 |
 | batch10 | Blood | 12,737.1 | 1.155 | 2.568 | 34.06 | 12.7 |
 
-## Proxy behavior
-
-At startup, [config.blood](src/config.blood) resolves named TOML references into a graph. It rejects cycles and missing references. Frontends select a root by HTTP path. Each switch selects a child by exact JSON-RPC method. A weighted round robin balancer assigns consecutive calls in proportion to each weight.
-
-[rpc.blood](src/rpc.blood) validates the complete request before dispatch. When all calls use one endpoint, the proxy sends the original body once. Otherwise, the proxy sends each permitted call in order and combines the replies. `Deny` returns `-32601` with the original ID. A failure after partial dispatch can leave completed calls upstream. The proxy never retries them.
-
-The prototype accepts only HTTP POST requests with IDs. It buffers replies up to 8 MiB. The HTTP handler waits for each upstream exchange. A slow endpoint can delay other clients. The direct path passes upstream bodies through without JSON-RPC response validation.
-
-The prototype supports a subset of the Lobster configuration. It ignores extra options. It has no TLS, WebSockets, cache, coalescing, health checks, failover or telemetry. Use only the local test configurations in [bench.go](bench.go) and [lobster-direct.toml](k6/lobster-direct.toml).
-
-## Reproduce the macOS comparison
+## Run the macOS harness with the current proxy
 
 Use macOS, Blood 0.0.26, Clang, Go 1.25 or later, Java 21, sbt and a Rust toolchain with edition 2024 support. Start at the repository root.
 
@@ -61,8 +76,8 @@ blood --frozen check
 blood lint
 blood test --engine native
 blood --frozen build --release -o ./lobster-blood
-go vet bench.go bench_test.go
-go test bench.go bench_test.go
+go vet bench.go bench_test.go stream_test.go
+go test -race bench.go bench_test.go stream_test.go
 ```
 
 3. Run one proxy at a time. Each command prints CSV to standard output.
@@ -73,7 +88,9 @@ go run bench.go -- ../../../lobster-rust-study/poc/target/release/lobster-rs
 go run bench.go -- ./lobster-blood
 ```
 
-## What the benchmark measures
+## What the macOS harness measures
+
+The separate [network tests](stream_test.go) hold the last bytes upstream until the client receives a fragment. For a split batch, the first backend also waits for the second request. The tests check for truncation and duplicate submissions.
 
 The Go harness starts two mock nodes and a separate proxy process. Each proxy reads the same TOML topology with fresh local ports. The archive node accepts only `eth_getLogs`. The other node accepts `eth_blockNumber` and `eth_call`. A mixed batch checks both routes before measurement.
 
