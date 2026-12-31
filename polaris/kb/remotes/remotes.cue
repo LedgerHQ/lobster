@@ -122,10 +122,9 @@ remoteGuides: {
 		behavior: """
 			Only `primary` determines health and returns responses. WebSocket requests go only to `primary`.
 			`Mirror` copies each HTTP request or batch once, including writes. Restrict the shadow to safe methods before use.
-			Set a periodic health check on `shadow`. An unhealthy shadow or a full concurrency limit skips the copy without queuing it.
-			Each instance drains up to `maxConcurrent` copies (default 64) in the background. Each copy times out after `timeout` (default 30s).
-			Check `lobster_mirror_request_number` by `remote.name` and `outcome`: `unhealthy`, `saturated`, `failed`, `timeout`, or `drained`.
-			A drained response can contain JSON-RPC errors.
+			Set a periodic health check on `shadow`. If it is unhealthy, `Mirror` skips the copy.
+			Otherwise it starts the copy in the background and discards the response. The client never waits for the shadow.
+			A slow but healthy shadow can accumulate outstanding requests. Monitor its backend metrics.
 			"""
 		whenToUse: "Compare a candidate backend with the primary using live HTTP traffic."
 		minimalToml: """

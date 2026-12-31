@@ -72,12 +72,10 @@ package config
 }
 
 #Mirror: {
-	type:           "Mirror"
-	name:           string
-	primary:        #Remote
-	shadow:         #Remote
-	maxConcurrent?: int & >0
-	timeout?:       #Duration
+	type:    "Mirror"
+	name:    string
+	primary: #Remote
+	shadow:  #Remote
 }
 
 // Replays JSON-RPC error frames from primary on fallback.
