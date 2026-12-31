@@ -131,6 +131,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#WeightedRoundRobin", classOf[LoadBalancerStrategyDesc.WeightedRoundRobin], Some("WeightedRoundRobin")),
       ("#PeakEwma", classOf[LoadBalancerStrategyDesc.PeakEwma], Some("PeakEwma")),
       ("#FallBack", classOf[RemoteDesc.FallBack], Some("FallBack")),
+      ("#Mirror", classOf[RemoteDesc.Mirror], Some("Mirror")),
       ("#JrpcFailover", classOf[RemoteDesc.Failover], Some("JrpcFailover")),
       ("#Switch", classOf[RemoteDesc.Switch], Some("Switch")),
       ("#QueryParamSwitch", classOf[RemoteDesc.QueryParamSwitch], Some("QueryParamSwitch")),

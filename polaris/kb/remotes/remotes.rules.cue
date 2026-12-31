@@ -20,6 +20,7 @@ _knownRemoteTypes: [
 	"JrpcFailover",
 	"LoadBalancer",
 	"MethodFilter",
+	"Mirror",
 	"OutlierDetection",
 	"QueryParamSwitch",
 	"Ref",
@@ -55,6 +56,7 @@ remoteChecks: {
 	"R5a: Deny health is AlwaysEnabled":         remotesCatalog.remotes.Deny.healthSemantics == "AlwaysEnabled"
 	"R5b: LoadBalancer health is AnyOfChildren": remotesCatalog.remotes.LoadBalancer.healthSemantics == "AnyOfChildren"
 	"R5c: FallBack health is AnyOfChildren":     remotesCatalog.remotes.FallBack.healthSemantics == "AnyOfChildren"
+	"R5d: Mirror health follows primary only":   remotesCatalog.remotes.Mirror.healthSemantics == "PrimaryOnly"
 
 	// @invariant: R6, single-child decorators delegate health check to their wrapped remote.
 	for name in ["Rewrite", "Instrumented", "Cache", "Backpressure", "MethodFilter"] {

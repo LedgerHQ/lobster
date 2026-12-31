@@ -105,6 +105,7 @@ object Flowchart {
       case _: remotes.HttpRemote       => "🌏"
       case _: remotes.LoadBalancer     => "⚖️ Load Balancer"
       case _: remotes.Fallback         => "🪂 Fallback"
+      case _: remotes.Mirror           => "Mirror"
       case _: remotes.Failover         => "🔁 Jrpc Failover"
       case _: remotes.MethodSwitch     => "🔀 Method Switch"
       case _: remotes.QueryParamSwitch => "🔀 QueryParam Switch"
@@ -183,6 +184,14 @@ object Flowchart {
                 .andThen(run(branch))
                 .andThen(Context.addRelation(desc, branch, s"Peer ${idx + 1}"))
             }
+
+      case m: RemoteDesc.Mirror =>
+        Context
+          .define(desc, namedNode("Mirror"))
+          .andThen(run(m.primary))
+          .andThen(Context.addRelation(desc, m.primary, "Primary"))
+          .andThen(run(m.shadow))
+          .andThen(Context.addRelation(desc, m.shadow, "Shadow"))
 
       case RemoteDesc.FallBack(_, primaryDesc, fallbackDesc) =>
         Context

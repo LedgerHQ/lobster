@@ -196,6 +196,15 @@ class SimpleInterpreter(
       case remote: RemoteDesc.FallBack =>
         (next(remote.primary), next(remote.fallback)).mapN(Fallback.apply)
 
+      case remote: RemoteDesc.Mirror =>
+        for
+          primary <- next(remote.primary)
+          shadow  <- next(remote.shadow)
+          mirror  <- Eff.fromResourceIO(
+            Mirror.resource(primary, shadow, remote.name, remote.maxConcurrent, remote.timeout, meter)
+          )
+        yield mirror
+
       case remote: RemoteDesc.Failover =>
         (next(remote.primary), next(remote.fallback))
           .mapN(

@@ -39,6 +39,7 @@ _cueConfigDefs: {
 	"#WeightedRoundRobin": cfg.#WeightedRoundRobin
 	"#PeakEwma":           cfg.#PeakEwma
 	"#FallBack":           cfg.#FallBack
+	"#Mirror":             cfg.#Mirror
 	"#JrpcFailover":       cfg.#JrpcFailover
 	"#Switch":             cfg.#Switch
 	"#QueryParamSwitch":   cfg.#QueryParamSwitch

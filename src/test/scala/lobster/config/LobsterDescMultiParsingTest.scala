@@ -397,6 +397,26 @@ class LobsterDescMultiParsingTest extends munit.FunSuite:
     assertEquals(obtained, Right(expected))
   }
 
+  test("Mirror defaults and positive limits") {
+    import scala.concurrent.duration.*
+    def read(options: String) = parse(s"""[remote.backends]
+      |main = { type = "Deny", name = "main" }
+      |candidate = { type = "Deny", name = "candidate" }
+      |test = { type = "Mirror", name = "test", primary = "main", shadow = "candidate"$options }
+      |[remote.frontends]
+      |"/" = { httpPath = "/", remote = "test" }
+      |""".stripMargin).map(_.remote.backends("test"))
+
+    val expected = RemoteDesc.Mirror("test", RemoteDesc.Ref("main"), RemoteDesc.Ref("candidate"), 64, 30.seconds)
+    assertEquals(read(""), Right(expected))
+    assertEquals(
+      read(""", maxConcurrent = 2, timeout = "500ms""""),
+      Right(expected.copy(maxConcurrent = 2, timeout = 500.millis))
+    )
+    assert(read(", maxConcurrent = 0").isLeft)
+    assert(read(""", timeout = "0s"""").isLeft)
+  }
+
   test("Parsing TopologyDesc: with failover backend") {
     val toml =
       """

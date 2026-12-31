@@ -32,6 +32,7 @@ serverCatalog: {
 		{name: "lobster_backpressure_tokens_available", kind: "observableGauge", unit: "{token}", description: "Tokens currently available in the backpressure bucket"},
 		{name: "lobster_incoming_batch_rejected_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls in incoming batches rejected for exceeding the maximum batch size"},
 		{name: "lobster_incoming_request_number", kind: "counter", unit: "{request}", description: "Number of HTTP requests received by the server before routing"},
+		{name: "lobster_mirror_request_number", kind: "counter", unit: "{request}", description: "HTTP mirror outcomes per request or batch. Drained includes JSON-RPC errors."},
 		{name: "lobster_outlier_detection_ejections_number", kind: "counter", unit: "{ejection}", description: "Number of times a remote was ejected by outlier detection"},
 		{name: "lobster_remote_batch_duration", kind: "histogram", unit: "ms", description: "Histogram of network round trips"},
 		{name: "lobster_remote_batch_number", kind: "counter", unit: "{batch}", description: "Number of network round trips (batches made by the http remote)"},

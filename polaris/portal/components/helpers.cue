@@ -54,6 +54,7 @@ import (
 #HealthTone: {
 	AlwaysEnabled:       "accepted"
 	DelegatesToChild:    "info"
+	PrimaryOnly:         "info"
 	AnyOfChildren:       "medium"
 	Configurable:        "high"
 	ResolvedAtBuildTime: "muted"
