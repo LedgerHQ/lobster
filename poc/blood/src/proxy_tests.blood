@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+fn fixture(router: str) -> str {
+    let base = r#"
+host = "127.0.0.1"
+port = 18080
+maxIncomingBatchSize = 2
+[remote.frontends]
+"/" = { httpPath = "/", remote = "router" }
+[remote.backends]
+a = { type = "HttpEndpoint", name = "a", uri = "http://127.0.0.1:18081" }
+b = { type = "HttpEndpoint", name = "b", uri = "http://127.0.0.1:18082" }
+blocked = { type = "Deny", name = "blocked" }
+[remote.backends.router]
+name = "router"
+"#
+    "$base$router"
+}
+
+test "Switch resolves exact names, shares a leaf and denies unknown methods" {
+    let cfg = config(fixture(r#"
+type = "Switch"
+default = "blocked"
+remotes = [{ name = "eth_call", remote = "a" }, { name = "eth_chainId", remote = "a" }]
+"#))?
+    assert cfg.nodes.len() == 3
+    let turns = Vec.filled<u64>(cfg.nodes.len(), 0)
+    let root = cfg.frontends[0].root
+    let a = route(cfg.nodes, root, "eth_call", mut turns)
+    assert cfg.nodes[a] is .Endpoint { .. }
+    assert route(cfg.nodes, root, "eth_chainId", mut turns) == a
+    assert cfg.nodes[route(cfg.nodes, root, "eth_callX", mut turns)] is .Deny
+}
+
+test "a weighted round robin cycle returns to the first endpoint" {
+    let cfg = config(fixture(r#"
+type = "LoadBalancer"
+strategy = { type = "WeightedRoundRobin" }
+remotes = [{ remote = "a", weight = 2 }, { remote = "b", weight = 1 }]
+"#))?
+    let turns = Vec.filled<u64>(cfg.nodes.len(), 0)
+    let root = cfg.frontends[0].root
+    let a = route(cfg.nodes, root, "", mut turns)
+    assert route(cfg.nodes, root, "", mut turns) == a
+    assert route(cfg.nodes, root, "", mut turns) != a
+    assert route(cfg.nodes, root, "", mut turns) == a
+}
+
+fn rejected(text: str) -> bool fails { toml.Error } {
+    try {
+        let _ = config(text)?
+        false
+    } catch {
+        ConfigError { .. } => true,
+        _ => ?,
+    }
+}
+
+test "bad references, cycles and unsupported routing fail at startup" {
+    let valid = fixture("type = 'Switch'\ndefault = 'a'\nremotes = []")
+    assert !rejected(valid)?
+    assert rejected(valid.replace("default = 'a'", "default = 'router'"))?
+    assert rejected(valid.replace("default = 'a'", "default = 'missing'"))?
+    assert rejected("$valid\nrouting = 'Regexp'")?
+    assert rejected("$valid\nrouting = 1")?
+    assert rejected(valid.replace("Size = 2", "Size = '2'"))?
+    assert rejected(valid.replace("127.0.0.1:18081", "localhost:18081"))?
+}
+
+test "method selection ignores nested keys and preserves opaque ids and params" {
+    let text = r#"{"params":[{"method":"wrong"},9007199254740993],"jsonrpc":"2.0","method":"eth_\u0063all","id":"a\"b"}"#
+    let req = parse(text, 1)?
+    assert !req.batch
+    assert req.calls[0].method == "eth_call"
+    assert req.calls[0].raw == text
+    assert denied(req.calls[0].id) == r#"{"jsonrpc":"2.0","id":"a\"b","error":{"code":-32601,"message":"Method not found"}}"#
+}
+
+test "batch boundaries and large integer ids" {
+    let one = r#"{"jsonrpc":"2.0","method":"a","id":9007199254740993}"#
+    let two = " [ $one , $one ] "
+    let req = parse(two, 2)?
+    assert req.batch && req.calls.len() == 2
+    assert req.calls[1].id == "9007199254740993"
+    let limited = try {
+        let _ = parse(two, 1)?
+        false
+    } catch {
+        TooManyCalls {} => true,
+        _ => ?,
+    }
+    assert limited
+}
+
+test "invalid and incomplete batches cannot cause a partial dispatch" {
+    let one = r#"{"jsonrpc":"2.0","method":"a","id":1}"#
+    for text in ["", "[]", "[$one,", "[$one,{}]", "$one$one", "[$one,]", "null",
+                 r#"{"jsonrpc":"2.0","method":"a"}"#, r#"{"jsonrpc":"2.0","method":"a","id":true}"#] {
+        let result: Option<Request> = try parse(text, 2)
+        assert result.is_none()
+    }
+}
+
+fn guarded() -> Config fails { toml.Error, ConfigError } {
+    config(fixture(r#"
+type = "Switch"
+default = "blocked"
+remotes = [{ name = "eth_call", remote = "a" }]
+"#))?
+}
+
+test "invalid requests and denied methods never reach the endpoint" {
+    let cfg = guarded()?
+    let one = r#"{"jsonrpc":"2.0","method":"eth_call","id":1}"#
+    let blocked = r#"{"jsonrpc":"2.0","method":"other","id":"abc"}"#
+    provide { http.Client.Stub(.empty()), Proxy(move cfg) } {
+        assert http.call_req(http.TestReq.get("/")).status == 405
+        assert http.call_req(http.TestReq.post("/missing").body_json(one)).status == 404
+        assert http.call_req(http.TestReq.post("/").body_json("[$one,{}]")).status == 400
+        assert http.call_req(http.TestReq.post("/").body_json("[$one,$one,$one]")).status == 413
+        let reply = http.call_req(http.TestReq.post("/").body_json(blocked))
+        assert reply.status == 200
+        assert reply.body_text()? == denied("\"abc\"")
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a homogeneous batch uses one upstream request and preserves a fragmented reply" {
+    let cfg = guarded()?
+    let body = r#"[{"jsonrpc":"2.0","method":"eth_call","id":1},{"jsonrpc":"2.0","method":"eth_call","id":2}]"#
+    let answer = r#"[{"jsonrpc":"2.0","id":2,"result":"ok"},{"jsonrpc":"2.0","id":1,"result":null}]"#
+    provide { http.Client.Stub(.empty()), Proxy(move cfg) } {
+        http.ClientStubCtrl.set_chunk_size(3)
+        http.ClientStubCtrl.on_post("/", 200, answer)
+        let reply = http.call_req(http.TestReq.post("/").body_json(body))
+        assert reply.status == 200
+        assert reply.body_text()? == answer
+        assert http.ClientStubCtrl.request_count() == 1
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "a mixed batch merges local errors and upstream responses" {
+    let cfg = guarded()?
+    let body = r#"[{"jsonrpc":"2.0","method":"other","id":1},{"jsonrpc":"2.0","method":"eth_call","id":2}]"#
+    let answer = r#"{"jsonrpc":"2.0","id":2,"result":"ok"}"#
+    provide { http.Client.Stub(.empty()), Proxy(move cfg) } {
+        http.ClientStubCtrl.on_post("/", 200, answer)
+        let reply = http.call_req(http.TestReq.post("/").body_json(body))
+        assert reply.status == 200
+        let error = denied("1")
+        assert reply.body_text()? == "[$error,$answer]"
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a truncated upstream object aborts a split batch without replay" {
+    let cfg = guarded()?
+    let body = r#"[{"jsonrpc":"2.0","method":"eth_call","id":1},{"jsonrpc":"2.0","method":"other","id":2}]"#
+    provide { http.Client.Stub(.empty()), Proxy(move cfg) } {
+        http.ClientStubCtrl.on_post("/", 200, "{\"id\":1,")
+        assert http.call_req(http.TestReq.post("/").body_json(body)).status == 502
+        assert http.ClientStubCtrl.request_count() == 1
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}

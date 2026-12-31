@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+struct Frontend { path: str, root: u64 }
+@derive(Copy)
+struct Weighted { end: u64, target: u64 }
+enum Remote {
+    Endpoint { uri: str },
+    Deny,
+    Switch { cases: Map<str, u64>, fallback: u64 },
+    Balance { choices: Vec<Weighted>, total: u64 },
+}
+
+struct Config {
+    port: u16,
+    limit: u64,
+    frontends: Vec<Frontend>,
+    nodes: Vec<Remote>,
+}
+
+// References are resolved once. Children precede their parents in nodes.
+struct Builder {
+    nodes: Vec<Remote> = [],
+    done: Map<str, u64> = Map.new<str, u64>(),
+    visiting: Set<str> = Set.new<str>(),
+}
+
+@derive(Show)
+struct ConfigError { field: str }
+
+fn resolve(backends: toml.Value, key: str, mut graph: Builder) -> u64 fails { ConfigError } {
+    if graph.done.lookup(key) is .Some(index) { return index }
+    if graph.visiting.len() >= 64 || !graph.visiting.insert(key.clone()) { fail ConfigError { field: "cycle or depth: $key" } }
+    let desc = backends.get_table(key) ?? fail ConfigError { field: "backend: $key" }
+    let node = compile_remote(backends, desc, mut graph)?
+    let index = graph.nodes.len()
+    graph.nodes.push(move node)
+    let _ = graph.visiting.remove(key)
+    graph.done.insert(key.clone(), index)
+    index
+}
+
+fn compile_remote(backends: toml.Value, desc: toml.Value, mut graph: Builder) -> Remote fails { ConfigError } {
+    let kind = desc.get_str("type") ?? fail ConfigError { field: "type" }
+    let _ = desc.get_str("name") ?? fail ConfigError { field: "name" }
+    if kind == "Deny" { return .Deny }
+    if kind == "HttpEndpoint" {
+        let uri = desc.get_str("uri") ?? fail ConfigError { field: "uri" }
+        // This study permits only literal loopback URLs, without credentials or paths.
+        let prefix = "http://127.0.0.1:"
+        if !uri.starts_with(prefix) { fail ConfigError { field: "loopback uri" } }
+        let port = std.num.parse_u64(uri[prefix.len()..uri.len()]) ?? 0
+        if port == 0 || port > 65535 || uri != "$prefix$port" { fail ConfigError { field: "uri port" } }
+        return .Endpoint { uri }
+    }
+    let items = desc.get_array("remotes") ?? fail ConfigError { field: "$kind.remotes" }
+    if kind == "Switch" {
+        if desc.get("routing").is_some() && (desc.get_str("routing") ?? "") != "Exact" {
+            fail ConfigError { field: "routing" }
+        }
+        let cases = Map.new<str, u64>()
+        for item in items {
+            let name = item.get_str("name") ?? fail ConfigError { field: "method" }
+            if cases.contains(name) { fail ConfigError { field: "duplicate method: $name" } }
+            let child = item.get_str("remote") ?? fail ConfigError { field: "remote" }
+            cases.insert(move name, resolve(backends, child, mut graph)?)
+        }
+        let other = desc.get_str("default") ?? fail ConfigError { field: "default" }
+        return .Switch { cases, fallback: resolve(backends, other, mut graph)? }
+    }
+    if kind == "LoadBalancer" && !items.is_empty() {
+        let strategy = desc.get_table("strategy") ?? fail ConfigError { field: "strategy" }
+        if (strategy.get_str("type") ?? "") != "WeightedRoundRobin" { fail ConfigError { field: "strategy.type" } }
+        let choices: Vec<Weighted> = []
+        let total: u64 = 0
+        for item in items {
+            let weight = item.get_int("weight") ?? fail ConfigError { field: "weight" }
+            if weight <= 0 || weight.to_u64() > std.u64.MAX - total { fail ConfigError { field: "weight" } }
+            total += weight.to_u64()
+            let child = item.get_str("remote") ?? fail ConfigError { field: "remote" }
+            choices.push(Weighted { end: total, target: resolve(backends, child, mut graph)? })
+        }
+        return .Balance { choices, total }
+    }
+    fail ConfigError { field: "unsupported remote: $kind" }
+}
+
+fn config(text: str) -> Config fails { toml.Error, ConfigError } {
+    let doc = toml.parse(text)?
+    let port = doc.get_int("port") ?? 0
+    let limit = if doc.get("maxIncomingBatchSize").is_some() {
+        doc.get_int("maxIncomingBatchSize") ?? fail ConfigError { field: "maxIncomingBatchSize" }
+    } else { 1000 }
+    if port < 1 || port > 65535 || limit < 1 { fail ConfigError { field: "port or maxIncomingBatchSize" } }
+    if (doc.get_str("host") ?? "") != "127.0.0.1" { fail ConfigError { field: "host" } }
+    let remote = doc.get_table("remote") ?? fail ConfigError { field: "remote" }
+    let backends = remote.get_table("backends") ?? fail ConfigError { field: "backends" }
+    let routes = remote.get_table("frontends") ?? fail ConfigError { field: "frontends" }
+    let .Table(entries) = routes else { fail ConfigError { field: "frontends" } }
+    if entries.is_empty() { fail ConfigError { field: "frontends" } }
+    let graph = Builder {}
+    let frontends: Vec<Frontend> = []
+    for entry in entries {
+        let path = entry.value.get_str("httpPath") ?? fail ConfigError { field: "httpPath" }
+        let key = entry.value.get_str("remote") ?? fail ConfigError { field: "remote" }
+        frontends.push(Frontend { path, root: resolve(backends, key, mut graph)? })
+    }
+    Config { port: port.to_u16(), limit: limit.to_u64(), frontends, nodes: graph.nodes }
+}
+
+fn route(nodes: Vec<Remote>, root: u64, method: str, mut turns: Vec<u64>) -> u64 {
+    let index = root
+    loop {
+        match nodes[index] {
+            .Endpoint { .. } | .Deny => return index,
+            .Switch { cases, fallback } => index = cases.lookup(method) ?? fallback,
+            .Balance { choices, total } => {
+                let turn = turns[index]
+                turns[index] = (turn + 1) % total
+                for choice in choices {
+                    if turn < choice.end {
+                        index = choice.target
+                        break
+                    }
+                }
+            },
+        }
+    }
+}

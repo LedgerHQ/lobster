@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+fn new_turns(cfg: Config) -> std.sync.Mutex<Vec<u64>> {
+    std.sync.Mutex.new(Vec.filled<u64>(cfg.nodes.len(), 0))
+}
+
+fn release_turns(move state: std.sync.Mutex<Vec<u64>>) {
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+layer Proxy(move cfg: Config): http.App needs { http.Client } {
+    let turns: std.sync.Mutex<Vec<u64>> = new_turns(cfg)
+    defer release_turns(move turns)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..cfg.frontends.len() {
+            b.add(.Post, cfg.frontends[i].path, i.to_u32())?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let root = cfg.frontends[req.route_id().to_u64()].root
+        let request = try { parse(req.body_bytes(), cfg.limit)? } catch {
+            TooManyCalls {} => return http.Response.status(413),
+            InvalidRequest {} | std.json.Bad { .. } | std.Malformed { .. } => return http.Response.status(400),
+        }
+        let targets = turns.with { mut state =>
+            let result: Vec<u64> = []
+            for item in request.calls {
+                result.push(route(cfg.nodes, root, item.method, mut state))
+            }
+            result
+        }
+        dispatch(cfg.nodes, request, targets, req.body_bytes())
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, toml.Error, ConfigError, http.RouteConflict } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: lobster-blood config.toml")
+            fail ConfigError { field: "arguments" }
+        }
+        let cfg = try { config(std.sys.Fs.read_text(args[0])?)? } catch {
+            ConfigError { field } => {
+                std.sys.Stdio.eprintln("Invalid or unsupported configuration: $field")
+                fail ConfigError { field }
+            },
+            _ => ?,
+        }
+        let port = cfg.port
+        let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+        provide { http.Client.Reactor(client), Proxy(move cfg) } {
+            http.serve(port)?
+        }
+    }
+}
