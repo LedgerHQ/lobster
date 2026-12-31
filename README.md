@@ -422,6 +422,7 @@ If two upstreams can give different answers to the same call, use separate store
 The store name defines the namespace. The key includes the method, parameters, and query metadata.
 The store uses the same key for `params: null` and an omitted `params` field. An empty array uses a different key.
 All caches that reference the same store share entries. The cache that writes an entry sets its expiration time with `ttl`.
+On a cache hit, `X-Lobster-Upstream` identifies the original endpoint if the server enables the header.
 Each `Cache` still needs a unique `name` for metrics.
 The `Memory` strategy can evict entries before their TTL expires to stay within `maxBytes`.
 `Cache` skips errors, null results, and responses larger than `maxResponseBufferBytes`. On a hit, it replaces the ID without a JSON parse.
@@ -436,7 +437,7 @@ With `ttl = "0s"`, `Cache` still requires `store` but skips all store reads and 
 The optional `backpressure` field sets one quota per store per process. All caches that use the store share this quota.
 Each batch read costs one token per distinct key. Each write costs one token.
 If the bucket cannot cover the entire read, `Cache` sends the batch upstream. A rejected write leaves the client response unchanged.
-The limiter counts rejections in `lobster_backpressure_rejected_number` by store name and original method.
+The limiter counts skipped operations in `lobster_backpressure_rejected_number` with `scope=store`, the store name and the original method.
 
 #### Backpressure
 
@@ -513,7 +514,7 @@ Remote instruments carry a `remote.name` attribute. `Instrumented` nodes also ad
 | `lobster_remote_response_bytes` | histogram | `method` | Distribution of JSON-RPC response sizes in bytes (`frontend` layer only; 7 compact buckets up to 8 MiB) |
 | `lobster_remote_cache_hit_number` | counter | `method`, `outcome` | `Cache` lookups, split by `outcome` (`hit`, `coalesced`, `miss`) |
 | `lobster_backpressure_tokens_available` | gauge | — | Tokens left in a `Backpressure` bucket |
-| `lobster_backpressure_rejected_number` | counter | `method` | JSON-RPC calls rejected by `Backpressure` |
+| `lobster_backpressure_rejected_number` | counter | `method`, `scope` | Rejected calls (`remote`) or skipped store operations (`store`) |
 | `lobster_remote_http_ttfb` | histogram | — | Time to first byte from the remote |
 | `lobster_remote_http_inflight` | upDownCounter | — | Connections checked out of the pool |
 | `lobster_ws_clients` | gauge | `user_agent.name` | Connected WebSocket clients |
@@ -524,7 +525,7 @@ Each metric counts one thing only. Per-method traffic is a sum of disjoint parts
 
 - `lobster_remote_request_number` counts calls that a remote answered.
 - `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from the store), `coalesced` (shared an in-flight request), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
-- `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
+- Filter `lobster_backpressure_rejected_number` by `scope=remote` to count rejected calls. A skipped store operation can still yield a successful response.
 
 #### Store metrics
 

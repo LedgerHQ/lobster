@@ -54,9 +54,9 @@ object ResponseStream:
     /**
      * Read-only: the array can be shared with replay and the original response.
      */
-    def bytes: Array[Byte]                        = cacheBytes(frames)
-    def replay(target: RequestID): ResponseStream =
-      Stream.emits(frames).through(rewriteId[IO](id.value, target))
+    def bytes: Array[Byte] = cacheBytes(frames)
+    def replay(target: RequestID, bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default): ResponseStream =
+      Stream.emits(frames).through(rewriteId[IO](id.value, target, bufferLimit))
 
   // Construction and composition
 

@@ -125,7 +125,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
       .withBodyStream(Stream.chunk(Chunk.array(body.getBytes(UTF_8))))
       .withContentType(`Content-Type`(MediaType.application.json))
 
-  test("two frontends share responses through their caches") {
+  test("shared cache hits preserve the upstream header across frontends for single HTTP calls only") {
     val backendPort = nextPort()
     val calls       = AtomicInteger(0)
     val routes      = HttpRoutes.of[IO] { case POST -> Root =>
@@ -136,6 +136,7 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     }
     val desc = LobsterDesc(
       port = Port.fromInt(nextPort()).get,
+      exposeUpstreamHeader = true,
       remote = TopologyDesc(
         stores = stores,
         backends = Map(
@@ -151,12 +152,17 @@ class TopologyIntegrationTest extends munit.CatsEffectSuite:
     )
     withLobster(desc, List(backendPort -> routes)).use { (client, uri) =>
       for
-        _   <- postJson(client, uri, rpcCall(1.asJson, "eth_chainId"))
-        hit <- postJson(client, uri / "other", rpcCall(99.asJson, "eth_chainId"))
+        first  <- postWithOrigin(client, uri, rpcCall(1.asJson, "eth_chainId"), Some("node"))
+        hit    <- postWithOrigin(client, uri / "other", rpcCall(99.asJson, "eth_chainId"), Some("node"))
+        second <- postWithOrigin(client, uri / "other", rpcCall(1.asJson, "eth_blockNumber"), Some("node"))
+        batch  <- postJson(client, uri, Json.arr(rpcCall(2.asJson, "eth_blockNumber")))
       yield
         assertEquals(hit.hcursor.get[String]("result"), Right("0x1"))
         assertEquals(hit.hcursor.get[Int]("id"), Right(99))
-        assertEquals(calls.get(), 1)
+        assertEquals(calls.get(), 2)
+        assertEquals(batch.hcursor.downArray.get[Int]("id"), Right(2))
+        assert(List(first, hit, second).forall(_.hcursor.downField("__metadata").focus.isEmpty))
+        assertEquals(batch.hcursor.downArray.downField("__metadata").focus, None)
     }
   }
 

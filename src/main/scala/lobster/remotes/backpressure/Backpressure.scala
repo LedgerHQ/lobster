@@ -50,16 +50,19 @@ case class BackpressureInstruments(name: String, rejected: Counter[IO, Long]):
 
   // One token is debited per JSON-RPC call, so the per-method count is the call count.
   def recordRejected(body: RequestBody): IO[Unit] =
-    Instruments.addByMethod(rejected, body.toList, Seq(nameAttribute))
+    Instruments.addByMethod(rejected, body.toList, Seq(nameAttribute, BackpressureInstruments.remoteScope))
 
   def recordRejected(method: String): IO[Unit] =
-    rejected.add(1L, Seq(nameAttribute, Attribute("method", method)))
+    rejected.add(1L, Seq(nameAttribute, BackpressureInstruments.storeScope, Attribute("method", method)))
 
 object BackpressureInstruments:
+  private val remoteScope = Attribute("scope", "remote")
+  private val storeScope  = Attribute("scope", "store")
+
   def init(name: String, meter: Meter[IO]): IO[BackpressureInstruments] =
     meter
       .counter[Long]("lobster_backpressure_rejected_number")
-      .withDescription("Number of JSON-RPC calls rejected by backpressure")
+      .withDescription("Rejected JSON-RPC calls or skipped store operations by scope")
       .withUnit("{request}")
       .create
       .map(BackpressureInstruments(name, _))

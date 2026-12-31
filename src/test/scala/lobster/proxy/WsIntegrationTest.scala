@@ -482,6 +482,8 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         yield
           assert(hasId(9)(miss) && hasId(10)(hit), s"${miss.hcursor.get[Int]("id")} ${hit.hcursor.get[Int]("id")}")
           assertEquals(resultOf(hit), Some(bigPayload.asJson))
+          assertEquals(miss.hcursor.downField("__metadata").focus, None)
+          assertEquals(hit.hcursor.downField("__metadata").focus, None)
       }
     }
   }

@@ -202,6 +202,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         val points = MetricsProbe.counterPoints(metrics, "lobster_backpressure_rejected_number")
         assertEquals(countByMethod(points), Map("eth_blockNumber" -> 3L, "eth_getBalance" -> 1L))
         assertEquals(points.map(attr(_, "remote.name")).distinct, List("guard"))
+        assertEquals(points.map(attr(_, "scope")).distinct, List("remote"))
         // The total still equals the token cost of the batch.
         assertEquals(points.map(_.value).sum, 4L)
       }
@@ -220,6 +221,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         val points = MetricsProbe.counterPoints(metrics, "lobster_backpressure_rejected_number")
         assertEquals(countByMethod(points), Map("a" -> 2L, "b" -> 1L))
         assertEquals(points.map(attr(_, "remote.name")).distinct, List("shared"))
+        assertEquals(points.map(attr(_, "scope")).distinct, List("store"))
       }
   }
 

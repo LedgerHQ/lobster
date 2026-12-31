@@ -163,6 +163,23 @@ class FramingTest extends munit.CatsEffectSuite:
     hit.encode(Shape.Single).compile.lastOrError.map(chunk => assert(chunk.toArraySlice.values eq bytes))
   }
 
+  test("collected replay uses the supplied byte limit for a fragmented trailing ID") {
+    val raw           = """{"result":42,"id":1}""".getBytes("UTF-8")
+    val (left, right) = raw.splitAt(raw.length - 2)
+    val frames        = List(
+      ResponseFrame.Header(Chunk.array(left), IDContext.Pending),
+      Fixtures.bodyEnd(raw, id).copy(chunk = Chunk.array(right))
+    )
+    def limit(n: Int) = ResponseBufferLimit.fromBytes(n.toLong).fold(fail(_), identity)
+    for
+      hit      <- TestStream(Stream.emits(frames)).collectSuccessful(raw.length.toLong).compile.lastOrError
+      rejected <- hit.replay(RequestID.Num(9), limit(raw.length - 1)).drain.attempt
+      wire     <- hit.replay(RequestID.Num(9), limit(raw.length)).encode(Shape.Single).compile.lastOrError
+    yield
+      assert(rejected.left.exists(_.getMessage.contains("maxResponseBufferBytes")))
+      assertEquals(new String(wire.toArray, "UTF-8"), """{"result":42,"id":9}""")
+  }
+
   test("rewriting an ID across two arrays keeps the original prefix and suffix") {
     val ctx           = Fixtures.idContextOf(bytes, id)
     val (left, right) = bytes.splitAt(ctx.from + 2)

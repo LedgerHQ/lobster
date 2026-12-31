@@ -28,7 +28,7 @@ serverCatalog: {
 		{name: "RateLimitExhausted", code: -32005, origin: "lobster"},
 	]
 	metrics: [
-		{name: "lobster_backpressure_rejected_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls rejected by backpressure"},
+		{name: "lobster_backpressure_rejected_number", kind: "counter", unit: "{request}", description: "Rejected JSON-RPC calls or skipped store operations by scope"},
 		{name: "lobster_backpressure_tokens_available", kind: "observableGauge", unit: "{token}", description: "Tokens currently available in the backpressure bucket"},
 		{name: "lobster_incoming_batch_rejected_number", kind: "counter", unit: "{request}", description: "Number of JSON-RPC calls in incoming batches rejected for exceeding the maximum batch size"},
 		{name: "lobster_incoming_request_number", kind: "counter", unit: "{request}", description: "Number of HTTP requests received by the server before routing"},
