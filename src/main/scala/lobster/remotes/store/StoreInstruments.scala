@@ -18,7 +18,8 @@ import scala.concurrent.duration.FiniteDuration
 private[remotes] final class StoreInstruments private (
     attributes: Attributes,
     operations: Counter[IO, Long],
-    duration: Histogram[IO, Double]
+    duration: Histogram[IO, Double],
+    classifyError: PartialFunction[Throwable, StoreInstruments.Result]
 ):
   import StoreInstruments.*
 
@@ -37,7 +38,9 @@ private[remotes] final class StoreInstruments private (
         outcome match
           case Outcome.Succeeded(value) => value.flatMap(v => report(Right(v), seconds))
           case Outcome.Canceled()       => report(Left(Result.Canceled), seconds)
-          case Outcome.Errored(_)       => report(Left(Result.Error), seconds)
+          case Outcome.Errored(error)   =>
+            val result = classifyError.applyOrElse(error, _ => Result.Error("other"))
+            report(Left(result), seconds)
       }
     }
 
@@ -50,9 +53,9 @@ private[remotes] final class StoreInstruments private (
             identity,
             entries =>
               entries.get(key) match
-                case None                       => Result.Miss
+                case None                       => Result.Miss("not_returned")
                 case Some(entry) if entry.valid => Result.Hit
-                case Some(_)                    => Result.Invalid
+                case Some(_)                    => Result.Miss("invalid")
           )
           record(get, methodTag(key.method), result, seconds)
         }
@@ -67,20 +70,25 @@ private[remotes] final class StoreInstruments private (
       observe(start, run)((outcome, seconds) => record(set, method, outcome.merge, seconds)).void
 
 private[remotes] object StoreInstruments:
+  // Use stable labels, never an exception message or a request value.
+  type Reason = String & Singleton
+
   enum Result(val outcome: String, val reason: Option[String] = None):
-    case Hit      extends Result("hit")
-    case Miss     extends Result("miss", Some("not_returned"))
-    case Invalid  extends Result("miss", Some("invalid"))
-    case Stored   extends Result("success")
-    case Expired  extends Result("skipped", Some("expired"))
-    case Capacity extends Result("skipped", Some("capacity"))
-    case Error    extends Result("error", Some("other"))
-    case Canceled extends Result("canceled")
+    case Hit                  extends Result("hit")
+    case Miss(why: Reason)    extends Result("miss", Some(why))
+    case Stored               extends Result("success")
+    case Skipped(why: Reason) extends Result("skipped", Some(why))
+    case Error(why: Reason)   extends Result("error", Some(why))
+    case Canceled             extends Result("canceled")
 
   private def methodTag(method: String): Attribute[String] =
     Attribute("method", if method.length <= 64 then method else "other")
 
-  def init(meter: Meter[IO], attributes: Attributes): IO[StoreInstruments] =
+  def init(
+      meter: Meter[IO],
+      attributes: Attributes,
+      classifyError: PartialFunction[Throwable, Result] = PartialFunction.empty
+  ): IO[StoreInstruments] =
     for
       operations <- meter
         .counter[Long]("lobster_store_operation_number")
@@ -95,7 +103,7 @@ private[remotes] object StoreInstruments:
           BucketBoundaries(0.00001, 0.0001, 0.001, 0.005, 0.01, 0.05, 0.1, 0.3, 1.0, 2.0, 5.0, 10.0)
         )
         .create
-    yield StoreInstruments(attributes, operations, duration)
+    yield StoreInstruments(attributes, operations, duration, classifyError)
 
   val noop: StoreInstruments =
-    StoreInstruments(Attributes.empty, Counter.noop[IO, Long], Histogram.noop[IO, Double])
+    StoreInstruments(Attributes.empty, Counter.noop[IO, Long], Histogram.noop[IO, Double], PartialFunction.empty)

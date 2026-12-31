@@ -7,15 +7,14 @@ package lobster
 import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.syntax.all.*
-import lobster.desc.BackpressureStrategyDesc
 import lobster.desc.StoreDesc
 import lobster.desc.StoreStrategyDesc
 import lobster.desc.TopologyDesc
 import lobster.remotes.BackpressureInstruments
+import lobster.remotes.BackpressureStrategy
 import lobster.remotes.Memory
 import lobster.remotes.StoreBackpressure
 import lobster.remotes.StoreStrategy
-import lobster.remotes.TokenBucket
 import org.http4s.Uri
 import org.typelevel.otel4s.metrics.Meter
 import scala.util.matching.Regex
@@ -38,11 +37,11 @@ class MultiInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Resp
     val storage: Resource[IO, StoreStrategy] = desc.strategy match
       case d: StoreStrategyDesc.Memory => Memory.resource(d, name = name, meter = meter)
     desc.backpressure match
-      case None                                          => storage
-      case Some(d: BackpressureStrategyDesc.TokenBucket) =>
+      case None    => storage
+      case Some(d) =>
         for
           store       <- storage
-          limiter     <- TokenBucket.resource(d.capacity, d.refresh, name, meter)
+          limiter     <- BackpressureStrategy.resource(d, name, meter)
           instruments <- Resource.eval(BackpressureInstruments.init(name, meter))
         yield StoreBackpressure(store, limiter, instruments)
 

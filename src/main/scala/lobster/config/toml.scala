@@ -290,11 +290,7 @@ given Codec[StoreStrategyDesc] =
     case "Memory" => Codec.summon[StoreStrategyDesc.Memory].widen
 
 given Codec[StoreDesc] = Codec.derived[StoreDesc].emap { store =>
-  store.backpressure match
-    case Some(bucket: BackpressureStrategyDesc.TokenBucket)
-        if bucket.capacity <= 0 || bucket.refresh.interval <= Duration.Zero =>
-      Left("Store backpressure needs a positive capacity and refresh interval")
-    case _ => Right(store)
+  store.backpressure.traverse_(_.validate).as(store)
 }
 
 given Codec[RemoteDesc.OutlierDetection] =

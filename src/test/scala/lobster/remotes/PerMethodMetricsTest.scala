@@ -16,6 +16,7 @@ import lobster.Fixtures.*
 import lobster.MetricsProbe.Point
 import lobster.desc.StoreStrategyDesc
 import lobster.remotes.PerMethodMetricsTest.*
+import org.typelevel.otel4s.Attributes
 import scala.concurrent.duration.*
 
 /**
@@ -296,6 +297,37 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
           points.map(p => (attr(p, "operation"), attr(p, "outcome"), p.value)).toSet,
           Set(("get", "hit", 1L), ("get", "miss", 2L), ("set", "success", 1L), ("set", "skipped", 2L))
         )
+      }
+  }
+
+  test("a store can classify failures without changing the exception or leaking its message into tags") {
+    val known = new IllegalStateException("private detail")
+    val other = new RuntimeException("unclassified")
+    val keys  = List(Store.Key("a", None), Store.Key("b", None))
+    MetricsProbe
+      .collect { meter =>
+        for
+          metrics <- StoreInstruments.init(
+            meter,
+            Attributes.empty,
+            { case _: IllegalStateException =>
+              StoreInstruments.Result.Error("custom")
+            }
+          )
+          read   <- metrics.read(keys)(IO.raiseError(known)).attempt
+          write  <- metrics.startWrite("a")
+          failed <- write(IO.raiseError(other)).attempt
+        yield
+          assertEquals(read.left.toOption, Some(known))
+          assertEquals(failed.left.toOption, Some(other))
+      }
+      .map { metrics =>
+        val points = MetricsProbe.counterPoints(metrics, "lobster_store_operation_number")
+        assertEquals(
+          points.map(p => (attr(p, "method"), attr(p, "operation"), attr(p, "reason"))).toSet,
+          Set(("a", "get", "custom"), ("b", "get", "custom"), ("a", "set", "other"))
+        )
+        assert(points.forall(p => attr(p, "outcome") == "error" && p.value == 1L))
       }
   }
 

@@ -35,10 +35,10 @@ final class Memory private (entries: Cache[Key, Memory.Expiring], capacity: Long
       write(IO.delay {
         val stored = response
         val ttl    = stored.expiry.timeLeft.toNanos
-        if ttl <= 0 then Result.Expired
+        if ttl <= 0 then Result.Skipped("expired")
         else
           val weight = Memory.weight(key, stored.entry)
-          if weight > capacity || weight > Int.MaxValue then Result.Capacity
+          if weight > capacity || weight > Int.MaxValue then Result.Skipped("capacity")
           else
             entries.put(key, Memory.Expiring(stored.entry, Duration.ofNanos(ttl), weight.toInt))
             Result.Stored
