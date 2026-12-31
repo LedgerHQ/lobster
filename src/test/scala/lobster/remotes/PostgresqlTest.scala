@@ -135,13 +135,18 @@ class PostgresqlTest extends munit.CatsEffectSuite:
     }
   }
 
-  test("two stores share the ID-free response and upstream name through a quoted table") {
-    val pg = config("order")
-    create(pg.table) *> (open(pg), open(pg)).tupled.use { (writer, reader) =>
-      for
-        _     <- put(writer, key)
-        found <- hit(reader, key)
-      yield assertEquals(found, entry)
+  List("order", "wanted", "excluded").foreach { name =>
+    test(s"two stores share single and batch hits through a table named $name") {
+      val pg = config(name)
+      create(name) *> (open(pg), open(pg)).tupled.use { (writer, reader) =>
+        for
+          _      <- put(writer, key)
+          single <- hit(reader, key).timeout(3.seconds)
+          batch  <- reader.getAll(List(key, key.copy(method = "missing")))
+        yield
+          assertEquals(single, entry)
+          assertEquals(batch, Map(key -> entry))
+      }
     }
   }
 
@@ -452,6 +457,30 @@ class PostgresqlTest extends munit.CatsEffectSuite:
             (eventually(waiting(pg.table))(identity) *> IO.sleep(1100.millis) *> unlock).both(store.getAll(List(key)))
           }
         yield assertEquals(result._2.size, 0)
+      }
+    }
+  }
+
+  test("a timed out read releases its slot while a write still holds the only connection") {
+    fresh.use { pg =>
+      val config = pg.copy(maxConns = 1, readTimeout = 200.millis, writeTimeout = 10.seconds)
+      StoreBackpressure.make(Some(StoreBackpressureDesc(2))).flatMap { limit =>
+        Postgresql.resource("db", config, backpressure = limit).use { store =>
+          for
+            _ <- eventually(store.healthCheck.get)(identity)
+            _ <- lock(pg.table).use { _ =>
+              for
+                _      <- put(store, key)
+                _      <- eventually(waiting(pg.table, "INSERT"))(identity)
+                result <- store.getAll(List(key)).attempt
+                _ = assert(result.left.exists(_.getMessage == "TimeoutException"))
+                _       <- eventually(limit.permit.use(IO.pure))(identity).timeout(1.second)
+                blocked <- waiting(pg.table, "INSERT")
+              yield assert(blocked)
+            }
+            found <- hit(store, key)
+          yield assertEquals(found, entry)
+        }
       }
     }
   }
