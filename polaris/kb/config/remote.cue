@@ -71,6 +71,15 @@ package config
 	fallback: #Remote
 }
 
+#Mirror: {
+	type:           "Mirror"
+	name:           string
+	primary:        #Remote
+	shadow:         #Remote
+	maxConcurrent?: int & >0
+	timeout?:       #Duration
+}
+
 // Replays JSON-RPC error frames from primary on fallback.
 #FailoverHealthMode: "All" | "Any"
 
@@ -240,6 +249,7 @@ package config
 		#WsEndpoint |
 		#LoadBalancer |
 		#FallBack |
+		#Mirror |
 		#JrpcFailover |
 		#Switch |
 		#QueryParamSwitch |

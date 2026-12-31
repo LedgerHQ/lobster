@@ -28,6 +28,7 @@ sealed trait RemoteDesc:
     case RemoteDesc.LoadBalancer(_, s: LoadBalancerStrategyDesc.WeightedRoundRobin) => s.remotes.map(_.remote)
     case RemoteDesc.LoadBalancer(_, s: LoadBalancerStrategyDesc.PeakEwma)           => s.remotes
     case d: RemoteDesc.FallBack                                                     => List(d.primary, d.fallback)
+    case d: RemoteDesc.Mirror                                                       => List(d.primary, d.shadow)
     case d: RemoteDesc.Failover                                                     => List(d.primary, d.fallback)
     case d: RemoteDesc.Switch           => d.default :: d.remotes.map(_.remote)
     case d: RemoteDesc.QueryParamSwitch => d.default :: d.remotes.map(_.remote)
@@ -73,6 +74,14 @@ object RemoteDesc:
       LoadBalancer(name, LoadBalancerStrategyDesc.WeightedRoundRobin(remotes))
 
   case class FallBack(name: String, primary: RemoteDesc, fallback: RemoteDesc) extends Value
+
+  case class Mirror(
+      name: String,
+      primary: RemoteDesc,
+      shadow: RemoteDesc,
+      maxConcurrent: Int = 64,
+      timeout: FiniteDuration = 30.seconds
+  ) extends Value
 
   case class Failover(
       name: String,

@@ -278,6 +278,16 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
         """{ type = "FallBack", name = "fallback", primary = "leaf", fallback = "leaf" }"""
       ),
       (
+        "Mirror",
+        "mirror",
+        classOf[RemoteDesc.Mirror],
+        "routing",
+        "PrimaryOnly",
+        true,
+        true,
+        """{ type = "Mirror", name = "mirror", primary = "leaf", shadow = "leaf" }"""
+      ),
+      (
         "JrpcFailover",
         "jrpc-failover",
         classOf[RemoteDesc.Failover],
@@ -466,6 +476,8 @@ final class LobsterKbExportSpec extends CatsEffectSuite:
           RemoteDesc.LoadBalancer(name, pe.copy(remotes = pe.remotes.map(inlineRefs(_, backends))))
     case fb: RemoteDesc.FallBack =>
       fb.copy(primary = inlineRefs(fb.primary, backends), fallback = inlineRefs(fb.fallback, backends))
+    case m: RemoteDesc.Mirror =>
+      m.copy(primary = inlineRefs(m.primary, backends), shadow = inlineRefs(m.shadow, backends))
     case fo: RemoteDesc.Failover =>
       fo.copy(primary = inlineRefs(fo.primary, backends), fallback = inlineRefs(fo.fallback, backends))
     case sw: RemoteDesc.Switch =>

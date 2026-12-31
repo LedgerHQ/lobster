@@ -150,6 +150,23 @@ remotesCatalog: remotes: {
 		]
 		exampleConfigs: ["config/method-filter.cue"]
 	}
+	Mirror: {
+		tomlType:        "Mirror"
+		slug:            "mirror"
+		scalaClass:      "RemoteDesc.Mirror"
+		category:        "routing"
+		healthSemantics: "PrimaryOnly"
+		supportsWs:      true
+		supportsBatch:   true
+		fields: [
+			{name: "name", scalaType: "String", required: true},
+			{name: "primary", scalaType: "RemoteDesc", required: true},
+			{name: "shadow", scalaType: "RemoteDesc", required: true},
+			{name: "maxConcurrent", scalaType: "Int", required: false},
+			{name: "timeout", scalaType: "FiniteDuration", required: false},
+		]
+		exampleConfigs: []
+	}
 	OutlierDetection: {
 		tomlType:        "OutlierDetection"
 		slug:            "outlier-detection"

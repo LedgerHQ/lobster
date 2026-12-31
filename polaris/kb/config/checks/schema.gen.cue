@@ -179,6 +179,18 @@ configSchemaCatalog: {
 				{name: "methods", scalaType: "List<String>", required: true},
 			]
 		}
+		"#Mirror": {
+			cueDef:        "#Mirror"
+			scalaClass:    "RemoteDesc.Mirror"
+			discriminator: "Mirror"
+			fields: [
+				{name: "name", scalaType: "String", required: true},
+				{name: "primary", scalaType: "RemoteDesc", required: true},
+				{name: "shadow", scalaType: "RemoteDesc", required: true},
+				{name: "maxConcurrent", scalaType: "Int", required: false},
+				{name: "timeout", scalaType: "FiniteDuration", required: false},
+			]
+		}
 		"#OutlierDetection": {
 			cueDef:        "#OutlierDetection"
 			scalaClass:    "RemoteDesc.OutlierDetection"
@@ -412,7 +424,7 @@ configSchemaCatalog: {
 		HealthCheck:          ["AlwaysDisabled", "AlwaysEnabled", "Periodic"]
 		HealthCheckAction:    ["CheckHttp", "CheckJrpc", "CheckJrpcWs"]
 		LoadBalancerStrategy: ["PeakEwma", "WeightedRoundRobin"]
-		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
+		Remote:               ["Backpressure", "Cache", "Deny", "FallBack", "HttpEndpoint", "Instrumented", "JrpcFailover", "LoadBalancer", "MethodFilter", "Mirror", "OutlierDetection", "ParamSwitch", "QueryParamSwitch", "Rewrite", "Switch", "WsEndpoint"]
 		StoreStrategy:        ["Memory", "Postgresql"]
 	}
 }

@@ -23,6 +23,7 @@ import "strings"
 #HealthSemantics:
 	"AlwaysEnabled" |
 		"DelegatesToChild" |
+		"PrimaryOnly" |
 		"AnyOfChildren" |
 		"Configurable" |
 		"ResolvedAtBuildTime"

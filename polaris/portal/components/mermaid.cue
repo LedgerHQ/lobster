@@ -38,6 +38,7 @@ import "strings"
 			if T == "WsEndpoint" {"WsEndpoint: \(b.name)"},
 			if T == "LoadBalancer" {"LoadBalancer"},
 			if T == "FallBack" {"FallBack"},
+			if T == "Mirror" {"Mirror"},
 			if T == "JrpcFailover" {"JrpcFailover"},
 			if T == "Switch" {"Switch"},
 			if T == "QueryParamSwitch" {"QueryParamSwitch: \(b.key)"},
@@ -53,7 +54,7 @@ import "strings"
 		][0]
 		let L = strings.Replace(strings.Replace(Raw, "\"", "'", -1), "|", " / ", -1)
 		let Shape = [
-			if T == "LoadBalancer" || T == "Switch" || T == "QueryParamSwitch" || T == "ParamSwitch" || T == "FallBack" || T == "JrpcFailover" {
+			if T == "LoadBalancer" || T == "Switch" || T == "QueryParamSwitch" || T == "ParamSwitch" || T == "FallBack" || T == "JrpcFailover" || T == "Mirror" {
 				"\(Id){\"\(L)\"}"
 			},
 			"\(Id)[\"\(L)\"]",
@@ -102,7 +103,12 @@ import "strings"
 			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(b.default, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			"\(From) -->|\"default\"| \(To)"
 		},
-		for k, b in #topology.backends if b.type == "FallBack" || b.type == "JrpcFailover" {
+		for k, b in #topology.backends if b.type == "Mirror" {
+			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
+			let S = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(b.shadow, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
+			"\(From) -.->|\"shadow\"| \(S)"
+		},
+		for k, b in #topology.backends if b.type == "FallBack" || b.type == "JrpcFailover" || b.type == "Mirror" {
 			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			let P = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(b.primary, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			"\(From) -->|\"primary\"| \(P)"

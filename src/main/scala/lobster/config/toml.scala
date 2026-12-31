@@ -222,7 +222,13 @@ private def loadBalancerCodec(using Codec[RemoteDesc]): Codec[RemoteDesc.LoadBal
 
     case _ => Left(Nil -> s"Expected a table for LoadBalancer at index $index")
 given Codec[RemoteDesc.FallBack] = Codec.derived
-given Codec[FailoverHealthMode]  =
+given Codec[RemoteDesc.Mirror]   = Codec
+  .derived[RemoteDesc.Mirror]
+  .emap: mirror =>
+    if mirror.maxConcurrent <= 0 then Left("Mirror maxConcurrent must be positive")
+    else if mirror.timeout <= Duration.Zero then Left("Mirror timeout must be positive")
+    else Right(mirror)
+given Codec[FailoverHealthMode] =
   Codec.stringCodec.emap:
     case "All" => Right(FailoverHealthMode.All)
     case "Any" => Right(FailoverHealthMode.Any)
@@ -319,6 +325,7 @@ given remoteDescCodec: Codec[RemoteDesc] =
     case "WsEndpoint"       => Codec.summon[RemoteDesc.WsEndpoint].widen
     case "LoadBalancer"     => loadBalancerCodec(using remoteDescCodec).widen
     case "FallBack"         => Codec.summon[RemoteDesc.FallBack].widen
+    case "Mirror"           => Codec.summon[RemoteDesc.Mirror].widen
     case "JrpcFailover"     => Codec.summon[RemoteDesc.Failover].widen
     case "Switch"           => Codec.summon[RemoteDesc.Switch].widen
     case "QueryParamSwitch" => Codec.summon[RemoteDesc.QueryParamSwitch].widen

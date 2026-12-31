@@ -117,6 +117,28 @@ remoteGuides: {
 		reviewedAt: "2026-12-03"
 	}
 
+	Mirror: {
+		summary: "Copies HTTP requests to a healthy shadow while the primary serves the client."
+		behavior: """
+			Only `primary` determines health and returns responses. WebSocket requests go only to `primary`.
+			`Mirror` copies each HTTP request or batch once, including writes. Restrict the shadow to safe methods before use.
+			Set a periodic health check on `shadow`. An unhealthy shadow or a full concurrency limit skips the copy without queuing it.
+			Each instance drains up to `maxConcurrent` copies (default 64) in the background. Each copy times out after `timeout` (default 30s).
+			Check `lobster_mirror_request_number` by `remote.name` and `outcome`: `unhealthy`, `saturated`, `failed`, `timeout`, or `drained`.
+			A drained response can contain JSON-RPC errors.
+			"""
+		whenToUse: "Compare a candidate backend with the primary using live HTTP traffic."
+		minimalToml: """
+			[remote.backends.compare]
+			type = "Mirror"
+			name = "compare"
+			primary = "current"
+			shadow = "candidate"
+			"""
+		about:      ["src/main/scala/lobster/remotes/Mirror.scala", "src/test/scala/lobster/remotes/MirrorTest.scala"]
+		reviewedAt: "2026-12-31"
+	}
+
 	JrpcFailover: {
 		summary: "Replays JSON-RPC error responses from `primary` on `fallback`."
 		behavior: """
