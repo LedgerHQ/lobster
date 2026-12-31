@@ -58,9 +58,8 @@ object FlightRouter:
       .map(new FlightRouter(_, bufferLimit))
 
   final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame]):
-    def complete(hit: ResponseStream.Collected): IO[Unit] =
-      IO.raiseUnless(hit.id.value == id)(ResponseStream.invalid) *>
-        hit.frames.traverse_(writer.publish) *> writer.complete
+    def complete(bytes: Array[Byte], bounds: (Int, Int), upstream: Option[String]): IO[Unit] =
+      ResponseFrame.withId(bytes, bounds, id, upstream).toList.traverse_(writer.publish) *> writer.complete
 
   /**
    * Per-target byte/cache tracking while streaming a non-error result object.
@@ -127,10 +126,7 @@ object FlightRouter:
     case Complete(target: Target)
     case Fail(target: Target, err: Throwable)
 
-  /**
-   * Store callbacks must treat the payload as read-only. Subscribers can share its array.
-   */
-  type StoreFn = (RequestID, Array[Byte], IDContext.Found, Option[String]) => IO[Unit]
+  type StoreFn = ResponseStream.Collected => IO[Unit]
 
   private def stepResultAcc(
       t: Target,
@@ -444,7 +440,7 @@ object FlightRouter:
       case Action.Evict(t)                   => t.writer.evict
       case Action.Store(t, frames, bytes, e) =>
         e.validId(bytes, t.id).traverse_ { ctx =>
-          store(t.id, ResponseStream.cacheBytes(frames), ctx, frames.headOption.flatMap(_.upstreamName)).attempt.void
+          store(new ResponseStream.Collected(frames, ctx)).attempt.void
         }
       case Action.Publish(t, frame) => t.writer.publish(frame)
       case Action.Complete(t)       => t.writer.complete

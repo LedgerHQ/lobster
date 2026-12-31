@@ -16,7 +16,6 @@ import lobster.desc.HealthCheckActionDesc
 import lobster.desc.HealthCheckDesc
 import lobster.desc.LoadBalancerStrategyDesc
 import lobster.desc.RemoteDesc
-import lobster.desc.StoreStrategyDesc
 import lobster.remotes.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
@@ -28,7 +27,11 @@ import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 import scribe.cats.io.*
 
-class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default) {
+class SimpleInterpreter(
+    meter: Meter[IO],
+    bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default,
+    stores: Map[String, StoreStrategy] = Map.empty
+) {
 
   def compileHealthCheckAction(
       client: Client[IO],
@@ -158,11 +161,6 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, ws))
     yield instr
 
-  private def buildStore(desc: RemoteDesc.Store): Eff[Remote] =
-    val strategy: ResourceIO[StoreStrategy] = desc.strategy match
-      case d: StoreStrategyDesc.Memory => Memory.resource(d)
-    Eff.fromResourceIO(strategy.flatMap(s => Instrumented.init(meter, desc.name, Layer.Store, Store(s))))
-
   def run(desc: RemoteDesc, context: Map[String, RemoteDesc]): Eff[Remote] =
     val next: RemoteDesc => Eff[Remote] =
       desc => run(desc, context)
@@ -251,13 +249,13 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
 
       case remote: RemoteDesc.Cache =>
         for
-          child       <- next(remote.remote)
-          store       <- next(remote.store)
+          child <- next(remote.remote)
+          store <- Eff.fromIO(
+            IO.fromOption(stores.get(remote.store))(new IllegalArgumentException(s"Undefined store: ${remote.store}"))
+          )
           instruments <- Eff.fromIO(Instruments.init(meter))
           cached <- Eff.fromResourceIO(Cached.resource(child, store, remote.ttl, remote.name, instruments, bufferLimit))
         yield cached
-
-      case remote: RemoteDesc.Store => buildStore(remote)
 
       case remote: RemoteDesc.Backpressure =>
         next(remote.remote).flatMap { child =>

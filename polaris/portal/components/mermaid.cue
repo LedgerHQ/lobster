@@ -44,10 +44,9 @@ import "strings"
 			if T == "ParamSwitch" {"ParamSwitch: \(b.path)"},
 			if T == "Rewrite" {"Rewrite"},
 			if T == "Instrumented" {"Instrumented: \(b.name)"},
-			if T == "Cache" {"Cache (\(b.ttl))"},
+			if T == "Cache" {"Cache (\(b.ttl), store=\(b.store))"},
 			if T == "Backpressure" {"Backpressure (\(b.strategy.capacity) / \(b.strategy.refresh.interval))"},
 			if T == "OutlierDetection" {"OutlierDetection"},
-			if T == "Store" {"Store: \(b.strategy.type)"},
 			if T == "MethodFilter" {"MethodFilter (\(b.mode))"},
 			if T == "Deny" {"Deny (-32601)"},
 			k,
@@ -117,11 +116,6 @@ import "strings"
 			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(b.remote, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
 			"\(From) -->|\"caches\"| \(To)"
-		},
-		for k, b in #topology.backends if b.type == "Cache" for target, _ in #topology.backends if b.store == target {
-			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
-			let To = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(target, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)
-			"\(From) -->|\"stores in\"| \(To)"
 		},
 		for k, b in #topology.backends if b.type == "Backpressure" || b.type == "OutlierDetection" {
 			let From = "n_" + strings.Replace(strings.Replace(strings.Replace(strings.Replace(k, "-", "_", -1), "/", "_", -1), ".", "_", -1), " ", "_", -1)

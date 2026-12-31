@@ -140,7 +140,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#Cache", classOf[RemoteDesc.Cache], Some("Cache")),
       ("#Backpressure", classOf[RemoteDesc.Backpressure], Some("Backpressure")),
       ("#OutlierDetection", classOf[RemoteDesc.OutlierDetection], Some("OutlierDetection")),
-      ("#Store", classOf[RemoteDesc.Store], Some("Store")),
+      ("#Store", classOf[StoreDesc], None),
       ("#Memory", classOf[StoreStrategyDesc.Memory], Some("Memory")),
       ("#Deny", classOf[RemoteDesc.Deny], Some("Deny")),
       ("#MethodFilter", classOf[RemoteDesc.MethodFilter], Some("MethodFilter")),

@@ -52,6 +52,9 @@ case class BackpressureInstruments(name: String, rejected: Counter[IO, Long]):
   def recordRejected(body: RequestBody): IO[Unit] =
     Instruments.addByMethod(rejected, body.toList, Seq(nameAttribute))
 
+  def recordRejected(method: String): IO[Unit] =
+    rejected.add(1L, Seq(nameAttribute, Attribute("method", method)))
+
 object BackpressureInstruments:
   def init(name: String, meter: Meter[IO]): IO[BackpressureInstruments] =
     meter

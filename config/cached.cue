@@ -15,9 +15,12 @@ examples: "cached": lobster.#LobsterConfig & {
 	log:       "INFO"
 	telemetry: "Yes"
 	remote: {
+		stores: memory: {
+			strategy:     {type: "Memory", maxBytes: 1073741824}
+			backpressure: {type: "TokenBucket", capacity: 10000, refresh: interval: "1s"}
+		}
 		backends: {
 			node:        {type: "HttpEndpoint", name: "node", uri: "http://node:8545"}
-			memory:      {type: "Store", strategy: {type: "Memory", maxBytes: 1073741824}}
 			cached_node: {type: "Cache", name: "cached_node", store: "memory", remote: "node", ttl: "60s"}
 		}
 		frontends: "/": {httpPath: "/", remote: "cached_node"}

@@ -43,7 +43,6 @@ Lobster uses a composable architecture. You build a proxy configuration by combi
 | **Rewrite**          | Transform method names                                                        | API compatibility                          |
 | **Instrumented**     | Emit OpenTelemetry metrics for a wrapped remote                               | Per-remote observability                   |
 | **Cache**            | TTL-bounded response cache with in-flight HTTP deduplication (`ttl = "0s"` for dedup only) | Reduce upstream cost, bursts, and latency  |
-| **Store**            | Keeps responses in memory with a byte budget per store | Share a budget across caches or give each cache its own budget |
 | **Backpressure**     | Rate-limit a guarded remote with a pluggable strategy (Token Bucket)          | Respect a provider quota                   |
 | **Deny**             | Answer every method with `-32601 Method not found`                            | Allow only the branches of a `Switch`      |
 | **MethodFilter**     | Allow or deny methods that match regex patterns (`-32601` otherwise)          | Block `debug_.*` or expose only `eth_.*`   |
@@ -367,7 +366,6 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 - **Rewrite**: `{ type = "Rewrite", name = "...", remote = "...", mapping = { "old_method" = "new_method" } }`
 - **Instrumented**: `{ type = "Instrumented", name = "...", remote = "..." }`
 - **Cache**: `{ type = "Cache", name = "...", remote = "...", store = "memory", ttl = "60s" }` — reuses successful responses and combines identical concurrent HTTP requests.
-- **Store**: `{ type = "Store", name = "memory", strategy = { type = "Memory", maxBytes = 67108864 } }` — keeps responses in the Lobster process.
 - **Backpressure**: `{ type = "Backpressure", name = "...", remote = "...", strategy = { type = "TokenBucket", capacity = N, refresh = { interval = "...", [time = "HH:MM:SS"], [zone = "..."] } } }`
 - **OutlierDetection**: `{ type = "OutlierDetection", name = "...", remote = "..." }`
 - **Deny**: `{ type = "Deny", name = "..." }` — as the `default` of a `Switch`, only the switch branches are allowed.
@@ -401,26 +399,44 @@ Example:
 
 #### Response Cache
 
-Each `Cache` has two remotes. It reads responses from `store` and sends misses to `remote`.
+Each `Cache` reads from a named store in `remote.stores` and sends misses to `remote`.
+Only caches can access a store. Frontends and other remotes cannot call it directly.
 If the store fails or becomes unhealthy, `Cache` sends requests upstream. A failed write does not change the client response.
 
 ```toml
+[remote.stores.memory]
+strategy = { type = "Memory", maxBytes = 1073741824 }
+backpressure = { type = "TokenBucket", capacity = 10000, refresh = { interval = "1s" } }
+
 [remote.backends]
 node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
-memory = { type = "Store", name = "memory", strategy = { type = "Memory", maxBytes = 1073741824 } }
 cached_node = { type = "Cache", name = "cached_node", remote = "node", store = "memory", ttl = "60s" }
 ```
 
-**Migration:** Remove the top-level `[cache]` table. Move its `maxBytes` value to the `Memory` strategy of a named `Store`.
-If you used the previous default, set `maxBytes = 67108864` (64 MiB). Add `store = "memory"` to each `Cache` that shares this budget.
-For independent budgets, define separate stores.
+**Migration:** Move each store from `remote.backends` to `remote.stores`. Use its former `name` as the table key.
+Remove the store's `name` and `type` fields. Move its token bucket to `backpressure` and remove direct routes to the store.
+For older configurations, move `maxBytes` from `[cache]` to the `Memory` strategy. Then remove `[cache]`.
+If you used the previous default, set `maxBytes = 67108864` (64 MiB). Add `store = "memory"` to each `Cache` that can share responses.
+If two upstreams can give different answers to the same call, use separate stores.
 
-Each `Cache` sets its own `ttl` and must have a unique `name`. The key includes the cache name, method, parameters, and query metadata.
+The store name defines the namespace. The key includes the method, parameters, and query metadata.
+The store uses the same key for `params: null` and an omitted `params` field. An empty array uses a different key.
+All caches that reference the same store share entries. The cache that writes an entry sets its expiration time with `ttl`.
+Each `Cache` still needs a unique `name` for metrics.
 The `Memory` strategy can evict entries before their TTL expires to stay within `maxBytes`.
-`Cache` skips error responses and responses larger than `maxResponseBufferBytes`.
+`Cache` skips errors, null results, and responses larger than `maxResponseBufferBytes`. On a hit, it replaces the ID without a JSON parse.
 
-Identical concurrent HTTP requests share one store lookup and at most one upstream call. WebSocket requests do not share in-flight calls.
+Within one `Cache`, identical concurrent HTTP requests share one store lookup and at most one upstream call.
+WebSocket requests do not share in-flight calls.
+The cache TTL must be zero or at least 1 ms.
 With `ttl = "0s"`, `Cache` still requires `store` but skips all store reads and writes.
+
+##### Store backpressure
+
+The optional `backpressure` field sets one quota per store per process. All caches that use the store share this quota.
+Each batch read costs one token per distinct key. Each write costs one token.
+If the bucket cannot cover the entire read, `Cache` sends the batch upstream. A rejected write leaves the client response unchanged.
+The limiter counts rejections in `lobster_backpressure_rejected_number` by store name and original method.
 
 #### Backpressure
 
@@ -509,6 +525,26 @@ Each metric counts one thing only. Per-method traffic is a sum of disjoint parts
 - `lobster_remote_request_number` counts calls that a remote answered.
 - `lobster_remote_cache_hit_number{outcome="hit"|"coalesced"|"miss"}` counts each `Cache` lookup exactly once: `hit` (answered from the store), `coalesced` (shared an in-flight request), or `miss` (sent upstream). A `Cache` does not report to `lobster_remote_request_number`.
 - `lobster_backpressure_rejected_number` counts calls that `Backpressure` rejected before any remote saw them.
+
+#### Store metrics
+
+`lobster_store_*` metrics identify the store by `remote.name` and `strategy` (`memory`).
+These metrics count operations that reach the storage strategy. The cache counter describes the calls that reach `Cache`.
+
+| Metric | Type | Meaning |
+|--------|------|---------|
+| `lobster_store_operation_number` | counter | One `get` per distinct key in a batch or one `set` per finished write attempt |
+| `lobster_store_operation_duration` | histogram | Seconds per operation. Each key in a batch has the same duration. |
+
+The counter and histogram include `operation` (`get` or `set`) and `outcome`. Only the counter includes `method` and the optional `reason`:
+
+- `get`: `hit` or `miss`. A miss means the strategy omitted the key (`not_returned`) or the stored ID bounds were `invalid`.
+- `set`: `success` after the store accepts the entry.
+- `skipped`: the entry `expired` or the write exceeded `capacity`.
+- `error`: the operation failed (`other`). A canceled operation reports `canceled`.
+
+For the store hit ratio, divide `get` hits by `get` hits plus misses.
+Store operations do not contribute to `lobster_remote_request_number`.
 
 ### Caller Identification
 

@@ -255,13 +255,15 @@ given Codec[RemoteDesc.Instrumented] = Codec.derived
 
 // An older configuration has no `store` and stops here, so the message says what to write.
 given Codec[RemoteDesc.Cache] =
-  val derived = Codec.derived[RemoteDesc.Cache]
+  val derived = Codec.derived[RemoteDesc.Cache].emap { cache =>
+    RemoteDesc.Cache.validateTtl(cache.ttl).as(cache)
+  }
   Codec: (value, defaults, index) =>
     value match
       case Tbl(fields) if !fields.contains("store") =>
         val name = fields.get("name").collect { case Str(name) => s" '$name'" }.getOrElse("")
         Left(
-          Nil -> s"""Cache$name needs a store, for example { type = "Store", name = "memory", strategy = { type = "Memory", maxBytes = 67108864 } }"""
+          Nil -> s"""Cache$name needs a store, for example store = "memory" with [remote.stores.memory]"""
         )
       case _ => derived(value, defaults, index)
 
@@ -287,7 +289,13 @@ given Codec[StoreStrategyDesc] =
   Codec.discriminated("type"):
     case "Memory" => Codec.summon[StoreStrategyDesc.Memory].widen
 
-given Codec[RemoteDesc.Store] = Codec.derived
+given Codec[StoreDesc] = Codec.derived[StoreDesc].emap { store =>
+  store.backpressure match
+    case Some(bucket: BackpressureStrategyDesc.TokenBucket)
+        if bucket.capacity <= 0 || bucket.refresh.interval <= Duration.Zero =>
+      Left("Store backpressure needs a positive capacity and refresh interval")
+    case _ => Right(store)
+}
 
 given Codec[RemoteDesc.OutlierDetection] =
   Codec
@@ -317,7 +325,6 @@ given remoteDescCodec: Codec[RemoteDesc] =
     case "Cache"            => Codec.summon[RemoteDesc.Cache].widen
     case "Backpressure"     => Codec.summon[RemoteDesc.Backpressure].widen
     case "OutlierDetection" => Codec.summon[RemoteDesc.OutlierDetection].widen
-    case "Store"            => Codec.summon[RemoteDesc.Store].widen
     case "Deny"             => Codec.summon[RemoteDesc.Deny].widen
     case "MethodFilter"     => Codec.summon[RemoteDesc.MethodFilter].widen
 
@@ -334,7 +341,13 @@ given Codec[TopologyDesc] =
     .derived[TopologyDesc]
     .emap: topology =>
       topology.duplicateCacheNames match
-        case Nil   => Right(topology)
+        case Nil =>
+          val missing = topology.storeNames.diff(topology.stores.keySet)
+          Either.cond(
+            missing.isEmpty,
+            topology,
+            s"Undefined stores in remote.stores: ${missing.toList.sorted.mkString(", ")}"
+          )
         case names => Left(s"Cache names must be unique, found duplicates: ${names.mkString(", ")}")
 
 given Codec[Host] =
@@ -407,7 +420,7 @@ given Codec[LobsterDesc] =
         Left(
           List(
             "cache"
-          ) -> "[cache] is no longer supported: set maxBytes in the Memory strategy of a Store and reference it from each Cache"
+          ) -> "[cache] is no longer supported: set maxBytes in the Memory strategy under [remote.stores.memory] and reference it from each Cache"
         )
       case _ => derived(value, defaults, index)
 

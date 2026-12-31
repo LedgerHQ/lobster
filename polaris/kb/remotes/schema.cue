@@ -25,7 +25,6 @@ import "strings"
 		"DelegatesToChild" |
 		"AnyOfChildren" |
 		"Configurable" |
-		"BuiltIn" |
 		"ResolvedAtBuildTime"
 
 #RemoteField: {

@@ -148,10 +148,10 @@ package config
 	remote: #Remote
 	ttl:    #Duration
 	name:   string
-	store:  #Remote
+	store:  string & !=""
 }
 
-// Keeps the responses of the #Cache remotes that have it as `store`, in the memory of the process.
+// Keeps JSON-RPC responses in process memory.
 #Memory: {
 	type:     "Memory"
 	maxBytes: int & >0
@@ -160,9 +160,8 @@ package config
 #StoreStrategy: #Memory
 
 #Store: {
-	type:     "Store"
-	name:     string
-	strategy: #StoreStrategy
+	strategy:      #StoreStrategy
+	backpressure?: #BackpressureStrategy
 }
 
 // Refill schedule for a token-bucket strategy. `interval` is the grid spacing (the Scala side
@@ -236,6 +235,5 @@ package config
 		#Cache |
 		#Backpressure |
 		#OutlierDetection |
-		#Store |
 		#Deny |
 		#MethodFilter

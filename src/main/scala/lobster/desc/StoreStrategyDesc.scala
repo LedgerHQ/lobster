@@ -4,6 +4,8 @@
 
 package lobster.desc
 
+final case class StoreDesc(strategy: StoreStrategyDesc, backpressure: Option[BackpressureStrategyDesc] = None)
+
 sealed trait StoreStrategyDesc
 
 object StoreStrategyDesc:

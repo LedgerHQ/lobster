@@ -64,26 +64,27 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
       .map(metrics => assertEquals(MetricsProbe.histogramPoints(metrics, "lobster_remote_response_bytes"), Nil))
   }
 
-  test("a miss is an error for a backend, but not for a store") {
+  test("an empty result counts as a failed backend RPC") {
     val miss = new Remote:
       def apply(req: RPCRequest): ResponseStream =
-        ResponseStream.concat(req.body.toList.map(call => Store.miss(call.id)))
+        ResponseStream.errors(
+          req.body.toList.map(_.id),
+          JrpcErrors.internalError("Empty result"),
+          ErrorSource.EmptyResult
+        )
       override val healthCheck: Check = Check.always
 
     MetricsProbe
       .collect { meter =>
         Instruments.init(meter).flatMap { instruments =>
-          IO.both(
-            Instrumented("node", Layer.Backend, instruments, miss)(someRequest).compile.drain,
-            Instrumented("db", Layer.Store, instruments, miss)(someRequest).compile.drain
-          )
+          Instrumented("node", Layer.Backend, instruments, miss)(someRequest).compile.drain
         }
       }
       .map { metrics =>
         val points = MetricsProbe.counterPoints(metrics, "lobster_remote_request_number")
         assertEquals(
           points.map(point => attr(point, "layer") -> attr(point, "success")).toSet,
-          Set("backend" -> "false", "store" -> "true")
+          Set("backend" -> "false")
         )
       }
   }
@@ -206,6 +207,22 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
       }
   }
 
+  test("store rejections count keys and writes by method without evaluating the rejected payload") {
+    MetricsProbe
+      .collect { meter =>
+        BackpressureInstruments.init("shared", meter).flatMap { instruments =>
+          val guarded = StoreBackpressure(Memory.make(StoreStrategyDesc.Memory(1024)), alwaysRejects, instruments)
+          val key     = Store.Key("a", None)
+          guarded.getAll(List(key, Store.Key("b", None))) *> guarded.put(key, fail("rejected payload evaluated"))
+        }
+      }
+      .map { metrics =>
+        val points = MetricsProbe.counterPoints(metrics, "lobster_backpressure_rejected_number")
+        assertEquals(countByMethod(points), Map("a" -> 2L, "b" -> 1L))
+        assertEquals(points.map(attr(_, "remote.name")).distinct, List("shared"))
+      }
+  }
+
   test("admitted calls record no rejection") {
     MetricsProbe
       .collect { meter =>
@@ -233,6 +250,53 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
   // ---- 4. per-method cache hit and miss ------------------------------------
 
+  test("store counters distinguish methods and skip reasons while durations aggregate them") {
+    MetricsProbe
+      .collect { meter =>
+        Memory.resource(StoreStrategyDesc.Memory(1024), name = "shared", meter = meter).use { memory =>
+          val key   = Store.Key("a", None)
+          val entry = Store.Entry("""{"id":1,"result":1}""".getBytes("UTF-8"), (1, 7))
+          for
+            _ <- memory.put(key, StoredResponse(entry, 1.minute.fromNow))
+            _ <- memory.put(key, StoredResponse(entry, (-1).second.fromNow))
+            _ <- memory.put(key, StoredResponse(entry.copy(bytes = new Array[Byte](1025)), 1.minute.fromNow))
+            _ <- memory.getAll(List(key, Store.Key("b", None), Store.Key("c", None)))
+          yield ()
+        }
+      }
+      .map { metrics =>
+        val operations = MetricsProbe.counterPoints(metrics, "lobster_store_operation_number")
+        assert(operations.forall(p => attr(p, "remote.name") == "shared" && attr(p, "strategy") == "memory"))
+        assertEquals(
+          operations
+            .map(p =>
+              (
+                attr(p, "method"),
+                attr(p, "operation"),
+                attr(p, "outcome"),
+                p.attributes.getOrElse("reason", ""),
+                p.value
+              )
+            )
+            .toSet,
+          Set(
+            ("a", "get", "hit", "", 1L),
+            ("b", "get", "miss", "not_returned", 1L),
+            ("c", "get", "miss", "not_returned", 1L),
+            ("a", "set", "success", "", 1L),
+            ("a", "set", "skipped", "expired", 1L),
+            ("a", "set", "skipped", "capacity", 1L)
+          )
+        )
+        val points = MetricsProbe.histogramPoints(metrics, "lobster_store_operation_duration")
+        assert(points.forall(_.attributes.keySet == Set("remote.name", "strategy", "operation", "outcome")))
+        assertEquals(
+          points.map(p => (attr(p, "operation"), attr(p, "outcome"), p.value)).toSet,
+          Set(("get", "hit", 1L), ("get", "miss", 2L), ("set", "success", 1L), ("set", "skipped", 2L))
+        )
+      }
+  }
+
   test("cache hits and misses are counted per method") {
     val cacheDesc = StoreStrategyDesc.Memory(maxBytes = 64L * 1024L)
     val warm      = batchOf(List("method_a", "method_b"))
@@ -240,7 +304,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
     MetricsProbe
       .collect { meter =>
-        Memory.resource(cacheDesc).map(Store(_)).use { cache =>
+        Memory.resource(cacheDesc).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
             Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
@@ -274,7 +338,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
     MetricsProbe
       .collect { meter =>
-        Memory.resource(cacheDesc).map(Store(_)).use { cache =>
+        Memory.resource(cacheDesc).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = CachedTest.CountingPerRequestMock(AtomicInteger(0))
             Cached.resource(inner, cache, 60.seconds, "cache", instruments).use { cached =>
@@ -311,7 +375,7 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
         meter   <- testkit.meterProvider.get("test")
         started <- cats.effect.Deferred[IO, Unit]
         release <- cats.effect.Deferred[IO, Unit]
-        _       <- Memory.resource(cacheDesc).map(Store(_)).use { cache =>
+        _       <- Memory.resource(cacheDesc).use { cache =>
           Instruments.init(meter).flatMap { instruments =>
             val inner = new Remote:
               override def apply(req: RPCRequest): ResponseStream = TestStream:

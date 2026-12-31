@@ -16,20 +16,34 @@ import java.time.Duration
 import lobster.desc.StoreStrategyDesc
 import lobster.remotes.Store.Entry
 import lobster.remotes.Store.Key
+import lobster.remotes.StoreInstruments.Result
+import org.typelevel.otel4s.Attribute
+import org.typelevel.otel4s.Attributes
+import org.typelevel.otel4s.metrics.Meter
 
-final class Memory private (entries: Cache[Key, Memory.Expiring], capacity: Long) extends StoreStrategy:
+final class Memory private (entries: Cache[Key, Memory.Expiring], capacity: Long, metrics: StoreInstruments)
+    extends StoreStrategy:
   val healthCheck: Check = Check.always
 
   def getAll(keys: List[Key]): IO[Map[Key, Entry]] =
-    IO.delay(keys.iterator.flatMap(key => Option(entries.getIfPresent(key)).map(key -> _.entry)).toMap)
+    metrics.read(keys)(
+      IO.delay(keys.iterator.flatMap(key => Option(entries.getIfPresent(key)).map(key -> _.entry)).toMap)
+    )
 
-  def put(key: Key, response: StoredResponse): IO[Unit] = IO.delay {
-    val ttl = response.expiry.timeLeft.toNanos
-    if ttl > 0 then
-      val weight = Memory.weight(key, response.entry)
-      if weight <= capacity && weight <= Int.MaxValue then
-        entries.put(key, Memory.Expiring(response.entry, Duration.ofNanos(ttl), weight.toInt))
-  }
+  def put(key: Key, response: => StoredResponse): IO[Unit] =
+    metrics.startWrite(key.method).flatMap { write =>
+      write(IO.delay {
+        val stored = response
+        val ttl    = stored.expiry.timeLeft.toNanos
+        if ttl <= 0 then Result.Expired
+        else
+          val weight = Memory.weight(key, stored.entry)
+          if weight > capacity || weight > Int.MaxValue then Result.Capacity
+          else
+            entries.put(key, Memory.Expiring(stored.entry, Duration.ofNanos(ttl), weight.toInt))
+            Result.Stored
+      })
+    }
 
 object Memory:
   private final case class Expiring(entry: Entry, ttl: Duration, weight: Int)
@@ -41,10 +55,19 @@ object Memory:
   private val weigher: Weigher[Key, Expiring] = (_, value) => value.weight
   private val expiry: Expiry[Key, Expiring]   = Expiry.writing((_, value) => value.ttl)
 
-  def resource(desc: StoreStrategyDesc.Memory, ticker: Ticker = Ticker.systemTicker()): Resource[IO, Memory] =
-    Resource.eval(IO.delay(make(desc, ticker)))
+  def resource(
+      desc: StoreStrategyDesc.Memory,
+      ticker: Ticker = Ticker.systemTicker(),
+      name: String = "memory",
+      meter: Meter[IO] = Meter.noop[IO]
+  ): Resource[IO, Memory] =
+    val tags = Attributes(Attribute("remote.name", name), Attribute("strategy", "memory"))
+    Resource.eval(StoreInstruments.init(meter, tags).map(metrics => build(desc, ticker, metrics)))
 
   def make(desc: StoreStrategyDesc.Memory, ticker: Ticker = Ticker.systemTicker()): Memory =
+    build(desc, ticker, StoreInstruments.noop)
+
+  private def build(desc: StoreStrategyDesc.Memory, ticker: Ticker, metrics: StoreInstruments): Memory =
     Memory(
       Caffeine
         .newBuilder()
@@ -53,5 +76,6 @@ object Memory:
         .maximumWeight(desc.maxBytes)
         .weigher(weigher)
         .build[Key, Expiring](),
-      desc.maxBytes
+      desc.maxBytes,
+      metrics
     )
