@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,6 +96,52 @@ func TestDirectEndpoint(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("expected only the valid request upstream, got %d calls", calls.Load())
+	}
+}
+
+func TestUpstreamReuseAcrossBursts(t *testing.T) {
+	const concurrency = 16
+	var peers sync.Map
+	var opened atomic.Int32
+	arrived := make(chan struct{}, concurrency)
+	release := make(chan struct{}, concurrency)
+	url := startProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, seen := peers.LoadOrStore(r.RemoteAddr, true); !seen {
+			opened.Add(1)
+		}
+		arrived <- struct{}{}
+		select {
+		case <-release:
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":"0x1"}`)
+		case <-r.Context().Done():
+		}
+	}, func(http.ResponseWriter, *http.Request) { t.Error("unexpected archive request") })
+	s := workload("small", "eth_blockNumber")
+	for range 5 {
+		done := make(chan error, concurrency)
+		for range concurrency {
+			go func() { done <- s.send(url, new(bytes.Buffer)) }()
+		}
+		for range concurrency {
+			select {
+			case <-arrived:
+			case err := <-done:
+				t.Fatalf("request ended before all clients arrived: %v", err)
+			case <-time.After(4 * time.Second):
+				t.Fatal("upstream burst did not reach full concurrency")
+			}
+		}
+		for range concurrency {
+			release <- struct{}{}
+		}
+		for range concurrency {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if n := opened.Load(); n > concurrency {
+		t.Fatalf("opened %d upstream connections for %d persistent clients", n, concurrency)
 	}
 }
 

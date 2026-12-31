@@ -193,6 +193,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, toml.Error, ConfigError } 
         }
         let client = http.ClientReactorConfig {
             allow_http: true, allow_private_ips: true, read_chunk_bytes: 65536,
+            // A single reactor can receive the whole burst on a reuseport listener.
+            // Let one origin use the existing idle pool without growing its total.
+            max_idle_per_host: http.CLIENT_REACTOR_DEFAULT_IDLE_TOTAL,
             max_stream_body_bytes: .Some(RESPONSE_LIMIT),
         }
         let turns = new_turns(cfg)
