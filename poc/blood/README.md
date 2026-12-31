@@ -6,13 +6,15 @@ This experiment compares three HTTP proxies on one machine. It uses the Scala ap
 
 The [sandbox run](sandbox.md) uses the saturation workload from the [Rust study](https://github.com/LedgerHQ/lobster/pull/454). All three proxies use one direct endpoint and the same mock node. The Rust repository contains a separate `bench.rs` program. The published saturation table used `bench.js` on the sandbox.
 
-For 1 MiB responses, Rust handled 6,579 requests/s, Blood 5,378 and Scala 3,901. Blood had the highest p99 for this workload and for `mixed`. The [sandbox report](sandbox.md) separates the new comparison from the earlier run with a synchronous handler. Both runs use the same k6 script. The `mixed` scenario selects a request type at random. All calls still go to one endpoint.
+For 1 MiB responses, Rust handled 6,337 requests/s, Blood 5,114 and Scala 3,752. Blood had the highest throughput for `batch10` and `mixed` in this run. Rust had the lowest p99 in all five scenarios. The `mixed` scenario selects a request type at random. All calls still go to one endpoint. The [sandbox report](sandbox.md) includes earlier builds and the memory cost of the changes.
 
 ## Proxy behavior
 
 At startup, [config.blood](src/config.blood) resolves named TOML references into a graph. It rejects cycles and missing references. Frontends select a root by HTTP path. Each switch selects a child by exact JSON-RPC method. All reactors share the weighted round robin counters.
 
-The [server](src/main.blood) uses up to 16 HTTP reactors on one loopback port (`SO_REUSEPORT`). Each reactor owns its sockets and its own upstream connection pool. [Request handling](src/rpc.blood) validates the complete request before dispatch. It groups calls by endpoint and returns `-32601` with the original ID for each denied call.
+The [server](src/main.blood) uses up to 32 HTTP reactors on one loopback port (`SO_REUSEPORT`). The CPU count and available task carriers limit the reactor count. The package uses `std.os.Libc` for the CPU count. Each reactor owns its sockets and its upstream connection pool. One host can use all 64 idle slots in that pool.
+
+[Request handling](src/rpc.blood) validates the complete request before dispatch. If the frontend points directly to an endpoint, the proxy forwards the original body and skips the balancer lock. Otherwise, it groups calls by endpoint and returns `-32601` with the original ID for each denied call.
 
 ```text
 POST → parse → route
@@ -23,9 +25,11 @@ POST → parse → route
 
 For one endpoint, the reactor reads more upstream data as the downstream queue drains. This path supports HTTP/1.1 keep-alive. The [Blood gateway example](https://github.com/anomalyco/blood/tree/v0.0.26/examples/llm-gateway) also uses `PipeLane.Live`. We return `Outcome.Pipe` on the reactor because worker responses close the connection in Blood 0.0.26.
 
+The reactor requests chunks of up to 64 KiB. [CaptureReads](src/owned.blood) moves each upstream buffer to a map on that reactor. `pipe_chunk` takes the buffer by flight ID and checks the bytes in place. The next reactor step clears any buffers that a closed connection left behind. This avoids a copy between the two hooks. The HTTP library still copies bytes into HTTP frames.
+
 For a [split batch](src/split.blood), up to four workers read the upstream responses in parallel. The queue holds 128 jobs. If the queue cannot accept all groups, the proxy returns 503. Each group has room for two 32 KiB chunks in its channel.
 
-The first group with data can start immediately. The proxy finishes that group before it sends another. This preserves whole objects but can delay ready replies behind a slow group. `Pull` closes the client connection after the response.
+Each worker records the object boundaries in each chunk. The proxy can keep one additional chunk per group while it sends the objects. After each complete object, the proxy checks the other groups in turn. A partial object keeps its place until its closing brace arrives. A slow backend can still delay other groups during that interval. The proxy copies partial ranges and reuses whole buffers where possible. `Pull` closes the client connection after the response.
 
 The [decoder](src/response.blood) tracks nesting, quoted strings and escapes across reads. It checks the version, result or error field, and IDs. It compares IDs as raw JSON tokens. It treats nested payloads as opaque and does not validate their full JSON grammar.
 
@@ -90,7 +94,9 @@ go run bench.go -- ./lobster-blood
 
 ## What the macOS harness measures
 
-The separate [network tests](stream_test.go) hold the last bytes upstream until the client receives a fragment. For a split batch, the first backend also waits for the second request. The tests check for truncation and duplicate submissions.
+The separate [network tests](stream_test.go) hold the last bytes upstream until the client receives a fragment. `TestMergeBetweenObjects` makes backend A pause after object 1. Only after the client receives object 2 from backend B can A send object 3. The tests also cover direct requests, truncation and duplicate submissions.
+
+`TestUpstreamReuseAcrossBursts` sends five waves of 16 simultaneous requests. On macOS, the previous pool limit caused 48 upstream connections and exhausted local ports under sustained load. The current proxy reuses the first 16 connections across all five waves. The full macOS harness checked 1,074,618 responses across 12 measurements with this build.
 
 The Go harness starts two mock nodes and a separate proxy process. Each proxy reads the same TOML topology with fresh local ports. The archive node accepts only `eth_getLogs`. The other node accepts `eth_blockNumber` and `eth_call`. A mixed batch checks both routes before measurement.
 
