@@ -113,11 +113,17 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
 
     MetricsProbe
       .collect { meter =>
-        Instruments.init(meter).flatMap { instruments =>
-          Instrumented("/", Layer.Frontend, instruments, ErrorThenOkRemote)(req).compile.drain
-        }
+        for
+          instruments <- Instruments.init(meter)
+          seen        <- IO.ref(List.empty[ResponseStream.Completion])
+          remote: Remote = Instrumented("/", Layer.Frontend, instruments, ErrorThenOkRemote)
+          _      <- remote.applyObserved(req)(event => seen.update(event :: _)).drain
+          events <- seen.get
+        yield assertEquals(events.reverse.map(_.isInstanceOf[ResponseStream.Completion.Success]), List(false, true))
       }
       .map { metrics =>
+        val calls = MetricsProbe.counterPoints(metrics, "lobster_remote_request_number")
+        assertEquals(countByMethod(calls), Map("failing_method" -> 1L, "eth_blockNumber" -> 1L))
         val sums = MetricsProbe.histogramSums(metrics, "lobster_remote_response_bytes")
         assertEquals(sumByMethod(sums), Map("eth_blockNumber" -> jsonRespBytes(RequestID.Num(2), 1).length.toLong))
       }

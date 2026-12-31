@@ -121,8 +121,6 @@ object LobsterServer {
         )
       )
 
-  // Invariant: when DEBUG is off, only `ResponseFrame.ErrorBodyEnd` can log (WARN).
-  // `tapLogResponseChunk` relies on this to skip per-frame IO allocation on the happy path.
   private def idOrZero(ctx: IDContext.Final): RequestID = ctx match
     case f: IDContext.Found => f.value
     case IDContext.Absent   => RequestID.Num(0)
@@ -321,9 +319,8 @@ object LobsterServer {
                 )
               else
                 val rpcReq = RPCRequest(wireBody, req.params, userAgent)
-                val body   = frontend
-                  .remote(rpcReq)
-                  .observeCompleted(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
+                val body   = frontend.remote
+                  .applyObserved(rpcReq)(logResponse(uri, rpcReq, frontend.logMethodPattern, userAgent))
                   .recoverBetweenObjects(request)((e, pending) =>
                     onErrorEmitFailure(uri, request, userAgent, pending)(e)
                   )
@@ -408,9 +405,8 @@ object LobsterServer {
       case ClientMessage.Request(body) =>
         Deferred[IO, Unit].flatMap { written =>
           val rpcReq   = RPCRequest(WireBody.Built(body), metadata, userAgent, Transport.Ws(session, written))
-          val response = frontend
-            .remote(rpcReq)
-            .observeCompleted(logResponse(path, rpcReq, frontend.logMethodPattern, userAgent))
+          val response = frontend.remote
+            .applyObserved(rpcReq)(logResponse(path, rpcReq, frontend.logMethodPattern, userAgent))
             .encode(Shape.Single)
             .through(wsMessage)
           val failure = (e: Throwable) =>

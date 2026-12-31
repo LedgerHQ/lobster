@@ -47,15 +47,20 @@ case class Instrumented(name: String, layer: Layer, instruments: Instruments, do
     val attrs = Attributes(Attribute("remote.name", name), Attribute("layer", layer.value), Instrumented.successFalse)
     (req, id) => instruments.requestCount.inc(attrs + methodAttribute(req, id))
 
+  private def record(req: RPCRequest): Completion => IO[Unit] = {
+    case Completion.Success(ctx: IDContext.Found, bytes) => recordSuccess(req, ctx.value, bytes)
+    case Completion.Success(IDContext.Absent, _)         => IO.unit
+    case Completion.Failure(ctx: IDContext.Found, _)     => recordError(req, ctx.value)
+    case Completion.Failure(IDContext.Absent, _)         => recordError(req, RequestID.Num(0))
+  }
+
+  private def batch(req: RPCRequest): Resource[IO, Unit] = Resource.eval(recordIncoming(req)) *> recordBatch
+
   def apply(req: RPCRequest): ResponseStream =
-    (Resource.eval(recordIncoming(req)) *> recordBatch).respond { _ =>
-      downstream(req).observeCompleted {
-        case Completion.Success(ctx: IDContext.Found, bytes) => recordSuccess(req, ctx.value, bytes)
-        case Completion.Success(IDContext.Absent, _)         => IO.unit
-        case Completion.Failure(ctx: IDContext.Found, _)     => recordError(req, ctx.value)
-        case Completion.Failure(IDContext.Absent, _)         => recordError(req, RequestID.Num(0))
-      }
-    }
+    batch(req).respond(_ => downstream(req).observeCompleted(record(req)))
+
+  override private[lobster] def applyObserved(req: RPCRequest)(observe: Completion => IO[Unit]): ResponseStream =
+    batch(req).respond(_ => downstream(req).observeCompleted(record(req), observe))
 
   override def healthCheck: Check = downstream.healthCheck
 

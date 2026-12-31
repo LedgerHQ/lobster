@@ -103,7 +103,7 @@ object ResponseStream:
     override def valid: Boolean = super.valid && bytes(0) == '{' && bytes(bodySize - 1) == '}'
 
     protected def replayWith(header: ResponseFrame.Header, ctx: IDContext.Found): ResponseStream =
-      Stream.emit(header) ++ Stream.emit(ResponseFrame.BodyEnd(bytes.drop(1), ctx))
+      Stream.chunk(Chunk(header, ResponseFrame.BodyEnd(bytes.drop(1), ctx)))
 
   def concat(all: List[ResponseStream]): ResponseStream = Stream.emits(all).flatMap(checked)
 
@@ -168,6 +168,13 @@ object ResponseStream:
     def completions: Stream[IO, Completion] = events(completionBatches(checked(self)))
 
     def observeCompleted(f: Completion => IO[Unit]): ResponseStream = tapEvents(completionBatches(self))(f)
+
+    // Equivalent to chaining two observers, with one pass over the frames.
+    private[lobster] def observeCompleted(
+        first: Completion => IO[Unit],
+        second: Completion => IO[Unit]
+    ): ResponseStream =
+      tapEvents(completionBatches(self))(first, Some(second))
 
     def collectSuccessful(limit: Long): Stream[IO, Collected] = events(successfulBatches(self, limit))
 
@@ -333,17 +340,32 @@ object ResponseStream:
   private def events[A](batches: Stream[IO, Batch[A]]): Stream[IO, A] =
     batches.flatMap(b => Stream.emits(b.events).map(_.value))
 
-  private def tapEvents[A](batches: Stream[IO, Batch[A]])(f: A => IO[Unit]): ResponseStream =
+  private def tapEvents[A](batches: Stream[IO, Batch[A]])(
+      f: A => IO[Unit],
+      after: Option[A => IO[Unit]] = None
+  ): ResponseStream =
     batches.flatMap { batch =>
-      // Keep the original chunk on success. A later observer cannot retract a completed prefix.
-      def run(rest: List[Event[A]], committed: Int): Pull[IO, ResponseFrame, Unit] = rest match
-        case Nil           => Pull.output(batch.chunk)
-        case event :: tail =>
-          Pull.eval(IO.defer(f(event.value)).attempt).flatMap {
-            case Right(_) => run(tail, event.end)
-            case Left(e)  => Pull.output(batch.chunk.take(committed)) >> Pull.raiseError[IO](e)
-          }
-      run(batch.events, 0).stream
+      def emit(end: Int): Pull[IO, ResponseFrame, Unit] =
+        Pull.output(if end == batch.chunk.size then batch.chunk else batch.chunk.take(end))
+
+      // An observer sees the entire chunk before the next one, or only the committed prefix on failure.
+      def run(observer: A => IO[Unit], end: Int)(
+          done: Int => Pull[IO, ResponseFrame, Unit]
+      ): Pull[IO, ResponseFrame, Unit] =
+        def loop(rest: List[Event[A]], committed: Int): Pull[IO, ResponseFrame, Unit] = rest match
+          case event :: tail if event.end <= end =>
+            Pull.eval(IO.defer(observer(event.value)).attempt).flatMap {
+              case Right(_) => loop(tail, event.end)
+              case Left(e)  => done(committed) >> Pull.raiseError[IO](e)
+            }
+          case _ => done(end)
+        loop(batch.events, 0)
+
+      run(f, batch.chunk.size) { end =>
+        after match
+          case Some(second) => run(second, end)(emit)
+          case None         => emit(end)
+      }.stream
     }
 
   // Observers can discard a broken prefix on a new header. Writers cannot retract bytes already sent.

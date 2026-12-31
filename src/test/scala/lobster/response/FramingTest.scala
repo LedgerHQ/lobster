@@ -104,6 +104,30 @@ class FramingTest extends munit.CatsEffectSuite:
     }
   }
 
+  test("shared completion tracking preserves observer order and committed prefixes at every split") {
+    val error  = ResponseFrame.lobsterErrorResponse(id, JrpcErrors.internalError("second"))
+    val frames = List(head, end, error, end)
+    val boom   = new IllegalStateException("observer")
+    type Observer = ResponseStream.Completion => IO[Unit]
+    (0 to frames.size).toList.traverse_ { at =>
+      val input = TestStream(Stream.emits(frames.take(at)) ++ Stream.emits(frames.drop(at)))
+      List(None, Some("metrics"), Some("logs")).traverse_ { failure =>
+        def run(attach: (Observer, Observer) => ResponseStream) =
+          IO.ref(List.empty[(String, ResponseStream.Completion)]).flatMap { seen =>
+            def observer(name: String): Observer = event =>
+              seen.update(_ :+ (name -> event)) *>
+                IO.raiseWhen(failure.contains(name) && event.isInstanceOf[ResponseStream.Completion.Failure])(boom)
+            val response = attach(observer("metrics"), observer("logs"))
+            TestStream.inspect(response).attempt.compile.toList.product(seen.get)
+          }
+        for
+          chained <- run((a, b) => input.observeCompleted(a).observeCompleted(b))
+          shared  <- run((a, b) => input.observeCompleted(a, b))
+        yield assertEquals(shared, chained, s"split at $at, failure: $failure")
+      }
+    }
+  }
+
   test("a decoded response can be reused after stopping mid-string and merged with itself") {
     val json          = """{"jsonrpc":"2.0","id":1,"result":"hello"}"""
     val (first, last) = json.splitAt(json.indexOf("llo"))
@@ -170,6 +194,16 @@ class FramingTest extends munit.CatsEffectSuite:
     }
   }
 
+  test("a materialized hit emits the ID and the shared body in one frame chunk") {
+    val replay = ResponseStream.Materialized(Chunk.array(stored)).replay(id)
+    TestStream.inspect(replay).chunks.compile.toList.map { chunks =>
+      assertEquals(chunks.map(_.size), List(2))
+      assert(chunks.head(0).isInstanceOf[ResponseFrame.Header])
+      assert(chunks.head(1).isInstanceOf[ResponseFrame.BodyEnd])
+      assert(chunks.head(1).bytes.toArraySlice.values eq stored)
+    }
+  }
+
   test("a replay interrupted after the prefix cannot count as a successful response") {
     val hit       = ResponseStream.Materialized(Chunk.array(stored), Some("node"))
     val replay    = hit.replay(RequestID.Num(99))
@@ -188,15 +222,19 @@ class FramingTest extends munit.CatsEffectSuite:
   }
 
   test("batch replay shares the same stored bytes after each ID") {
-    val hit   = ResponseStream.Materialized(Chunk.array(stored))
-    val batch =
-      hit.replay(id).replayForDuplicates(id, List(RequestID.Num(99)), ResponseBufferLimit.default)(ResponseStream.empty)
-    batch.encode(Shape.Multiple).compile.toList.map { parts =>
-      val shared = parts.map(_.toArraySlice).filter(_.values eq stored)
-      assertEquals(shared.map(_.size), List(stored.length - 1, stored.length - 1))
-      val original = """{"id":1,"jsonrpc":"2.0","result":42}"""
-      val changed  = original.replace("\"id\":1", "\"id\":99")
-      assertEquals(new String(Chunk.concat(parts).toArray, "UTF-8"), s"[$original,$changed]")
+    val hit        = ResponseStream.Materialized(Chunk.array(stored))
+    val other      = RequestID.Num(99)
+    val hits       = ResponseStream.concat(List(hit.replay(id), hit.replay(other)))
+    val duplicates =
+      hit.replay(id).replayForDuplicates(id, List(other), ResponseBufferLimit.default)(ResponseStream.empty)
+    List(hits, duplicates).traverse_ { batch =>
+      batch.encode(Shape.Multiple).compile.toList.map { parts =>
+        val shared = parts.map(_.toArraySlice).filter(_.values eq stored)
+        assertEquals(shared.map(_.size), List(stored.length - 1, stored.length - 1))
+        val original = """{"id":1,"jsonrpc":"2.0","result":42}"""
+        val changed  = original.replace("\"id\":1", "\"id\":99")
+        assertEquals(new String(Chunk.concat(parts).toArray, "UTF-8"), s"[$original,$changed]")
+      }
     }
   }
 
