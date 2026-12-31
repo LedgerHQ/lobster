@@ -11,6 +11,7 @@ import lobster.desc.StoreDesc
 import lobster.desc.StoreStrategyDesc
 import lobster.desc.TopologyDesc
 import lobster.remotes.Memory
+import lobster.remotes.Postgresql
 import lobster.remotes.StoreBackpressure
 import lobster.remotes.StoreStrategy
 import org.http4s.Uri
@@ -32,9 +33,10 @@ final case class ResolvedFrontends(
 class MultiInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default) {
 
   private def buildStore(name: String, desc: StoreDesc): Resource[IO, StoreStrategy] =
-    Resource.eval(StoreBackpressure.make(desc.backpressure)).flatMap { limit =>
+    Resource.eval(StoreBackpressure.make(desc.backpressure)).flatMap[StoreStrategy] { limit =>
       desc.strategy match
-        case d: StoreStrategyDesc.Memory => Memory.resource(d, name = name, meter = meter, backpressure = limit)
+        case d: StoreStrategyDesc.Memory     => Memory.resource(d, name = name, meter = meter, backpressure = limit)
+        case d: StoreStrategyDesc.Postgresql => Postgresql.resource(name, d, bufferLimit, meter, limit)
     }
 
   def run(desc: TopologyDesc): Eff[ResolvedFrontends] =

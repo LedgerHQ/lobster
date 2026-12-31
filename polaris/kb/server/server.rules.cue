@@ -48,6 +48,7 @@ serverChecks: {
 		"lobster_remote_cache_hit_number",
 		"lobster_store_operation_number",
 		"lobster_store_operation_duration",
+		"lobster_store_postgresql_pending_bytes",
 		"lobster_backpressure_rejected_number",
 		"lobster_backpressure_tokens_available",
 		"lobster_remote_http_ttfb",

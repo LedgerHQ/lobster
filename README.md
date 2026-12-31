@@ -16,7 +16,7 @@ SPDX-License-Identifier: Apache-2.0
 - **⚖️ Load Balancing**: Balance load across multiple backends with weighted round-robin.
 - **🔄 Failover**: Switch backends on health failures (`FallBack`) or JSON-RPC errors (`JrpcFailover`).
 - **📝 Method Rewriting and Filtering**: Rewrite method names and allow or deny methods with regex patterns.
-- **⚡ Caching, Coalescing, and Backpressure**: Cache responses in Caffeine, deduplicate identical in-flight HTTP calls, and enforce token-bucket rate limits.
+- **⚡ Caching, Coalescing, and Backpressure**: Cache responses in memory or PostgreSQL, deduplicate identical in-flight HTTP calls, and enforce token-bucket rate limits.
 - **🔌 HTTP and WebSocket**: Proxy HTTP single or batch requests and WebSocket subscriptions.
 - **🏥 Health Checks**: Probe backends periodically over HTTP, JSON-RPC, or WebSocket.
 - **📊 Observability**: Export OpenTelemetry metrics and structured JSON logs.
@@ -413,7 +413,7 @@ node = { type = "HttpEndpoint", name = "node", uri = "http://node:8545" }
 cached_node = { type = "Cache", name = "cached_node", remote = "node", store = "memory", ttl = "60s" }
 ```
 
-**Migration:** Move each store from `remote.backends` to `remote.stores`. Use its former `name` as the table key.
+**Migration:** Move each store from `remote.backends` to `remote.stores`. Use its former `name` as the table key to preserve the PostgreSQL namespace.
 Remove the `name` and `type` fields from the store. Remove direct routes to the store.
 If the new key differs from the old backend key, update every `Cache.store` reference to that store.
 For example, `[remote.backends.mem]` with `name = "shared-memory"` becomes `[remote.stores.shared-memory]`.
@@ -449,6 +449,73 @@ Each write uses one slot until it finishes. Without this field, only the limits 
 
 If all slots are busy, `Cache` sends the request upstream immediately and skips writes until a slot becomes available.
 The client receives the upstream response. The store reports `outcome=skipped` and `reason=concurrency` in `lobster_store_operation_number`.
+
+##### Shared PostgreSQL store
+
+To share responses across instances, use the same table, `network`, and store name.
+Use a different `network` for each chain.
+
+Create the table and index before you enable the store. Grant the Lobster role `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the table.
+
+```sql
+CREATE UNLOGGED TABLE lobster_cache (
+  key        TEXT PRIMARY KEY,
+  value      BYTEA NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX ON lobster_cache (expires_at);
+```
+
+An unlogged table loses its contents after a database crash. Use a regular table if you need replication.
+
+If your table has separate ID or upstream columns, create a new table with the schema shown above.
+Set `table` to the new name on each upgraded instance. Keep the old table until all older instances stop.
+The new cache starts empty.
+
+Each cache entry occupies one row. The `BYTEA` column `value` contains a binary header and the complete response without the top-level `id`.
+The header records the format version, body size, Lobster version, Git SHA, and optional upstream name.
+Cache format 2 has no ID offsets. Entries from format 1 count as cache misses.
+
+One query reads the distinct keys in a batch. Lobster loads each hit into memory before it sends the response.
+The store releases the connection and the concurrency slot before the client consumes the body.
+Slow clients can therefore retain large responses in memory after the slot becomes available.
+
+Different builds can share entries with the same format version.
+If Lobster cannot read the header or does not support the format version, it treats that entry as a cache miss.
+
+Set `DATABASE_URI` to a PostgreSQL URI such as `postgresql://lobster@db.example.com:5432/lobster?sslmode=require`.
+Set `store = "db"` on your `Cache`. See [the complete example](config/shared-cache.cue) for method routing.
+
+```toml
+[remote.stores.db]
+backpressure = { maxConcurrent = 8 }
+
+[remote.stores.db.strategy]
+type = "Postgresql"
+connectionUri = "${DATABASE_URI}"
+network = "evm:1"
+table = "lobster_cache"
+maxConns = 8
+readTimeout = "300ms"
+writeTimeout = "2s"
+```
+
+Each store has its own pool of up to `maxConns` connections per instance. Lobster starts even if PostgreSQL is unavailable.
+The `maxConcurrent` limit includes queued writes and operations that wait for a connection.
+Each operation keeps its slot until the database call finishes or cancellation completes.
+The store checks table access every five seconds. Until the check succeeds, `Cache` sends requests upstream.
+
+- If the lookup exceeds `readTimeout`, `Cache` sends the calls upstream.
+  Each batch can return up to 16 MiB of encoded values, including headers.
+  The first hit alone can exceed this limit, up to 64 MiB. Each JSON body must fit `maxResponseBufferBytes`.
+- Writes run in the background. The queue and connection wait count toward `writeTimeout` and `ttl`.
+  The store uses the database time from its last health check to calculate the expiration timestamp. Probe latency can shorten the TTL.
+  Each store reserves up to 64 MiB for pending writes, including keys and encoded values. It skips writes that exceed this budget.
+- Every five minutes, the store removes expired rows in batches of 10,000 for up to 30 seconds.
+  The table has no size limit. Monitor disk usage.
+
+To measure cache hits with one or eight clients, run `sbt 'Test/runMain lobster.remotes.PostgresqlReadBenchmark'`.
+The benchmark uses local PostgreSQL and measures latency at the HTTP body encoder, allocations, and heap usage under load. It excludes network delivery.
 
 #### Backpressure
 
@@ -540,20 +607,23 @@ Each metric counts one thing only. Per-method traffic is a sum of disjoint parts
 
 #### Store metrics
 
-`lobster_store_*` metrics identify the store by `remote.name` and `strategy` (`memory`).
+`lobster_store_*` metrics identify the store by `remote.name` and `strategy` (`memory` or `postgresql`). PostgreSQL also adds `network`.
 These metrics count operations that reach the storage strategy. The cache counter describes the calls that reach `Cache`.
 
 | Metric | Type | Meaning |
 |--------|------|---------|
 | `lobster_store_operation_number` | counter | One `get` per distinct key in a batch or one `set` per finished write attempt |
-| `lobster_store_operation_duration` | histogram | Seconds per operation. Each key in a batch has the same duration. |
+| `lobster_store_operation_duration` | histogram | Seconds per operation, including queue and connection wait. Each key in a batch has the same duration. |
+| `lobster_store_postgresql_pending_bytes` | gauge | Bytes reserved for queued and active writes, up to 64 MiB per store in each process |
 
 The counter and histogram include `operation` (`get` or `set`) and `outcome`. Only the counter includes `method` and the optional `reason`:
 
 - `get`: `hit` or `miss`. A miss means the strategy omitted the key (`not_returned`) or returned an invalid entry (`invalid`).
-- `set`: `success` after the store accepts the entry.
+  PostgreSQL can omit keys when a batch reaches the read limit.
+- `set`: `success` after the store accepts the entry. PostgreSQL reports success only after the SQL statement writes a row.
 - `skipped`: all slots were busy (`concurrency`), the entry was `invalid` or `expired`, or the write exceeded `capacity`.
-- `error`: the operation failed (`other`). A canceled operation reports `canceled`.
+  PostgreSQL also skips operations if the store is `unhealthy`. It reports headers larger than 64 KiB as `invalid`.
+- `error`: `timeout`, `sql`, or `other`. A canceled operation reports `canceled`.
 
 For the store hit ratio, divide `get` hits by `get` hits plus misses.
 Store operations do not contribute to `lobster_remote_request_number`.

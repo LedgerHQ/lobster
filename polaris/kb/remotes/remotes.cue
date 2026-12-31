@@ -231,7 +231,7 @@ remoteGuides: {
 			`Cache` reads a batch from `store` and sends only the misses to `remote`.
 			The `store` field names a store in `remote.stores`. Only caches can use stores.
 			The key includes the method, parameters, and query metadata. The cache reuses the response bytes with each caller's ID.
-			`Memory` keeps entries in one process.
+			`Memory` keeps entries in one process. `Postgresql` shares them across instances with the same table, network, and store name.
 			The optional `backpressure.maxConcurrent` limit applies to all caches that use the store in one process.
 			Each batch read and each write uses one slot. If all slots are busy, the cache sends requests upstream and skips writes.
 			Caches that reference the same store share responses. The cache that writes a response sets its expiration time with `ttl`.
@@ -257,7 +257,7 @@ remoteGuides: {
 			strategy = { type = "Memory", maxBytes = 67108864 }
 			backpressure = { maxConcurrent = 64 }
 			"""
-		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/response/FlightRouter.scala", "src/main/scala/lobster/remotes/store/StoreStrategy.scala", "src/main/scala/lobster/remotes/store/Memory.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
+		about:      ["src/main/scala/lobster/remotes/Cached.scala", "src/main/scala/lobster/core/Singleflight.scala", "src/main/scala/lobster/response/FlightRouter.scala", "src/main/scala/lobster/remotes/store/StoreStrategy.scala", "src/main/scala/lobster/remotes/store/Memory.scala", "src/main/scala/lobster/remotes/store/Postgresql.scala", "src/test/scala/lobster/remotes/CachedTest.scala"]
 		reviewedAt: "2026-12-31"
 	}
 
