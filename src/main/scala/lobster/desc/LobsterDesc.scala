@@ -19,7 +19,6 @@ final case class LobsterDesc(
     telemetry: Telemetry.Enabled = Telemetry.Enabled.Yes,
     telemetryServiceName: Option[String] = None, // Only used for load testing
     parsing: ParserMode = ParserMode.Strict,
-    tempFfPreserveRequestIdType: Boolean = true,
     maxIncomingBatchSize: Int = 1000,
     maxResponseBufferBytes: ResponseBufferLimit = ResponseBufferLimit.default,
     userAgents: List[UserAgentDesc] = Nil,

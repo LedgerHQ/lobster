@@ -46,10 +46,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
       else IO.raiseError(e)
     }
 
-  private def setup: cats.effect.Resource[IO, (org.http4s.client.Client[IO], Port, Int)] =
-    setupWith(tempFfPreserveRequestIdType = true)
-
-  private def setupWith(tempFfPreserveRequestIdType: Boolean) = {
+  private def setup = {
     val fakeNodePort = portNumber.getAndIncrement()
     val adminPort    = Port.fromInt(portNumber.getAndIncrement()).get
     val lobsterPort  = Port.fromInt(portNumber.getAndIncrement()).get
@@ -61,8 +58,7 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
             remote = proxy(fakeNodePort),
             port = lobsterPort,
             adminPort = adminPort,
-            telemetry = Telemetry.Enabled.No,
-            tempFfPreserveRequestIdType = tempFfPreserveRequestIdType
+            telemetry = Telemetry.Enabled.No
           )
         )
         .background
@@ -139,26 +135,6 @@ class ProxyIntegrationTest extends munit.CatsEffectSuite {
           IO {
             assertEquals(json.hcursor.get[String]("result"), Right("ok"))
             assertEquals(json.hcursor.downField("id").focus, Some(Json.fromString("522")))
-          }
-        }
-      }
-  }
-
-  test("coerces numeric string id to number over HTTP when tempFfPreserveRequestIdType is false") {
-    setupWith(tempFfPreserveRequestIdType = false).use: (client, lobsterPort, _) =>
-      val body = Json.obj(
-        "jsonrpc" -> "2.0".asJson,
-        "id"      -> "522".asJson,
-        "method"  -> "getBalance".asJson,
-        "params"  -> List(200).asJson
-      )
-      val r = Request[IO](uri = Uri.unsafeFromString(s"http://localhost:$lobsterPort"), method = Method.POST)
-        .withEntity(body)
-      client.run(r).use { response =>
-        response.as[Json].flatMap { json =>
-          IO {
-            assertEquals(json.hcursor.get[String]("result"), Right("ok"))
-            assertEquals(json.hcursor.downField("id").focus, Some(Json.fromInt(522)))
           }
         }
       }

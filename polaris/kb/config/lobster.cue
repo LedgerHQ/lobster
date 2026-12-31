@@ -52,20 +52,19 @@ package config
 
 // Root config; only `remote` is required, the rest fall back to Scala defaults.
 #LobsterConfig: {
-	remote:                       #Topology
-	host?:                        #Host
-	port?:                        #Port
-	adminHost?:                   #Host
-	adminPort?:                   #Port
-	log?:                         #LogLevel
-	telemetry?:                   #Telemetry
-	telemetryServiceName?:        string
-	parsing?:                     #ParserMode
-	tempFfPreserveRequestIdType?: bool
-	maxIncomingBatchSize?:        int & >0
-	maxResponseBufferBytes?:      int32 & >0
-	userAgents?:                  [...#UserAgent]
-	sampler?:                     #SamplerConfig
+	remote:                  #Topology
+	host?:                   #Host
+	port?:                   #Port
+	adminHost?:              #Host
+	adminPort?:              #Port
+	log?:                    #LogLevel
+	telemetry?:              #Telemetry
+	telemetryServiceName?:   string
+	parsing?:                #ParserMode
+	maxIncomingBatchSize?:   int & >0
+	maxResponseBufferBytes?: int32 & >0
+	userAgents?:             [...#UserAgent]
+	sampler?:                #SamplerConfig
 }
 
 // Referential integrity tests
