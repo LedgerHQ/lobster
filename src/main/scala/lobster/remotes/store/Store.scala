@@ -30,6 +30,8 @@ object Store:
     def valid: Boolean = response.valid
     def bodySize: Int  = response.bodySize
 
+  final case class PagedHit(response: ResponseStream.Paged) extends Hit
+
   final case class Entry(response: Materialized, writtenBy: String = producer) extends Hit:
     def weight: Long = bodySize.toLong + response.upstream.fold(0L)(name => 2L * name.length)
 

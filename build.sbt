@@ -32,8 +32,9 @@ ThisBuild / licenseCheckAllow := Seq(
   LicenseCategory.PublicDomain,
   LicenseCategory.CC0
 )
-ThisBuild / licenseCheckExclusions := { case DepModuleInfo("junit", "junit", _) =>
-  true
+ThisBuild / licenseCheckExclusions := {
+  case DepModuleInfo("junit", "junit", _)        => true
+  case DepModuleInfo("org.tukaani", "xz", "1.12") => true // embedded-postgres tests only, 0BSD without a license URL
 }
 // SBOM generation ??? produces a CycloneDX 1.6 BOM JSON in target/
 // Run with: sbt makeBom
@@ -53,6 +54,10 @@ val catsEffectVersion      = "3.7.2"
 val munitCatsEffectVersion = "2.2.1"
 val tomlVersion            = "0.3.0"
 val caffeineVersion        = "3.3.1"
+val postgresqlVersion      = "42.7.15"
+val doobieVersion          = "1.0.0-RC14"
+val embeddedPgVersion      = "2.2.3"
+val embeddedPgBinaries     = "17.12.0"
 
 // Regenerate config/gen/<name>.toml from the typed CUE examples in config/.
 // There is one `<name>.cue` per example, each holding a `examples.<name>`
@@ -175,6 +180,13 @@ lazy val root = (project in file("."))
       "com.outr"                     %% "scribe-cats"                % scribeVersion,
       "com.outr"                     %% "scribe-json-circe"          % scribeVersion,
       "com.indoorvivants"            %% "toml"                       % tomlVersion,
-      "com.github.ben-manes.caffeine" % "caffeine"                   % caffeineVersion
+      "com.github.ben-manes.caffeine" % "caffeine"                   % caffeineVersion,
+      "org.postgresql"                % "postgresql"                 % postgresqlVersion,
+      "org.typelevel"                %% "doobie-hikari"              % doobieVersion,
+      "org.typelevel"                %% "doobie-postgres"            % doobieVersion,
+      "io.zonky.test"                 % "embedded-postgres"          % embeddedPgVersion % Test
+    ),
+    libraryDependencies ++= Seq("linux-amd64", "linux-arm64v8", "darwin-amd64", "darwin-arm64v8").map(platform =>
+      "io.zonky.test.postgres" % s"embedded-postgres-binaries-$platform" % embeddedPgBinaries % Test
     )
   )

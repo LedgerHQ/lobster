@@ -143,6 +143,7 @@ final class ConfigSchemaExportSpec extends CatsEffectSuite:
       ("#Store", classOf[StoreDesc], None),
       ("#StoreBackpressure", classOf[StoreBackpressureDesc], None),
       ("#Memory", classOf[StoreStrategyDesc.Memory], Some("Memory")),
+      ("#Postgresql", classOf[StoreStrategyDesc.Postgresql], Some("Postgresql")),
       ("#Deny", classOf[RemoteDesc.Deny], Some("Deny")),
       ("#MethodFilter", classOf[RemoteDesc.MethodFilter], Some("MethodFilter")),
       ("#RefreshConfig", classOf[RefreshConfig], None),

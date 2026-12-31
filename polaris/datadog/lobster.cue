@@ -509,7 +509,7 @@ dashboards: lobster: #Dashboard & {
 			grid:  {w: 6, h: 3}
 			#humanize: {
 				_header:   "Group 4: Cache & Store"
-				purpose:   "Compare Cache offload with Store operations and latency. The remote filter uses each component's own name."
+				purpose:   "Compare Cache offload with Store operations, latency, and the PostgreSQL write budget. The remote filter uses each component's own name."
 				firefight: "Check here when upstream load spikes unexpectedly without a matching frontend RPS increase."
 			}
 			panels: [
@@ -554,12 +554,12 @@ dashboards: lobster: #Dashboard & {
 				#Timeseries & {
 					title: "Store Operations per Second by Outcome"
 					queries: query1: "sum:\(M.lobster_store_operation_number){\(Remote),$method} by {remote.name,strategy,operation,outcome}.as_rate()"
-					layout: {x: 0, y: 3, width: 6, height: 3}
+					layout: {x: 0, y: 3, width: 4, height: 3}
 					#humanize: {
 						_header:    "Store Operations"
-						purpose:    "Counts each distinct lookup key per batch and each completed write attempt."
-						firefight:  "Group skipped operations by reason. Check concurrency for reads and writes, and capacity or expiry for writes."
-						check_next: "Store Latency."
+						purpose:    "Counts each distinct lookup key per batch and each completed write attempt. Includes direct reads."
+						firefight:  "Group errors and skipped operations by reason. Check for timeouts, busy slots (concurrency), and write limits (capacity)."
+						check_next: "Store Latency and PostgreSQL Pending Write Bytes."
 					}
 				},
 				#Timeseries & {
@@ -567,11 +567,24 @@ dashboards: lobster: #Dashboard & {
 					queries: query1: "p95:\(M.lobster_store_operation_duration){\(Remote)} by {remote.name,strategy,operation}"
 					formulas: [{formula: "query1 * 1000", alias: "p95"}]
 					unit:     #Millis
-					layout:   {x: 6, y: 3, width: 6, height: 3}
+					layout:   {x: 4, y: 3, width: 4, height: 3}
 					#humanize: {
 						_header:    "Store Latency"
-						purpose:    "Shows latency per key across all methods."
-						firefight:  "If latency increases, compare read and write volumes for the affected store."
+						purpose:    "Shows latency per key across all methods. PostgreSQL write latency includes time in the queue and the wait for a connection."
+						firefight:  "If write latency increases, check how much of the write budget is in use."
+						check_next: "PostgreSQL Pending Write Bytes."
+					}
+				},
+				#Timeseries & {
+					title: "PostgreSQL Pending Write Bytes — Max per Store"
+					queries: query1: "max:\(M.lobster_store_postgresql_pending_bytes){\(Remote)} by {remote.name,network,instance_name}"
+					unit:    #Bytes
+					markers: [{label: "64 MiB budget", value: "y = 67108864", display_type: "error dashed"}]
+					layout:  {x: 8, y: 3, width: 4, height: 3}
+					#humanize: {
+						_header:    "PostgreSQL Pending Write Bytes"
+						purpose:    "Shows the largest reservation for queued and active writes across processes. Each process has a 64 MiB budget per store."
+						firefight:  "Near the limit, check for skipped writes with reason:capacity."
 						check_next: "Store Operations per Second by Outcome."
 					}
 				},
