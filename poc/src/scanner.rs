@@ -121,6 +121,24 @@ impl ScanSession {
         cursor: &mut usize,
     ) -> CutResult {
         loop {
+            if matches!(
+                st.scan_state,
+                ScanState::InObjectSkipping | ScanState::InErrorObjectSkipping
+            ) {
+                st.depth_to_skip = match self.parser.skip_container(chunk, cursor, st.depth_to_skip)
+                {
+                    Ok(depth) => depth,
+                    Err(e) => return CutResult::Error(ProxyError::JsonScan(e.to_string())),
+                };
+                if st.depth_to_skip != 0 {
+                    return CutResult::Continue(st);
+                }
+                st.scan_state = if st.scan_state == ScanState::InErrorObjectSkipping {
+                    ScanState::InErrorObject
+                } else {
+                    ScanState::InObject
+                };
+            }
             let before = self.parser.parsed_bytes();
             let event = match self.parser.next_event(chunk, cursor) {
                 Ok(None) | Ok(Some(JsonEvent::NeedMoreInput)) => return CutResult::Continue(st),
@@ -231,19 +249,6 @@ impl ScanSession {
                     st.previous_key_start_offset = 0;
                 }
 
-                (ScanState::InObjectSkipping, JsonEvent::StartObject | JsonEvent::StartArray) => {
-                    st.depth_to_skip += 1;
-                }
-
-                (ScanState::InObjectSkipping, JsonEvent::EndObject | JsonEvent::EndArray) => {
-                    st.depth_to_skip = st.depth_to_skip.saturating_sub(1);
-                    if st.depth_to_skip == 0 {
-                        st.scan_state = ScanState::InObject;
-                    }
-                }
-
-                (ScanState::InObjectSkipping, _) => {}
-
                 // Inside top-level `"error": { ... }`
                 (ScanState::InErrorObject, JsonEvent::EndObject) => {
                     st.scan_state = ScanState::InObject;
@@ -278,33 +283,13 @@ impl ScanSession {
                             st.acc.error_code = self.parser.current_int().map(|v| v as i32);
                         }
                         (PrevKey::ErrorMessage, JsonEvent::ValueString) => {
-                            st.acc.error_message =
-                                self.parser.current_str().map(ToOwned::to_owned);
+                            st.acc.error_message = self.parser.current_str().map(ToOwned::to_owned);
                         }
                         _ => {}
                     }
                     st.scan_state = ScanState::InErrorObject;
                     st.previous_key = PrevKey::None;
                 }
-
-                (
-                    ScanState::InErrorObjectSkipping,
-                    JsonEvent::StartObject | JsonEvent::StartArray,
-                ) => {
-                    st.depth_to_skip += 1;
-                }
-
-                (
-                    ScanState::InErrorObjectSkipping,
-                    JsonEvent::EndObject | JsonEvent::EndArray,
-                ) => {
-                    st.depth_to_skip = st.depth_to_skip.saturating_sub(1);
-                    if st.depth_to_skip == 0 {
-                        st.scan_state = ScanState::InErrorObject;
-                    }
-                }
-
-                (ScanState::InErrorObjectSkipping, _) => {}
 
                 (state, ev) => {
                     return CutResult::Error(ProxyError::JsonScan(format!(

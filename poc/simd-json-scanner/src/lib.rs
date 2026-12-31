@@ -168,6 +168,51 @@ impl JsonParser {
         input: &[u8],
         cursor: &mut usize,
     ) -> Result<Option<JsonEvent>, ParserError> {
+        let start = *cursor;
+        let result = self.advance::<false>(input, cursor);
+        self.parsed += *cursor - start;
+        result
+    }
+
+    /// Skip an already opened object or array without capturing its tokens.
+    /// Start with depth 1. If a chunk ends first, pass the returned depth to
+    /// the next call. Zero means the cursor is just past the closing delimiter.
+    pub fn skip_container(
+        &mut self,
+        input: &[u8],
+        cursor: &mut usize,
+        depth: usize,
+    ) -> Result<usize, ParserError> {
+        let parent = self
+            .stack
+            .len()
+            .checked_sub(depth)
+            .ok_or(ParserError::UnmatchedDelimiter)?;
+        let mut at = *cursor;
+        let result = loop {
+            if self.stack.len() == parent {
+                break Ok(0);
+            }
+            match self.advance::<true>(input, &mut at) {
+                Ok(None | Some(JsonEvent::NeedMoreInput)) => break Ok(self.stack.len() - parent),
+                Ok(_) => {}
+                Err(e) => break Err(e),
+            }
+        };
+        // Publish offsets once per chunk, including bytes consumed before an error.
+        self.parsed += at - *cursor;
+        *cursor = at;
+        result
+    }
+
+    // Specialize the same state machine so the skip loop can discard event
+    // kinds and token contents without maintaining a second JSON grammar.
+    #[inline(always)]
+    fn advance<const SKIP: bool>(
+        &mut self,
+        input: &[u8],
+        cursor: &mut usize,
+    ) -> Result<Option<JsonEvent>, ParserError> {
         loop {
             match self.mode {
                 Mode::InString {
@@ -175,6 +220,10 @@ impl JsonParser {
                     mut escaped,
                     capture,
                 } => {
+                    if SKIP || !capture {
+                        self.mode = Mode::Ready;
+                        return self.skip_string(input, cursor, is_field, escaped).map(Some);
+                    }
                     let slice = &input[*cursor..];
                     if slice.is_empty() {
                         return if self.done {
@@ -187,7 +236,7 @@ impl JsonParser {
                     let mut i = 0usize;
                     while i < slice.len() {
                         if escaped {
-                            if capture && self.scratch.len() < MAX_CAPTURE_BYTES {
+                            if self.scratch.len() < MAX_CAPTURE_BYTES {
                                 let unescaped = match slice[i] {
                                     b'"' => b'"',
                                     b'\\' => b'\\',
@@ -206,10 +255,9 @@ impl JsonParser {
                             continue;
                         }
 
-                        // SIMD fast scan (NEON / AVX2) for closing `"` or escape `\`.
                         match memchr2(b'"', b'\\', &slice[i..]) {
                             Some(rel) => {
-                                if capture && rel > 0 && self.scratch.len() < MAX_CAPTURE_BYTES {
+                                if rel > 0 && self.scratch.len() < MAX_CAPTURE_BYTES {
                                     let room = MAX_CAPTURE_BYTES - self.scratch.len();
                                     let take = rel.min(room);
                                     self.scratch.extend_from_slice(&slice[i..i + take]);
@@ -218,47 +266,26 @@ impl JsonParser {
                                 i += rel + 1;
                                 if hit == b'"' {
                                     *cursor += i;
-                                    self.parsed += i;
                                     self.mode = Mode::Ready;
                                     self.scratch_valid = capture;
-                                    if is_field {
-                                        self.on_field_name();
-                                        return Ok(Some(JsonEvent::FieldName));
-                                    } else {
-                                        self.on_value_complete();
-                                        return Ok(Some(JsonEvent::ValueString));
-                                    }
+                                    return Ok(Some(self.on_string_complete(is_field)));
                                 } else {
-                                    // hit == b'\\'
                                     escaped = true;
                                 }
                             }
                             None => {
-                                // Entire remaining slice is plain string bytes — zero copy when !capture!
-                                if capture && self.scratch.len() < MAX_CAPTURE_BYTES {
+                                if self.scratch.len() < MAX_CAPTURE_BYTES {
                                     let room = MAX_CAPTURE_BYTES - self.scratch.len();
                                     let take = (slice.len() - i).min(room);
                                     self.scratch.extend_from_slice(&slice[i..i + take]);
                                 }
-                                let consumed = slice.len();
-                                *cursor += consumed;
-                                self.parsed += consumed;
-                                self.mode = Mode::InString {
-                                    is_field,
-                                    escaped,
-                                    capture,
-                                };
-                                return if self.done {
-                                    Err(ParserError::UnexpectedEof)
-                                } else {
-                                    Ok(Some(JsonEvent::NeedMoreInput))
-                                };
+                                i = slice.len();
+                                break;
                             }
                         }
                     }
 
                     *cursor += i;
-                    self.parsed += i;
                     self.mode = Mode::InString {
                         is_field,
                         escaped,
@@ -278,7 +305,7 @@ impl JsonParser {
                         let b = slice[i];
                         match b {
                             b'0'..=b'9' => {
-                                if self.num_len < self.num_buf.len() {
+                                if !SKIP && self.num_len < self.num_buf.len() {
                                     self.num_buf[self.num_len] = b;
                                     self.num_len += 1;
                                 }
@@ -286,7 +313,7 @@ impl JsonParser {
                             }
                             b'.' | b'e' | b'E' | b'+' | b'-' => {
                                 is_float = true;
-                                if self.num_len < self.num_buf.len() {
+                                if !SKIP && self.num_len < self.num_buf.len() {
                                     self.num_buf[self.num_len] = b;
                                     self.num_len += 1;
                                 }
@@ -295,7 +322,6 @@ impl JsonParser {
                             _ => {
                                 // Delimiter reached — do NOT consume delimiter byte so `parsed_bytes()` is exact!
                                 *cursor += i;
-                                self.parsed += i;
                                 self.mode = Mode::Ready;
                                 self.on_value_complete();
                                 return Ok(Some(if is_float {
@@ -307,7 +333,6 @@ impl JsonParser {
                         }
                     }
                     *cursor += i;
-                    self.parsed += i;
                     self.mode = Mode::InNumber { is_float };
                     if self.done {
                         self.mode = Mode::Ready;
@@ -336,7 +361,6 @@ impl JsonParser {
                         i += 1;
                     }
                     *cursor += i;
-                    self.parsed += i;
                     if matched == target.len() {
                         self.mode = Mode::Ready;
                         self.on_value_complete();
@@ -355,16 +379,6 @@ impl JsonParser {
                 }
 
                 Mode::Ready => {
-                    // Skip ASCII whitespace
-                    let slice = &input[*cursor..];
-                    let ws = slice
-                        .iter()
-                        .position(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                        .unwrap_or(slice.len());
-                    if ws > 0 {
-                        *cursor += ws;
-                        self.parsed += ws;
-                    }
                     if *cursor >= input.len() {
                         return if self.done {
                             if self.stack.is_empty() {
@@ -379,9 +393,9 @@ impl JsonParser {
 
                     let b = input[*cursor];
                     *cursor += 1;
-                    self.parsed += 1;
 
                     match b {
+                        b' ' | b'\t' | b'\n' | b'\r' => continue,
                         b'{' => {
                             self.on_value_start();
                             self.stack.push(Container::ObjExpectKey);
@@ -423,6 +437,14 @@ impl JsonParser {
                         b'"' => {
                             let is_field =
                                 matches!(self.stack.last(), Some(Container::ObjExpectKey));
+                            self.scratch_valid = false;
+                            if SKIP {
+                                let event = self.skip_string(input, cursor, is_field, false)?;
+                                if event == JsonEvent::NeedMoreInput {
+                                    return Ok(Some(event));
+                                }
+                                continue;
+                            }
                             let capture = if is_field {
                                 // Only capture field names at depth <= 2 (root object & error object)
                                 self.stack.len() <= 2
@@ -434,7 +456,6 @@ impl JsonParser {
                             if capture {
                                 self.scratch.clear();
                             }
-                            self.scratch_valid = false;
                             self.mode = Mode::InString {
                                 is_field,
                                 escaped: false,
@@ -443,8 +464,10 @@ impl JsonParser {
                         }
                         b'-' | b'0'..=b'9' => {
                             self.capture_next_string = false;
-                            self.num_buf[0] = b;
-                            self.num_len = 1;
+                            if !SKIP {
+                                self.num_buf[0] = b;
+                                self.num_len = 1;
+                            }
                             self.mode = Mode::InNumber { is_float: false };
                         }
                         b't' => {
@@ -478,10 +501,50 @@ impl JsonParser {
         }
     }
 
+    /// Scan uncaptured bytes from Ready, carrying only a trailing escape across chunks.
+    #[inline(always)]
+    fn skip_string(
+        &mut self,
+        input: &[u8],
+        cursor: &mut usize,
+        is_field: bool,
+        escaped: bool,
+    ) -> Result<JsonEvent, ParserError> {
+        let mut at = *cursor + usize::from(escaped);
+        while at < input.len() {
+            let Some(rel) = memchr2(b'"', b'\\', &input[at..]) else {
+                break;
+            };
+            at += rel + 1;
+            if input[at - 1] == b'"' {
+                *cursor = at;
+                return Ok(self.on_string_complete(is_field));
+            }
+            at += 1; // The byte following a backslash is part of the string.
+        }
+        *cursor = input.len();
+        self.mode = Mode::InString {
+            is_field,
+            escaped: at > input.len(),
+            capture: false,
+        };
+        if self.done {
+            Err(ParserError::UnexpectedEof)
+        } else {
+            Ok(JsonEvent::NeedMoreInput)
+        }
+    }
+
     #[inline]
-    fn on_field_name(&mut self) {
-        if let Some(c @ Container::ObjExpectKey) = self.stack.last_mut() {
-            *c = Container::ObjExpectColon;
+    fn on_string_complete(&mut self, is_field: bool) -> JsonEvent {
+        if is_field {
+            if let Some(c @ Container::ObjExpectKey) = self.stack.last_mut() {
+                *c = Container::ObjExpectColon;
+            }
+            JsonEvent::FieldName
+        } else {
+            self.on_value_complete();
+            JsonEvent::ValueString
         }
     }
 
