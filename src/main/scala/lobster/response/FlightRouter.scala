@@ -59,7 +59,7 @@ object FlightRouter:
 
   final class Target private[response] (val id: RequestID, private[response] val writer: FlightWriter[ResponseFrame]):
     def complete(response: ResponseStream.Materialized): IO[Unit] =
-      response.framesFor(id).toList.traverse_(writer.publish) *> writer.complete
+      response.framesFor(id).traverse_(writer.publish) *> writer.complete
 
   /**
    * Per-target byte/cache tracking while streaming a non-error result object.

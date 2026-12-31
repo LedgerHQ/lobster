@@ -139,12 +139,21 @@ class StoreCompositionTest extends CatsEffectSuite:
       .use { store =>
         cached(store, node).use { client =>
           for
-            _      <- client.process(batch(1 -> "a"))
-            entry  <- store.getAll(List(key)).map(_(key))
+            _     <- client.process(batch(1 -> "a"))
+            entry <- store.getAll(List(key)).map(_(key))
+            parts <- client
+              .remote(CachedTest.httpRequestOf(Fixtures.mkJrpcRequest("a", 42)))
+              .encode(Shape.Single)
+              .compile
+              .toList
             replay <- client.process(batch(42 -> "a"))
           yield
             assert(entry.response.bytes.toArraySlice.values eq bytes)
             assertEquals(entry.response.upstream, Some("node"))
+            assertEquals(parts.size, 3)
+            assert(parts.head.toArraySlice.values eq bytes)
+            assertEquals(new String(parts(1).toArray, "UTF-8"), "\"id\":42")
+            assert(parts.last.toArraySlice.values eq bytes)
             assertEquals(replay.body.head.hcursor.get[Int]("id"), Right(42))
             assertEquals(replay.body.head.hcursor.downField("result").get[Int]("value"), Right(42))
         }

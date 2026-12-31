@@ -86,11 +86,27 @@ object ResponseStream:
   final case class Materialized(bytes: Chunk[Byte], bounds: (Int, Int), upstream: Option[String] = None):
     def valid: Boolean = IDContext.validBounds(bounds._1, bounds._2, bytes.size) && bounds._1 < bounds._2
 
-    private[response] def framesFor(id: RequestID): Chunk[ResponseFrame] =
-      ResponseFrame.withId(bytes, bounds, id, upstream)
+    private[response] def framesFor(id: RequestID): List[ResponseFrame] =
+      ResponseFrame.Header(Chunk.empty, IDContext.Absent, upstream) :: replayBody(bytes, bounds._1, bounds._2, id)
 
     def replay(id: RequestID): ResponseStream =
-      if valid then Stream.chunk(framesFor(id)) else Stream.raiseError[IO](invalid)
+      if valid then emitSeparately(framesFor(id)) else Stream.raiseError[IO](invalid)
+
+  // Keep the ID in its own frame so another subscriber can replace just that token.
+  private[response] def replayBody(bytes: Chunk[Byte], from: Int, to: Int, id: RequestID): List[ResponseFrame] =
+    val token = ResponseFrame.idTokenBytes(id)
+    val ctx   = IDContext(id, from, from + token.length)
+    if ResponseFrame.matchesId(bytes, from, to, token) then List(ResponseFrame.BodyEnd(bytes, ctx))
+    else
+      List(
+        ResponseFrame.Body(bytes.take(from), IDContext.Absent),
+        ResponseFrame.Body(Chunk.array(token), ctx),
+        ResponseFrame.BodyEnd(bytes.drop(to), ctx)
+      )
+
+  // The wire encoder coalesces frames in the same chunk, including batch punctuation.
+  private[response] def emitSeparately(frames: List[ResponseFrame]): Stream[fs2.Pure, ResponseFrame] =
+    Stream.emits(frames).flatMap(f => Stream.emit(f))
 
   def concat(all: List[ResponseStream]): ResponseStream = Stream.emits(all).flatMap(checked)
 

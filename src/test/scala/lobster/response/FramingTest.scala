@@ -163,6 +163,38 @@ class FramingTest extends munit.CatsEffectSuite:
     hit.encode(Shape.Single).compile.lastOrError.map(chunk => assert(chunk.toArraySlice.values eq bytes))
   }
 
+  test("a replay interrupted after the prefix cannot count as a successful response") {
+    val ctx       = Fixtures.idContextOf(bytes, id)
+    val hit       = ResponseStream.Materialized(Chunk.array(bytes), (ctx.from, ctx.to), Some("node"))
+    val replay    = hit.replay(RequestID.Num(99))
+    val truncated = TestStream(TestStream.inspect(replay).takeThrough(_.bytes.isEmpty))
+    for
+      first <- truncated.encode(Shape.Single).take(1).compile.lastOrError
+      saved <- truncated.collectSuccessful(1024).compile.toList
+      ended <- truncated.encode(Shape.Single).compile.drain.attempt
+      full  <- replay.collectSuccessful(1024).compile.lastOrError
+    yield
+      assertEquals(first, Chunk.array(bytes, 0, ctx.from))
+      assertEquals(saved, Nil)
+      assert(ended.isLeft)
+      assertEquals(full.upstream, Some("node"))
+      assertEquals(full.id, IDContext(RequestID.Num(99), ctx.from, ctx.from + 7))
+  }
+
+  test("batch replay shares both slices when the first subscriber keeps the original ID") {
+    val ctx   = Fixtures.idContextOf(bytes, id)
+    val hit   = ResponseStream.Materialized(Chunk.array(bytes), (ctx.from, ctx.to))
+    val batch =
+      hit.replay(id).replayForDuplicates(id, List(RequestID.Num(99)), ResponseBufferLimit.default)(ResponseStream.empty)
+    batch.encode(Shape.Multiple).compile.toList.map { parts =>
+      val shared = parts.map(_.toArraySlice).filter(_.values eq bytes)
+      assertEquals(shared.map(_.size), List(bytes.length, ctx.from, bytes.length - ctx.to))
+      val original = new String(bytes, "UTF-8")
+      val changed  = original.replace("\"id\":1", "\"id\":99")
+      assertEquals(new String(Chunk.concat(parts).toArray, "UTF-8"), s"[$original,$changed]")
+    }
+  }
+
   test("collected replay uses the supplied byte limit for a fragmented trailing ID") {
     val raw           = """{"result":42,"id":1}""".getBytes("UTF-8")
     val (left, right) = raw.splitAt(raw.length - 2)
