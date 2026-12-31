@@ -11,7 +11,6 @@ import cats.effect.Ref
 import cats.effect.ResourceIO
 import fs2.concurrent.SignallingRef
 import lobster.*
-import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
 class MirrorTest extends RemoteContractSuite:
@@ -19,8 +18,7 @@ class MirrorTest extends RemoteContractSuite:
   private val primary                = Fixtures.RemoteMock(1, true)
   private val req                    = Fixtures.someRequest
 
-  private def mirror(shadow: Remote, main: Remote = primary, timeout: FiniteDuration = 30.seconds) =
-    Mirror.resource(main, shadow, "test", 1, timeout, Meter.noop[IO])
+  private def mirror(shadow: Remote, main: Remote = primary) = Mirror.resource(main, shadow)
 
   protected def wrapRemote(inner: Remote): ResourceIO[Remote] = mirror(Fixtures.RemoteMock(2, true), inner)
 
@@ -65,45 +63,46 @@ class MirrorTest extends RemoteContractSuite:
     }
   }
 
-  test("a blocked copy never delays primary, queues work or outlives the resource") {
+  test("all healthy copies start even when earlier copies never respond") {
+    val requests = 100
     for
       started  <- Deferred[IO, Unit]
-      canceled <- Deferred[IO, Unit]
+      canceled <- Ref.of[IO, Int](0)
       count    <- Ref.of[IO, Int](0)
       shadow = target(Check.always)(_ =>
-        (count.update(_ + 1) *> started.complete(()) *> IO.never[Unit]).onCancel(canceled.complete(()).void)
+        (count.updateAndGet(_ + 1).flatMap(n => IO.whenA(n == requests)(started.complete(()).void)) *>
+          IO.never[Unit]).onCancel(canceled.update(_ + 1))
       )
       _ <- mirror(shadow)
         .use { remote =>
           val stream = remote(req)
           for
             _ <- count.get.assertEquals(0)
-            _ <- stream.drain
+            _ <- stream.drain.replicateA_(requests)
             _ <- started.get
-            _ <- remote(req).drain.replicateA_(20)
-            _ <- canceled.tryGet.assertEquals(None)
+            _ <- canceled.get.assertEquals(0)
           yield ()
         }
         .timeout(3.seconds)
-      _ <- canceled.tryGet.assertEquals(Some(()))
-      _ <- count.get.assertEquals(1)
+      _ <- canceled.get.assertEquals(requests)
+      _ <- count.get.assertEquals(requests)
     yield ()
   }
 
-  test("release the only slot after a timeout or a failed shadow stream") {
+  test("a failed shadow does not affect the primary or the next copy") {
     for
-      calls <- Ref.of[IO, Int](0)
+      first <- Deferred[IO, Unit]
       done  <- Deferred[IO, Unit]
       shadow = target(Check.always)(_ =>
-        calls.getAndUpdate(_ + 1).flatMap {
-          case 0 => IO.never
-          case 1 => IO.raiseError(new java.io.IOException("shadow disconnected"))
-          case _ => done.complete(()).void
+        first.complete(()).flatMap {
+          case true  => IO.raiseError(new java.io.IOException("shadow disconnected"))
+          case false => done.complete(()).void
         }
       )
-      _ <- mirror(shadow, timeout = 100.millis).use { remote =>
-        val send = remote(req).drain *> IO.cede
-        send.foreverM.race(done.get).timeout(3.seconds).void
-      }
+      _ <- mirror(shadow)
+        .use { remote =>
+          remote(req).drain *> first.get *> remote(req).drain *> done.get
+        }
+        .timeout(3.seconds)
     yield ()
   }

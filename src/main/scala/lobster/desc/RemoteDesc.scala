@@ -75,13 +75,7 @@ object RemoteDesc:
 
   case class FallBack(name: String, primary: RemoteDesc, fallback: RemoteDesc) extends Value
 
-  case class Mirror(
-      name: String,
-      primary: RemoteDesc,
-      shadow: RemoteDesc,
-      maxConcurrent: Int = 64,
-      timeout: FiniteDuration = 30.seconds
-  ) extends Value
+  case class Mirror(name: String, primary: RemoteDesc, shadow: RemoteDesc) extends Value
 
   case class Failover(
       name: String,

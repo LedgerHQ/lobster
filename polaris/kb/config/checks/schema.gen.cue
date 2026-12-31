@@ -187,8 +187,6 @@ configSchemaCatalog: {
 				{name: "name", scalaType: "String", required: true},
 				{name: "primary", scalaType: "RemoteDesc", required: true},
 				{name: "shadow", scalaType: "RemoteDesc", required: true},
-				{name: "maxConcurrent", scalaType: "Int", required: false},
-				{name: "timeout", scalaType: "FiniteDuration", required: false},
 			]
 		}
 		"#OutlierDetection": {

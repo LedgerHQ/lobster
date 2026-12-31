@@ -651,18 +651,6 @@ dashboards: lobster: #Dashboard & {
 						check_next: "Backpressure Rejected Calls."
 					}
 				},
-				#Timeseries & {
-					title: "HTTP Mirror Outcomes"
-					queries: query1: "sum:\(M.lobster_mirror_request_number){\(Remote)} by {remote.name,outcome}.as_count()"
-					formulas: [{formula: "query1", alias: "requests or batches"}]
-					display:  "bars"
-					#humanize: {
-						_header:    "HTTP Mirror Outcomes"
-						purpose:    "Count each request or batch once. Drained responses can include JSON-RPC errors."
-						firefight:  "Unhealthy and saturated count skipped copies. Check failed and timeout counts before comparing backends."
-						check_next: "Remote Health Timeline and Backend Latency."
-					}
-				},
 			]
 		},
 		{

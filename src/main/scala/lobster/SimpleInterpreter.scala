@@ -200,9 +200,7 @@ class SimpleInterpreter(
         for
           primary <- next(remote.primary)
           shadow  <- next(remote.shadow)
-          mirror  <- Eff.fromResourceIO(
-            Mirror.resource(primary, shadow, remote.name, remote.maxConcurrent, remote.timeout, meter)
-          )
+          mirror  <- Eff.fromResourceIO(Mirror.resource(primary, shadow))
         yield mirror
 
       case remote: RemoteDesc.Failover =>
