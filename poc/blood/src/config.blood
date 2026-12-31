@@ -46,7 +46,8 @@ fn compile_remote(backends: toml.Value, desc: toml.Value, mut graph: Builder) ->
     if kind == "Deny" { return .Deny }
     if kind == "HttpEndpoint" {
         let uri = desc.get_str("uri") ?? fail ConfigError { field: "uri" }
-        // This study permits only literal loopback URLs, without credentials or paths.
+        // The staging benchmark is the only non-loopback configuration.
+        if uri == "https://solana.coin.ledger-test.com" { return .Endpoint { uri } }
         let prefix = "http://127.0.0.1:"
         if !uri.starts_with(prefix) { fail ConfigError { field: "loopback uri" } }
         let port = std.num.parse_u64(uri[prefix.len()..uri.len()]) ?? 0

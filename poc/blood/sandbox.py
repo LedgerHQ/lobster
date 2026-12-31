@@ -1,11 +1,11 @@
-"""Run the original Rust study's local k6 suite on Linux. No staging traffic."""
+"""Run the Rust study's local k6 suite on Linux. Staging requires --solana-staging."""
 # SPDX-License-Identifier: Apache-2.0
 
 import argparse
 import hashlib
 import json
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import socket
 import subprocess
@@ -19,6 +19,11 @@ INPUTS = {
     "mock-rpc-linux": "82c0615c1dc9e29601a735dff475c976a84b39b4dfbc23165f9cfeb3450de4c7",
 }
 CASES = [("small", 64), ("medium", 64), ("large", 32), ("batch10", 64), ("mixed", 64)]
+SOLANA_INPUTS = {
+    "bench-solana.js": "eacfdda0638b2154d9d6a4304a355177c30e478d9f6227cb693779d213a5c97b",
+    "lobster-solana.toml": "65c900685670ae91c213db5d0c20b543875baf24572eb7c7fe193b7b7d44ab81",
+}
+SOLANA_RATES = [("small", 150), ("medium", 60), ("large", 20), ("batch5", 40)]
 URL = "http://127.0.0.1:18082/"
 
 
@@ -49,6 +54,24 @@ def preflight(name):
     for payload in payloads:
         if probe(URL, payload) != probe("http://127.0.0.1:19900/", payload):
             raise RuntimeError(f"{name}: body differs from mock for {payload}")
+
+
+def preflight_solana(name):
+    # Live slots and signatures change between requests. Check shape and IDs.
+    slot = {"jsonrpc": "2.0", "method": "getSlot", "params": [], "id": 1}
+    if type(probe(URL, slot)[0]["result"]) is not int:
+        raise RuntimeError(f"{name}: expected a slot")
+    address = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    for limit in (100, 1000):
+        payload = dict(slot, method="getSignaturesForAddress", params=[address, {"limit": limit}])
+        result = probe(URL, payload)[0]["result"]
+        if (not isinstance(result, list) or len(result) != limit or
+                not all(isinstance(item, dict) and item.get("signature") for item in result)):
+            raise RuntimeError(f"{name}: expected {limit} signatures")
+    methods = ["getSlot", "getBlockHeight", "getEpochInfo", "getVersion", "getHealth"]
+    batch = [dict(slot, id=i, method=method) for i, method in enumerate(methods, 1)]
+    if probe(URL, batch)[-1]["result"] != "ok":
+        raise RuntimeError(f"{name}: staging node is unhealthy")
 
 
 @contextmanager
@@ -87,12 +110,14 @@ def memory(pid):
     return kib["VmRSS"] / 1024, kib["VmHWM"] / 1024
 
 
-def measure(harness, output, proxy, scenario, vus, seconds):
+def measure(harness, output, proxy, scenario, load, seconds, *, staging=False):
     summary = output / f"{scenario}-{seconds}s.json"
-    env = dict(os.environ, TARGET_URL=URL, SCENARIO=scenario, VUS=str(vus), DURATION=f"{seconds}s")
+    env = dict(os.environ, TARGET_URL=URL, SCENARIO=scenario, DURATION=f"{seconds}s")
+    env["RATE" if staging else "VUS"] = str(load)
+    script = "bench-solana.js" if staging else "bench.js"
     command = ["k6", "run", "--no-usage-report", "--quiet",
                "--summary-trend-stats=avg,min,med,max,p(90),p(95),p(99)",
-               f"--summary-export={summary}", str(harness / "bench.js")]
+               f"--summary-export={summary}", str(harness / script)]
     samples = []
     before = cpu(proxy.pid)
     with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL) as k6:
@@ -111,8 +136,12 @@ def measure(harness, output, proxy, scenario, vus, seconds):
     if (checks["fails"] or metrics["http_req_failed"]["value"] or
             checks["passes"] != metrics["http_reqs"]["count"] or not checks["passes"]):
         raise RuntimeError(f"Invalid run: {summary} {checks}")
+    if staging and (metrics.get("dropped_iterations", {}).get("count", 0)
+                    or abs(checks["passes"] - load * seconds) > 1):
+        raise RuntimeError(f"Missed target rate: {summary} {checks}")
     duration = metrics["http_req_duration"]
-    return (f"{scenario},{vus},{checks['passes']},{metrics['http_reqs']['rate']:.1f},"
+    avg = f"{duration['avg']:.3f}," if staging else ""
+    return (f"{scenario},{load},{checks['passes']},{metrics['http_reqs']['rate']:.1f},{avg}"
             f"{duration['med']:.3f},{duration['p(99)']:.3f},{cores:.2f},"
             f"{max(samples):.1f},{end:.1f},{high_water:.1f}")
 
@@ -120,35 +149,47 @@ def measure(harness, output, proxy, scenario, vus, seconds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new directory for logs and k6 summaries")
+    parser.add_argument("--solana-staging", action="store_true",
+                        help="send live requests to the Solana staging node at up to 150 HTTP requests/s")
     parser.add_argument("--harness", type=Path, default=Path.home() / "bench-harness")
     parser.add_argument("--rust", type=Path, default=Path.home() / "lobster-rust-poc/target/release/lobster-rs")
     parser.add_argument("--scala", type=Path, default=Path.home() / "lobster-bench/target/lobster-uber.jar")
     parser.add_argument("--blood", type=Path, default=Path.cwd() / "lobster-blood")
     args = parser.parse_args()
-    for name, expected in INPUTS.items():
+    staging = args.solana_staging
+    inputs = SOLANA_INPUTS if staging else INPUTS
+    for name, expected in inputs.items():
         if hashlib.sha256((args.harness / name).read_bytes()).hexdigest() != expected:
             raise RuntimeError(f"Unexpected harness input: {name}")
-    for port in [19900, 18082, 18182]:
+    for port in ([18082, 18182] if staging else [19900, 18082, 18182]):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", port))
+    jvm = (["-Xms128m", "-Xmx512m", "-Dcats.effect.tracing.mode=none"] if staging
+           else ["-Xms2g", "-Xmx4g", "-XX:+AlwaysPreTouch"])
     proxies = {
         "rust": [args.rust.resolve(strict=True)],
-        "scala": ["java", "-Xms2g", "-Xmx4g", "-XX:+AlwaysPreTouch", "-jar", args.scala.resolve(strict=True)],
+        "scala": ["java", *jvm, "-jar", args.scala.resolve(strict=True)],
         "blood": [args.blood.resolve(strict=True)],
     }
     args.output.mkdir()
     mock = [args.harness / "mock-rpc-linux", "-addr", "127.0.0.1:19900"]
-    with server(mock, 19900, args.output / "mock.log"):
-        print("proxy,scenario,vus,requests,req_s,p50_ms,p99_ms,cores,max_sample_mib,end_mib,lifetime_hwm_mib", flush=True)
+    config = args.harness / ("lobster-solana.toml" if staging else "lobster-direct.toml")
+    cases = SOLANA_RATES if staging else CASES
+    columns = "target_req_s,requests,req_s,avg_ms" if staging else "vus,requests,req_s"
+    with nullcontext() if staging else server(mock, 19900, args.output / "mock.log"):
+        print(f"proxy,scenario,{columns},p50_ms,p99_ms,cores,max_sample_mib,end_mib,lifetime_hwm_mib", flush=True)
         for name, command in proxies.items():
             output = args.output / name
             output.mkdir()
-            with server(command + [args.harness / "lobster-direct.toml"], 18082, output / "proxy.log") as proxy:
-                preflight(name)
-                for scenario, vus in CASES:
-                    measure(args.harness, output, proxy, scenario, vus, 5)
-                    row = measure(args.harness, output, proxy, scenario, vus, 10)
+            with server(command + [config], 18082, output / "proxy.log") as proxy:
+                if staging:
+                    preflight_solana(name)
+                else:
+                    preflight(name)
+                for scenario, load in cases:
+                    measure(args.harness, output, proxy, scenario, load, 5, staging=staging)
+                    row = measure(args.harness, output, proxy, scenario, load, 15 if staging else 10, staging=staging)
                     print(f"{name},{row}", flush=True)
 
 

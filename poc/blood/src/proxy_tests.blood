@@ -68,6 +68,18 @@ test "bad references, cycles and unsupported routing fail at startup" {
     assert rejected(valid.replace("127.0.0.1:18081", "localhost:18081"))?
 }
 
+test "only the exact Solana staging origin is allowed outside loopback" {
+    let local = fixture("type = 'Switch'\ndefault = 'a'\nremotes = []")
+    let origin = "https://solana.coin.ledger-test.com"
+    let stg = local.replace("http://127.0.0.1:18081", origin)
+    assert !rejected(stg)?
+    for uri in ["http://solana.coin.ledger-test.com", "https://example.org",
+                "$origin.example.org", "$origin@other.example", "$origin:444",
+                "$origin/path", "$origin?query", "$origin#fragment"] {
+        assert rejected(stg.replace(origin, uri))?
+    }
+}
+
 test "method selection ignores nested keys and preserves opaque ids and params" {
     let text = r#"{"params":[{"method":"wrong"},9007199254740993],"jsonrpc":"2.0","method":"eth_\u0063all","id":"a\"b"}"#
     let req = parse(text, 1)?
