@@ -514,9 +514,6 @@ The store checks table access every five seconds. Until the check succeeds, `Cac
 - Every five minutes, the store removes expired rows in batches of 10,000 for up to 30 seconds.
   The table has no size limit. Monitor disk usage.
 
-To measure cache hits with one or eight clients, run `sbt 'Test/runMain lobster.remotes.PostgresqlReadBenchmark'`.
-The benchmark uses local PostgreSQL and measures latency at the HTTP body encoder, allocations, and heap usage under load. It excludes network delivery.
-
 #### Backpressure
 
 A `Backpressure` remote guards one inner remote with a pluggable admission strategy. Each incoming request debits one token per JSON-RPC call, all-or-nothing. A batch of N calls needs N tokens. If fewer tokens remain, Lobster rejects the whole batch.

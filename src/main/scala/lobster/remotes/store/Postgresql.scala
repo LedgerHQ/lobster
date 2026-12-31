@@ -29,13 +29,13 @@ import lobster.remotes.Store.Entry
 import lobster.remotes.Store.Key
 import lobster.remotes.StoreInstruments.Result
 import org.postgresql.core.Utils.escapeIdentifier
+import org.typelevel.doobie.ConnectionIO
 import org.typelevel.doobie.FC
 import org.typelevel.doobie.Fragment
 import org.typelevel.doobie.Transactor
 import org.typelevel.doobie.hikari.HikariTransactor
 import org.typelevel.doobie.implicits.*
 import org.typelevel.doobie.postgres.implicits.*
-import org.typelevel.doobie.util.transactor.Strategy
 import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.metrics.Meter
@@ -66,11 +66,7 @@ final class Postgresql private (
           .read(keys) {
             healthCheck.get.ifM(
               backpressure
-                .read(IO.defer {
-                  val indexed = keys.map(k => rowKey(desc.network, name, k) -> k)
-                  val lookup  = indexed.toMap
-                  table.select(indexed.map(_._1)).map(_.map((id, entry) => lookup(id) -> entry))
-                })
+                .read(IO.defer(lookup(keys)))
                 .timeoutAndForget(desc.readTimeout),
               IO.raiseError(Unavailable)
             )
@@ -80,6 +76,14 @@ final class Postgresql private (
             case error       => new RuntimeException(describe(error))
           }
       }
+
+  private def lookup(keys: List[Key]): IO[Map[Key, Entry]] = keys match
+    case key :: Nil =>
+      table.selectOne(rowKey(desc.network, name, key)).map(_.fold(Map.empty[Key, Entry])(entry => Map(key -> entry)))
+    case _ =>
+      val indexed = keys.map(k => rowKey(desc.network, name, k) -> k)
+      val byId    = indexed.toMap
+      table.selectBatch(indexed.map(_._1)).map(_.map((id, entry) => byId(id) -> entry))
 
   def put(key: Key, response: => StoredResponse): IO[Unit] =
     metrics.startWrite(key.method).flatMap { write =>
@@ -177,12 +181,12 @@ object Postgresql:
       Attribute("network", desc.network)
     )
     for
-      config  <- Resource.eval(IO.delay(poolConfig(name, desc)))
-      pool    <- HikariTransactor.fromHikariConfig[IO](config)
-      metrics <- Resource.eval(StoreInstruments.init(meter, tags, classifyError))
-      clock   <- Resource.eval(IO.ref(Option.empty[ServerClock]))
-      // All operations use one statement in autocommit mode.
-      table = Table(desc.table, Transactor.strategy.set(pool, Strategy.void), bufferLimit, clock)
+      config      <- Resource.eval(IO.delay(poolConfig(name, desc)))
+      pool        <- HikariTransactor.fromHikariConfig[IO](config)
+      metrics     <- Resource.eval(StoreInstruments.init(meter, tags, classifyError))
+      clock       <- Resource.eval(IO.ref(Option.empty[ServerClock]))
+      connections <- Resource.eval(Semaphore[IO](desc.maxConns.toLong))
+      table = Table(desc.table, pool, connections, bufferLimit, clock)
       check  <- Check.periodic(5.seconds)(report(name, "health check", table.check.timeout(ProbeTimeout)))
       budget <- Resource.eval(Semaphore[IO](WriteBudget))
       _      <- meter
@@ -266,58 +270,66 @@ object Postgresql:
   private final class Table(
       name: String,
       database: Transactor[IO],
+      connections: Semaphore[IO],
       bufferLimit: ResponseBufferLimit,
       clock: Ref[IO, Option[ServerClock]]
   ):
     private val table         = Fragment.const0(escapeIdentifier(null, name).toString)
     private val maxValueBytes = Entry.maxEncodedSize(bufferLimit.bytes)
 
+    // Keep the wait cancelable: Doobie masks cancellation during JDBC connection acquisition.
+    // Each operation runs one statement in autocommit mode.
+    private def run[A](statement: ConnectionIO[A]): IO[A] =
+      connections.permit.use(_ => statement.transactRaw(database))
+
     def check: IO[Unit] =
-      sql"""SELECT clock_timestamp() WHERE NOT EXISTS (
-              SELECT key, value, expires_at FROM $table LIMIT 0
-            )"""
-        .query[Instant]
-        .unique
-        .transact(database)
+      run(sql"""SELECT clock_timestamp() WHERE NOT EXISTS (
+                  SELECT key, value, expires_at FROM $table LIMIT 0
+                )""".query[Instant].unique)
         .flatMap(time => IO.delay(ServerClock(time, Deadline.now)).flatMap(sample => clock.set(Some(sample))))
 
+    def selectOne(id: String): IO[Option[Entry]] =
+      run(sql"""SELECT value FROM $table
+                WHERE key = $id AND expires_at > clock_timestamp()
+                  AND octet_length(value) <= ${maxValueBytes.min(WriteBudget)}""".query[Array[Byte]].option)
+        .map(_.flatMap(Entry.decode(_, bufferLimit.bytes)))
+
     // Apply the byte limit before JDBC buffers the result. Only the first hit can exceed the batch budget.
-    def select(ids: List[String]): IO[Map[String, Entry]] =
-      sql"""SELECT key, value FROM (
-               SELECT key, value, row_number() OVER (ORDER BY n) AS position,
-                 sum(octet_length(value)) OVER (ORDER BY n) AS total
-               FROM $table JOIN unnest(${ids.toArray}) WITH ORDINALITY AS wanted(k, n) ON key = k
-               WHERE expires_at > clock_timestamp() AND octet_length(value) <= $maxValueBytes
-             ) AS found WHERE (position = 1 AND total <= $WriteBudget) OR total <= $MaxReadBytes ORDER BY position"""
-        .query[Row]
-        .to[List]
-        .transact(database)
-        .map { rows =>
-          rows.iterator.flatMap(row => Entry.decode(row.value, bufferLimit.bytes).map(row.key -> _)).toMap
-        }
+    def selectBatch(ids: List[String]): IO[Map[String, Entry]] =
+      val query = sql"""SELECT key, value FROM (
+                          SELECT key, value, row_number() OVER (ORDER BY n) AS position,
+                            sum(octet_length(value)) OVER (ORDER BY n) AS total
+                          FROM $table AS cache JOIN unnest(${ids.toArray}) WITH ORDINALITY AS wanted(k, n) ON key = k
+                          WHERE expires_at > clock_timestamp() AND octet_length(value) <= $maxValueBytes
+                        ) AS found
+                        WHERE (position = 1 AND total <= $WriteBudget) OR total <= $MaxReadBytes"""
+      run(query.query[Row].to[List]).map { rows =>
+        rows.iterator.flatMap(row => Entry.decode(row.value, bufferLimit.bytes).map(row.key -> _)).toMap
+      }
 
     def upsert(row: Row, expiry: Deadline, deadline: Deadline): IO[Result] =
       clock.get.flatMap {
         case None         => IO.pure(Unhealthy)
         case Some(sample) =>
           val expiresAt = sample.at(expiry)
-          FC.delay(expiry.isOverdue())
-            .flatMap {
+          run {
+            FC.delay(expiry.isOverdue()).flatMap {
               case true                         => FC.pure(Expired)
               case _ if !deadline.hasTimeLeft() => FC.pure(Timeout)
               case false                        =>
-                sql"""INSERT INTO $table (key, value, expires_at)
-              SELECT ${row.key}, ${row.value}, $expiresAt WHERE $expiresAt > clock_timestamp()
-              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at
-               WHERE EXCLUDED.expires_at > clock_timestamp()""".update.run
+                sql"""INSERT INTO $table AS cache (key, value, expires_at)
+                      SELECT ${row.key}, ${row.value}, $expiresAt WHERE $expiresAt > clock_timestamp()
+                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at
+                      WHERE EXCLUDED.expires_at > clock_timestamp()""".update.run
                   .map(rows => if rows == 0 then Expired else Result.Stored)
             }
-            .transact(database)
+          }
       }
 
     def deleteExpired: IO[Unit] =
-      sql"""DELETE FROM $table WHERE ctid = ANY(ARRAY(
-              SELECT ctid FROM $table WHERE expires_at <= now() ORDER BY expires_at LIMIT $CleanupBatch FOR UPDATE SKIP LOCKED
-            ))""".update.run.transact(database).flatMap { deleted =>
+      run(sql"""DELETE FROM $table WHERE ctid = ANY(ARRAY(
+                  SELECT ctid FROM $table WHERE expires_at <= now()
+                  ORDER BY expires_at LIMIT $CleanupBatch FOR UPDATE SKIP LOCKED
+                ))""".update.run).flatMap { deleted =>
         if deleted == CleanupBatch then deleteExpired else IO.unit
       }
