@@ -118,13 +118,34 @@ class FramingTest extends munit.CatsEffectSuite:
               seen.update(_ :+ (name -> event)) *>
                 IO.raiseWhen(failure.contains(name) && event.isInstanceOf[ResponseStream.Completion.Failure])(boom)
             val response = attach(observer("metrics"), observer("logs"))
-            TestStream.inspect(response).attempt.compile.toList.product(seen.get)
+            TestStream.inspect(response).chunks.attempt.compile.toList.product(seen.get)
           }
         for
           chained <- run((a, b) => input.observeCompleted(a).observeCompleted(b))
           shared  <- run((a, b) => input.observeCompleted(a, b))
         yield assertEquals(shared, chained, s"split at $at, failure: $failure")
       }
+    }
+  }
+
+  test("cancelling a completion observer releases the source once without running the next observer") {
+    Supervisor[IO].use { supervisor =>
+      for
+        started  <- Deferred[IO, Unit]
+        releases <- IO.ref(0)
+        logged   <- IO.ref(false)
+        input    = TestStream(Stream.emit(end)).onFinalize(releases.update(_ + 1))
+        observed = input.observeCompleted(_ => started.complete(()).void *> IO.never, _ => logged.set(true))
+        fiber  <- supervisor.supervise(observed.drain)
+        _      <- started.get
+        before <- releases.get
+        _      <- fiber.cancel
+        after  <- releases.get
+        seen   <- logged.get
+      yield
+        assertEquals(before, 0)
+        assertEquals(after, 1)
+        assert(!seen)
     }
   }
 

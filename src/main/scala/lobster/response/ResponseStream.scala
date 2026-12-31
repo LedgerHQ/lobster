@@ -373,27 +373,26 @@ object ResponseStream:
       consume: (State, ResponseFrame) => (State, Option[Output])
   ): Stream[IO, Batch[Output]] =
     val idle = Cursor(Phase.Idle, initial)
-    input.chunks
-      .mapAccumulate(idle) { (cursor, chunk) =>
-        val events = List.newBuilder[Event[Output]]
-        val next   = (0 until chunk.size).foldLeft(cursor) { (current, i) =>
-          val frame = chunk(i)
-          val base  = frame match
-            case _: ResponseFrame.Header | _: ResponseFrame.ErrorHeader => idle
-            case _                                                      => current
-          base.phase.step(frame) match
-            case Phase.Invalid =>
-              frame match
-                case _: ResponseFrame.BodyEnd | _: ResponseFrame.ErrorBodyEnd => idle
-                case _                                                        => Cursor(Phase.Invalid, initial)
-            case phase =>
-              val (state, event) = consume(base.state, frame)
-              event.foreach(value => events += Event(i + 1, value))
-              if phase == Phase.Idle then idle else Cursor(phase, state)
-        }
-        (next, Batch(chunk, events.result()))
+    input.scanChunks(idle) { (cursor, chunk) =>
+      val events = List.newBuilder[Event[Output]]
+      val next   = (0 until chunk.size).foldLeft(cursor) { (current, i) =>
+        val frame = chunk(i)
+        val base  = frame match
+          case _: ResponseFrame.Header | _: ResponseFrame.ErrorHeader => idle
+          case _                                                      => current
+        base.phase.step(frame) match
+          case Phase.Invalid =>
+            frame match
+              case _: ResponseFrame.BodyEnd | _: ResponseFrame.ErrorBodyEnd => idle
+              case _                                                        => Cursor(Phase.Invalid, initial)
+          case phase =>
+            val (state, event) = consume(base.state, frame)
+            event.foreach(value => events += Event(i + 1, value))
+            if phase == Phase.Idle then idle else Cursor(phase, state)
       }
-      .map(_._2)
+      // Forward every chunk, including partial objects with no completion event yet.
+      (next, Chunk.singleton(Batch(chunk, events.result())))
+    }
 
   // Frame validation and synchronization
 
