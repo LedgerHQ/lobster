@@ -22,6 +22,35 @@ CASES = [("small", 64), ("medium", 64), ("large", 32), ("batch10", 64), ("mixed"
 URL = "http://127.0.0.1:18082/"
 
 
+def probe(url, payload):
+    req = urllib.request.Request(url, data=json.dumps(payload, separators=(",", ":")).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as response:
+        data = json.load(response)
+        if response.status != 200 or isinstance(data, list) != isinstance(payload, list):
+            raise RuntimeError(f"Invalid status or batch shape from {url}")
+    items = data if isinstance(data, list) else [data]
+    calls = payload if isinstance(payload, list) else [payload]
+    if (any(r.get("jsonrpc") != "2.0" or "result" not in r or "error" in r for r in items)
+            or sorted(r["id"] for r in items) != sorted(c["id"] for c in calls)):
+        raise RuntimeError(f"Invalid JSON-RPC response from {url}")
+    return sorted(items, key=lambda r: r["id"])
+
+
+def preflight(name):
+    # Compare complete results with the mock outside k6. Batch order is unconstrained.
+    small = {"jsonrpc": "2.0", "method": "eth_blockNumber", "params": [], "id": 1}
+    payloads = [
+        small,
+        dict(small, method="eth_getBlockByNumber", params=["latest", True]),
+        dict(small, method="eth_getLogs", params=[{"fromBlock": "0x13c6b00", "toBlock": "latest"}]),
+        [dict(small, id=i) for i in range(1, 11)],
+    ]
+    for payload in payloads:
+        if probe(URL, payload) != probe("http://127.0.0.1:19900/", payload):
+            raise RuntimeError(f"{name}: body differs from mock for {payload}")
+
+
 @contextmanager
 def server(command, port, log):
     with log.open("x") as output, subprocess.Popen(
@@ -116,12 +145,7 @@ def main():
             output = args.output / name
             output.mkdir()
             with server(command + [args.harness / "lobster-direct.toml"], 18082, output / "proxy.log") as proxy:
-                probe = urllib.request.Request(URL, data=b'{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}',
-                                               headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(probe, timeout=5) as response:
-                    reply = json.load(response)
-                    if reply.get("id") != 1 or "result" not in reply:
-                        raise RuntimeError(f"Unexpected {name} response: {reply}")
+                preflight(name)
                 for scenario, vus in CASES:
                     measure(args.harness, output, proxy, scenario, vus, 5)
                     row = measure(args.harness, output, proxy, scenario, vus, 10)

@@ -110,19 +110,33 @@ remotes = [{ name = "eth_call", remote = "a" }]
 "#))?
 }
 
-test "invalid requests and denied methods never reach the endpoint" {
-    let cfg = guarded()?
+fn check_rejections(cfg: Config, turns: std.sync.Mutex<Vec<u64>>, handle: http.ServerHandle,
+                    queue: std.sync.Channel<Job>) fails { std.Malformed } {
     let one = r#"{"jsonrpc":"2.0","method":"eth_call","id":1}"#
     let blocked = r#"{"jsonrpc":"2.0","method":"other","id":"abc"}"#
-    provide { http.Client.Stub(.empty()), Proxy(move cfg) } {
-        assert http.call_req(http.TestReq.get("/")).status == 405
-        assert http.call_req(http.TestReq.post("/missing").body_json(one)).status == 404
-        assert http.call_req(http.TestReq.post("/").body_json("[$one,{}]")).status == 400
-        assert http.call_req(http.TestReq.post("/").body_json("[$one,$one,$one]")).status == 413
-        let reply = http.call_req(http.TestReq.post("/").body_json(blocked))
+    provide { Proxy(cfg, turns, handle, queue) } {
+        assert http.call_exchange(http.TestReq.get("/")).status == 405
+        assert http.call_exchange(http.TestReq.post("/missing").body_json(one)).status == 404
+        assert http.call_exchange(http.TestReq.post("/").body_json("[$one,{}]")).status == 400
+        assert http.call_exchange(http.TestReq.post("/").body_json("[$one,$one,$one]")).status == 413
+        let reply = http.call_exchange(http.TestReq.post("/").body_json(blocked))
         assert reply.status == 200
         assert reply.body_text()? == denied("\"abc\"")
-        assert http.ClientStubCtrl.request_count() == 0
+        assert queue.len() == 0
+    }
+}
+
+test "invalid requests and denied methods never reach the endpoint" {
+    let cfg = guarded()?
+    provide { std.sys.Host } {
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer srv.close()
+        defer handle.release()
+        let turns = new_turns(cfg)
+        defer release_turns(move turns)
+        let queue = std.sync.Channel.new<Job>(QUEUE_LIMIT)
+        defer queue.close_drain { move job => job.release() }
+        check_rejections(cfg, turns, handle, queue)?
     }
 }
 
@@ -130,38 +144,52 @@ test "a homogeneous batch uses one upstream request and preserves a fragmented r
     let cfg = guarded()?
     let body = r#"[{"jsonrpc":"2.0","method":"eth_call","id":1},{"jsonrpc":"2.0","method":"eth_call","id":2}]"#
     let answer = r#"[{"jsonrpc":"2.0","id":2,"result":"ok"},{"jsonrpc":"2.0","id":1,"result":null}]"#
-    provide { http.Client.Stub(.empty()), Proxy(move cfg) } {
-        http.ClientStubCtrl.set_chunk_size(3)
-        http.ClientStubCtrl.on_post("/", 200, answer)
-        let reply = http.call_req(http.TestReq.post("/").body_json(body))
-        assert reply.status == 200
-        assert reply.body_text()? == answer
-        assert http.ClientStubCtrl.request_count() == 1
-        assert http.ClientStubCtrl.open_body_count() == 0
+    let request = parse(body, 2)?
+    let p = plan(cfg.nodes, request, [0, 0])
+    assert p.groups.len() == 1 && p.groups[0].body == body
+    for cut in 0..answer.len() {
+        let f = Frames { batch: true, pending: p.groups[0].ids.clone() }
+        let out = std.bytes.Bytes.new()
+        assert f.feed(answer[0..cut], false, .Original, mut out) == .More
+        assert f.feed(answer[cut..answer.len()], true, .Original, mut out) == .Done
+        assert std.bytes.eq(out.view_of(), answer)
     }
 }
 
 test "a mixed batch merges local errors and upstream responses" {
     let cfg = guarded()?
     let body = r#"[{"jsonrpc":"2.0","method":"other","id":1},{"jsonrpc":"2.0","method":"eth_call","id":2}]"#
-    let answer = r#"{"jsonrpc":"2.0","id":2,"result":"ok"}"#
-    provide { http.Client.Stub(.empty()), Proxy(move cfg) } {
-        http.ClientStubCtrl.on_post("/", 200, answer)
-        let reply = http.call_req(http.TestReq.post("/").body_json(body))
-        assert reply.status == 200
-        let error = denied("1")
-        assert reply.body_text()? == "[$error,$answer]"
-        assert http.ClientStubCtrl.request_count() == 1
+    let answer = r#"{"jsonrpc":"2.0","id":2,"result":[{"s":"a\"b][\\"}]}"#
+    let r = parse(body, 2)?
+    let p = plan(cfg.nodes, r, [1, 0])
+    assert p.groups.len() == 1 && p.errors == denied("1")
+    let f = Frames { batch: false, pending: p.groups[0].ids.clone() }
+    let out = std.bytes.Bytes.new()
+    for i in 0..answer.len() {
+        assert f.feed(answer[i..i + 1], false, .Elements, mut out) == .More
+    }
+    assert f.feed(b"", true, .Elements, mut out) == .Done
+    assert std.bytes.eq(out.view_of(), answer)
+}
+
+test "truncation, wrong IDs, extra documents and malformed envelopes abort" {
+    let ok = r#"{"id":1,"jsonrpc":"2.0","result":true}"#
+    for data in ["", "{\"id\":1,", "$ok$ok", "[$ok]", ok.replace(":1", ":2"),
+                 ok.replace("result", "other"), ok.replace("true", "[}")] {
+        let f = Frames { batch: false, pending: ["1"] }
+        let out = std.bytes.Bytes.new()
+        assert f.feed(data, true, .Elements, mut out) == .Abort
     }
 }
 
-test "a truncated upstream object aborts a split batch without replay" {
-    let cfg = guarded()?
-    let body = r#"[{"jsonrpc":"2.0","method":"eth_call","id":1},{"jsonrpc":"2.0","method":"other","id":2}]"#
-    provide { http.Client.Stub(.empty()), Proxy(move cfg) } {
-        http.ClientStubCtrl.on_post("/", 200, "{\"id\":1,")
-        assert http.call_req(http.TestReq.post("/").body_json(body)).status == 502
-        assert http.ClientStubCtrl.request_count() == 1
-        assert http.ClientStubCtrl.open_body_count() == 0
+test "split group strips only the outer brackets across every boundary" {
+    let inner = r#"{"id":1,"jsonrpc":"2.0","result":"a\"b\\"},{"id":2,"jsonrpc":"2.0","error":{"code":-1}}"#
+    let data = "[$inner]"
+    for cut in 0..data.len() {
+        let f = Frames { batch: true, pending: ["1", "2"] }
+        let out = std.bytes.Bytes.new()
+        assert f.feed(data[0..cut], false, .Elements, mut out) == .More
+        assert f.feed(data[cut..data.len()], true, .Elements, mut out) == .Done
+        assert std.bytes.eq(out.view_of(), inner)
     }
 }

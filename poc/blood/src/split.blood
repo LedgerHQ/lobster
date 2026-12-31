@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+const QUEUE_LIMIT: u64 = 128
+const CHUNK: u64 = 32768
+
+struct Fragment { bytes: Vec<u8> = [], step: http.PullStep }
+struct Job {
+    request: http.ClientRequest,
+    frames: Frames,
+    sink: std.sync.Sink<Fragment>,
+    server: http.ServerHandle,
+}
+
+fn Job.release(move job: Job) {
+    job.sink.release()
+    job.server.release()
+}
+
+fn Job.send(job: Job, move part: Fragment) -> bool {
+    if job.sink.send(move part) is .Err(_) { return false }
+    job.server.wake()
+    true
+}
+
+fn run_group(mut job: Job) -> bool needs { http.Client } {
+    let opened = http.Client.open(job.request) ?? return false
+    let (status, _, body) = opened.into_parts()
+    defer { let _ = try http.Client.close_body(move body) }
+    if status != 200 { return false }
+    loop {
+        let chunk = http.Client.read_body(mut body, CHUNK) ?? return false
+        let out = std.bytes.Bytes.new()
+        let step = job.frames.feed(chunk.data.view_of(), chunk.done, .Elements, mut out)
+        if step == .Abort { return false }
+        if out.len() > 0 || chunk.done {
+            if !job.send(Fragment { bytes: std.bytes.Bytes.into_vec(move out), step }) { return true }
+        }
+        if chunk.done { return true }
+    }
+}
+
+fn worker(queue: std.sync.Channel<Job>) needs { http.Client } {
+    loop {
+        let job = queue.recv() ?? return
+        defer job.release()
+        if !run_group(mut job) { let _ = job.send(Fragment { step: .Abort }) }
+    }
+}
+
+struct Split {
+    key: u64,
+    inputs: Vec<std.sync.Channel<Fragment>>,
+    active: Option<u64> = .None,
+    prefix: str,
+    sent: u64 = 0,
+}
+
+fn Split.release(move s: Split) {
+    Vec.drain_with<std.sync.Channel<Fragment>>(move s.inputs) { move ch =>
+        ch.close()
+        ch.release()
+    }
+}
+
+// Drain whichever group has its first bytes ready, then stay with it through
+// EOF. At most two queued chunks per group can get ahead of a slow reader.
+fn Split.pull(mut s: Split, mut out: std.bytes.Bytes) -> http.PullStep {
+    for i in 0..s.inputs.len_linear() {
+        if s.active is .Some(current) && current != i { continue }
+        match s.inputs[i].try_recv() {
+            .Err(.Empty) => continue,
+            .Err(.Closed) => return .Abort,
+            .Ok(part) => {
+                if part.step == .Abort { return .Abort }
+                let before = out.len()
+                if s.active.is_none() {
+                    out.push_str(s.prefix)
+                    s.prefix = ","
+                    s.active = .Some(i)
+                }
+                out.push_bytes(part.bytes.view_of())
+                if part.step == .Done {
+                    let ch = s.inputs.swap_remove(i) ?? return .Abort
+                    ch.release()
+                    s.active = .None
+                }
+                let last = s.inputs.len_linear() == 0
+                if last { out.push_str("]") }
+                s.sent += out.len() - before
+                if s.sent > RESPONSE_LIMIT { return .Abort }
+                return if last { .Done } else { .More }
+            },
+        }
+    }
+    .Wait
+}
+
+fn submit(nodes: Vec<Remote>, p: Plan, key: u64, server: http.ServerHandle,
+          queue: std.sync.Channel<Job>, mut splits: Vec<Split>) -> http.Outcome {
+    if queue.len() + p.groups.len() > QUEUE_LIMIT { return .Reply(http.Response.status(503)) }
+    let prefix = if p.errors.is_empty() { "[" } else { "[${p.errors}," }
+    let s = Split { key, prefix, inputs: Vec.new_linear<std.sync.Channel<Fragment>>() }
+    for g in p.groups {
+        let .Endpoint { uri } = nodes[g.target] else {
+            s.release()
+            return .Reply(http.Response.status(500))
+        }
+        let ch = std.sync.Channel.new<Fragment>(2)
+        let job = Job {
+            request: post(uri, g.body),
+            frames: Frames { batch: g.ids.len() > 1, pending: g.ids.clone() },
+            sink: ch.sink(), server: server.share(),
+        }
+        s.inputs.push_linear(move ch)
+        match queue.try_send(move job) {
+            .Ok(_) => (),
+            .Err(.Full { item }) | .Err(.Closed { item }) => {
+                item.release()
+                s.release()
+                return .Reply(http.Response.status(503))
+            },
+        }
+    }
+    splits.push_linear(move s)
+    let head = http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok()
+    .Pull { head, flight: http.FlightId.new(key) }
+}

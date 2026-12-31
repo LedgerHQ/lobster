@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace lobster
+
+// Keep the RPC envelope and nesting stack across reads, never the result payload.
+// Inner values are opaque: this checks framing, not the grammar of nested JSON.
+@derive(Copy, Eq)
+enum Phase { Start, Object, Inside, Separator, End }
+
+@derive(Copy, Eq)
+enum Output { Original, Elements }
+
+struct Frames {
+    batch: bool,
+    pending: Vec<str>,
+    phase: Phase = .Start,
+    stack: Vec<u8> = [],
+    quoted: bool = false,
+    escaped: bool = false,
+    omit: bool = false,
+    header: std.bytes.Bytes = std.bytes.Bytes.new(),
+    total: u64 = 0,
+}
+
+fn Frames.complete(mut f: Frames) -> bool fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(f.header.view_of())
+    if doc.field("jsonrpc")?.as_str()? != "2.0" { return false }
+    if doc.get_field("result")?.is_some() == doc.get_field("error")?.is_some() { return false }
+    let id = doc.field("id")?.raw()?
+    for i in 0..f.pending.len() {
+        if std.bytes.eq(id, f.pending[i]) {
+            let _ = f.pending.swap_remove(i) ?? return false
+            return true
+        }
+    }
+    false
+}
+
+fn space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+// Only elide a top-level string value after a result/error key. All keys, IDs
+// and the version stay available for the envelope check.
+fn payload_string(header: [u8]) -> bool {
+    let n = header.len()
+    while n > 0 && space(header[n - 1]) { n -= 1 }
+    if n == 0 || header[n - 1] != 58 { return false }
+    n -= 1
+    while n > 0 && space(header[n - 1]) { n -= 1 }
+    (n >= 8 && std.bytes.eq(header[n - 8..n], b"\"result\"")) ||
+        (n >= 7 && std.bytes.eq(header[n - 7..n], b"\"error\""))
+}
+
+// In a split response, remove only the outer array delimiters. A fragment
+// may end inside an escape sequence or between two adjacent objects.
+fn Frames.feed(mut f: Frames, data: [u8], done: bool, mode: Output, mut out: std.bytes.Bytes) -> http.PullStep {
+    f.total += data.len()
+    if f.total > RESPONSE_LIMIT { return .Abort }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < data.len() {
+        let c = data[i]
+        if f.phase != .Inside {
+            if space(c) { i += 1; continue }
+            if f.phase == .Start && f.batch && c == 91 {
+                f.phase = .Object
+                if mode == .Elements { start = i + 1 }
+            } else if (f.phase == .Object || (f.phase == .Start && !f.batch)) && c == 123 {
+                f.phase = .Inside
+                f.header.clear()
+                f.header.push_str("{")
+            } else if f.phase == .Separator && c == 44 {
+                f.phase = .Object
+            } else if f.phase == .Separator && c == 93 {
+                f.phase = .End
+                if mode == .Elements {
+                    out.push_bytes(data[start..i])
+                    start = i + 1
+                }
+            } else { return .Abort }
+            i += 1
+            continue
+        }
+        if f.header.len() > 65536 { return .Abort }
+        if f.quoted {
+            if f.escaped { f.escaped = false }
+            else if c == 92 { f.escaped = true }
+            else if c == 34 { f.quoted = false }
+            else if f.omit {
+                i = std.bytes.find_byte2(data, i, data.len(), 34, 92)
+                continue
+            }
+            if f.stack.is_empty() && (!f.omit || !f.quoted) { f.header.push_bytes(data[i..i + 1]) }
+        } else if c == 34 {
+            f.quoted = true
+            f.omit = !f.stack.is_empty() || payload_string(f.header.view_of())
+            if f.stack.is_empty() { f.header.push_str("\"") }
+        } else if c == 123 || c == 91 {
+            if f.stack.len() >= 128 { return .Abort }
+            if f.stack.is_empty() { f.header.push_bytes(data[i..i + 1]) }
+            f.stack.push(c + 2)
+        } else if c == 125 || c == 93 {
+            if f.stack.is_empty() {
+                if c != 125 { return .Abort }
+                f.header.push_str("}")
+                if !(f.complete() ?? false) { return .Abort }
+                f.phase = if f.batch { .Separator } else { .End }
+            } else {
+                if (f.stack.pop() ?? 0) != c { return .Abort }
+                if f.stack.is_empty() { f.header.push_bytes(data[i..i + 1]) }
+            }
+        } else if f.stack.is_empty() {
+            f.header.push_bytes(data[i..i + 1])
+        }
+        i += 1
+    }
+    if done && (f.phase != .End || !f.pending.is_empty()) { return .Abort }
+    out.push_bytes(data[start..data.len()])
+    if done { .Done } else { .More }
+}
