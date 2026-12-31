@@ -49,7 +49,7 @@ final class Memory private (
               val weight = Memory.weight(key, stored.entry)
               if weight > capacity || weight > Int.MaxValue then Result.Skipped("capacity")
               else
-                entries.put(key, Memory.Expiring(stored.entry, Duration.ofNanos(ttl), weight.toInt))
+                entries.put(key, Memory.Expiring(stored.entry.compact, Duration.ofNanos(ttl), weight.toInt))
                 Result.Stored
           }
       })
@@ -60,7 +60,7 @@ object Memory:
 
   private def weight(key: Key, entry: Entry): Long =
     val metaBytes = key.metadata.foldLeft(0L)((acc, kv) => acc + kv._1.length + kv._2.length)
-    entry.bytes.length.toLong + entry.upstream.fold(0L)(name => 2L * name.length) + metaBytes
+    entry.weight + metaBytes
 
   private val weigher: Weigher[Key, Expiring] = (_, value) => value.weight
   private val expiry: Expiry[Key, Expiring]   = Expiry.writing((_, value) => value.ttl)

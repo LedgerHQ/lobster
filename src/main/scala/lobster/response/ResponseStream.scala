@@ -51,6 +51,8 @@ object ResponseStream:
   ):
     def upstream: Option[String] = frames.headOption.flatMap(_.upstreamName)
 
+    def materialize: Materialized = Materialized(frameBytes(frames), (id.from, id.to), upstream)
+
     /**
      * Read-only: the array can be shared with replay and the original response.
      */
@@ -78,9 +80,17 @@ object ResponseStream:
   def errors(ids: List[RequestID], error: JrpcError): ResponseStream =
     errors(ids, error, ErrorSource.Lobster(error.message))
 
-  def withId(id: RequestID, bytes: Array[Byte], bounds: (Int, Int), upstream: Option[String]): ResponseStream =
-    if !IDContext.validBounds(bounds._1, bounds._2, bytes.length) then Stream.raiseError[IO](invalid)
-    else Stream.chunk(ResponseFrame.withId(bytes, bounds, id, upstream))
+  /**
+   * One complete response. Bounds are relative to the JSON slice, even when it shares a storage buffer.
+   */
+  final case class Materialized(bytes: Chunk[Byte], bounds: (Int, Int), upstream: Option[String] = None):
+    def valid: Boolean = IDContext.validBounds(bounds._1, bounds._2, bytes.size) && bounds._1 < bounds._2
+
+    private[response] def framesFor(id: RequestID): Chunk[ResponseFrame] =
+      ResponseFrame.withId(bytes, bounds, id, upstream)
+
+    def replay(id: RequestID): ResponseStream =
+      if valid then Stream.chunk(framesFor(id)) else Stream.raiseError[IO](invalid)
 
   def concat(all: List[ResponseStream]): ResponseStream = Stream.emits(all).flatMap(checked)
 

@@ -155,12 +155,12 @@ object ResponseFrame:
    * `bounds`, without re-parsing the payload.
    */
   def withId(
-      bytes: Array[Byte],
+      bytes: Chunk[Byte],
       bounds: (Int, Int),
       id: RequestID,
       upstream: Option[String] = None
   ): Chunk[ResponseFrame] =
-    val (patched, ctx) = spliceId(Chunk.array(bytes), bounds._1, bounds._2, id)
+    val (patched, ctx) = spliceId(bytes, bounds._1, bounds._2, id)
     Chunk(ResponseFrame.Header(Chunk.empty, IDContext.Absent, upstream), ResponseFrame.BodyEnd(patched, ctx))
 
   def errorResponse(id: RequestID, error: JrpcError, source: ErrorSource): ResponseFrame.ErrorBodyEnd =

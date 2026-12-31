@@ -87,14 +87,15 @@ class StoreCompositionTest extends CatsEffectSuite:
   }
 
   test("Memory skips expired writes and entries whose upstream name exceeds the store budget") {
-    val bytes = """{"id":1,"result":1}""".getBytes("UTF-8")
-    val entry = Store.Entry(bytes, (1, 7))
-    val key   = Store.Key("a", None)
+    val bytes    = """{"id":1,"result":1}""".getBytes("UTF-8")
+    val response = ResponseStream.Materialized(Chunk.array(bytes), (1, 7))
+    val entry    = Store.Entry(response)
+    val key      = Store.Key("a", None)
     Memory.resource(StoreStrategyDesc.Memory(bytes.length.toLong)).use { memory =>
       for
         _     <- memory.put(key, StoredResponse(entry, 1.minute.fromNow))
-        _     <- memory.put(key, StoredResponse(entry.copy(upstream = Some("node")), 1.minute.fromNow))
-        _     <- memory.put(key, StoredResponse(entry.copy(bytes = bytes.clone()), (-1).second.fromNow))
+        _     <- memory.put(key, StoredResponse(Store.Entry(response.copy(upstream = Some("node"))), 1.minute.fromNow))
+        _     <- memory.put(key, StoredResponse(entry.copy(writtenBy = "expired"), (-1).second.fromNow))
         found <- memory.getAll(List(key))
       yield assertEquals(found.get(key), Some(entry))
     }
@@ -142,12 +143,31 @@ class StoreCompositionTest extends CatsEffectSuite:
             entry  <- store.getAll(List(key)).map(_(key))
             replay <- client.process(batch(42 -> "a"))
           yield
-            assert(entry.bytes eq bytes)
-            assertEquals(entry.upstream, Some("node"))
+            assert(entry.response.bytes.toArraySlice.values eq bytes)
+            assertEquals(entry.response.upstream, Some("node"))
             assertEquals(replay.body.head.hcursor.get[Int]("id"), Right(42))
             assertEquals(replay.body.head.hcursor.downField("result").get[Int]("value"), Right(42))
         }
       }
+  }
+
+  test("Memory retains only the selected object from a batch") {
+    val bytes = """[{"id":1,"result":1},{"id":2,"result":2}]""".getBytes("UTF-8")
+    val store = memory
+    val key   = Store.Key("a", None)
+    for
+      first <- ResponseStream
+        .decode(Stream.chunk(Chunk.array(bytes)), Version.V2, None)
+        .collectSuccessful(1024)
+        .compile
+        .toList
+        .map(_.head.materialize)
+      _ = assert(first.bytes.toArraySlice.values eq bytes)
+      _     <- store.put(key, StoredResponse(Store.Entry(first), 1.minute.fromNow))
+      saved <- store.getAll(List(key)).map(_(key).response.bytes.toArraySlice)
+    yield
+      assertEquals(saved.values.length, first.bytes.size)
+      assertEquals(saved.toList, first.bytes.toList)
   }
 
   test("identical concurrent requests share a single read and write") {

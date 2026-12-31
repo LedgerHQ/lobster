@@ -44,7 +44,7 @@ class Cached private (
   private val nameAttribute        = Attribute("remote.name", name)
   private val shouldStore: Boolean = ttl > Duration.Zero
 
-  private def readable(entry: Entry): Boolean = entry.valid && entry.bytes.length <= bufferLimit.bytes
+  private def readable(entry: Entry): Boolean = entry.valid && entry.bodySize <= bufferLimit.bytes
 
   private def readCache(keys: => List[Key]): IO[Map[Key, Entry]] =
     if !shouldStore then IO.pure(Map.empty)
@@ -60,11 +60,7 @@ class Cached private (
       val expiry = ttl.fromNow
       store.healthCheck.get.flatMap { healthy =>
         if !healthy then IO.unit
-        else
-          store.put(
-            key,
-            StoredResponse(Entry(response.bytes, (response.id.from, response.id.to), response.upstream), expiry)
-          )
+        else store.put(key, StoredResponse(Entry(response.materialize), expiry))
       }
     }
 
@@ -87,7 +83,7 @@ class Cached private (
     val lookups = req.body.toList.map(wr => wr -> Key.from(wr, req.metadata))
     readCache(lookups.map(_._2).distinct).respond { entries =>
       val (hits, misses) = lookups.partitionMap { (wr, key) =>
-        entries.get(key).filter(readable).map(hit => wr -> hit.replay(wr.id)).toLeft(wr)
+        entries.get(key).filter(readable).map(hit => wr -> hit.response.replay(wr.id)).toLeft(wr)
       }
 
       val cached = instruments.recordCacheOutcome(hits.map(_._1), CacheOutcome.Hit, nameAttribute).thenRespond {
@@ -136,7 +132,7 @@ class Cached private (
             entries.get(keyById(job.id)).filter(readable) match
               case Some(hit) =>
                 (instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Hit, nameAttribute) *>
-                  job.complete(hit.bytes, hit.bounds, hit.upstream)).as(None)
+                  job.complete(hit.response)).as(None)
               case None =>
                 instruments.recordCacheOutcome(byId(job.id).method, CacheOutcome.Miss, nameAttribute).as(Some(job))
           }

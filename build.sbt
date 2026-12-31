@@ -111,7 +111,11 @@ lazy val root = (project in file("."))
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
     },
-    buildInfoKeys    := Seq[BuildInfoKey](name, version),
+    buildInfoKeys := Seq[BuildInfoKey](name, version, BuildInfoKey.action("sha") {
+      sys.env.get("LOBSTER_SHA").filter(_.nonEmpty).getOrElse {
+        scala.util.Try(Process(Seq("git", "rev-parse", "HEAD")).!!.trim).getOrElse("unknown")
+      }
+    }),
     buildInfoPackage := "lobster",
     Test / parallelExecution := true, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
     Test / fork := true,

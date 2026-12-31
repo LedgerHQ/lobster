@@ -132,7 +132,10 @@ class CachedTest extends munit.CatsEffectSuite {
         req = httpRequestOf(mkJrpcRequest("eth_blockNumber", 9)).copy(transport = Transport.Ws(session, written))
         _ <- store.put(
           Store.Key.from(req.body.values.head, req.metadata),
-          StoredResponse(Store.Entry(bytes, (offset, offset + 6)), ttl.fromNow)
+          StoredResponse(
+            Store.Entry(ResponseStream.Materialized(Chunk.array(bytes), (offset, offset + 6))),
+            ttl.fromNow
+          )
         )
         replies <- cached(req).completions.compile.toList
       yield
@@ -1569,8 +1572,9 @@ class CachedTest extends munit.CatsEffectSuite {
         reading       <- Deferred[IO, Unit]
         populatedBytes = jsonResp(RequestID.Num(0), 99.asJson).noSpaces.getBytes("UTF-8")
         populatedCtx   = Fixtures.idContextOf(populatedBytes, RequestID.Num(0))
-        entry          = Store.Entry(populatedBytes, (populatedCtx.from, populatedCtx.to))
-        customCache    = new StoreStrategy:
+        entry          = Store
+          .Entry(ResponseStream.Materialized(Chunk.array(populatedBytes), (populatedCtx.from, populatedCtx.to)))
+        customCache = new StoreStrategy:
           export baseCache.healthCheck
           export baseCache.put
           def getAll(keys: List[Store.Key]) =
@@ -2703,7 +2707,7 @@ class CachedTest extends munit.CatsEffectSuite {
     val store = Memory.make(cacheDesc)
     val calls = AtomicInteger(0)
     val req   = httpRequestOf(mkJrpcRequest("eth_blockNumber", 1))
-    val entry = Store.Entry(Array.emptyByteArray, (1, 7))
+    val entry = Store.Entry(ResponseStream.Materialized(Chunk.empty, (1, 7)))
     Cached.resource(CountingMock(calls, 42), store, ttl, "lookup").use { cached =>
       for
         _      <- store.put(Store.Key.from(req.body.values.head, req.metadata), StoredResponse(entry, ttl.fromNow))

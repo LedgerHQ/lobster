@@ -159,7 +159,7 @@ class FramingTest extends munit.CatsEffectSuite:
 
   test("a cache hit with the same ID reuses the stored bytes") {
     val ctx = Fixtures.idContextOf(bytes, id)
-    val hit = ResponseStream.withId(id, bytes, (ctx.from, ctx.to), None)
+    val hit = ResponseStream.Materialized(Chunk.array(bytes), (ctx.from, ctx.to)).replay(id)
     hit.encode(Shape.Single).compile.lastOrError.map(chunk => assert(chunk.toArraySlice.values eq bytes))
   }
 

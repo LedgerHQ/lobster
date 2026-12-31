@@ -7,6 +7,7 @@ package remotes
 
 import cats.data.NonEmptyList
 import cats.effect.IO
+import fs2.Chunk
 import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
@@ -265,12 +266,14 @@ class PerMethodMetricsTest extends munit.CatsEffectSuite {
     MetricsProbe
       .collect { meter =>
         Memory.resource(StoreStrategyDesc.Memory(1024), name = "shared", meter = meter).use { memory =>
-          val key   = Store.Key("a", None)
-          val entry = Store.Entry("""{"id":1,"result":1}""".getBytes("UTF-8"), (1, 7))
+          val key       = Store.Key("a", None)
+          val response  = ResponseStream.Materialized(Chunk.array("""{"id":1,"result":1}""".getBytes("UTF-8")), (1, 7))
+          val entry     = Store.Entry(response)
+          val oversized = Store.Entry(response.copy(bytes = Chunk.array(new Array[Byte](1025))))
           for
             _ <- memory.put(key, StoredResponse(entry, 1.minute.fromNow))
             _ <- memory.put(key, StoredResponse(entry, (-1).second.fromNow))
-            _ <- memory.put(key, StoredResponse(entry.copy(bytes = new Array[Byte](1025)), 1.minute.fromNow))
+            _ <- memory.put(key, StoredResponse(oversized, 1.minute.fromNow))
             _ <- memory.getAll(List(key, Store.Key("b", None), Store.Key("c", None)))
           yield ()
         }
