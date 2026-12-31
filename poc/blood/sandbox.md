@@ -1,4 +1,89 @@
-# Sandbox saturation test, 2026-12-31
+# Sandbox benchmarks, 2026-12-31
+
+## Solana staging
+
+We repeated the full suite after [three failed HTTP checks on Blood](#first-run-incomplete). On the second run, all 12,160 measured requests passed the HTTP 200 check. k6 dropped no iterations. Blood used the least memory and Rust used the least CPU in all four scenarios. Blood had the highest p99 for `small`, `medium` and `large` and the lowest for `batch5`.
+
+Each cell shows **p50 ms · p99 ms · CPU cores · maximum sampled RSS in MiB** for the second run.
+
+| Scenario | Rust | Scala | Blood |
+|---|---:|---:|---:|
+| small | 39.70 · 61.53 · 0.07 · 26.9 | 41.27 · 61.67 · 0.98 · 359.5 | 40.84 · 75.31 · 0.18 · 26.2 |
+| medium | 51.77 · 70.09 · 0.06 · 40.7 | 51.84 · 77.81 · 0.40 · 376.6 | 52.84 · 91.86 · 0.10 · 27.8 |
+| large | 69.07 · 97.47 · 0.08 · 47.5 | 69.90 · 106.44 · 0.25 · 371.2 | 74.30 · 179.72 · 0.09 · 28.5 |
+| batch5 | 44.93 · 76.25 · 0.03 · 44.6 | 45.28 · 80.19 · 0.26 · 384.7 | 45.37 · 74.19 · 0.05 · 28.5 |
+
+### Staging protocol
+
+The [Rust study](https://github.com/LedgerHQ/lobster/pull/454) used [bench-solana.js](k6/bench-solana.js) and [lobster-solana.toml](k6/lobster-solana.toml). The runner checks both files by SHA-256. The client connects to the proxy over local HTTP. The proxy connects to the staging node over HTTPS.
+
+```text
+k6 → 127.0.0.1:18082 → HttpEndpoint → https://solana.coin.ledger-test.com
+```
+
+The December 6 summaries show the target rates and 15-second measurements. We used a 5-second warmup per scenario, as in the sandbox Solana harness. The proxies ran in sequence on `sbx-sbg3-backend-01`, with one process per proxy. Network conditions and the live node can change between runs. A single run cannot establish small latency differences.
+
+| Scenario | JSON-RPC request | HTTP requests/s |
+|---|---|---:|
+| small | `getSlot` | 150 |
+| medium | `getSignaturesForAddress`, limit 100 | 60 |
+| large | `getSignaturesForAddress`, limit 1,000 | 20 |
+| batch5 | `getSlot`, `getBlockHeight`, `getEpochInfo`, `getVersion`, `getHealth` | 40 |
+
+Before each proxy run, [sandbox.py](sandbox.py) checks complete JSON-RPC responses for all four scenarios. It checks IDs, the slot type, signature counts and node health. The original k6 script discards bodies under load. Its HTTP 200 check cannot detect JSON-RPC errors inside a successful HTTP response.
+
+The Rust binary and Scala JAR match the [local saturation run](#reproduce-on-the-sandbox). Scala used `-Xms128m -Xmx512m -Dcats.effect.tracing.mode=none`. Blood used `bd8b545e` in release mode with Blood 0.0.26. Its Linux binary SHA-256 was `a6fa37cf8c2f3c253c3a554b70d3fed1ce71974824f4244cb6d7b283eeaed505`.
+
+### First run (incomplete)
+
+On `large`, Blood returned 268 HTTP 200 responses out of 271 requests. k6 reported `unexpected EOF` and dropped 29 iterations. The runner stopped before `batch5` for Blood. The longest request took 5,002 ms, close to the [5-second upstream timeout](src/rpc.blood). The p99 wait for the first byte reached 4,282 ms. These measurements cannot isolate the delay to the proxy, network or node.
+
+The runner prints CPU and RSS only after a scenario passes. The last row uses the k6 summary for the failed scenario.
+
+```csv
+proxy,scenario,requests,avg_ms,p50_ms,p99_ms,failed_checks,dropped_iterations,cores,max_sample_mib
+rust,small,2251,40.603,38.768,54.941,0,0,0.07,30.4
+rust,medium,901,52.105,50.571,77.457,0,0,0.07,45.4
+rust,large,301,66.998,65.419,96.517,0,0,0.08,47.3
+rust,batch5,600,43.460,42.883,58.530,0,0,0.03,43.0
+scala,small,2251,43.418,42.138,65.100,0,0,1.00,352.5
+scala,medium,901,54.797,53.098,76.351,0,0,0.42,365.3
+scala,large,300,73.807,70.733,129.483,0,0,0.25,359.3
+scala,batch5,601,45.851,45.315,60.054,0,0,0.24,372.0
+blood,small,2251,43.474,41.550,76.804,0,0,0.18,23.6
+blood,medium,901,57.229,55.010,98.100,0,0,0.10,27.4
+blood,large,271,569.439,75.948,4524.890,3,29,,
+```
+
+### Second run (complete)
+
+We kept the same binaries, configuration, rates and proxy order. Each batch counts as one HTTP request. The [measurement notes](#measurements) describe the CPU and RSS columns.
+
+```csv
+proxy,scenario,target_req_s,requests,req_s,avg_ms,p50_ms,p99_ms,cores,max_sample_mib,end_mib,lifetime_hwm_mib
+rust,small,150,2251,149.7,40.474,39.695,61.534,0.07,26.9,26.9,26.9
+rust,medium,60,901,59.9,52.305,51.771,70.094,0.06,40.7,39.7,40.7
+rust,large,20,300,20.0,69.524,69.068,97.465,0.08,47.5,46.1,47.5
+rust,batch5,40,601,39.9,46.133,44.932,76.245,0.03,44.6,42.0,47.5
+scala,small,150,2251,149.7,42.704,41.269,61.673,0.98,359.5,355.1,359.5
+scala,medium,60,901,59.9,53.137,51.835,77.805,0.40,376.6,376.6,377.8
+scala,large,20,301,20.0,71.560,69.904,106.440,0.25,371.2,371.2,377.8
+scala,batch5,40,601,39.9,46.098,45.282,80.187,0.26,384.7,384.7,384.7
+blood,small,150,2251,149.7,43.013,40.837,75.310,0.18,26.2,26.2,26.2
+blood,medium,60,901,59.9,54.468,52.835,91.858,0.10,27.8,27.8,27.8
+blood,large,20,300,20.0,79.002,74.304,179.722,0.09,28.5,28.5,28.5
+blood,batch5,40,601,40.0,46.259,45.370,74.193,0.05,28.5,28.5,28.5
+```
+
+### Reproduce the staging run
+
+To repeat the live run, first build the proxy as described [below](#reproduce-on-the-sandbox). From `poc/blood/` on the sandbox, use a new output directory:
+
+```sh
+python3 sandbox.py --solana-staging ../solana-results
+```
+
+## Local saturation
 
 Rust had the lowest p99 in all five scenarios. Blood handled more requests per second for `batch10` and `mixed`. Throughput differed by less than 0.1% for `medium`. Rust led for `small` and `large`. Each scenario has one measurement per build. Small differences can reflect run-to-run variation.
 
@@ -30,11 +115,11 @@ The mock returned 24,714-byte blocks and 1,048,243-byte logs. `batch10` counts H
 
 Before measurement, [sandbox.py](sandbox.py) compared the four complete JSON-RPC responses from each proxy with the mock. It checked IDs and results independent of batch order. All 5,095,154 measured requests passed the HTTP 200 check. The original k6 script discards bodies during measurement. For `large`, k6 received 1,048,656 bytes/request through Rust, 1,048,679 through Scala and 1,048,544 through Blood. These averages include HTTP framing (`data_received.count / http_reqs.count`).
 
-The benchmark uses the same inputs for each proxy. Blood checks envelopes and IDs but treats nested results as opaque. The direct configuration never splits a batch, even in `mixed`. The [network tests](stream_test.go) cover concurrent sub-batches and interrupted responses separately. In `TestMergeBetweenObjects`, the second backend must deliver its object before the first backend can finish its batch. The separate Solana staging test requires HTTPS and did not run.
+The benchmark uses the same inputs for each proxy. Blood checks envelopes and IDs but treats nested results as opaque. The direct configuration never splits a batch, even in `mixed`. The [network tests](stream_test.go) cover concurrent sub-batches and interrupted responses separately. In `TestMergeBetweenObjects`, the second backend must deliver its object before the first backend can finish its batch.
 
 ## Reproduce on the sandbox
 
-Use Python 3.12 and the existing `~/bench-harness` directory on the sandbox. The mock executable stays on the sandbox. The runner uses the original files there. The two text files in `k6/` match them byte for byte.
+Use Python 3.12 and the existing `~/bench-harness` directory on the sandbox. The mock executable stays on the sandbox. The runner uses the original files there. The scripts and configurations in `k6/` match them byte for byte.
 
 From `poc/blood/`, build the Linux proxy and select a new output directory:
 
@@ -50,14 +135,14 @@ The runner saves the k6 summaries and logs in that directory. It prints the meas
 |---|---|---|
 | Rust | `~/lobster-rust-poc/target/release/lobster-rs` | `441845c981d0272cb2ff419f4de35b30468a97b8fef0ac9f4d1bd94d8f877d1c` |
 | Scala | `~/lobster-bench/target/lobster-uber.jar`, Java 21.0.10, `-Xms2g -Xmx4g -XX:+AlwaysPreTouch` | `9038c36222d36b61d2c34b7ea42b6059de181f5207612ef5499c68b0d7bd2634` |
-| Blood, current | `bc799afa`, Blood 0.0.26, release | `869359df3efec8bee8aeede0b28e1cc92ec38334f0f1b41c6c1465538d0ac4f6` |
+| Blood, local saturation | `bc799afa`, Blood 0.0.26, release | `869359df3efec8bee8aeede0b28e1cc92ec38334f0f1b41c6c1465538d0ac4f6` |
 | Blood, before the pool change | `395bd6ba` with two extra blank lines at the end of `src/owned.blood`, Blood 0.0.26, release | `c43f7e1e2faef3bd5125a9c48e627f632dc04b6bffaed22667c006f0fe153def` |
 | Blood, earlier streaming version | `d83a786b`, Blood 0.0.26, release | `a3b08b09033f1e1e17b603d6770570dbda2a4db82075b961892593044fdbfe11` |
 | Blood, buffered | `4c8ccf01`, Blood 0.0.26, release | `2bc177cdc85d4883c506edc6ff88c9616416948525b80d83909239434580958a` |
 
 ## Measurements
 
-CPU cores are the change in proxy CPU seconds divided by 10. The runner samples `VmRSS` every 50 ms while k6 runs. `max_sample_mib` can miss short peaks. `end_mib` is the RSS after k6 exits. `lifetime_hwm_mib` is `VmHWM` since proxy startup and includes warmups and earlier scenarios.
+The runner divides proxy CPU seconds by the configured duration (10 seconds for local saturation, 15 seconds for staging). The runner samples `VmRSS` every 50 ms while k6 runs. `max_sample_mib` can miss short peaks. `end_mib` is the RSS after k6 exits. `lifetime_hwm_mib` is `VmHWM` since proxy startup and includes warmups and earlier scenarios.
 
 ### Current run
 

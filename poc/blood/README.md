@@ -1,6 +1,12 @@
-# Lobster in Blood: local performance study
+# Lobster in Blood: performance study
 
-This experiment compares three HTTP proxies on one machine. It uses the Scala application, the [Rust prototype](https://github.com/LedgerHQ/lobster/pull/454) and a smaller Blood prototype. All traffic stays on `127.0.0.1`.
+This experiment compares the Scala application, the [Rust prototype](https://github.com/LedgerHQ/lobster/pull/454) and a smaller Blood prototype. By default, all traffic stays on `127.0.0.1`.
+
+## Linux sandbox: Solana staging
+
+The [staging run](sandbox.md#solana-staging) sends read-only JSON-RPC calls through each proxy to `https://solana.coin.ledger-test.com`. It uses the original [k6 script](k6/bench-solana.js) and [TOML configuration](k6/lobster-solana.toml). This run measures end-to-end latency at fixed request rates. Only `--solana-staging` enables this workload in [sandbox.py](sandbox.py).
+
+The first run stopped on Blood `large` after three failed HTTP checks and 29 dropped iterations. All 12,160 HTTP checks passed on the second run. For `large`, Blood used 28.5 MiB of sampled peak RSS, Rust 47.5 MiB and Scala 371.2 MiB. The p99 latency was 179.7 ms for Blood, 97.5 ms for Rust and 106.4 ms for Scala.
 
 ## Linux sandbox: original k6 workload
 
@@ -35,7 +41,9 @@ The [decoder](src/response.blood) tracks nesting, quoted strings and escapes acr
 
 A truncated response or a missing ID aborts the stream. The proxy cannot change the HTTP status after it sends the headers. It never retries partial submissions.
 
-Limits: 8 MiB per upstream response and per merged stream, 64 KiB per envelope, 5 seconds per upstream request. The prototype accepts HTTP POST requests with IDs. It supports a subset of the Lobster configuration and ignores extra options. It has no TLS, WebSockets, cache, coalescing, health checks, failover or telemetry. Use only the local configurations in [bench.go](bench.go) and [lobster-direct.toml](k6/lobster-direct.toml).
+Limits: 8 MiB per upstream response and per merged stream, 64 KiB per envelope, 5 seconds per upstream request. The prototype accepts HTTP POST requests with IDs. It supports a subset of the Lobster configuration and ignores extra options. It has no WebSockets, cache, coalescing, health checks, failover or telemetry.
+
+The listener only accepts local HTTP connections. Upstreams must use `http://127.0.0.1:<port>` or the exact Solana staging URL above. Blood 0.0.26 ships an [unaudited TLS 1.3 implementation](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/http/README.md). Do not use this prototype in production.
 
 ## Historical macOS comparison with a method switch
 
