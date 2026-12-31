@@ -21,6 +21,11 @@ class LobsterDescParsingTest extends munit.FunSuite {
        |"/" = { httpPath = "/", remote = "node" }
        |""".stripMargin
 
+  test("exposeUpstreamHeader is a global opt-in") {
+    assertEquals(parse(config(None)).map(_.exposeUpstreamHeader), Right(false))
+    assertEquals(parse(config(None, "exposeUpstreamHeader = true")).map(_.exposeUpstreamHeader), Right(true))
+  }
+
   test("maxIncomingBatchSize defaults to 1000 when omitted") {
     parse(config(None)) match
       case Right(desc) => assertEquals(desc.maxIncomingBatchSize, 1000)

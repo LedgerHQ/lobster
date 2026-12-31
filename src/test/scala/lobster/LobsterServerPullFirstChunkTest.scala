@@ -27,6 +27,7 @@ import org.http4s.Uri
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.headers.`Content-Type`
+import org.typelevel.ci.CIString
 import org.typelevel.otel4s.metrics.Meter
 import scala.concurrent.duration.*
 
@@ -152,6 +153,48 @@ class LobsterServerPullFirstChunkTest extends munit.CatsEffectSuite:
         .flatMap { case (s, _) => s.compile.toList.attempt }
       _ <- assertEquals(after.left.map(_.getMessage), Left("boom")).pure[IO]
     yield ()
+  }
+
+  test("the upstream header is available before the tail and never changes the JSON body") {
+    val start   = """{"jsonrpc":"2.0","id":1,"result":[42"""
+    val last    = "]}"
+    val request = Request[IO](Method.POST, Uri.unsafeFromString("/"))
+      .withEntity(RequestBody.single(Fixtures.someJrpcRequest.copy(id = RequestID.Num(1))))
+    List(false, true).traverse_ { enabled =>
+      for
+        gate <- Deferred[IO, Unit]
+        remote = new Remote:
+          def healthCheck: Check                     = Check.always
+          def apply(req: RPCRequest): ResponseStream =
+            val body = Stream.chunk(bytes(start)) ++ Stream.exec(gate.get) ++ Stream.chunk(bytes(last))
+            ResponseStream.decode(body, Version.V2, Some("node"))
+        routes = LobsterServer.branch(Frontend(remote, None), ParserMode.Strict, exposeUpstreamHeader = enabled)
+        resp <- routes.orNotFound.run(request).timeout(3.seconds)
+        _    <- gate.complete(())
+        body <- resp.bodyText.compile.string
+      yield
+        assertEquals(resp.headers.get(CIString("X-Lobster-Upstream")).map(_.head.value), Option.when(enabled)("node"))
+        assertEquals(body, start + last)
+    }
+  }
+
+  test("node errors retain the upstream header only for valid endpoint names") {
+    val error   = """{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"failed"}}"""
+    val request = Request[IO](Method.POST, Uri.unsafeFromString("/"))
+      .withEntity(RequestBody.single(Fixtures.someJrpcRequest.copy(id = RequestID.Num(1))))
+    List("node" -> Some("node"), "" -> None, "bad\r\nname" -> None).traverse_ { (name, expected) =>
+      val remote = new Remote:
+        def healthCheck: Check                     = Check.always
+        def apply(req: RPCRequest): ResponseStream =
+          ResponseStream.decode(Stream.chunk(bytes(error)), Version.V2, Some(name))
+      val routes = LobsterServer.branch(Frontend(remote, None), ParserMode.Strict, exposeUpstreamHeader = true)
+      for
+        resp <- routes.orNotFound.run(request)
+        body <- resp.bodyText.compile.string
+      yield
+        assertEquals(resp.headers.get(CIString("X-Lobster-Upstream")).map(_.head.value), expected)
+        assertEquals(body, error)
+    }
   }
 
   test("HTTP branch defers 200 OK for batch requests until the first frame arrives") {

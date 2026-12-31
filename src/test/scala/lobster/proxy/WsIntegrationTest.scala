@@ -35,6 +35,7 @@ import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.headers.Authorization
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.http4s.websocket.WebSocketFrame
+import org.typelevel.ci.CIString
 import org.typelevel.otel4s.metrics.Meter
 import org.typelevel.otel4s.sdk.testkit.metrics.MetricsTestkit
 import scala.concurrent.duration.*
@@ -159,7 +160,8 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
       wsTimeout: Option[FiniteDuration] = None,
       bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default,
       wrap: RemoteDesc => RemoteDesc = identity,
-      meter: Meter[IO] = Meter.noop[IO]
+      meter: Meter[IO] = Meter.noop[IO],
+      exposeUpstreamHeader: Boolean = false
   ): Resource[IO, Stack] =
     val wsPort      = portNumber.getAndIncrement()
     val httpPort    = portNumber.getAndIncrement()
@@ -214,7 +216,8 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
         remotes,
         ParserMode.Strict,
         meter,
-        maxWsClients = maxWsClients
+        maxWsClients = maxWsClients,
+        exposeUpstreamHeader = exposeUpstreamHeader
       )
       _       <- LobsterServer.multiAdmin(host"0.0.0.0", adminPort, remotes)
       ws      <- LobsterWsClient.of()
@@ -248,13 +251,14 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   private def hasId(id: Int)(json: Json): Boolean = json.hcursor.get[Int]("id").contains(id)
 
   test("a subscription streams notifications while other calls of the client go to HTTP") {
-    fullStack().use { stack =>
+    fullStack(exposeUpstreamHeader = true).use { stack =>
       stack.connect.use { conn =>
         for
           _      <- conn.send(WSFrame.Text(rpc(1, "eth_subscribe", "newHeads".asJson)))
           _      <- conn.send(WSFrame.Text(rpc(2, "eth_blockNumber")))
           frames <- receive(conn, 3)
         yield
+          assert(frames.forall(_.hcursor.downField("__metadata").focus.isEmpty))
           assert(frames.exists(j => hasId(1)(j) && resultOf(j).contains("0xsub1".asJson)), frames)
           assert(frames.exists(j => hasId(2)(j) && resultOf(j).contains("0xhttp".asJson)), frames)
           val ack          = frames.indexWhere(hasId(1))
@@ -669,15 +673,18 @@ class WsIntegrationTest extends munit.CatsEffectSuite {
   }
 
   test("an HTTP client can call a WebSocket remote, but not subscribe") {
-    fullStack().use { stack =>
-      def post(frame: String): IO[Json] =
-        stack.http.expect[Json](
-          Request[IO](Method.POST, Uri.unsafeFromString(s"http://localhost:${stack.lobsterPort}/"))
-            .withEntity(io.circe.parser.parse(frame).toOption.get)
-        )
+    fullStack(exposeUpstreamHeader = true).use { stack =>
+      def post(frame: String, upstream: Option[String]): IO[Json] =
+        val request = Request[IO](Method.POST, Uri.unsafeFromString(s"http://localhost:${stack.lobsterPort}/"))
+          .withEntity(io.circe.parser.parse(frame).toOption.get)
+        stack.http.run(request).use { response =>
+          assert(response.status.isSuccess)
+          assertEquals(response.headers.get(CIString("X-Lobster-Upstream")).map(_.head.value), upstream)
+          response.as[Json]
+        }
       for
-        plain <- post(rpc(1, "eth_chainId"))
-        sub   <- post(rpc(2, "eth_subscribe", "newHeads".asJson))
+        plain <- post(rpc(1, "eth_chainId"), Some("ws"))
+        sub   <- post(rpc(2, "eth_subscribe", "newHeads".asJson), None)
       yield
         assertEquals(resultOf(plain), Some("0xws".asJson))
         assertEquals(sub.hcursor.downField("error").get[Int]("code"), Right(JrpcErrors.InvalidRequest))

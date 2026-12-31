@@ -18,6 +18,7 @@ serverCatalog: {
 		parsing:                "Strict"
 		maxIncomingBatchSize:   1000
 		maxResponseBufferBytes: 67108864
+		exposeUpstreamHeader:   false
 	}
 	errorCodes: [
 		{name: "ParseError", code: -32700, origin: "jsonrpc-2.0"},

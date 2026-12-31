@@ -10,7 +10,6 @@ import cats.effect.IO
 import cats.effect.Resource
 import cats.effect.syntax.all.*
 import cats.syntax.all.*
-import fs2.Chunk
 import io.circe.Json
 import io.circe.syntax.*
 import lobster.circe.given
@@ -29,17 +28,11 @@ class HttpRemote(
     check: Check,
     version: Version,
     name: String,
-    exposeMetadata: Boolean = false,
     httpTtfb: Histogram[IO, Long] = Histogram.noop[IO, Long],
     retries: Int = HttpRemote.defaultRetries,
     bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
 ) extends Remote {
   val base: Request[IO] = Request[IO](method = Method.POST, uri = uri)
-
-  private val originMetaBytes: Option[Chunk[Byte]] =
-    Option.when(exposeMetadata)(
-      Chunk.array(s""", "__metadata": {"__lobster_origin": "$name"}""".getBytes("UTF-8"))
-    )
 
   private def makeError(pending: List[RequestID], message: String, data: Json, source: ErrorSource): ResponseStream =
     val error = JrpcErrors.internalError(message, data.some)
@@ -97,7 +90,7 @@ class HttpRemote(
   def call(req: HttpRequest, retries: Int): ResponseStream =
     acquire(req, retries)
       .respond { response =>
-        val decoded = ResponseStream.decode(response.body, version, originMetaBytes, bufferLimit)
+        val decoded = ResponseStream.decode(response.body, version, Some(name), bufferLimit)
         if response.status.isSuccess then decoded
         else
           val httpSource = ErrorSource.UpstreamHttp(response.status.code, response.status.reason)
@@ -165,7 +158,6 @@ object HttpRemote:
       version: Version,
       meter: Meter[IO],
       name: String,
-      exposeMetadata: Boolean = false,
       retries: Int = defaultRetries,
       bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): Resource[IO, HttpRemote] =
@@ -179,4 +171,4 @@ object HttpRemote:
           .withUnit("ms")
           .create
       )
-      .map(ttfb => new HttpRemote(client, uri, check, version, name, exposeMetadata, ttfb, retries, bufferLimit))
+      .map(ttfb => new HttpRemote(client, uri, check, version, name, ttfb, retries, bufferLimit))

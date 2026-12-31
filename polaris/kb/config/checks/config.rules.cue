@@ -68,7 +68,7 @@ _enumConstraints: {
 
 // Structural unification checks evaluated unconditionally by `cue vet ./polaris/... -c`:
 // 1. Scala -> CUE: every field on every Scala descriptor is allowed by the unmodified CUE #Def.
-//    Removing a field like `exposeMetadata?: bool` from lobster.cue immediately fails `cue vet`.
+//    Removing a field like `exposeUpstreamHeader?: bool` from lobster.cue immediately fails `cue vet`.
 // 2. CUE -> Scala: closing the struct with only Scala-required fields still unifies with #Def
 //    (catches any extra required field in CUE).
 _schemaFieldChecks: {

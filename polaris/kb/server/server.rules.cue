@@ -19,6 +19,7 @@ serverChecks: {
 	"S1d: default maxIncomingBatchSize is 1000": serverCatalog.defaults.maxIncomingBatchSize == 1000
 	"S1f: default parser mode is Strict":        serverCatalog.defaults.parsing == "Strict"
 	"S1g: default response buffer is 64 MiB":    serverCatalog.defaults.maxResponseBufferBytes == 67108864
+	"S1h: upstream header is off by default":    serverCatalog.defaults.exposeUpstreamHeader == false
 
 	// @invariant: S2, standard JSON-RPC 2.0 and Lobster error codes are defined in JrpcErrors.
 	let ErrorCodes = [for e in serverCatalog.errorCodes {e.code}]

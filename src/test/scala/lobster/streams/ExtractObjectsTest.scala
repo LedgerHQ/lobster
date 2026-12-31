@@ -42,7 +42,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
 
   private def id(frames: List[ResponseFrame]): Option[RequestID] =
     frames.collectFirst:
-      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)      => ctx.value
+      case ResponseFrame.BodyEnd(_, ctx: IDContext.Found)         => ctx.value
       case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => ctx.value
 
   test("single error response with numeric ID") {
@@ -112,7 +112,7 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
     scan("""{"id":1,"result":"first","jsonrpc":"2.0"}{"id":"second","error":{"code":-1},"jsonrpc":"2.0"}""").map {
       frames =>
         val ends = frames.collect:
-          case ResponseFrame.BodyEnd(_, i: IDContext.Found, _)      => (i.value, false)
+          case ResponseFrame.BodyEnd(_, i: IDContext.Found)         => (i.value, false)
           case ResponseFrame.ErrorBodyEnd(_, i: IDContext.Found, _) => (i.value, true)
         assertEquals(ends.length, 2)
         assertEquals(ends(0), (RequestID.Num(1), false))
@@ -231,74 +231,18 @@ class ExtractObjectsTest extends munit.CatsEffectSuite {
       assertEquals(io.circe.parser.parse(out).toOption.flatMap(_.asArray.map(_.size)), Some(2))
   }
 
-  // --- metadata injection (wireBytes / encode) ---
-
-  private val originMeta: fs2.Chunk[Byte] =
-    fs2.Chunk.array(""", "__metadata": {"__lobster_origin": "test-remote"}""".getBytes("UTF-8"))
-
-  test("encode(Single) injects metadata field before closing brace") {
-    val raw   = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
-    val frame = ResponseFrame.BodyEnd(fs2.Chunk.array(raw), IDContext.Absent, Some(originMeta))
-    for out <- encodeToString(List(frame), Shape.Single)
-    yield
-      val json = io.circe.parser.parse(out).fold(e => fail(e.toString), identity)
-      assertEquals(json.hcursor.get[Int]("result"), Right(42))
-      assertEquals(
-        json.hcursor.downField("__metadata").get[String]("__lobster_origin"),
-        Right("test-remote")
-      )
-  }
-
-  test("encode(Single) passes BodyEnd without metadata through unchanged") {
-    val raw   = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
-    val frame = ResponseFrame.BodyEnd(fs2.Chunk.array(raw), IDContext.Absent)
-    for out <- encodeToString(List(frame), Shape.Single)
-    yield
-      val json = io.circe.parser.parse(out).fold(e => fail(e.toString), identity)
-      assertEquals(json.hcursor.get[Int]("result"), Right(42))
-      assert(json.hcursor.downField("__metadata").focus.isEmpty, s"unexpected __metadata in: $out")
-  }
-
-  test("encode(Multiple) injects metadata in every BodyEnd frame of an array") {
-    val raw1   = """{"jsonrpc":"2.0","id":1,"result":"a"}""".getBytes("UTF-8")
-    val raw2   = """{"jsonrpc":"2.0","id":2,"result":"b"}""".getBytes("UTF-8")
-    val frames = List[ResponseFrame](
-      ResponseFrame.BodyEnd(fs2.Chunk.array(raw1), IDContext.Absent, Some(originMeta)),
-      ResponseFrame.BodyEnd(fs2.Chunk.array(raw2), IDContext.Absent, Some(originMeta))
+  test("encode keeps upstream names out of single and batch JSON, including an existing __metadata field") {
+    val raw    = """{"id":1, "result":42,"__metadata":{"original":true}}"""
+    val frames = List(
+      ResponseFrame.Header(fs2.Chunk.array(raw.init.getBytes("UTF-8")), IDContext.Absent, Some("node")),
+      ResponseFrame.BodyEnd(fs2.Chunk.singleton('}'.toByte), IDContext.Absent)
     )
-    for out <- encodeToString(frames, Shape.Multiple)
+    for
+      single <- encodeToString(frames, Shape.Single)
+      batch  <- encodeToString(frames ++ frames, Shape.Multiple)
     yield
-      val arr   = io.circe.parser.parse(out).fold(e => fail(e.toString), identity)
-      val elems = arr.asArray.getOrElse(fail(s"expected JSON array, got: $out"))
-      assertEquals(elems.size, 2)
-      elems.foreach { json =>
-        assertEquals(
-          json.hcursor.downField("__metadata").get[String]("__lobster_origin"),
-          Right("test-remote")
-        )
-      }
-  }
-
-  test("encode(Multiple) mixes frames with and without metadata correctly") {
-    val withMeta    = """{"jsonrpc":"2.0","id":1,"result":"ok"}""".getBytes("UTF-8")
-    val withoutMeta = """{"jsonrpc":"2.0","id":2,"result":"ok"}""".getBytes("UTF-8")
-    val frames      = List[ResponseFrame](
-      ResponseFrame.BodyEnd(fs2.Chunk.array(withMeta), IDContext.Absent, Some(originMeta)),
-      ResponseFrame.BodyEnd(fs2.Chunk.array(withoutMeta), IDContext.Absent)
-    )
-    for out <- encodeToString(frames, Shape.Multiple)
-    yield
-      val arr   = io.circe.parser.parse(out).fold(e => fail(e.toString), identity)
-      val elems = arr.asArray.getOrElse(fail(s"expected JSON array, got: $out"))
-      assertEquals(elems.size, 2)
-      assert(elems(0).hcursor.downField("__metadata").focus.isDefined, "first element missing __metadata")
-      assert(elems(1).hcursor.downField("__metadata").focus.isEmpty, "second element should have no __metadata")
-  }
-
-  test("BodyEnd.bytes is unaffected by metadata (raw chunk unchanged for cache)") {
-    val raw   = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
-    val frame = ResponseFrame.BodyEnd(fs2.Chunk.array(raw), IDContext.Absent, Some(originMeta))
-    assertEquals(frame.bytes.toArray.toSeq, raw.toSeq)
+      assertEquals(single, raw)
+      assertEquals(batch, s"[$raw,$raw]")
   }
 
   test("non-JSON upstream body raises error containing the body prefix") {

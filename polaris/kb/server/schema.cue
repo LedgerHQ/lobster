@@ -19,6 +19,7 @@ import lobster "ledger.com/lobster/polaris/kb/config"
 	parsing!:                lobster.#ParserMode
 	maxIncomingBatchSize!:   int & >0
 	maxResponseBufferBytes!: int32 & >0
+	exposeUpstreamHeader!:   bool
 }
 
 #ErrorCodeFact: {

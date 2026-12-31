@@ -56,7 +56,7 @@ class FlightRouterTest extends CatsEffectSuite:
       case Some(n) => s"""{"jsonrpc":"2.0","id":$n,"result":"0x1"}""".getBytes(UTF_8)
       case None    => """"0x1"}""".getBytes(UTF_8)
     val ctx: IDContext.Final = id.fold(IDContext.Absent)(n => Fixtures.idContextOf(bytes, RequestID.Num(n)))
-    ResponseFrame.BodyEnd(Chunk.array(bytes), ctx, None)
+    ResponseFrame.BodyEnd(Chunk.array(bytes), ctx)
 
   /**
    * Closing fragment for [[headerWithId]] carrying the assembled object's [[IDContext]].
@@ -64,7 +64,7 @@ class FlightRouterTest extends CatsEffectSuite:
   private def bodyEndForHeader(id: Int): ResponseFrame.BodyEnd =
     val bytes = """"0x1"}""".getBytes(UTF_8)
     val full  = headerWithId(id).bytes.toArray ++ bytes
-    ResponseFrame.BodyEnd(Chunk.array(bytes), Fixtures.idContextOf(full, RequestID.Num(id)), None)
+    ResponseFrame.BodyEnd(Chunk.array(bytes), Fixtures.idContextOf(full, RequestID.Num(id)))
 
   /**
    * Closing fragment for [[headerWithoutId]] carrying an ID-last field with bounds over the assembled object.
@@ -72,7 +72,7 @@ class FlightRouterTest extends CatsEffectSuite:
   private def bodyEndFragment(id: Int): ResponseFrame.BodyEnd =
     val bytes = s""""0x1","id":$id}""".getBytes(UTF_8)
     val full  = headerWithoutId.bytes.toArray ++ bytes
-    ResponseFrame.BodyEnd(Chunk.array(bytes), Fixtures.idContextOf(full, RequestID.Num(id)), None)
+    ResponseFrame.BodyEnd(Chunk.array(bytes), Fixtures.idContextOf(full, RequestID.Num(id)))
 
   private val errCtx = ErrorContext(ErrorSource.Node, Some(-32700), Some("parse error"))
 
@@ -405,9 +405,9 @@ class FlightRouterTest extends CatsEffectSuite:
       // Invariant 3: zero ID hijack — a target never receives a frame carrying a different known ID
       for case Action.Publish(t, f) <- actions do
         val frameId = f match
-          case ResponseFrame.Header(_, ctx: IDContext.Found)          => Some(ctx.value)
+          case ResponseFrame.Header(_, ctx: IDContext.Found, _)       => Some(ctx.value)
           case ResponseFrame.Body(_, ctx: IDContext.Found)            => Some(ctx.value)
-          case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _)      => Some(ctx.value)
+          case ResponseFrame.BodyEnd(_, ctx: IDContext.Found)         => Some(ctx.value)
           case ResponseFrame.ErrorBodyEnd(_, ctx: IDContext.Found, _) => Some(ctx.value)
           case _                                                      => None
         frameId.foreach { fid =>

@@ -90,7 +90,6 @@ configSchemaCatalog: {
 				{name: "remote", scalaType: "RemoteDesc", required: true},
 				{name: "logRpcError", scalaType: "Option<FrontendRpcErrorLogDesc>", required: false},
 				{name: "wsPath", scalaType: "Option<Uri$Path>", required: false},
-				{name: "exposeMetadata", scalaType: "Boolean", required: false},
 			]
 		}
 		"#HttpEndpoint": {
@@ -158,6 +157,7 @@ configSchemaCatalog: {
 				{name: "maxResponseBufferBytes", scalaType: "Long", required: false},
 				{name: "userAgents", scalaType: "List<UserAgentDesc>", required: false},
 				{name: "sampler", scalaType: "Option<SamplerDesc>", required: false},
+				{name: "exposeUpstreamHeader", scalaType: "Boolean", required: false},
 			]
 		}
 		"#Memory": {

@@ -289,6 +289,7 @@ telemetry = "Yes"          # Enable telemetry: Yes, No, LoadTest (default: Yes)
 parsing = "Strict"         # Request parser mode: Strict, Lenient (default: Strict)
 maxIncomingBatchSize = 1000 # Maximum JSON-RPC calls per incoming HTTP batch (default: 1000)
 maxResponseBufferBytes = 67108864 # Buffer limit per JSON-RPC response (default: 64 MiB)
+exposeUpstreamHeader = false # Include the endpoint name in single HTTP responses
 ```
 
 `maxResponseBufferBytes` limits how many bytes Lobster buffers **per JSON-RPC response object** (1 to 2,147,483,647 bytes).
@@ -304,6 +305,18 @@ If Lobster must buffer a batch response until it finds the ID, exceeding the lim
 When several calls in one HTTP batch share a cache key, `Cache` can send one request to the node.
 If the response exceeds the replay limit, the first call still receives the response.
 Each duplicate receives a JSON-RPC error with its own ID. `Cache` does not repeat the upstream request.
+
+#### Upstream response header
+
+With `exposeUpstreamHeader = true`, all HTTP frontends expose the endpoint name to clients. For example, `X-Lobster-Upstream: eth-primary`.
+After failover, the header identifies the endpoint that supplied the final response. A cache hit retains the original endpoint name.
+Lobster omits the header for batches, local errors, and responses without a known endpoint.
+The header requires a nonempty name with visible ASCII characters and no spaces.
+The setting leaves JSON-RPC bodies and WebSocket messages unchanged.
+
+**Migration:** Remove `exposeMetadata` from each frontend. Lobster no longer adds `__metadata.__lobster_origin` to the response body.
+If all HTTP clients can see endpoint names, set `exposeUpstreamHeader = true` at the top level.
+Read `X-Lobster-Upstream` from the HTTP response.
 
 #### Remote Configuration Structure
 
@@ -340,7 +353,6 @@ Each entry in `[remote.frontends]` accepts these fields. You must set `httpPath`
 | `wsPath` | string | *(optional)* | WebSocket upgrade URL path for this frontend |
 | `remote` | RemoteDesc | *(required)* | Backend remote for this frontend |
 | `logRpcError` | table | *(absent)* | Contains a `method` regex. When a node error matches, Lobster emits a `WARN` log (see [RPC Error Logging](#rpc-error-logging)). Example: `"^eth_call$\|^eth_sendRawTransaction$"`. |
-| `exposeMetadata` | boolean | `false` | When `true`, Lobster adds `"__metadata": {"__lobster_origin": "<endpoint>"}` to responses |
 
 #### Remote Types
 

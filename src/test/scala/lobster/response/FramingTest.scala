@@ -26,11 +26,12 @@ class FramingTest extends munit.CatsEffectSuite:
   import ResponseStream.RequestOutcome
   import ResponseStream.respond
   import ResponseStream.thenRespond
-  private val id     = RequestID.Num(1)
-  private val bytes  = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
-  private val end    = Fixtures.bodyEnd(bytes, id)
-  private val head   = ResponseFrame.Header(Chunk.empty, IDContext.Pending)
-  private val prefix = ResponseFrame.Header(Chunk.array("{broken".getBytes("UTF-8")), IDContext.Absent)
+  private val id                           = RequestID.Num(1)
+  private val bytes                        = """{"jsonrpc":"2.0","id":1,"result":42}""".getBytes("UTF-8")
+  private val end                          = Fixtures.bodyEnd(bytes, id)
+  private val head: ResponseFrame.Header   = ResponseFrame.Header(Chunk.empty, IDContext.Pending)
+  private val prefix: ResponseFrame.Header =
+    ResponseFrame.Header(Chunk.array("{broken".getBytes("UTF-8")), IDContext.Absent)
 
   test("an empty response fails the request and cannot be encoded as a single object") {
     for
@@ -178,9 +179,8 @@ class FramingTest extends munit.CatsEffectSuite:
         case _ => fail("expected the original slices around the replacement ID")
   }
 
-  test("chunk boundaries cannot change collected bytes, metadata or metrics after an interrupted object") {
-    val metadata = Some(Chunk.singleton(1.toByte))
-    val frames   = List(prefix, head, end.copy(metadata = metadata))
+  test("chunk boundaries cannot change collected bytes, upstream or metrics after an interrupted object") {
+    val frames = List(prefix.copy(upstream = Some("discarded")), head.copy(upstream = Some("node")), end)
     (0 to frames.size).toList.traverse_ { at =>
       val s = TestStream(Stream.emits(frames.take(at)) ++ Stream.emits(frames.drop(at)))
       for
@@ -192,7 +192,7 @@ class FramingTest extends munit.CatsEffectSuite:
         assertEquals(completed, List(ResponseStream.Completion.Success(end.id, bytes.length.toLong)))
         assertEquals(hits.map(_.id.value), List(id))
         assertEquals(hits.head.bytes.toList, bytes.toList)
-        assertEquals(hits.head.metadata, metadata)
+        assertEquals(hits.head.upstream, Some("node"))
         assertEquals(small.size, 0)
     }
   }

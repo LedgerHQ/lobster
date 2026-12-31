@@ -22,5 +22,6 @@ final case class LobsterDesc(
     maxIncomingBatchSize: Int = 1000,
     maxResponseBufferBytes: ResponseBufferLimit = ResponseBufferLimit.default,
     userAgents: List[UserAgentDesc] = Nil,
-    sampler: Option[SamplerDesc] = None
+    sampler: Option[SamplerDesc] = None,
+    exposeUpstreamHeader: Boolean = false
 )

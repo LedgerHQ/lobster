@@ -106,7 +106,7 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
       case HealthCheckDesc.Periodic(action, period) =>
         Check.periodic(period)(compileWsHealthCheckAction(wsClient, uri, headers, action))
 
-  private def buildHttpEndpoint(remote: RemoteDesc.HttpEndpoint, exposeMetadata: Boolean): Eff[Remote] =
+  private def buildHttpEndpoint(remote: RemoteDesc.HttpEndpoint): Eff[Remote] =
     for
       client <- Eff.fromResourceIO(
         LobsterClient.of(
@@ -133,7 +133,6 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
           remote.version,
           meter,
           remote.name,
-          exposeMetadata,
           remote.retries,
           bufferLimit
         )
@@ -141,7 +140,7 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, http))
     yield instr
 
-  private def buildWsEndpoint(remote: RemoteDesc.WsEndpoint, exposeMetadata: Boolean): Eff[Remote] =
+  private def buildWsEndpoint(remote: RemoteDesc.WsEndpoint): Eff[Remote] =
     for
       wsClient <- Eff.fromResourceIO(LobsterWsClient.of(ignoreInvalidCert = remote.ignoreInvalidCert))
       auth     <- authorization(remote.name, remote.authToken)
@@ -154,7 +153,6 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
         check,
         remote.name,
         remote.timeout.getOrElse(WsRemote.defaultTimeout),
-        exposeMetadata,
         bufferLimit
       )
       instr <- Eff.fromResourceIO(Instrumented.init(meter, remote.name, Layer.Backend, ws))
@@ -165,9 +163,9 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
       case d: StoreStrategyDesc.Memory => Memory.resource(d)
     Eff.fromResourceIO(strategy.flatMap(s => Instrumented.init(meter, desc.name, Layer.Store, Store(s))))
 
-  def run(desc: RemoteDesc, context: Map[String, RemoteDesc], exposeMetadata: Boolean = false): Eff[Remote] =
+  def run(desc: RemoteDesc, context: Map[String, RemoteDesc]): Eff[Remote] =
     val next: RemoteDesc => Eff[Remote] =
-      desc => run(desc, context, exposeMetadata)
+      desc => run(desc, context)
 
     def deref(ref: RemoteDesc.Ref): Eff[Remote] =
       StateT.get[ResourceIO, Env].flatMap { env =>
@@ -182,8 +180,8 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
       }
 
     val inner: RemoteDesc.Value => Eff[Remote] =
-      case remote: RemoteDesc.HttpEndpoint => buildHttpEndpoint(remote, exposeMetadata)
-      case remote: RemoteDesc.WsEndpoint   => buildWsEndpoint(remote, exposeMetadata)
+      case remote: RemoteDesc.HttpEndpoint => buildHttpEndpoint(remote)
+      case remote: RemoteDesc.WsEndpoint   => buildWsEndpoint(remote)
 
       case remote: RemoteDesc.LoadBalancer =>
         remote.strategy match
@@ -302,10 +300,9 @@ class SimpleInterpreter(meter: Meter[IO], bufferLimit: ResponseBufferLimit = Res
   def runAndInstrument(
       name: String,
       root: RemoteDesc,
-      refs: Map[String, RemoteDesc],
-      exposeMetadata: Boolean = false
+      refs: Map[String, RemoteDesc]
   ): Eff[Remote] =
-    run(root, refs, exposeMetadata).flatMap { remote =>
+    run(root, refs).flatMap { remote =>
       Eff.fromResourceIO(Instrumented.init(meter, name, Layer.Frontend, remote))
     }
 }

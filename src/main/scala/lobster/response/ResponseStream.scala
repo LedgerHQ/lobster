@@ -48,9 +48,10 @@ object ResponseStream:
 
   final class Collected private[response] (
       private[response] val frames: Vector[ResponseFrame],
-      val id: IDContext.Found,
-      val metadata: Option[Chunk[Byte]]
+      val id: IDContext.Found
   ):
+    def upstream: Option[String] = frames.headOption.flatMap(_.upstreamName)
+
     /**
      * Read-only: the array can be shared with replay and the original response.
      */
@@ -67,10 +68,10 @@ object ResponseStream:
   def decode(
       bytes: Stream[IO, Byte],
       version: Version,
-      metadata: Option[Chunk[Byte]],
+      upstream: Option[String],
       bufferLimit: ResponseBufferLimit = ResponseBufferLimit.default
   ): ResponseStream =
-    bytes.through(streams.decodeResponse(version, metadata, bufferLimit))
+    bytes.through(streams.decodeResponse(version, upstream, bufferLimit))
 
   def errors(ids: List[RequestID], error: JrpcError, source: ErrorSource): ResponseStream =
     Stream.emits(ids.map(ResponseFrame.errorResponse(_, error, source)))
@@ -78,9 +79,9 @@ object ResponseStream:
   def errors(ids: List[RequestID], error: JrpcError): ResponseStream =
     errors(ids, error, ErrorSource.Lobster(error.message))
 
-  def withId(id: RequestID, bytes: Array[Byte], bounds: (Int, Int), metadata: Option[Chunk[Byte]]): ResponseStream =
+  def withId(id: RequestID, bytes: Array[Byte], bounds: (Int, Int), upstream: Option[String]): ResponseStream =
     if !IDContext.validBounds(bounds._1, bounds._2, bytes.length) then Stream.raiseError[IO](invalid)
-    else Stream.chunk(ResponseFrame.withId(bytes, bounds, id, metadata))
+    else Stream.chunk(ResponseFrame.withId(bytes, bounds, id, upstream))
 
   def concat(all: List[ResponseStream]): ResponseStream = Stream.emits(all).flatMap(checked)
 
@@ -130,6 +131,17 @@ object ResponseStream:
       self.through(streams.recoverBetweenObjects(request)(f))
 
     // Per-object operations
+
+    /**
+     * Observe the selected endpoint before forwarding the first chunk, even for a streamed response.
+     */
+    def observeFirstUpstream(record: String => IO[Unit]): ResponseStream =
+      self.pull.uncons.flatMap {
+        case Some((chunk, tail)) =>
+          val observe = chunk.head.flatMap(_.upstreamName).fold(Pull.done)(name => Pull.eval(record(name)))
+          observe >> Pull.output(chunk) >> tail.pull.echo
+        case None => Pull.done
+      }.stream
 
     def completions: Stream[IO, Completion] = events(completionBatches(checked(self)))
 
@@ -236,10 +248,10 @@ object ResponseStream:
       if frame.isError || total > limit || total > Int.MaxValue then None
       else
         val found = frame match
-          case ResponseFrame.Header(_, c: IDContext.Found)     => Some(c.value)
-          case ResponseFrame.Body(_, c: IDContext.Found)       => Some(c.value)
-          case ResponseFrame.BodyEnd(_, c: IDContext.Found, _) => Some(c.value)
-          case _                                               => None
+          case ResponseFrame.Header(_, c: IDContext.Found, _) => Some(c.value)
+          case ResponseFrame.Body(_, c: IDContext.Found)      => Some(c.value)
+          case ResponseFrame.BodyEnd(_, c: IDContext.Found)   => Some(c.value)
+          case _                                              => None
         if id.isDefined && found.isDefined && id != found then None
         else Some(Buffer(total, found.orElse(id), frames :+ frame))
 
@@ -251,8 +263,8 @@ object ResponseStream:
     perObject[Option[Buffer], Collected](input, Some(Buffer.empty)) { (held, frame) =>
       val next = held.flatMap(_.appendResult(frame, limit))
       val hit  = frame match
-        case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, meta) =>
-          next.filter(b => ctx.isValidFor(b.size.toInt)).map(b => new Collected(b.frames, ctx, meta))
+        case ResponseFrame.BodyEnd(_, ctx: IDContext.Found) =>
+          next.filter(b => ctx.isValidFor(b.size.toInt)).map(b => new Collected(b.frames, ctx))
         case _ => None
       (next, hit)
     }
@@ -289,9 +301,9 @@ object ResponseStream:
           val size     = prefix.size + frame.byteSize
           def original = Chunk.from(prefix.frames :+ frame)
           frame match
-            case ResponseFrame.ErrorHeader(_, err) if !eligible(err) => forward
-            case _ if size > maxBytes                                => (None, Some(Left(original)))
-            case ResponseFrame.ErrorBodyEnd(_, id, err)              =>
+            case ResponseFrame.ErrorHeader(_, err, _) if !eligible(err) => forward
+            case _ if size > maxBytes                                   => (None, Some(Left(original)))
+            case ResponseFrame.ErrorBodyEnd(_, id, err)                 =>
               val selected = if eligible(err) then select(id, err) else None
               (None, Some(selected.toRight(original)))
             case _ => (Some(prefix.copy(size = size, frames = prefix.frames :+ frame)), None)

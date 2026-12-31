@@ -36,7 +36,7 @@ object Memory:
 
   private def weight(key: Key, entry: Entry): Long =
     val metaBytes = key.metadata.foldLeft(0L)((acc, kv) => acc + kv._1.length + kv._2.length)
-    entry.bytes.length.toLong + entry.metadata.fold(0)(_.size) + metaBytes
+    entry.bytes.length.toLong + entry.upstream.fold(0L)(name => 2L * name.length) + metaBytes
 
   private val weigher: Weigher[Key, Expiring] = (_, value) => value.weight
   private val expiry: Expiry[Key, Expiring]   = Expiry.writing((_, value) => value.ttl)

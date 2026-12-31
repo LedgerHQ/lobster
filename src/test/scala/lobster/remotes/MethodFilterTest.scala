@@ -33,7 +33,7 @@ class MethodFilterTest extends munit.CatsEffectSuite {
     }
 
   private def answered(frames: List[ResponseFrame]): List[RequestID] =
-    frames.collect { case ResponseFrame.BodyEnd(_, ctx: IDContext.Found, _) => ctx.value }
+    frames.collect { case ResponseFrame.BodyEnd(_, ctx: IDContext.Found) => ctx.value }
 
   private def run(mode: MethodFilterMode, patterns: List[String], methods: String*) =
     for

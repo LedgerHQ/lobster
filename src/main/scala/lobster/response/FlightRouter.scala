@@ -9,7 +9,6 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Resource
 import cats.syntax.all.*
-import fs2.Chunk
 import fs2.Pipe
 import fs2.Pull
 import fs2.Stream
@@ -131,7 +130,7 @@ object FlightRouter:
   /**
    * Store callbacks must treat the payload as read-only. Subscribers can share its array.
    */
-  type StoreFn = (RequestID, Array[Byte], IDContext.Found, Option[Chunk[Byte]]) => IO[Unit]
+  type StoreFn = (RequestID, Array[Byte], IDContext.Found, Option[String]) => IO[Unit]
 
   private def stepResultAcc(
       t: Target,
@@ -445,7 +444,7 @@ object FlightRouter:
       case Action.Evict(t)                   => t.writer.evict
       case Action.Store(t, frames, bytes, e) =>
         e.validId(bytes, t.id).traverse_ { ctx =>
-          store(t.id, ResponseStream.cacheBytes(frames), ctx, e.metadata).attempt.void
+          store(t.id, ResponseStream.cacheBytes(frames), ctx, frames.headOption.flatMap(_.upstreamName)).attempt.void
         }
       case Action.Publish(t, frame) => t.writer.publish(frame)
       case Action.Complete(t)       => t.writer.complete

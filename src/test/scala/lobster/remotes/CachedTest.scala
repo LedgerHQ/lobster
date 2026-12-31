@@ -473,8 +473,7 @@ class CachedTest extends munit.CatsEffectSuite {
     }
   }
 
-  test("cache hit preserves BodyEnd metadata and matches params regardless of JSON object key order") {
-    val meta = fs2.Chunk.array(""", "__metadata": {"__lobster_origin": "node1"}""".getBytes("UTF-8"))
+  test("cache hit preserves the payload and matches params regardless of JSON object key order") {
     memoryStore().use { cache =>
       val counter = AtomicInteger(0)
       val inner   = new Remote:
@@ -482,7 +481,7 @@ class CachedTest extends munit.CatsEffectSuite {
           Stream.eval(IO.delay(counter.incrementAndGet())).flatMap { _ =>
             val r     = req.body.values.head
             val bytes = s"""{"jsonrpc":"2.0","id":${r.id.show},"result":42}""".getBytes("UTF-8")
-            Stream.emit(Fixtures.bodyEnd(bytes, r.id).copy(metadata = Some(meta)))
+            Stream.emit(Fixtures.bodyEnd(bytes, r.id))
           }
         override def healthCheck: Check = Check.always
 
@@ -504,8 +503,8 @@ class CachedTest extends munit.CatsEffectSuite {
           r2 <- run(req2)
         yield
           assertEquals(counter.get(), 1)
-          assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":42, "__metadata": {"__lobster_origin": "node1"}}""")
-          assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":42, "__metadata": {"__lobster_origin": "node1"}}""")
+          assertEquals(r1, """{"jsonrpc":"2.0","id":1,"result":42}""")
+          assertEquals(r2, """{"jsonrpc":"2.0","id":2,"result":42}""")
       }
     }
   }
@@ -2470,7 +2469,7 @@ class CachedTest extends munit.CatsEffectSuite {
     val frames   = List(
       ResponseFrame.Header(fs2.Chunk.array(hdrBytes), Fixtures.idContextOf(hdrBytes, RequestID.Num(1))),
       ResponseFrame.Body(fs2.Chunk.array(bdyBytes), IDContext.Pending),
-      ResponseFrame.BodyEnd(fs2.Chunk.array(endBytes), fullCtx, None)
+      ResponseFrame.BodyEnd(fs2.Chunk.array(endBytes), fullCtx)
     )
 
     def runWithMaxBytes(wsTransport: Transport, maxBytes: Long): IO[Int] =
@@ -2723,8 +2722,7 @@ class CachedTest extends munit.CatsEffectSuite {
     val header2 = ResponseFrame.Header(Chunk.array(validBytes.take(16)), IDContext.Pending)
     val end2    = ResponseFrame.BodyEnd(
       Chunk.array(validBytes.drop(16)),
-      Fixtures.idContextOf(validBytes, RequestID.Num(2)),
-      None
+      Fixtures.idContextOf(validBytes, RequestID.Num(2))
     )
 
     val calls = new AtomicInteger(0)
@@ -2747,10 +2745,10 @@ class CachedTest extends munit.CatsEffectSuite {
         assertEquals(calls.get(), 1)
         val payload = new String(
           frames.flatMap {
-            case ResponseFrame.Header(c, _)     => c.toList
-            case ResponseFrame.Body(c, _)       => c.toList
-            case ResponseFrame.BodyEnd(c, _, _) => c.toList
-            case _                              => Nil
+            case ResponseFrame.Header(c, _, _) => c.toList
+            case ResponseFrame.Body(c, _)      => c.toList
+            case ResponseFrame.BodyEnd(c, _)   => c.toList
+            case _                             => Nil
           }.toArray,
           "UTF-8"
         )

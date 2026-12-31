@@ -14,11 +14,10 @@ package config
 // At least one of `httpPath` / `wsPath` must be set — enforced by the interpreter;
 // a structural CUE disjunction would not survive `cue export`.
 #Frontend: {
-	httpPath?:       string
-	wsPath?:         string
-	remote:          #Remote
-	logRpcError?:    #RpcErrorLog
-	exposeMetadata?: bool
+	httpPath?:    string
+	wsPath?:      string
+	remote:       #Remote
+	logRpcError?: #RpcErrorLog
 }
 
 #Topology: {
@@ -63,6 +62,7 @@ package config
 	parsing?:                #ParserMode
 	maxIncomingBatchSize?:   int & >0
 	maxResponseBufferBytes?: int32 & >0
+	exposeUpstreamHeader?:   bool
 	userAgents?:             [...#UserAgent]
 	sampler?:                #SamplerConfig
 }

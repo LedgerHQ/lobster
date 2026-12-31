@@ -50,7 +50,8 @@ object Lobster extends IOApp:
                 meter,
                 desc.maxIncomingBatchSize,
                 userAgents = UserAgent.Matcher(desc.userAgents),
-                sampler = sampler
+                sampler = sampler,
+                exposeUpstreamHeader = desc.exposeUpstreamHeader
               )
               .onFinalize(info("Lobster server stopped")),
             LobsterServer

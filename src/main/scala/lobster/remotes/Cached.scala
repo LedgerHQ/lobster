@@ -10,7 +10,6 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.effect.Resource
 import cats.syntax.all.*
-import fs2.Chunk
 import lobster.core.Singleflight
 import lobster.core.Singleflight.Result
 import lobster.remotes.Store.Key
@@ -67,11 +66,11 @@ class Cached private (
       key: Key,
       bytes: Array[Byte],
       ctx: IDContext.Found,
-      metadata: Option[Chunk[Byte]]
+      upstream: Option[String]
   ): IO[Unit] =
     if shouldStore && ctx.isValidFor(bytes.length) then
       IO.defer {
-        val response = StoredResponse(Store.Entry(bytes, (ctx.from, ctx.to), metadata), ttl.fromNow)
+        val response = StoredResponse(Store.Entry(bytes, (ctx.from, ctx.to), upstream), ttl.fromNow)
         val body     = RequestBody.single(WireRequest(ctx.value, RpcMethod(key.method), key.params))
         val request  = RPCRequest(WireBody.Built(body), key.metadata, store = Some(StoreCall(name, Some(response))))
         store.healthCheck.get.ifM(store(request).drain, IO.unit)
@@ -83,7 +82,7 @@ class Cached private (
     else
       inner(req).tapSuccessful(bufferLimit.bytes) { hit =>
         req.body.parsed.uniqueByID.get(hit.id.value).traverse_ { wr =>
-          storeIfEnabled(keyFor(wr, req.metadata), hit.bytes, hit.id, hit.metadata).attempt.void
+          storeIfEnabled(keyFor(wr, req.metadata), hit.bytes, hit.id, hit.upstream).attempt.void
         }
       }
 
@@ -138,8 +137,8 @@ class Cached private (
 
       val byId    = items.map(wr => wr.id -> wr).toMap
       val keyById = items.map(wr => wr.id -> keyFor(wr, req.metadata)).toMap
-      def save(id: RequestID, bytes: Array[Byte], ctx: IDContext.Found, meta: Option[Chunk[Byte]]) =
-        storeIfEnabled(keyById(id), bytes, ctx, meta)
+      def save(id: RequestID, bytes: Array[Byte], ctx: IDContext.Found, upstream: Option[String]) =
+        storeIfEnabled(keyById(id), bytes, ctx, upstream)
 
       // Only one subscription per key can make progress while this batch writes an object.
       val leaders    = items.distinctBy(wr => keyById(wr.id))
