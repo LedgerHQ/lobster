@@ -114,7 +114,7 @@ fn check_rejections(cfg: Config, turns: std.sync.Mutex<Vec<u64>>, handle: http.S
                     queue: std.sync.Channel<Job>) fails { std.Malformed } {
     let one = r#"{"jsonrpc":"2.0","method":"eth_call","id":1}"#
     let blocked = r#"{"jsonrpc":"2.0","method":"other","id":"abc"}"#
-    provide { Proxy(cfg, turns, handle, queue) } {
+    provide { OwnedReads, Proxy(cfg, turns, handle, queue) } {
         assert http.call_exchange(http.TestReq.get("/")).status == 405
         assert http.call_exchange(http.TestReq.post("/missing").body_json(one)).status == 404
         assert http.call_exchange(http.TestReq.post("/").body_json("[$one,{}]")).status == 400
@@ -140,7 +140,26 @@ test "invalid requests and denied methods never reach the endpoint" {
     }
 }
 
-test "a homogeneous batch uses one upstream request and preserves a fragmented reply" {
+test "a reactor hands off each read once and drops undispatched reads on the next turn" {
+    let meta = http.RequestMeta {}
+    let first = http.FlightId.new(1)
+    let second = http.FlightId.new(2)
+    let actions: Vec<http.PipeAction> = [
+        .Chunk { conn: meta.conn_id, meta, flight: first, chunk: [65], done: false, minor: 1 },
+        .Chunk { conn: meta.conn_id, meta, flight: second, chunk: [66], done: true, minor: 1 },
+    ]
+    provide { OwnedReads } {
+        Reads.capture(mut actions)
+        assert actions[1] is .Chunk { chunk, done, .. } && chunk.is_empty() && done
+        assert Reads.take_read(second) is .Some(buf) && std.bytes.eq(buf.view_of(), b"B")
+        assert Reads.take_read(second).is_none()
+        actions.clear()
+        Reads.capture(mut actions)
+        assert Reads.take_read(first).is_none()
+    }
+}
+
+test "a homogeneous batch uses one upstream request and validates a fragmented reply" {
     let cfg = guarded()?
     let body = r#"[{"jsonrpc":"2.0","method":"eth_call","id":1},{"jsonrpc":"2.0","method":"eth_call","id":2}]"#
     let answer = r#"[{"jsonrpc":"2.0","id":2,"result":"ok"},{"jsonrpc":"2.0","id":1,"result":null}]"#
@@ -149,11 +168,23 @@ test "a homogeneous batch uses one upstream request and preserves a fragmented r
     assert p.groups.len() == 1 && p.groups[0].body == body
     for cut in 0..answer.len() {
         let f = Frames { batch: true, pending: p.groups[0].ids.clone() }
-        let out = std.bytes.Bytes.new()
-        assert f.feed(answer[0..cut], false, .Original, mut out) == .More
-        assert f.feed(answer[cut..answer.len()], true, .Original, mut out) == .Done
-        assert std.bytes.eq(out.view_of(), answer)
+        let pieces: Vec<Piece> = []
+        assert f.scan(answer[0..cut], false, .Original, mut pieces) == .More
+        assert f.scan(answer[cut..answer.len()], true, .Original, mut pieces) == .Done
+        assert pieces.is_empty()
     }
+}
+
+fn Frames.collect(mut f: Frames, data: [u8], done: bool, mut out: std.bytes.Bytes) -> http.PullStep {
+    let pieces: Vec<Piece> = []
+    let continuation = f.phase == .Inside
+    let step = f.scan(data, done, .Elements, mut pieces)
+    for piece in pieces {
+        if !continuation && !out.is_empty() { out.push_str(",") }
+        out.push_bytes(data[piece.start..piece.end])
+        continuation = !piece.complete
+    }
+    step
 }
 
 test "a mixed batch merges local errors and upstream responses" {
@@ -166,9 +197,9 @@ test "a mixed batch merges local errors and upstream responses" {
     let f = Frames { batch: false, pending: p.groups[0].ids.clone() }
     let out = std.bytes.Bytes.new()
     for i in 0..answer.len() {
-        assert f.feed(answer[i..i + 1], false, .Elements, mut out) == .More
+        assert f.collect(answer[i..i + 1], false, mut out) == .More
     }
-    assert f.feed(b"", true, .Elements, mut out) == .Done
+    assert f.collect(b"", true, mut out) == .Done
     assert std.bytes.eq(out.view_of(), answer)
 }
 
@@ -177,8 +208,8 @@ test "truncation, wrong IDs, extra documents and malformed envelopes abort" {
     for data in ["", "{\"id\":1,", "$ok$ok", "[$ok]", ok.replace(":1", ":2"),
                  ok.replace("result", "other"), ok.replace("true", "[}")] {
         let f = Frames { batch: false, pending: ["1"] }
-        let out = std.bytes.Bytes.new()
-        assert f.feed(data, true, .Elements, mut out) == .Abort
+        let pieces: Vec<Piece> = []
+        assert f.scan(data, true, .Elements, mut pieces) == .Abort
     }
 }
 
@@ -188,8 +219,8 @@ test "split group strips only the outer brackets across every boundary" {
     for cut in 0..data.len() {
         let f = Frames { batch: true, pending: ["1", "2"] }
         let out = std.bytes.Bytes.new()
-        assert f.feed(data[0..cut], false, .Elements, mut out) == .More
-        assert f.feed(data[cut..data.len()], true, .Elements, mut out) == .Done
+        assert f.collect(data[0..cut], false, mut out) == .More
+        assert f.collect(data[cut..data.len()], true, mut out) == .Done
         assert std.bytes.eq(out.view_of(), inner)
     }
 }

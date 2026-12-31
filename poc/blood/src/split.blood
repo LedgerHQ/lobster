@@ -4,7 +4,18 @@ namespace lobster
 const QUEUE_LIMIT: u64 = 128
 const CHUNK: u64 = 32768
 
-struct Fragment { bytes: Vec<u8> = [], step: http.PullStep }
+struct Fragment {
+    bytes: Vec<u8> = [],
+    pieces: Vec<Piece> = [],
+    step: http.PullStep = .More,
+}
+
+struct Input {
+    channel: std.sync.Channel<Fragment>,
+    current: Fragment = Fragment {},
+    next: u64 = 0,
+}
+
 struct Job {
     request: http.ClientRequest,
     frames: Frames,
@@ -30,11 +41,11 @@ fn run_group(mut job: Job) -> bool needs { http.Client } {
     if status != 200 { return false }
     loop {
         let chunk = http.Client.read_body(mut body, CHUNK) ?? return false
-        let out = std.bytes.Bytes.new()
-        let step = job.frames.feed(chunk.data.view_of(), chunk.done, .Elements, mut out)
+        let pieces: Vec<Piece> = []
+        let step = job.frames.scan(chunk.data.view_of(), chunk.done, .Elements, mut pieces)
         if step == .Abort { return false }
-        if out.len() > 0 || chunk.done {
-            if !job.send(Fragment { bytes: std.bytes.Bytes.into_vec(move out), step }) { return true }
+        if !pieces.is_empty() || chunk.done {
+            if !job.send(Fragment { bytes: move chunk.data, pieces, step }) { return true }
         }
         if chunk.done { return true }
     }
@@ -50,49 +61,80 @@ fn worker(queue: std.sync.Channel<Job>) needs { http.Client } {
 
 struct Split {
     key: u64,
-    inputs: Vec<std.sync.Channel<Fragment>>,
+    inputs: Vec<Input>,
     active: Option<u64> = .None,
+    cursor: u64 = 0,
     prefix: str,
     sent: u64 = 0,
 }
 
 fn Split.release(move s: Split) {
-    Vec.drain_with<std.sync.Channel<Fragment>>(move s.inputs) { move ch =>
-        ch.close()
-        ch.release()
+    Vec.drain_with<Input>(move s.inputs) { move input =>
+        input.channel.close()
+        input.channel.release()
     }
 }
 
-// Drain whichever group has its first bytes ready, then stay with it through
-// EOF. At most two queued chunks per group can get ahead of a slow reader.
+// Keep a partially consumed read in its own group. A final read can contain
+// only the closing array bracket, or several complete objects.
+fn Input.ready(mut input: Input) -> http.PullStep {
+    if input.next < input.current.pieces.len() { return .More }
+    if input.current.step == .Done { return .Done }
+    let received = input.channel.try_recv()
+    if received is .Err(.Empty) { return .Wait }
+    let .Ok(part) = move received else { return .Abort }
+    if part.step == .Abort { return .Abort }
+    if part.pieces.is_empty() { return .Done }
+    input.current = move part
+    input.next = 0
+    .More
+}
+
+fn Input.emit(mut input: Input, mut out: std.bytes.Bytes) -> bool {
+    let piece = input.current.pieces[input.next]
+    input.next += 1
+    if out.is_empty() && piece.start == 0 && piece.end == input.current.bytes.len() {
+        out = std.bytes.Bytes.from_vec(std.mem.take(mut input.current.bytes))
+    } else {
+        out.push_bytes(input.current.bytes.view_of()[piece.start..piece.end])
+    }
+    piece.complete
+}
+
+// Rotate after each complete object. A partial object owns the output even
+// while its upstream is idle. No new comma is sent until the next object starts.
 fn Split.pull(mut s: Split, mut out: std.bytes.Bytes) -> http.PullStep {
-    for i in 0..s.inputs.len_linear() {
-        if s.active is .Some(current) && current != i { continue }
-        match s.inputs[i].try_recv() {
-            .Err(.Empty) => continue,
-            .Err(.Closed) => return .Abort,
-            .Ok(part) => {
-                if part.step == .Abort { return .Abort }
-                let before = out.len()
-                if s.active.is_none() {
-                    out.push_str(s.prefix)
-                    s.prefix = ","
-                    s.active = .Some(i)
-                }
-                out.push_bytes(part.bytes.view_of())
-                if part.step == .Done {
-                    let ch = s.inputs.swap_remove(i) ?? return .Abort
-                    ch.release()
-                    s.active = .None
-                }
-                let last = s.inputs.len_linear() == 0
-                if last { out.push_str("]") }
-                s.sent += out.len() - before
-                if s.sent > RESPONSE_LIMIT { return .Abort }
-                return if last { .Done } else { .More }
+    let checked: u64 = 0
+    while checked < s.inputs.len_linear() {
+        let i = s.active ?? (s.cursor % s.inputs.len_linear())
+        match s.inputs[i].ready() {
+            .Wait => {
+                if s.active.is_some() { return .Wait }
+                checked += 1
+                s.cursor = i + 1
             },
+            .Done => {
+                if s.active.is_some() { return .Abort }
+                let input = s.inputs.swap_remove(i) ?? return .Abort
+                input.channel.release()
+                s.cursor = i
+                checked = 0
+            },
+            .More => {
+                let before = out.len()
+                if s.active.is_none() { out.push_str(s.prefix); s.prefix = "," }
+                if s.inputs[i].emit(mut out) {
+                    s.active = .None
+                    s.cursor = i + 1
+                } else { s.active = .Some(i) }
+                s.sent += out.len() - before
+                if s.sent >= RESPONSE_LIMIT { return .Abort }
+                return .More
+            },
+            .Abort => return .Abort,
         }
     }
+    if s.inputs.len_linear() == 0 { out.push_str("]"); return .Done }
     .Wait
 }
 
@@ -100,7 +142,7 @@ fn submit(nodes: Vec<Remote>, p: Plan, key: u64, server: http.ServerHandle,
           queue: std.sync.Channel<Job>, mut splits: Vec<Split>) -> http.Outcome {
     if queue.len() + p.groups.len() > QUEUE_LIMIT { return .Reply(http.Response.status(503)) }
     let prefix = if p.errors.is_empty() { "[" } else { "[${p.errors}," }
-    let s = Split { key, prefix, inputs: Vec.new_linear<std.sync.Channel<Fragment>>() }
+    let s = Split { key, prefix, inputs: Vec.new_linear<Input>() }
     for g in p.groups {
         let .Endpoint { uri } = nodes[g.target] else {
             s.release()
@@ -108,11 +150,11 @@ fn submit(nodes: Vec<Remote>, p: Plan, key: u64, server: http.ServerHandle,
         }
         let ch = std.sync.Channel.new<Fragment>(2)
         let job = Job {
-            request: post(uri, g.body),
+            request: post(uri, g.body.clone()),
             frames: Frames { batch: g.ids.len() > 1, pending: g.ids.clone() },
             sink: ch.sink(), server: server.share(),
         }
-        s.inputs.push_linear(move ch)
+        s.inputs.push_linear(Input { channel: move ch })
         match queue.try_send(move job) {
             .Ok(_) => (),
             .Err(.Full { item }) | .Err(.Closed { item }) => {

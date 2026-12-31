@@ -9,6 +9,11 @@ enum Phase { Start, Object, Inside, Separator, End }
 @derive(Copy, Eq)
 enum Output { Original, Elements }
 
+// Byte ranges into a single upstream read. Only the closing brace of an
+// outer response releases the group for interleaving.
+@derive(Copy)
+struct Piece { start: u64, end: u64, complete: bool }
+
 struct Frames {
     batch: bool,
     pending: Vec<str>,
@@ -49,9 +54,8 @@ fn payload_string(header: [u8]) -> bool {
         (n >= 7 && std.bytes.eq(header[n - 7..n], b"\"error\""))
 }
 
-// In a split response, remove only the outer array delimiters. A fragment
-// may end inside an escape sequence or between two adjacent objects.
-fn Frames.feed(mut f: Frames, data: [u8], done: bool, mode: Output, mut out: std.bytes.Bytes) -> http.PullStep {
+// Borrow the payload. Only split batches need an index of object boundaries.
+fn Frames.scan(mut f: Frames, data: [u8], done: bool, mode: Output, mut pieces: Vec<Piece>) -> http.PullStep {
     f.total += data.len()
     if f.total > RESPONSE_LIMIT { return .Abort }
     let start: u64 = 0
@@ -62,8 +66,8 @@ fn Frames.feed(mut f: Frames, data: [u8], done: bool, mode: Output, mut out: std
             if space(c) { i += 1; continue }
             if f.phase == .Start && f.batch && c == 91 {
                 f.phase = .Object
-                if mode == .Elements { start = i + 1 }
             } else if (f.phase == .Object || (f.phase == .Start && !f.batch)) && c == 123 {
+                start = i
                 f.phase = .Inside
                 f.header.clear()
                 f.header.push_str("{")
@@ -71,10 +75,6 @@ fn Frames.feed(mut f: Frames, data: [u8], done: bool, mode: Output, mut out: std
                 f.phase = .Object
             } else if f.phase == .Separator && c == 93 {
                 f.phase = .End
-                if mode == .Elements {
-                    out.push_bytes(data[start..i])
-                    start = i + 1
-                }
             } else { return .Abort }
             i += 1
             continue
@@ -102,6 +102,7 @@ fn Frames.feed(mut f: Frames, data: [u8], done: bool, mode: Output, mut out: std
                 if c != 125 { return .Abort }
                 f.header.push_str("}")
                 if !(f.complete() ?? false) { return .Abort }
+                if mode == .Elements { pieces.push(Piece { start, end: i + 1, complete: true }) }
                 f.phase = if f.batch { .Separator } else { .End }
             } else {
                 if (f.stack.pop() ?? 0) != c { return .Abort }
@@ -113,6 +114,8 @@ fn Frames.feed(mut f: Frames, data: [u8], done: bool, mode: Output, mut out: std
         i += 1
     }
     if done && (f.phase != .End || !f.pending.is_empty()) { return .Abort }
-    out.push_bytes(data[start..data.len()])
+    if mode == .Elements && f.phase == .Inside && start < data.len() {
+        pieces.push(Piece { start, end: data.len(), complete: false })
+    }
     if done { .Done } else { .More }
 }

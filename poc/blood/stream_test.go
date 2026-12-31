@@ -19,6 +19,11 @@ import (
 // These tests require the release binary. They do not run during k6 measurements.
 func startProxy(t *testing.T, full, archive http.HandlerFunc) string {
 	t.Helper()
+	return startWithTopology(t, topology, full, archive)
+}
+
+func startWithTopology(t *testing.T, configTemplate string, full, archive http.HandlerFunc) string {
+	t.Helper()
 	a, b := httptest.NewServer(full), httptest.NewServer(archive)
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
@@ -27,7 +32,7 @@ func startProxy(t *testing.T, full, archive http.HandlerFunc) string {
 		t.Fatal(err)
 	}
 	addr := l.Addr().String()
-	config := fmt.Sprintf(topology, l.Addr().(*net.TCPAddr).Port, 18182, a.URL, b.URL)
+	config := fmt.Sprintf(configTemplate, l.Addr().(*net.TCPAddr).Port, 18182, a.URL, b.URL)
 	l.Close()
 	path := t.TempDir() + "/proxy.toml"
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
@@ -52,6 +57,45 @@ func startProxy(t *testing.T, full, archive http.HandlerFunc) string {
 	}
 	t.Fatal("proxy did not start")
 	return ""
+}
+
+func TestDirectEndpoint(t *testing.T) {
+	const call = `{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[]}`
+	const valid = " [ " + call + " ]\n"
+	const reply = " [ " + `{"jsonrpc":"2.0","id":1,"result":"ok"}` + " ]\n"
+	var calls atomic.Int32
+	full := func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != valid {
+			t.Errorf("unexpected upstream request: %q (%v)", body, err)
+		}
+		io.WriteString(w, reply)
+	}
+	direct := strings.Replace(topology, `remote = "router"`, `remote = "full"`, 1)
+	url := startWithTopology(t, direct, full, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected archive request")
+	})
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{"[" + call + ",{}]", 400},
+		{valid, 200},
+	} {
+		res, err := client.Post(url, "application/json", strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != tc.status || (tc.status == 200 && string(data) != reply) {
+			t.Fatalf("unexpected response: %d %q (%v)", res.StatusCode, data, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected only the valid request upstream, got %d calls", calls.Load())
+	}
 }
 
 func TestStreaming(t *testing.T) {
@@ -130,6 +174,52 @@ func TestStreaming(t *testing.T) {
 				t.Fatalf("unexpected calls: full=%d archive=%d", fullCalls.Load(), archiveCalls.Load())
 			}
 		})
+	}
+}
+
+func TestMergeBetweenObjects(t *testing.T) {
+	const a = `{"jsonrpc":"2.0","id":1,"result":"first"}`
+	const b = `{"jsonrpc":"2.0","id":2,"result":"other"}`
+	const c = `{"jsonrpc":"2.0","id":3,"result":"last"}`
+	firstSeen := make(chan struct{})
+	secondSeen := make(chan struct{})
+	full := func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "["+a+",")
+		w.(http.Flusher).Flush()
+		select {
+		case <-secondSeen:
+			io.WriteString(w, c+"]")
+		case <-r.Context().Done():
+		}
+	}
+	archive := func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-firstSeen:
+			io.WriteString(w, b)
+		case <-r.Context().Done():
+		}
+	}
+	url := startProxy(t, full, archive)
+	s := workload("split", "eth_call", "eth_getLogs", "eth_call")
+	res, err := client.Post(url, "application/json", strings.NewReader(s.request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	for _, want := range []string{"[" + a, "," + b, "," + c + "]"} {
+		buf := make([]byte, len(want))
+		if _, err := io.ReadFull(res.Body, buf); err != nil || string(buf) != want {
+			t.Fatalf("expected %q before next upstream write, got %q (%v)", want, buf, err)
+		}
+		switch want {
+		case "[" + a:
+			close(firstSeen)
+		case "," + b:
+			close(secondSeen)
+		}
+	}
+	if extra, err := io.ReadAll(res.Body); err != nil || len(extra) != 0 {
+		t.Fatalf("bad stream termination: %q (%v)", extra, err)
 	}
 }
 

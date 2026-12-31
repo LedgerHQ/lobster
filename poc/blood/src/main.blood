@@ -18,7 +18,7 @@ fn drop_pipes(move pipes: std.sync.Mutex<Map<u64, Frames>>) {
 }
 
 layer Proxy(cfg: Config, turns: std.sync.Mutex<Vec<u64>>, server: http.ServerHandle,
-            queue: std.sync.Channel<Job>): http.Exchange {
+            queue: std.sync.Channel<Job>): http.Exchange needs { Reads } {
     let pipes: std.sync.Mutex<Map<u64, Frames>> = std.sync.Mutex.new(Map.new<u64, Frames>())
     defer drop_pipes(move pipes)
     let splits: std.sync.Mutex<Vec<Split>> = std.sync.Mutex.new(Vec.new_linear<Split>())
@@ -37,6 +37,17 @@ layer Proxy(cfg: Config, turns: std.sync.Mutex<Vec<u64>>, server: http.ServerHan
             TooManyCalls {} => return .Reply(http.Response.status(413)),
             InvalidRequest {} | std.json.Bad { .. } | std.Malformed { .. } => return .Reply(http.Response.status(400)),
         }
+        let key = meta.conn_id.raw()
+        // A terminal endpoint has no mutable routing state. Forward the
+        // validated request verbatim without regrouping or locking other shards.
+        if cfg.nodes[root] is .Endpoint { uri } {
+            let ids: Vec<str> = []
+            for item in request.calls { ids.push(item.id.clone()) }
+            let text = std.text.from_utf8_slice(req.body_bytes()) ?? return .Reply(http.Response.status(400))
+            let frames = Frames { batch: request.batch, pending: move ids }
+            pipes.with { mut active => active.insert(key, move frames) }
+            return .Pipe { upstream: post(uri, move text), flight: http.FlightId.new(key) }
+        }
         let targets = turns.with { mut state =>
             let result: Vec<u64> = []
             for item in request.calls {
@@ -52,13 +63,12 @@ layer Proxy(cfg: Config, turns: std.sync.Mutex<Vec<u64>>, server: http.ServerHan
             if request.batch { out.push_str("]") }
             return .Reply(json(200, std.bytes.Bytes.into_vec(move out)))
         }
-        let key = meta.conn_id.raw()
         if p.groups.len() == 1 && p.errors.is_empty() {
             let .Endpoint { uri } = cfg.nodes[p.groups[0].target] else { return .Reply(http.Response.status(500)) }
             pipes.with { mut active =>
                 active.insert(key, Frames { batch: request.batch, pending: p.groups[0].ids.clone() })
             }
-            return .Pipe { upstream: post(uri, p.groups[0].body), flight: http.FlightId.new(key) }
+            return .Pipe { upstream: post(uri, std.mem.take(mut p.groups[0].body)), flight: http.FlightId.new(key) }
         }
         // Serialize admission across shards so all groups fit before any is submitted.
         turns.with { mut _state =>
@@ -67,11 +77,17 @@ layer Proxy(cfg: Config, turns: std.sync.Mutex<Vec<u64>>, server: http.ServerHan
     }
 
     fn pipe_chunk(_meta: http.RequestMeta, flight: http.FlightId, data: [u8], done: bool, mut out: std.bytes.Bytes) -> http.PullStep {
+        if data.is_empty() && Reads.take_read(flight) is .Some(buf) {
+            out.zeroize()
+            out = move buf
+        } else {
+            out.push_bytes(data)
+        }
+        let pieces: Vec<Piece> = []
         pipes.with { mut active =>
-            let f = active.remove(flight.raw()) ?? return http.PullStep.Abort
-            let step = f.feed(data, done, .Original, mut out)
-            if step == .More { active.insert(flight.raw(), move f) }
-            step
+            let i = active.index_of(flight.raw()) ?? return http.PullStep.Abort
+            let values = active.values_view_mut()
+            values[i].scan(out.view_of(), done, .Original, mut pieces)
         }
     }
 
@@ -101,8 +117,8 @@ fn run_server(move srv: http.BoundServer, handle: http.ServerHandle, cfg: Config
               turns: std.sync.Mutex<Vec<u64>>, queue: std.sync.Channel<Job>, pipe: http.PipeConfig) -> str
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
 {
-    provide { Proxy(cfg, turns, handle, queue), http.Ticker.None, http.SseHub.None,
-              http.WorkerLane.None, http.PipeLane.Live(pipe) } {
+    provide { http.PipeLane.Live(pipe), OwnedReads, CaptureReads, Proxy(cfg, turns, handle, queue),
+              http.Ticker.None, http.SseHub.None, http.WorkerLane.None } {
         try { srv.run()?; "" } catch {
             std.sys.IoError { kind, .. } => "server: $kind",
             http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } |
@@ -176,7 +192,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, toml.Error, ConfigError } 
             _ => ?,
         }
         let client = http.ClientReactorConfig {
-            allow_http: true, allow_private_ips: true, read_chunk_bytes: CHUNK,
+            allow_http: true, allow_private_ips: true, read_chunk_bytes: 65536,
             max_stream_body_bytes: .Some(RESPONSE_LIMIT),
         }
         let turns = new_turns(cfg)
@@ -186,7 +202,8 @@ pub fn main() fails { std.sys.IoError, std.Malformed, toml.Error, ConfigError } 
         let threads = std.tasks.Tasks.carrier_limit()
         if threads < 4 { fail ConfigError { field: "at least four task carriers required" } }
         let workers = std.num.min(4u64, threads - 2)
-        let count = std.num.min(16u64, threads - workers - 1)
+        let cpus = provide { std.os.Libc } { std.os.cpu_count() }
+        let count = std.num.min(std.num.min(32u64, cpus), threads - workers - 1)
         let all = std.sync.Mutex.new(Servers { handles: Vec.new_linear<http.ServerHandle>() })
         provide { http.Client.Reactor(client) } {
             serve(cfg, turns, queue, client, all, count, workers)
