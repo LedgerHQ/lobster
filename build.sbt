@@ -33,7 +33,7 @@ ThisBuild / licenseCheckAllow := Seq(
   LicenseCategory.CC0
 )
 ThisBuild / licenseCheckExclusions := {
-  case DepModuleInfo("junit", "junit", _)        => true
+  case DepModuleInfo("junit", "junit", _)         => true
   case DepModuleInfo("org.tukaani", "xz", "1.12") => true // embedded-postgres tests only, 0BSD without a license URL
 }
 // SBOM generation ??? produces a CycloneDX 1.6 BOM JSON in target/
@@ -57,7 +57,7 @@ val caffeineVersion        = "3.3.1"
 val postgresqlVersion      = "42.7.15"
 val doobieVersion          = "1.0.0-RC14"
 val embeddedPgVersion      = "2.2.3"
-val embeddedPgBinaries     = "17.12.0"
+val embeddedPgBinaries     = "19.0.0"
 
 // Regenerate config/gen/<name>.toml from the typed CUE examples in config/.
 // There is one `<name>.cue` per example, each holding a `examples.<name>`
@@ -116,11 +116,15 @@ lazy val root = (project in file("."))
         val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
         oldStrategy(x)
     },
-    buildInfoKeys := Seq[BuildInfoKey](name, version, BuildInfoKey.action("sha") {
-      sys.env.get("LOBSTER_SHA").filter(_.nonEmpty).getOrElse {
-        scala.util.Try(Process(Seq("git", "rev-parse", "HEAD")).!!.trim).getOrElse("unknown")
+    buildInfoKeys := Seq[BuildInfoKey](
+      name,
+      version,
+      BuildInfoKey.action("sha") {
+        sys.env.get("LOBSTER_SHA").filter(_.nonEmpty).getOrElse {
+          scala.util.Try(Process(Seq("git", "rev-parse", "HEAD")).!!.trim).getOrElse("unknown")
+        }
       }
-    }),
+    ),
     buildInfoPackage := "lobster",
     Test / parallelExecution := true, // several tests are using the same port, we may move them in IntegrationTest later and reenable parallel tests
     Test / fork := true,
@@ -184,9 +188,8 @@ lazy val root = (project in file("."))
       "org.postgresql"                % "postgresql"                 % postgresqlVersion,
       "org.typelevel"                %% "doobie-hikari"              % doobieVersion,
       "org.typelevel"                %% "doobie-postgres"            % doobieVersion,
-      "io.zonky.test"                 % "embedded-postgres"          % embeddedPgVersion % Test
+      "io.zonky.test"                 % "embedded-postgres"          % embeddedPgVersion      % Test
     ),
-    libraryDependencies ++= Seq("linux-amd64", "linux-arm64v8", "darwin-amd64", "darwin-arm64v8").map(platform =>
-      "io.zonky.test.postgres" % s"embedded-postgres-binaries-$platform" % embeddedPgBinaries % Test
-    )
+    libraryDependencies ++= Seq("linux-amd64", "linux-arm64v8", "darwin-amd64", "darwin-arm64v8")
+      .map(platform => "io.zonky.test.postgres" % s"embedded-postgres-binaries-$platform" % embeddedPgBinaries % Test)
   )
